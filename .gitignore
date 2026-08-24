@@ -1,0 +1,80 @@
+# =========================
+# Virtual environment
+# =========================
+.venv/
+
+# =========================
+# Python-generated files
+# =========================
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# =========================
+# Testing
+# =========================
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+coverage.json
+*.py,cover
+htmlcov/
+db.sqlite3
+
+# =========================
+# Environment vars
+# =========================
+.env
+*.env
+!.env.example
+
+# =========================
+# Lint / tooling caches
+# =========================
+.ruff_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# =========================
+# UV
+# =========================
+.uv/
+uv.lock.bak
+
+# =========================
+# Django
+# =========================
+staticfiles/
+media/
+
+# =========================
+# Tailwind CLI
+# =========================
+static/css/tailwind-cli
+static/css/*.min.css
+
+# =========================
+# Docker
+# =========================
+postgres-data/
+
+# =========================
+# VS Code Config
+# =========================
+.vscode/*
+
+# =========================
+# Postman
+# =========================
+.postman/*
+
+# =========================
+# OS
+# =========================
+.DS_Store
+Thumbs.db

@@ -1,0 +1,117 @@
+[project]
+name = "snacksales"
+version = "0.1.0"
+description = "Sistema de gestion de ventas para microempresa de snacks (clientes, productos, listas de precios, ventas y comprobantes)"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "django>=6.0.8",
+    "django-environ>=0.11",
+    "django-htmx>=1.19",
+    "psycopg[binary]>=3.2",
+    "gunicorn>=22.0",
+    "python-dateutil>=2.9",
+    "structlog>=24.0",
+    "uuid-utils>=0.9",
+    "whitenoise>=6.7",
+]
+
+[dependency-groups]
+dev = [
+    "django-stubs>=5.0",
+    "mypy>=1.11.0",
+    "ruff>=0.5.0",
+]
+test = [
+    "pytest>=8.0",
+    "pytest-django>=4.8",
+    "httpx>=0.27",
+    "pytest-cov>=5.0",
+    "factory-boy>=3.3",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "SIM",  # simplify
+    "C4",   # comprehensions
+    "ARG",  # unused arguments
+    "RUF",  # ruff-specific rules
+    "D",    # pydocstyle
+    "DJ",   # flake8-django
+    "N",    # naming conventions (myClass, My_function, etc.)
+    "PTH",  # pathlib sobre os.path
+    "RET",  # retornos consistentes
+    "PT",   # malas practicas de pytest
+    "T20",  # detecta print()
+]
+ignore = [
+    "D100",   # Missing docstring in public module - demasiado estricto para views/urls
+    "D104",   # Missing docstring in public package
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["apps", "config", "core"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"*/tests/*" = ["D"]
+"*/migrations/*" = ["D", "E402", "E501"]
+"config/settings/*" = ["D", "E501", "F403", "F405"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["mypy_django_plugin.main"]
+
+[[tool.mypy.overrides]]
+module = ["environ"]
+ignore_missing_imports = true
+
+[tool.django-stubs]
+django_settings_module = "config.settings.dev"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["apps", "tests"]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+addopts = "--strict-markers -ra"
+markers = [
+    "unit: tests sin base de datos real (usan factories/mocks en memoria)",
+    "integration: tests con PostgreSQL real (Docker)",
+    "e2e: flujos completos de usuario a traves de vistas/HTMX",
+]
+
+[tool.coverage.run]
+source = [
+    "apps",
+    "core",
+    "config",
+]
+omit = [
+    "*/tests/*",
+    "*/migrations/*",
+    "manage.py",
+]
+
+[tool.coverage.report]
+precision = 2
+show_missing = true
+fail_under = 75.0

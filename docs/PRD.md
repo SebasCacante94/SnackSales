@@ -1,0 +1,579 @@
+# PRD — Sistema de Ventas para Microempresa de Snacks
+
+**Versión:** 1.0
+**Estado:** Borrador para revisión
+**Fecha:** 2026-08-23
+
+---
+
+## 1. Información del producto
+
+**Nombre provisional:** *Por definir* (se sugiere un nombre de trabajo como "SnackSales" o similar hasta que el negocio decida uno definitivo).
+
+**Descripción:**
+Sistema de gestión de ventas para una microempresa dedicada a la venta de snacks (inicialmente papas) a tiendas de barrio y puestos de comida. Permite a los vendedores registrar ventas en campo desde el celular, generar comprobantes internos, y al administrador gestionar clientes, productos, listas de precios, usuarios y consultar la información de ventas.
+
+**Problema que resuelve:**
+Actualmente el negocio opera con facturación física informal, sin un formato estandarizado, lo que dificulta llevar un control confiable de ventas, precios diferenciados por cliente y contabilidad. No existe ningún sistema digital de respaldo; el papel es la única fuente de verdad, con los riesgos de pérdida, error y falta de trazabilidad que eso implica.
+
+**Objetivo:**
+Digitalizar el proceso de venta en campo y la gestión administrativa asociada (clientes, productos, precios, usuarios), estableciendo el comprobante digital como la única fuente de verdad de las ventas, y sentando una base de datos consultable para contabilidad y futuros reportes/dashboards.
+
+**Usuarios objetivo:**
+- Vendedores que visitan tiendas de barrio y puestos de comida para vender snacks.
+- El administrador/propietario del negocio, que gestiona clientes, productos, precios, usuarios y consulta la información de ventas.
+
+---
+
+## 2. Contexto del negocio
+
+El negocio es una microempresa que vende snacks (inicialmente papas) a otros negocios pequeños: tiendas de barrio y puestos de comida. La dinámica comercial es de **venta por ruta**: el vendedor visita físicamente al cliente, ve qué necesita, y le vende en el momento con el producto que lleva consigo. No existen pedidos anticipados ni reservas.
+
+El pago es siempre inmediato (efectivo en el momento de la venta); si el cliente no paga, no se entrega producto. No existe hoy crédito, fiado ni consignación, en parte por las limitaciones del proceso manual actual.
+
+El negocio maneja precios diferenciados por cliente, agrupados en **listas de precios** que el administrador arma según criterio propio (por ejemplo, zona geográfica o poder adquisitivo del negocio cliente), sin fórmulas automáticas.
+
+Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 30 vendedores), pero existe la intención —sin plan concreto ni plazo definido— de que el software eventualmente evolucione hacia un producto comercializable a otros negocios similares.
+
+---
+
+## 3. Objetivos
+
+### Objetivos principales
+
+1. Permitir a los vendedores registrar ventas en campo de forma rápida desde el celular.
+2. Establecer el comprobante digital generado por el sistema como única fuente de verdad de las ventas, reemplazando el papel informal.
+3. Permitir al administrador gestionar clientes, productos, listas de precios y usuarios de forma centralizada.
+4. Aplicar automáticamente el precio correcto a cada producto según la lista de precios del cliente, incluyendo un mecanismo de respaldo (lista predeterminada) cuando falte un precio específico.
+5. Dejar una base de datos de ventas consultable, como fundamento para contabilidad y futuros reportes/dashboards.
+
+### Objetivos secundarios
+
+1. Sentar las bases de un sistema de permisos flexible que permita, en el futuro, granularidad de acciones por usuario sin rediseñar el modelo.
+2. Registrar auditoría de operaciones sensibles (cambios en ventas, precios, permisos, etc.) para control interno.
+3. Mantener el diseño lo suficientemente simple y desacoplado como para no bloquear una eventual evolución hacia comercialización a otros negocios (sin implementarla ahora).
+
+---
+
+## 4. Alcance
+
+### Incluido en MVP
+
+- Autenticación con correo electrónico y contraseña, con recuperación de contraseña.
+- Gestión de usuarios (alta, desactivación) por parte del Administrador.
+- Sistema de permisos por usuario, con conjunto base según rol y ajustes individuales por el Administrador.
+- Gestión de clientes (alta, edición, activar/desactivar).
+- Gestión de productos (alta, edición, activar/desactivar), sin categorías ni variantes jerárquicas.
+- Gestión de listas de precios, incluyendo una lista predeterminada que actúa como fallback.
+- Asignación obligatoria de una lista de precios a cada cliente.
+- Registro de ventas desde el celular: selección de cliente registrado, productos con precios resueltos automáticamente, cálculo de totales, confirmación.
+- Modificación y anulación de ventas (vendedor solo sobre las propias; administrador sobre todas), sin eliminación física de registros.
+- Generación de comprobante digital interno por cada venta (sin validez fiscal/DIAN).
+- Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
+- Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
+- Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
+
+### Post-MVP
+
+- Precios especiales/individuales por cliente y producto (overrides sobre la lista de precios).
+- Envío automático de comprobantes por WhatsApp o correo electrónico.
+- Dashboards visuales y reportes avanzados (más allá de listados con filtros y totales).
+- Revisión de límite de tiempo para modificar/anular ventas, si el negocio lo solicita.
+- Posible manejo de crédito/fiado y cuentas por cobrar, si el negocio decide adoptarlo.
+- Definición y aplicación de un formato de códigos con prefijos para clientes, productos, listas, etc.
+
+### Fuera de alcance
+
+- Facturación electrónica con validez fiscal ante la DIAN (numeración autorizada, resolución de facturación, firma digital).
+- Gestión de inventario, stock o producción.
+- Modo offline con sincronización posterior (descartado deliberadamente por riesgo de conflictos de concurrencia entre vendedores).
+- Arquitectura multi-tenant / comercialización a otros negocios (es visión a largo plazo, no un requisito actual).
+- Impresión física de comprobantes (impresoras portátiles/bluetooth).
+- Sistema de categorías o variantes jerárquicas de productos.
+- Integraciones con pasarelas de pago, bancos o sistemas contables externos.
+
+---
+
+## 5. Actores y roles
+
+### Administrador
+
+**Descripción:** Usuario con control total del sistema. Es quien gestiona la operación administrativa del negocio.
+
+**Responsabilidades:**
+- Crear, editar y desactivar usuarios (vendedores).
+- Configurar permisos individuales por usuario.
+- Gestionar clientes (alta, edición, activación/desactivación).
+- Gestionar productos (alta, edición, activación/desactivación).
+- Crear y gestionar listas de precios, incluyendo la lista predeterminada.
+- Asignar listas de precios a clientes.
+- Consultar y filtrar todas las ventas del sistema.
+- Modificar o anular cualquier venta.
+- Consultar registros de auditoría.
+
+**Permisos:** Acceso completo por defecto a todos los módulos.
+
+**Restricciones:** Ninguna restricción funcional confirmada hasta el momento. *(Pregunta abierta: si existen operaciones que ni siquiera el administrador debería poder realizar bajo ciertas condiciones — no fue explorado en la entrevista; se documenta como pregunta abierta, no como ausencia confirmada de restricciones).*
+
+### Usuario general (Vendedor)
+
+**Descripción:** Empleado que visita clientes en campo y registra las ventas desde su celular.
+
+**Responsabilidades:**
+- Consultar/buscar clientes existentes.
+- Consultar productos y sus precios (resueltos según la lista de precios del cliente seleccionado).
+- Registrar ventas y generar comprobantes.
+- Modificar o anular únicamente las ventas que él mismo registró.
+
+**Permisos:** Conjunto de permisos base activado por defecto, ajustable individualmente por el Administrador. En el MVP, el conjunto base cubre: lectura de clientes, lectura de productos/precios, creación de ventas propias, edición/anulación de ventas propias.
+
+**Restricciones:**
+- No puede crear ni editar clientes, productos, listas de precios ni usuarios.
+- No puede modificar ni anular ventas registradas por otros vendedores.
+- No tiene límite de tiempo confirmado para anular/modificar sus propias ventas (decisión abierta a revisión futura).
+
+### Cliente (tienda / puesto de comida)
+
+**Descripción:** No es un usuario del sistema (no inicia sesión). Es la entidad a la que se le vende: una tienda de barrio o puesto de comida gestionado por el Administrador.
+
+**Responsabilidades:** N/A (entidad pasiva del dominio, no actor con acceso al sistema).
+
+**Permisos:** N/A.
+
+**Restricciones:** N/A.
+
+*Nota: durante la entrevista no se identificaron otros actores (propietario separado del administrador, contador, repartidor, proveedor, etc.). Se documenta como confirmado que, por ahora, los únicos actores son Administrador, Usuario general y Cliente (pasivo).*
+
+---
+
+## 6. Casos de uso
+
+### UC-001 — Registrar venta
+
+- **Actor:** Usuario general (vendedor)
+- **Precondiciones:** El vendedor tiene sesión iniciada; existe al menos un cliente activo con lista de precios asignada; existe al menos un producto activo con precio resoluble (en la lista del cliente o en la lista predeterminada).
+- **Flujo principal:**
+  1. El vendedor busca y selecciona un cliente registrado.
+  2. El sistema muestra los productos disponibles con el precio resuelto según la lista de precios del cliente (o la lista predeterminada como fallback).
+  3. El vendedor agrega uno o más productos con sus cantidades.
+  4. El sistema calcula el total de la venta.
+  5. El vendedor confirma la venta.
+  6. El sistema registra la venta y genera el comprobante digital asociado.
+- **Flujos alternativos:**
+  - 3a. El vendedor busca un producto por nombre o código.
+  - 2a. Un producto no tiene precio ni en la lista del cliente ni en la predeterminada → el sistema no lo muestra como disponible para ese cliente.
+- **Errores:**
+  - El cliente seleccionado está inactivo → el sistema impide continuar.
+  - No hay conexión a internet → la operación no puede completarse (no hay modo offline).
+- **Postcondiciones:** Queda registrada una venta con estado "activa" y su comprobante digital asociado, visible en las consultas del vendedor y del administrador.
+
+### UC-002 — Modificar o anular venta propia
+
+- **Actor:** Usuario general (vendedor)
+- **Precondiciones:** Existe una venta previamente registrada por el propio vendedor.
+- **Flujo principal:**
+  1. El vendedor consulta sus ventas registradas.
+  2. Selecciona la venta a modificar o anular.
+  3. Realiza el cambio (edición de productos/cantidades, o anulación).
+  4. El sistema registra el cambio, actualiza el estado de la venta y deja constancia en auditoría.
+- **Flujos alternativos:** Ninguno identificado.
+- **Errores:** El vendedor intenta modificar una venta que no le pertenece → el sistema deniega la acción.
+- **Postcondiciones:** La venta queda con su estado actualizado (modificada o anulada); no se elimina físicamente el registro; queda un rastro de auditoría.
+
+### UC-003 — Gestionar clientes
+
+- **Actor:** Administrador
+- **Precondiciones:** El administrador tiene sesión iniciada.
+- **Flujo principal:**
+  1. El administrador crea un nuevo cliente ingresando nombre, dirección, municipio, departamento, información de contacto y, opcionalmente, NIT.
+  2. El sistema asigna la lista de precios predeterminada si no se especifica otra.
+  3. El administrador guarda el cliente.
+- **Flujos alternativos:**
+  - El administrador edita un cliente existente, incluyendo su lista de precios asignada.
+  - El administrador desactiva un cliente sin eliminarlo.
+- **Errores:** Datos obligatorios faltantes (nombre, dirección, municipio, departamento, contacto) → el sistema impide guardar.
+- **Postcondiciones:** El cliente queda creado/actualizado y disponible (si está activo) para ser seleccionado en una venta.
+
+### UC-004 — Gestionar productos
+
+- **Actor:** Administrador
+- **Precondiciones:** El administrador tiene sesión iniciada.
+- **Flujo principal:**
+  1. El administrador crea un producto con nombre, descripción, y opcionalmente una foto.
+  2. El sistema asigna el producto con estado "activo" por defecto.
+  3. El administrador guarda el producto.
+- **Flujos alternativos:**
+  - El administrador edita un producto existente.
+  - El administrador desactiva un producto (deja de estar disponible para venta, sin eliminarse ni afectar ventas históricas).
+- **Errores:** Nombre faltante → el sistema impide guardar.
+- **Postcondiciones:** El producto queda creado/actualizado; si está activo y tiene precio resoluble, puede venderse.
+
+### UC-005 — Gestionar listas de precios
+
+- **Actor:** Administrador
+- **Precondiciones:** El administrador tiene sesión iniciada; existen productos creados.
+- **Flujo principal:**
+  1. El administrador crea una lista de precios (nombre descriptivo).
+  2. Define el precio de uno o más productos dentro de esa lista.
+  3. Asigna la lista a uno o más clientes.
+- **Flujos alternativos:**
+  - El administrador edita precios existentes en una lista.
+  - El administrador marca una lista como predeterminada (fallback).
+- **Errores:** Ninguno crítico identificado; una lista puede tener productos sin precio definido (comportamiento esperado, no un error).
+- **Postcondiciones:** La lista queda disponible para ser asignada a clientes y utilizada en la resolución de precios durante una venta.
+
+### UC-006 — Consultar ventas (Administrador)
+
+- **Actor:** Administrador
+- **Precondiciones:** Existen ventas registradas en el sistema.
+- **Flujo principal:**
+  1. El administrador accede al listado de ventas.
+  2. Aplica filtros (fecha, cliente, vendedor).
+  3. El sistema muestra el listado filtrado junto con totales agregados.
+- **Flujos alternativos:** El administrador consulta el detalle/comprobante de una venta específica.
+- **Errores:** Ninguno crítico identificado.
+- **Postcondiciones:** Ninguna (operación de solo lectura).
+
+### UC-007 — Gestionar usuarios y permisos
+
+- **Actor:** Administrador
+- **Precondiciones:** El administrador tiene sesión iniciada.
+- **Flujo principal:**
+  1. El administrador crea una cuenta de vendedor (correo, contraseña inicial o mecanismo equivalente).
+  2. El sistema asigna el conjunto de permisos base del rol Usuario general.
+  3. El administrador, opcionalmente, activa o desactiva permisos individuales para ese usuario.
+- **Flujos alternativos:** El administrador desactiva la cuenta de un vendedor (sin eliminarla ni su historial de ventas).
+- **Errores:** Correo ya registrado → el sistema impide la creación.
+- **Postcondiciones:** El usuario queda creado con sus permisos definidos, o desactivado si corresponde.
+
+### UC-008 — Autenticación y recuperación de contraseña
+
+- **Actor:** Administrador, Usuario general
+- **Precondiciones:** El usuario tiene una cuenta creada y activa.
+- **Flujo principal:**
+  1. El usuario ingresa correo y contraseña.
+  2. El sistema valida credenciales y crea una sesión.
+- **Flujos alternativos:**
+  - El usuario solicita recuperación de contraseña mediante correo electrónico con enlace de restablecimiento.
+- **Errores:** Credenciales inválidas → el sistema deniega el acceso. Cuenta desactivada → el sistema deniega el acceso e informa el motivo.
+- **Postcondiciones:** El usuario queda autenticado con una sesión activa, o recibe instrucciones para restablecer su contraseña.
+
+---
+
+## 7. Requisitos funcionales
+
+```text
+FR-001  El sistema debe permitir autenticación mediante correo electrónico y contraseña.
+FR-002  El sistema debe permitir la recuperación de contraseña mediante correo electrónico.
+FR-003  Solo el Administrador puede crear cuentas de Usuario general.
+FR-004  El Administrador puede activar o desactivar la cuenta de un Usuario general sin eliminarla.
+FR-005  El sistema debe permitir asignar y modificar permisos individuales por usuario, además de un conjunto base por rol.
+FR-006  El sistema debe permitir añadir nuevos tipos de permisos sin requerir cambios estructurales mayores.
+FR-007  El Administrador puede crear, editar y desactivar clientes.
+FR-008  Un cliente debe registrar como mínimo: nombre, dirección, municipio, departamento e información de contacto. El NIT es opcional.
+FR-009  Todo cliente debe tener asignada una lista de precios; si no se especifica una al crearlo, se asigna la lista predeterminada.
+FR-010  El Administrador puede crear, editar y desactivar productos.
+FR-011  Un producto debe registrar como mínimo: nombre y estado. Descripción y foto son opcionales.
+FR-012  El sistema no gestiona categorías ni variantes jerárquicas de producto; cada producto es una entidad independiente.
+FR-013  El Administrador puede crear y editar listas de precios, incluyendo el precio de productos individuales dentro de cada lista.
+FR-014  Debe existir una lista de precios marcada como predeterminada, usada como fallback.
+FR-015  Al resolver el precio de un producto para un cliente, el sistema debe usar el precio de la lista del cliente si existe; si no existe, debe usar el precio de la lista predeterminada; si tampoco existe allí, el producto no debe mostrarse como disponible para ese cliente.
+FR-016  El Usuario general puede buscar y seleccionar únicamente clientes activos para registrar una venta.
+FR-017  Toda venta debe estar asociada a un cliente registrado; no se permiten ventas sin cliente.
+FR-018  El sistema debe calcular automáticamente el total de una venta a partir de los productos, cantidades y precios resueltos.
+FR-019  Al confirmar una venta, el sistema debe generar un comprobante digital interno asociado.
+FR-020  El Usuario general puede modificar o anular únicamente las ventas que él mismo registró.
+FR-021  El Administrador puede modificar o anular cualquier venta.
+FR-022  Las ventas modificadas o anuladas no deben eliminarse físicamente; deben conservar su historial y cambiar de estado.
+FR-023  El sistema debe registrar auditoría (usuario, fecha/hora, valores anteriores y nuevos) de operaciones sensibles: cambios en ventas, precios, permisos, y datos de clientes/productos.
+FR-024  El Administrador puede consultar el listado de ventas con filtros por fecha, cliente y vendedor, junto con totales agregados.
+FR-025  El Administrador puede consultar el detalle y comprobante de cualquier venta individual.
+FR-026  Las entidades principales (cliente, producto, lista de precios) deben contar con un identificador interno (UUID7) y un campo de código único, libre y opcional, sin formato validado en el MVP.
+FR-027  La interfaz debe ser responsive, con una experiencia optimizada para uso en celular (vendedor) y en escritorio (administrador).
+```
+
+---
+
+## 8. Reglas de negocio
+
+```text
+BR-001  El pago de una venta siempre es inmediato; no existe modalidad de crédito, fiado o consignación en el MVP.
+BR-002  Una venta siempre requiere un cliente registrado y activo; no se permiten ventas anónimas o a consumidor no registrado.
+BR-003  Un cliente pertenece a exactamente una lista de precios a la vez.
+BR-004  El precio aplicado a un producto en una venta se resuelve en el momento de la venta, según la lista de precios vigente del cliente, con fallback a la lista predeterminada.
+BR-005  Una venta ya confirmada conserva el precio con el que fue registrada, independientemente de cambios posteriores en las listas de precios (la venta histórica no se recalcula retroactivamente).
+BR-006  Un producto sin precio resoluble (ni en la lista del cliente ni en la predeterminada) no puede venderse a ese cliente.
+BR-007  Un Usuario general solo puede modificar o anular las ventas que él mismo registró.
+BR-008  No existe, por ahora, límite de tiempo para modificar o anular una venta (sujeto a revisión futura por el negocio).
+BR-009  Los clientes y productos no se eliminan físicamente; se desactivan, preservando el historial de ventas asociado.
+BR-010  El conjunto de permisos de un Usuario general parte de una base por rol, pero puede ser individualmente ajustado por el Administrador.
+```
+
+---
+
+## 9. Requisitos no funcionales
+
+```text
+NFR-001  [Recomendado] Las contraseñas deben almacenarse con hash seguro (no texto plano ni cifrado reversible).
+NFR-002  [Recomendado] Toda comunicación entre cliente y servidor debe realizarse sobre HTTPS.
+NFR-003  [Confirmado] El sistema requiere conexión a internet activa para operar; no se implementará modo offline ni sincronización posterior, para evitar conflictos de concurrencia entre vendedores.
+NFR-004  [Confirmado] El sistema debe ser accesible mediante interfaz responsive, usable en navegador móvil (vendedores) y navegador de escritorio (administrador).
+NFR-005  [Recomendado] El sistema de permisos debe diseñarse de forma que agregar o quitar tipos de permisos no requiera cambios estructurales significativos en el modelo de datos.
+NFR-006  [Recomendado] El registro de auditoría no debe poder ser alterado ni eliminado por usuarios de la aplicación (solo lectura una vez creado).
+NFR-007  [Contextual] Dada la escala actual (bajos cientos de clientes/ventas, menos de 30 usuarios), no se requiere arquitectura distribuida ni particionamiento de base de datos; se recomienda evitar sobre-ingeniería en el MVP.
+NFR-008  [Recomendado] La infraestructura de despliegue debe priorizar bajo costo operativo, dado el tamaño de la empresa y la ausencia de presupuesto definido.
+NFR-009  [Recomendado] El sistema debe registrar backups periódicos de la base de datos, aunque no fue solicitado explícitamente (riesgo de pérdida de la única fuente de verdad de ventas).
+NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta desde el celular deben mantenerse bajos (idealmente por debajo de 1-2 segundos por interacción), dado que el vendedor opera en campo con el cliente presente.
+```
+
+
+---
+
+## 10. Modelo conceptual del dominio
+
+### Entidades principales
+
+- **Usuario**: persona con acceso al sistema (Administrador o Usuario general). Atributos: id, correo, contraseña (hash), rol, estado (activo/inactivo), permisos individuales.
+- **Permiso**: acción concreta que puede activarse o desactivarse por usuario (ej. "crear cliente", "anular venta propia"). Relación muchos-a-muchos con Usuario.
+- **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), nombre, dirección, municipio, departamento, contacto, NIT (opcional), estado (activo/inactivo), lista de precios asignada.
+- **Producto**: snack vendible. Atributos: id (UUID7), código (opcional), nombre, descripción (opcional), foto (opcional), estado (activo/inactivo).
+- **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano).
+- **Precio de lista**: relación entre Lista de precios y Producto, con el valor del precio. No todo producto tiene precio en toda lista.
+- **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total.
+- **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal.
+- **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
+- **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
+
+### Relaciones clave
+
+- Un Cliente pertenece a exactamente una Lista de precios.
+- Una Lista de precios puede estar asignada a varios Clientes.
+- Una Lista de precios contiene precios para cero o más Productos (no todos los productos requieren precio en toda lista).
+- Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
+- Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
+- Cada Venta tiene un Comprobante asociado.
+- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta) genera un Registro de auditoría.
+
+### Estados relevantes
+
+- **Cliente:** activo / inactivo.
+- **Producto:** activo / inactivo.
+- **Venta:** activa / modificada / anulada (sin eliminación física).
+- **Usuario:** activo / inactivo.
+
+### Invariantes
+
+- Un Cliente siempre tiene una Lista de precios asignada (nunca nula).
+- El precio unitario aplicado en un Detalle de venta queda "congelado" al momento de la venta; no cambia si la lista de precios se modifica después.
+- No puede registrarse una Venta sin Cliente asociado.
+- Un Producto sin precio resoluble (ni en la lista del cliente ni en la lista predeterminada) no puede incluirse en una Venta para ese cliente.
+- Un Usuario general solo puede modificar/anular Ventas donde él mismo sea el vendedor registrado.
+
+---
+
+## 11. Flujos principales
+
+### Autenticación
+Usuario ingresa correo/contraseña → sistema valida → si es correcto y la cuenta está activa, se crea sesión → si olvida la contraseña, solicita recuperación por correo con enlace de restablecimiento.
+
+### Gestión de usuarios
+Administrador crea usuario (correo, rol) → sistema asigna permisos base del rol → Administrador ajusta permisos individuales si lo desea → Administrador puede desactivar el usuario más adelante sin borrar su historial.
+
+### Gestión de permisos
+Administrador accede al detalle de un usuario → visualiza sus permisos actuales (heredados del rol + ajustes individuales) → activa o desactiva permisos puntuales → sistema registra el cambio en auditoría.
+
+### Gestión de clientes
+Administrador crea cliente con datos básicos → asigna lista de precios (o se asigna la predeterminada automáticamente) → cliente queda disponible para ser seleccionado en ventas → Administrador puede editarlo o desactivarlo posteriormente.
+
+### Gestión de productos
+Administrador crea producto (nombre, descripción opcional, foto opcional) → producto queda activo por defecto → Administrador lo agrega con precio a una o más listas de precios → Administrador puede desactivarlo cuando ya no se venda.
+
+### Gestión de listas de precios
+Administrador crea una lista → define precios por producto dentro de ella → asigna la lista a los clientes correspondientes → puede marcar una lista como predeterminada (fallback).
+
+### Registro de venta
+Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante.
+
+### Generación de comprobante/factura
+Al confirmarse una venta, el sistema genera automáticamente un comprobante digital interno (no fiscal), disponible para consulta y descarga, asociado de forma permanente a esa venta.
+
+---
+
+## 12. UX
+
+### Vendedor móvil
+
+- Prioridad: velocidad y mínima cantidad de pasos, ya que el vendedor interactúa con el cliente presente físicamente.
+- Flujo optimizado para uso con una mano cuando sea posible.
+- Búsqueda rápida de clientes (por nombre) y de productos (por nombre; no hay categorías para filtrar, por lo que la búsqueda textual y visual —foto opcional— cobra importancia).
+- Confirmación clara antes de registrar la venta (evitar errores costosos de corregir en campo).
+- Tras confirmar, mostrar el comprobante generado de forma inmediata y accesible (sin necesidad de imprimir).
+- Pantalla de "mis ventas" simple, donde el vendedor pueda ver, editar o anular únicamente lo que él registró.
+- No requiere pantallas de gestión de clientes, productos, precios o usuarios (fuera de su alcance de permisos).
+
+### Administrador desktop
+
+- Dashboard/listado inicial con acceso a los módulos: usuarios, clientes, productos, listas de precios, ventas.
+- Tablas con filtros y búsqueda para clientes, productos y ventas (por fecha, cliente, vendedor).
+- Formularios de alta/edición para cliente, producto, lista de precios y usuario.
+- Vista de asignación de lista de precios a clientes, y de precios por producto dentro de cada lista.
+- Vista de gestión de permisos por usuario (activar/desactivar permisos individuales).
+- Vista de auditoría (consulta de registros de cambios).
+- Vista de totales/consulta agregada de ventas como base para futura evolución a dashboards.
+
+---
+
+## 13. Integraciones
+
+No se identificaron integraciones externas requeridas para el MVP. Específicamente:
+
+- **DIAN / facturación electrónica:** fuera de alcance (el comprobante es interno, sin validez fiscal).
+- **WhatsApp / correo electrónico para envío de comprobantes:** Post-MVP, no confirmado como requisito actual.
+- **Pagos / bancos:** no aplica (pago siempre en efectivo e inmediato, fuera del sistema).
+- **Proveedor de correo saliente** (para recuperación de contraseña): requerido, pero el proveedor específico queda como decisión técnica abierta.
+- **Sistemas contables externos:** no mencionados como requisito.
+
+---
+
+## 14. Seguridad
+
+- Autenticación obligatoria por correo y contraseña para todos los usuarios del sistema.
+- Contraseñas deben almacenarse con hash seguro (recomendación, ver NFR-001).
+- Acceso a funcionalidades controlado por el sistema de permisos (base por rol + ajustes individuales).
+- El Administrador puede desactivar el acceso de un usuario sin eliminar su historial.
+- No se identificaron requisitos de seguridad adicionales más allá de lo básico (confirmado explícitamente en la entrevista: "no hay preocupaciones de backups y otras cuestiones" más allá de lo elemental). Se documentan recomendaciones estándar como NFR, no como requisitos exigidos por el negocio.
+- Dado que el sistema maneja datos de contacto de negocios (clientes), se recomienda limitar el acceso de lectura/escritura de esta información según el sistema de permisos ya definido.
+
+---
+
+## 15. Auditoría
+
+- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, desactivación).
+- Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
+- El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
+- El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
+
+---
+
+## 16. Reportes
+
+### MVP
+- Listado de ventas con filtros por fecha, cliente y vendedor.
+- Totales agregados sobre el listado filtrado (monto total vendido en el período/filtro aplicado).
+- Consulta del detalle y comprobante de una venta individual.
+
+### Post-MVP
+- Dashboards visuales (gráficos de ventas por período, por producto, por cliente, por vendedor).
+- Reportes de productos más vendidos.
+- Reportes de clientes con mayor volumen de compra.
+- Reportes orientados a contabilidad más elaborados.
+
+---
+
+## 17. Riesgos
+
+1. **Ambigüedad en el sistema de permisos:** al no estar definido el catálogo completo de permisos, existe riesgo de subestimar la complejidad de un sistema verdaderamente flexible de permisos por usuario. Mitigación: diseñar el mecanismo de permisos de forma extensible desde el inicio, aunque el catálogo inicial sea reducido.
+2. **Ausencia de control de stock:** dado que no hay gestión de inventario, existe riesgo de que el vendedor registre ventas de productos que ya no tiene físicamente disponibles; esto es un riesgo de proceso, no del sistema, y fue aceptado conscientemente por el negocio.
+3. **Dependencia total de conectividad:** al no existir modo offline, una falla de red impide registrar ventas en el momento. El negocio aceptó este riesgo explícitamente por ser menos grave que los problemas de sincronización.
+4. **Sin backups confirmados:** al ser el comprobante digital la única fuente de verdad de las ventas, la ausencia de una política de backups representa un riesgo de pérdida de información crítica del negocio. Se recomienda fuertemente definir una política aunque no fue solicitada explícitamente.
+5. **Evolución futura no planificada en el modelo de datos:** si el negocio decide comercializar el software a otros negocios más adelante, podría requerir cambios estructurales significativos (aislamiento multi-tenant) no contemplados en el MVP.
+6. **Falta de límite de tiempo para modificar/anular ventas:** esto podría facilitar alteraciones tardías de información contable histórica; se documenta como decisión abierta a revisión.
+
+---
+
+## 18. Decisiones pendientes
+
+- Catálogo definitivo de permisos más allá de los identificados para ventas.
+- Si existe algún límite de tiempo para que un vendedor modifique/anule sus propias ventas.
+- Si el Administrador debería tener alguna restricción en operaciones críticas (no explorado en la entrevista).
+- Formato definitivo del campo "código" (prefijos) para clientes, productos y listas de precios.
+- Proveedor de correo saliente para recuperación de contraseña y futuras notificaciones.
+- Presupuesto e infraestructura de despliegue (aún no definidos por el negocio).
+- Política de backups (no solicitada explícitamente, pero recomendada dado el riesgo).
+- Alcance exacto de "operación sensible" para fines de auditoría en cada módulo.
+
+---
+
+## 19. Supuestos
+
+- Se asume que el vendedor siempre cuenta con conexión a internet en el momento de la venta (confirmado por el negocio, aunque es un supuesto operativo, no una garantía técnica).
+- Se asume que el nombre de cliente es suficientemente distintivo para la búsqueda en campo (no se definieron reglas de unicidad de nombre).
+- Se asume que "código" en clientes/productos/listas no necesita ser único ni validado en el MVP, al no existir aún un formato definido.
+- Se asume que un único negocio operará el sistema durante el MVP y el mediano plazo (sin multi-tenancy).
+- Se asume que el negocio dispone de presupuesto limitado, por lo que las recomendaciones técnicas priorizarán bajo coste operativo.
+
+---
+
+## 20. Criterios de aceptación
+
+```text
+Given un vendedor autenticado y un cliente activo con lista de precios asignada
+When el vendedor selecciona el cliente para iniciar una venta
+Then el sistema muestra únicamente los productos activos con precio resoluble para ese cliente
+
+Given un producto sin precio en la lista del cliente y sin precio en la lista predeterminada
+When el vendedor consulta los productos disponibles para ese cliente
+Then el sistema no muestra ese producto como opción de venta
+
+Given una venta con productos y cantidades seleccionadas
+When el vendedor confirma la venta
+Then el sistema registra la venta con estado "activa", calcula el total correctamente y genera un comprobante digital asociado
+
+Given una venta registrada por el vendedor A
+When el vendedor B intenta modificarla o anularla
+Then el sistema deniega la acción
+
+Given una venta registrada por el vendedor A
+When el vendedor A la anula
+Then el sistema cambia el estado de la venta a "anulada", conserva el registro histórico y genera una entrada de auditoría
+
+Given un cliente sin lista de precios especificada al momento de crearlo
+When el administrador guarda el nuevo cliente
+Then el sistema le asigna automáticamente la lista de precios predeterminada
+
+Given un administrador que desactiva un producto
+When el vendedor intenta iniciar una nueva venta
+Then ese producto ya no aparece como disponible, pero las ventas históricas que ya lo incluían permanecen inalteradas
+
+Given un usuario con la cuenta desactivada por el administrador
+When intenta iniciar sesión
+Then el sistema deniega el acceso e informa que la cuenta está inactiva
+
+Given un administrador que modifica el precio de un producto en una lista
+When existe una venta previa ya registrada con ese producto
+Then el precio de la venta histórica no cambia (permanece el precio congelado al momento de la venta)
+```
+
+---
+
+## 21. MVP
+
+El MVP debe permitir que el negocio opere completamente su ciclo de venta digitalizado:
+
+- Administrador puede dar de alta usuarios, clientes, productos y listas de precios, y asignar precios y listas a clientes.
+- Vendedor puede iniciar sesión desde su celular, seleccionar un cliente, ver productos con el precio correcto ya resuelto, registrar una venta y obtener un comprobante digital.
+- Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
+- La interfaz es utilizable cómodamente tanto en celular como en escritorio.
+
+No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.
+
+---
+
+## 22. Roadmap
+
+### MVP (fase actual)
+Ver secciones 4 y 21.
+
+### Versión posterior (corto/mediano plazo)
+- Precios especiales por cliente y producto (overrides).
+- Envío automático de comprobantes por WhatsApp/correo.
+- Revisión de política de tiempo límite para modificar/anular ventas.
+- Ampliación del catálogo de permisos según necesidades reales de operación.
+
+### Posibles funcionalidades futuras (largo plazo, sin compromiso actual)
+- Dashboards visuales y reportes avanzados de negocio.
+- Manejo de crédito/fiado y cuentas por cobrar.
+- Evolución hacia arquitectura multi-tenant para comercializar el software a otros negocios similares.
+- Formato de codificación con prefijos para clientes, productos y listas de precios.
+- Posible facturación electrónica con validez fiscal, si el negocio decide formalizarse tributariamente en ese aspecto.
+
