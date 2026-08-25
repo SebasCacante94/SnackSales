@@ -1,0 +1,246 @@
+# Spec: SnackSales MVP — Sistema completo de ventas para microempresa de snacks
+
+## Problem Statement
+
+Una microempresa de snacks opera con facturación física informal, sin formato estandarizado, lo que dificulta llevar control confiable de ventas, precios diferenciados por cliente y contabilidad. No existe sistema digital de respaldo; el papel es la única fuente de verdad. Se necesita digitalizar el proceso de venta en campo (vendedores en celular) y la gestión administrativa (clientes, productos, precios, usuarios), estableciendo el comprobante digital como fuente de verdad de las ventas.
+
+## Solution
+
+Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend. El administrador gestiona usuarios, clientes, productos, listas de precios y permisos desde Django Admin personalizado. Los vendedores registran ventas en campo desde su celular mediante una interfaz custom optimizada para velocidad. Cada venta genera atómicamente un comprobante digital HTML con número secuencial inmutable. Toda operación sensible queda registrada en un AuditLog inmutable.
+
+## User Stories
+
+### Autenticación y acceso
+
+1. As an Administrator, I want to create vendor accounts with email and initial password, so that vendors can access the system from their phones
+2. As an Administrator, I want to deactivate a vendor's account without deleting it, so that their sales history is preserved while revoking access
+3. As a Vendor, I want to log in with my email and password, so that I can access the sales interface from my phone
+4. As any User, I want to reset my password via email, so that I can regain access if I forget it
+5. As an Administrator, I want to assign permissions to individual users beyond their group defaults, so that I can handle exceptional cases
+6. As an Administrator, I want to see all users with their active/inactive status and group membership, so that I can manage access centrally
+7. As a deactivated User, I want the system to clearly inform me that my account is inactive when I try to log in, so that I know why I cannot access the system
+8. As a Vendor with an active session, I want to complete my current sale even if my account is deactivated afterward, so that I am not interrupted mid-operation
+
+### Gestión de clientes
+
+9. As an Administrator, I want to create a Client with name, address, municipality, department, contact info, and optional NIT, so that I can register the businesses we sell to
+10. As an Administrator, I want to assign a PriceList to each Client (defaulting to the predetermined list), so that the correct prices are applied during sales
+11. As an Administrator, I want to edit an existing Client's details including their assigned PriceList, so that I can keep information current
+12. As an Administrator, I want to deactivate a Client without deleting it, so that historical sales remain intact while preventing new sales to that Client
+13. As an Administrator, I want the system to enforce that every Client always has exactly one PriceList assigned, so that price resolution never fails
+14. As an Administrator, I want to see a list of all Clients with search and filters, so that I can find and manage them efficiently
+
+### Gestión de productos
+
+15. As an Administrator, I want to create a Product with name, optional description, and optional photo, so that the catalog of sellable snacks is maintained
+16. As an Administrator, I want to edit an existing Product's details, so that I can keep the catalog accurate
+17. As an Administrator, I want to deactivate a Product without deleting it, so that historical sales remain intact while preventing new sales of that Product
+18. As an Administrator, I want to see a list of all Products with search, so that I can manage the catalog efficiently
+19. As an Administrator, I want to upload a photo for a Product using Django's storage abstraction, so that images are managed portably
+
+### Gestión de listas de precios
+
+20. As an Administrator, I want to create a PriceList with a descriptive name, so that I can organize pricing by customer segments
+21. As an Administrator, I want to add PriceListItems (product + price) to a PriceList, so that each Product has a defined price in that list
+22. As an Administrator, I want to mark exactly one PriceList as the default (fallback), so that products without a price in a Client's list resolve to the default price
+23. As an Administrator, I want to assign a PriceList to one or more Clients, so that each Client gets the correct pricing
+24. As an Administrator, I want to edit prices within a PriceList, so that I can adjust pricing over time
+25. As an Administrator, I want the system to prevent duplicate Product entries within the same PriceList, so that price resolution is unambiguous
+26. As an Administrator, I want to see which Clients are assigned to each PriceList, so that I understand the impact of price changes
+
+### Registro de ventas (vendedor en campo)
+
+27. As a Vendor, I want to search and select a Client by name (showing name, address, municipality, and contact), so that I can quickly identify the customer I am visiting
+28. As a Vendor, I want to see only active Clients in the search results, so that I cannot accidentally sell to a deactivated Client
+29. As a Vendor, I want to see available Products with name, photo (if exists), and resolved price for the selected Client, so that I know what I can sell and at what price
+30. As a Vendor, I want Products without a resolvable price (neither in the Client's list nor the default list) to be excluded from the available list, so that I cannot add them to a sale
+31. As a Vendor, I want to add Products with quantities to the sale, so that I can build the order
+32. As a Vendor, I want to see the running total of the sale as I add Products, so that I know the amount before confirming
+33. As a Vendor, I want to confirm the sale with a single action, so that the transaction is recorded quickly while the customer is present
+34. As a Vendor, I want the sale to be created as `active` immediately with no draft state, so that there is no ambiguity about whether the sale was recorded
+35. As a Vendor, I want the Receipt to be generated in the same transaction as the Sale, so that every sale has a receipt and no orphaned records exist
+36. As a Vendor, I want the Receipt number (YYYY-NNNNN) to be generated atomically and concurrently-safe, so that duplicate numbers never occur even with multiple vendors selling simultaneously
+37. As a Vendor, I want the system to validate that the Client is still active at confirmation time (not just at selection time), so that stale selections are caught
+38. As a Vendor, I want to see a clear error message if the Client was deactivated between selection and confirmation, so that I know why the sale cannot proceed
+39. As a Vendor, I want the unit price of each SaleItem to be frozen at the moment of sale, so that later PriceList changes do not affect historical sales
+40. As a Vendor, I want the system to calculate subtotals and total automatically, so that I do not make arithmetic errors
+
+### Modificación y anulación de ventas
+
+41. As a Vendor, I want to see my registered sales in a "My Sales" list with status visible, so that I can track what I have sold
+42. As a Vendor, I want cancelled Sales to appear as read-only in my list, so that I have visibility of my full history
+43. As a Vendor, I want to modify an active or modified Sale (unlimited times), so that I can correct errors made in the field
+44. As a Vendor, I want to add only currently active Products when modifying a Sale, so that I cannot reintroduce discontinued Products
+45. As a Vendor, I want inactive Products that are already in a Sale to remain visible as historical records during modification, so that the original sale content is preserved
+46. As a Vendor, I want to cancel (void) a Sale, changing its status to `cancelled`, so that incorrect sales are marked as void without being deleted
+47. As a Vendor, I want to be blocked from modifying or cancelling Sales registered by other Vendors, so that ownership boundaries are enforced
+48. As an Administrator, I want to modify or cancel any Sale regardless of which Vendor registered it, so that I have full operational control
+49. As an Administrator or Vendor, I want modifications and cancellations to be recorded in the AuditLog with field-level detail, so that there is full traceability
+
+### Comprobante digital
+
+50. As any authorized User, I want to access a Receipt via a URL, so that I can view it in a browser
+51. As any authorized User, I want the Receipt to display correctly on both desktop and mobile screens, so that it is readable in any context
+52. As any authorized User, I want the Receipt to have a clean print layout using `@media print`, so that Ctrl+P produces a usable paper copy
+53. As any authorized User, I want the Receipt to show: receipt number, date/time, Client info (name, address, municipality, contact), Vendor name, line items (product name, quantity, unit price, subtotal), and total, so that all relevant sale information is captured
+54. As any authorized User, I want the Receipt to NOT contain fiscal data (NIT del negocio, resolución DIAN, etc.), so that it is clearly an internal document
+
+### Consulta de ventas (administrador)
+
+55. As an Administrator, I want to see a list of all Sales with filters by date, Client, and Vendor, so that I can analyze sales activity
+56. As an Administrator, I want to see aggregated totals (count and monto total) on the filtered list, so that I have a quick financial overview
+57. As an Administrator, I want to view the detail and Receipt of any individual Sale, so that I can inspect specific transactions
+58. As an Administrator, I want Sales to be queryable by status (active, modified, cancelled), so that I can filter operational vs voided transactions
+
+### Gestión de permisos
+
+59. As an Administrator, I want to view a user's effective permissions (inherited from Groups + direct permissions), so that I understand what they can do
+60. As an Administrator, I want to activate or deactivate individual permissions for a user, so that I can handle exceptional access needs
+61. As an Administrator, I want permission changes to be recorded in the AuditLog, so that there is accountability for access modifications
+62. As the system, I want the permission catalog to be defined declaratively in code with codenames like `sales.create`, `customers.edit`, etc., so that new permissions can be added without structural changes
+
+### Dashboard del administrador
+
+63. As an Administrator, I want to see a dashboard with: sale count for current month, total sales amount for current month, active Client count, active Product count, and links to admin modules, so that I have an overview of business activity
+64. As an Administrator, I want the dashboard metrics to load on page entry (no auto-refresh), so that the initial view is sufficient for a quick check
+
+### Auditoría
+
+65. As an Administrator, I want to query the AuditLog to see who changed what, when, with old and new values, so that I have accountability
+66. As the system, I want AuditLog records to be immutable (no edit or delete from the application), so that the audit trail is tamper-proof
+67. As the system, I want one AuditLog record per modified field on UPDATE operations, so that changes are granular and traceable
+68. As the system, I want semantic actions like `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED` to be supported in addition to field-level changes, so that business events are clearly represented
+69. As the system, I want AuditLog entries for: Sale creation/modification/cancellation, PriceList creation/price changes/default status changes, User creation/deactivation, Client creation/edit/deactivation/PriceList assignment, Product creation/edit/deactivation, and Permission changes
+
+## Implementation Decisions
+
+### Stack and architecture
+
+- Backend: Python + Django + PostgreSQL + uv + Ruff + pytest/pytest-django + MyPy
+- Frontend: Django Templates + HTMX + Alpine.js + Tailwind CSS
+- No DRF in MVP; all HTTP interactions via Django Views returning HTML (full pages or fragments)
+- Business logic decoupled from Views in service modules, enabling future DRF addition without moving logic
+- Django Admin for CRUD administration (users, clients, products, price lists, audit log)
+- Custom Templates + HTMX for sales flow (vendor mobile experience)
+- Language: English for code (models, variables, enums), Spanish for UI/messages
+
+### User and permissions model
+
+- Custom User model extending `AbstractUser` with `email` as `USERNAME_FIELD`
+- `first_name` and `last_name` are mandatory for Users who can register sales (Vendors)
+- Django Groups represent roles: "Administrador" and "Usuario general"
+- Django's native Permission model with custom codenames defined declaratively in code
+- Effective permissions = union of Group permissions + direct User permissions
+- Individual permissions can both grant and revoke inherited permissions
+- `is_active` controls access; deactivation does not invalidate existing sessions
+- No UserProfile model unless a future requirement justifies it
+
+### Permission catalog (MVP)
+
+```
+sales.create, sales.view, sales.cancel
+customers.view, customers.create, customers.update, customers.delete
+products.view, products.create, products.update, products.delete
+price_lists.view, price_lists.create, price_lists.update, price_lists.delete
+users.view, users.create, users.update, users.deactivate, users.permissions
+audit.view
+```
+
+Administrador group: all permissions. Usuario general group: `sales.create`, `sales.view`, `customers.view`, `products.view`.
+
+### Data model
+
+- All entities use UUID7 as primary key (confirmed in FR-026)
+- Optional `code` field on Client, Product, PriceList — free text, no validation in MVP
+- Client: always has exactly one PriceList (never null); deactivation preserves history
+- Product: active/inactive, optional photo via `ImageField` + `default_storage`; deactivation preserves history
+- PriceList: one marked as default (fallback); assigned to one or more Clients
+- PriceListItem: explicit model (price_list, product, price) with unique constraint on (price_list, product); no M2M direct
+- Sale: states `active` → `modified` | `cancelled`; no draft state; created as `active` immediately
+- SaleItem: product, quantity, unit_price (frozen at sale creation), subtotal
+- Receipt: HTML template, sequential number YYYY-NNNNN, generated atomically in same transaction as Sale
+- ReceiptSequence: table with (year, last_number), SELECT FOR UPDATE for concurrency safety
+- AuditLog: independent model, immutable, one record per modified field; supports semantic actions
+
+### Sale lifecycle
+
+- No drafts; sale created as `active` immediately upon vendor confirmation
+- Modifications are unlimited in count and have no time limit (BR-008)
+- Only currently active Products can be added when modifying; inactive Products already in the Sale remain visible
+- Cancelled Sales appear as read-only in vendor's "My Sales" list
+- Client is re-validated at confirmation time; deactivation between selection and confirmation blocks the sale
+- Deactivated vendor can complete an in-progress sale; subsequent login is blocked
+
+### Receipt generation
+
+- Generated in the same database transaction that creates the Sale
+- Receipt number (YYYY-NNNNN) generated via `ReceiptSequence` table with `SELECT ... FOR UPDATE`
+- Numbers are never reused, even if the Sale is later cancelled
+- Receipt is HTML rendered via Django Template, optimized for screen and print (`@media print`)
+- Receipt accessible via URL; fields: receipt number, date/time, Client info, Vendor name, line items, total
+- No fiscal data, no QR, no PDF in MVP
+- Receipt generation decoupled from business logic to allow future PDF addition
+
+### Audit system
+
+- `AuditLog` model: user, timestamp, action, entity_type, entity_id (UUID), field (nullable), old_value (nullable), new_value (nullable)
+- One record per modified field on UPDATE; CREATE and DELETE generate single records with appropriate nulls
+- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, etc.
+- Implementation: explicit service for business-critical events + Django signals as auxiliary for generic CRUD
+- Immutable from application layer: no user-facing edit or delete
+
+### Price resolution
+
+- For a given Product and Client: check Client's PriceList first; if no PriceListItem exists, check the default PriceList; if neither has it, the Product is not available for that Client
+- Resolution happens at sale creation/modification time; resolved prices are frozen in SaleItems
+- Vendor sees only the resolved price, not the full price list structure
+
+### Dashboard
+
+- Static metrics on page load: sale count (current month), total sales amount (current month), active Client count, active Product count
+- Links to admin modules (users, clients, products, price lists, sales, audit)
+- No auto-refresh via HTMX in MVP; designed for future metric additions
+
+## Testing Decisions
+
+- Test framework: pytest + pytest-django + factory-boy + httpx
+- Three test tiers defined in pyproject.toml: `unit` (no real DB, factories/mocks), `integration` (real PostgreSQL via Docker), `e2e` (full user flows via views/HTMX)
+- Tests should verify external behavior (HTTP responses, database state, permission enforcement) not implementation details
+- Key test seams:
+  - **Price resolution service**: given a Client with PriceList and a Product, verify correct price is returned (Client list → default list → unavailable)
+  - **Sale creation service**: given Vendor, Client, and SaleItems, verify atomic creation with Receipt generation and ReceiptSequence increment
+  - **Sale modification service**: given an existing Sale, verify only active Products can be added, inactive Products in history remain, status transitions correctly
+  - **Permission enforcement**: verify Vendor cannot access admin-only views, cannot modify other Vendors' Sales
+  - **AuditLog generation**: verify correct records are created for each auditable operation
+  - **Receipt number concurrency**: verify concurrent sale creation produces unique, sequential receipt numbers
+- Prior art: project already configured with pytest markers (`unit`, `integration`, `e2e`) and factory-boy dependency
+
+## Out of Scope
+
+- Django REST Framework (added later if mobile app or API needed)
+- PDF generation for Receipts (WeasyPrint or similar)
+- Draft state for Sales
+- Time limit for modifying/cancelling Sales
+- Multi-tenancy
+- Offline mode or sync
+- Electronic invoicing (DIAN)
+- Inventory/stock management
+- Payment gateway integration
+- Product categories or hierarchical variants
+- Product codes with prefix format (field exists but no validation)
+- Automated email/WhatsApp receipt sending
+- Dashboards with charts or advanced analytics
+- Profile editing by users themselves (no UserProfile yet)
+- Session invalidation on user deactivation
+- Backup policy (recommended in NFR but not implemented by the system)
+
+## Further Notes
+
+- The PRD is at `docs/PRD.md` and should be treated as the source of business requirements
+- The domain glossary is at `CONTEXT.md` and should be used for all code naming
+- ADRs are at `docs/adr/` and document the five key architectural decisions
+- The project uses `uv` for dependency management, `ruff` for linting/formatting, `mypy` with django-stubs for type checking
+- PostgreSQL is required (not SQLite) for `SELECT ... FOR UPDATE` and UUID7 support
+- The `code` field on Client, Product, and PriceList is optional and unvalidated in MVP; its format is a pending business decision
+- The email provider for password recovery is a pending infrastructure decision
+- Deployment infrastructure and budget are pending business decisions
