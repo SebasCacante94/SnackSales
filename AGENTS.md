@@ -1,0 +1,533 @@
+# SnackSales - Engineering Guidelines (AGENTS.md)
+
+> This document is the primary contributor and agent reference for SnackSales.
+> The product specification lives in `PRD.md`. The ubiquitous language lives in
+> `CONTEXT.md`. Architectural decisions live in `docs/adr/`.
+> When this document conflicts with an ADR, the ADR takes precedence.
+> When this document conflicts with `PRD.md` on a business rule, `PRD.md` takes precedence.
+
+---
+
+## 1. Project Overview
+
+SnackSales is a **sales management system for a small snack-distribution business**
+(currently potato chips). Vendors visit small stores ("mom-and-pop" shops, food
+stalls) on a route, sell on the spot, and collect payment immediately. The system
+digitizes that flow: client and product management, per-client price lists,
+sale registration from a mobile browser, and an internally-generated digital
+receipt that becomes the single source of truth for the business's accounting.
+
+**What SnackSales is not (MVP):**
+- Not a fiscal/electronic invoicing system (no DIAN integration, no tax numbering).
+- Not an inventory or production management system.
+- Not an offline-first application (connectivity is assumed to always be available).
+- Not a multi-tenant SaaS (single business, single deployment, for now).
+
+Full functional scope, business rules, and acceptance criteria live in `PRD.md`.
+This file does not duplicate them - it explains how to build the system correctly.
+
+---
+
+## 2. Product Context
+
+Two roles operate the system:
+
+- **Administrator**: full control - manages users, clients, products, price
+  lists, permissions, and reviews all sales and audit history.
+- **Vendor**: registers sales in the field from a phone, and can modify or
+  cancel only the sales they themselves registered.
+
+The core business object is the **Sale**: always tied to a registered Client,
+paid immediately, confirmed with no draft stage, and always accompanied by a
+**Receipt** generated atomically in the same transaction. Prices are resolved
+per Client through a **PriceList** (with a mandatory default list as fallback).
+See `CONTEXT.md` for the full glossary and `PRD.md` Section 10 for the
+conceptual domain model.
+
+---
+
+## 3. Architecture
+
+### Style
+
+SnackSales is a **Django monolith** rendered server-side with **Django
+Templates + HTMX + Alpine.js + Tailwind CSS** (see ADR 0004). There is no
+REST API in the MVP. This is a deliberate simplicity choice appropriate to
+the team size (single junior backend developer) and the business scale
+(low hundreds of clients, under 30 users) - not a limitation to work around.
+
+### Layer Model
+
+```
+HTTP Request
+      │
+      ▼
+Presentation Layer (Views, Forms, Templates, HTMX fragments)
+      │  plain Python calls, no ORM queries here
+      ▼
+Application Layer (Services - use cases, business rules)
+      │  ORM calls only
+      ▼
+Persistence Layer (Django Models / ORM)
+      │
+      ▼
+PostgreSQL
+```
+
+The dependency graph is strictly unidirectional. No layer bypasses another.
+
+### Layer Responsibilities
+
+**Presentation Layer** - Views, Forms, Templates.
+- Parse the request, validate form input via Django Forms, call a service,
+  render a template or HTMX fragment.
+- Must not: contain business rules, perform multi-step ORM writes, resolve
+  prices, or decide sale state transitions directly.
+
+**Application Layer** - `services.py` per app.
+- Implement use cases (`register_sale`, `cancel_sale`, `resolve_price`,
+  `assign_price_list`, `deactivate_client`, ...), enforce business rules
+  from `PRD.md` Sections 7-8, coordinate multiple model writes inside a
+  transaction, and raise domain exceptions.
+- Must not: import anything from `django.http` (`HttpRequest`, `HttpResponse`),
+  know about HTMX headers, or render templates. Services never know HTTP exists.
+
+**Persistence Layer** - Django Models.
+- Define fields, constraints, indexes, and `Meta` options (including custom
+  `Permission`s where relevant, see Section 10).
+- Models may contain small, self-contained invariants (e.g. a `clean()`
+  validating a non-negative price) but not multi-entity orchestration -
+  that belongs in services.
+
+### Dependency Rules
+
+| Layer | May import | Must not import |
+|---|---|---|
+| Views | Application Services, Forms | ORM writes spanning multiple models, HTMX-unaware logic duplication |
+| Forms | Django forms, Python stdlib | Application Services (Forms validate shape, not business rules) |
+| Services | Models, other Services, domain exceptions | `django.http`, `django_htmx`, templates |
+| Models | Django ORM, Python stdlib | Services, Views |
+
+### Why not DRF (ADR 0004)
+
+Business logic lives in `services.py`, decoupled from the HTTP layer. If a
+mobile app, public API, or the long-term commercialization vision (`PRD.md`
+Section 22) ever requires one, DRF views/serializers can be added later that
+call the *same* services - without moving business logic out of the service
+layer first. This is the symmetric cost the team accepted deliberately.
+
+---
+
+## 4. Domain Modules
+
+| App | Owns | Key rules enforced here |
+|---|---|---|
+| `accounts` | `User` (custom, `AbstractUser`), Groups, Permission catalog | Email login, account activation/deactivation, base + individual permissions |
+| `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
+| `products` | `Product` | Soft deactivation, no categories/variants |
+| `pricing` | `PriceList`, `PriceListItem` | One default (fallback) list; price resolution logic |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence` | Sale lifecycle, frozen unit price, atomic receipt generation |
+| `reports` | Read-only queries over `sales` | Filtering and aggregation only - no writes |
+| `audit` | `AuditLog` | Immutable audit trail for sensitive operations |
+
+Naming inside code (models, services, variables, templates, commit messages)
+follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
+`Vendor`, `Administrator`, never their Spanish equivalents in code**, even
+though `PRD.md` and product conversations are in Spanish. This is not
+stylistic preference; it is the agreed ubiquitous language and prevents
+translation drift between docs and code.
+
+---
+
+## 5. Engineering Principles
+
+- **Simplicity over cleverness.** This is a small team, small scale project
+  (`PRD.md` Section 17, NFR-007). No distributed architecture, no
+  premature multi-tenancy, no speculative abstractions "for later."
+- **High cohesion, low coupling.** Each app owns its slice of the domain
+  end-to-end (model + service + view + template).
+- **Business logic is not optional to isolate.** Every rule in `PRD.md`
+  Section 8 (`BR-00x`) must live in a service, not scattered across views
+  or templates.
+- **Testability drives design**, not the other way around: if a rule is
+  hard to test, that is a signal the logic is in the wrong layer.
+- **Every ADR is binding** until superseded by a new ADR. Do not silently
+  contradict `docs/adr/000X-*.md` in new code.
+
+---
+
+## 6. Backend Guidelines
+
+- Python 3.13+, Django 6.x. Type hints on all public functions/methods
+  (see Code Quality, Section 14).
+- Services are plain functions or small stateless classes in `services.py`,
+  named as use cases: `register_sale(...)`, `cancel_sale(...)`,
+  `resolve_price(client, product)`, `deactivate_client(client)`.
+- Services raise typed domain exceptions (`core/exceptions.py` or
+  app-local exceptions); they never construct `HttpResponse` objects.
+- Views are thin: parse/validate input via a Django Form, call exactly one
+  service method per meaningful action, translate the service's result or
+  raised exception into a template render (full page or HTMX fragment).
+- Identifiers use **UUIDv7** via `uuid_utils.uuid7()` (see `pyproject.toml`),
+  consistent with `PRD.md` FR-026. Never use auto-increment integer PKs for
+  business entities; the `code` field (FR-026) is separate from the `id`
+  and remains free-form/optional until a prefix format is defined.
+
+---
+
+## 7. Domain Guidelines
+
+Enforce the invariants from `CONTEXT.md` "Rules" and `PRD.md` Section 10 as
+executable checks in services, not as comments:
+
+- A `Client` always has exactly one `PriceList` (never null) - enforced at
+  the model level (`on_delete` protection, non-nullable FK) and at creation
+  time in the service (default list assigned if none given).
+- `SaleItem.unit_price` is frozen at creation and never recalculated from
+  `PriceListItem` after the fact (BR-005).
+- A `Sale` cannot exist without a `Client`.
+- A `Product` with no resolvable price for a given `Client` must not be
+  offered in that `Client`'s sale flow - this is a `pricing` service
+  concern (`resolve_price`), not a template-level filter.
+- A `Vendor` may only modify/cancel `Sale`s where they are the registered
+  vendor (BR-007) - enforced in the service layer, not only via UI hiding.
+- Deactivating a `Product` or `Client` never touches historical `Sale` data.
+- A `Sale` is mutable in place (`active` → `modified` | `cancelled`), per
+  ADR 0005 - there is no versioning, no draft state, no limit on the number
+  of modifications (BR-008).
+
+Domain exceptions should be specific and map to something a view can
+present as a form/flash error, e.g. `UnresolvablePriceError`,
+`SaleNotOwnedByVendorError`, `InactiveClientError`.
+
+---
+
+## 8. Persistence Guidelines
+
+- PostgreSQL via Django ORM (`psycopg`). No raw SQL unless a specific
+  aggregation genuinely cannot be expressed reasonably in the ORM - and if
+  so, isolate it in the repository-like query method, not inline in a view.
+- Migrations are reviewed like code: one logical schema change per
+  migration where practical; never edit an already-applied migration.
+- `ReceiptSequence` numbering uses `SELECT ... FOR UPDATE` inside the same
+  transaction that creates the `Sale` and `Receipt` (ADR 0003) - this is
+  the one place where explicit row locking is required and expected.
+- Use database constraints (not just service-level checks) for invariants
+  that must hold regardless of code path: non-nullable `Client.price_list`,
+  unique `(price_list, product)` on `PriceListItem`, unique `event year`
+  on `ReceiptSequence`.
+- Index fields used in `reports` filters (`Sale.created_at`, `Sale.client`,
+  `Sale.vendor`) since Section 16 of `PRD.md` requires filtering by all three.
+- `AuditLog` rows are write-once from the application layer: no update/delete
+  code path may ever target this model (ADR 0002).
+
+---
+
+## 9. API Guidelines
+
+There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
+project are Django views returning either full-page HTML or HTMX fragments.
+Even so, keep them disciplined:
+
+- URL names are resource-oriented and namespaced per app:
+  `sales:create`, `sales:detail`, `customers:list`, etc.
+- Views that respond to HTMX requests (`request.htmx`) return a fragment
+  template (`templates/<app>/partials/...`); non-HTMX requests to the same
+  URL return the full page. Do not fork business logic based on
+  `request.htmx` - only the rendered template differs.
+- Form validation errors re-render the same fragment/page with errors
+  attached to the form, never a bare error string.
+- HTTP status codes still matter even without a JSON API: `404` for missing
+  resources, `403` for permission failures, `400` for invalid form
+  submissions. Do not silently swallow into a `200` with an error message.
+- If DRF is introduced later, it must call the existing `services.py`
+  functions - it must not reimplement business rules in serializers.
+
+---
+
+## 10. Authentication & Authorization
+
+- **Custom `User` model from day one** (ADR 0001): extends `AbstractUser`,
+  `email` is `USERNAME_FIELD`. Never introduce a second "profile" table for
+  core identity fields.
+- Session-based authentication (Django's default), not JWT - there is no
+  API to authenticate against in the MVP.
+- **Roles map to Django's built-in `Group` model** (`CONTEXT.md`: "Group" -
+  avoid inventing a custom `Role` model; Django's `Group` + `Permission`
+  system already provides exactly the base-permissions-plus-individual-
+  overrides behavior the PRD requires (FR-005, FR-006, BR-010): a
+  `User`'s effective permissions are the union of their `Group`s'
+  permissions and their direct `user_permissions`.
+- The **permission catalog is defined in code**, as Django `Permission`
+  entries (via each model's `Meta.permissions` or a dedicated registry),
+  with codenames following `<app_label>.<action>_<model>` or explicit
+  business-level codenames like `sales.cancel_any_sale` where the built-in
+  CRUD codenames aren't granular enough. This keeps the catalog extensible
+  (NFR-005) without a bespoke permissions model.
+- Password recovery uses Django's built-in token-based reset flow over
+  email (`EMAIL_BACKEND` is pending a provider decision - see Section 19).
+- Deactivating a `User` revokes future access but does not retroactively
+  invalidate already-issued sessions instantly by itself; if immediate
+  session invalidation on deactivation is required, this needs an explicit
+  session-check middleware - **flagged as a decision to confirm**, not yet
+  implemented by default.
+
+---
+
+## 11. Testing
+
+| Level | Scope | Database | Location |
+|---|---|---|---|
+| Unit | Services, forms, price resolution, permission checks | Factories, no real DB where avoidable | `apps/<app>/tests/` |
+| Integration | ORM queries, transactions, `ReceiptSequence` locking, full view flows | Real PostgreSQL (Docker) | `apps/<app>/tests/`, `tests/` |
+| E2E | Full user flows through views/HTMX (e.g. register a sale end to end) | Real PostgreSQL (Docker) | `tests/` |
+
+- Use `pytest` + `pytest-django`, markers as declared in `pyproject.toml`
+  (`unit`, `integration`, `e2e`).
+- Use `factory-boy` factories for domain objects (`ClientFactory`,
+  `ProductFactory`, `PriceListFactory`, `SaleFactory`) - never hand-built
+  dicts duplicated across test files.
+- Naming convention: `test_<behavior>_when_<condition>_should_<outcome>`,
+  e.g. `test_resolve_price_when_missing_in_client_list_should_use_default`.
+- Price resolution (`pricing`) and the sale lifecycle (`sales`) are the
+  highest-risk areas per `PRD.md` Section 17 - they require the most
+  thorough test coverage, including edge cases explicitly listed in
+  `PRD.md` Section 20 (Given/When/Then acceptance criteria) - treat those
+  as a starting checklist of required test cases, not just documentation.
+- Mock external boundaries (email sending) in unit tests; use the real
+  console/test email backend in integration tests where feasible.
+
+---
+
+## 12. TDD
+
+TDD is expected for:
+- Any new business rule (`BR-00x`) or price-resolution edge case.
+- The sale lifecycle state machine (`active` → `modified` | `cancelled`).
+- `ReceiptSequence` numbering logic (concurrency-sensitive code deserves a
+  failing test for the race condition before the fix).
+
+TDD is optional (but tests are still required before merging) for:
+- Simple CRUD views with no business logic beyond form validation.
+- Template/markup-only changes.
+
+Write the test first when the expected behavior is unambiguous from
+`PRD.md`. When the behavior is still being discovered/discussed, prototype
+first, then backfill tests before considering the work done.
+
+---
+
+## 13. Code Quality
+
+- **Type hints**: on all public functions/methods, modern syntax only
+  (`X | None`, `list[str]`, `dict[str, Any]`) - no `Optional[X]`/`Union[X, Y]`.
+- **mypy strict** with `django-stubs` (see `pyproject.toml`). Code that
+  fails type checking must not be committed.
+- **Docstrings**: Google-style on public modules/classes/functions,
+  explaining *why*, not mechanically restating the signature.
+- **ruff** governs linting and formatting (`ruff check .`, `ruff format .`).
+  Do not suppress a rule without an inline comment justifying it.
+- **Naming**: snake_case modules/functions, PascalCase classes,
+  UPPER_SNAKE_CASE constants, `is_`/`has_`/`can_` for booleans. Avoid
+  generic names (`helpers.py`, `utils.py`, `manager.py`) - name things
+  after the domain concept they represent.
+- **Monetary values**: `DecimalField` in models, `Decimal` in Python -
+  never `float` for prices or totals.
+
+---
+
+## 14. Git
+
+- **Conventional Commits**, written in English regardless of the language
+  used in the conversation that produced the change (consistent with the
+  English ubiquitous language in `CONTEXT.md`):
+
+```
+feat(sales): add atomic receipt number generation
+fix(pricing): fall back to default price list when item is missing
+refactor(accounts): extract permission catalog into a registry
+test(sales): cover vendor cannot cancel another vendor's sale
+docs(adr): record mutable sale lifecycle decision
+chore(deps): add django-htmx
+```
+
+- Branching: trunk-based with short-lived feature branches
+  (`feat/sale-cancellation`, `fix/price-fallback`) merged via pull request.
+  Full Git Flow is not justified at this scale - **flagged as a default
+  recommendation, not an explicit business/team decision yet.**
+- Each commit leaves the repo in a working state: `ruff check .`, `mypy .`,
+  and relevant tests pass. One commit = one logical change.
+- Do not use em-dash (`—`) or en-dash (`–`) in commit messages or code
+  comments; use standard hyphens.
+
+---
+
+## 15. Security
+
+- Passwords hashed via Django's default hasher; never store or log plain
+  passwords.
+- All environment configuration via `django-environ` (see `.env.example`);
+  no hardcoded secrets or credentials in code.
+- `SECRET_KEY`, database credentials, and (once defined) email credentials
+  must never appear in logs, commit history, or error messages.
+- Permission checks happen in the service layer, not only via hiding UI
+  elements in templates - a vendor without a permission must be denied at
+  the service call, not just at the "there's no button for it" level.
+- No sensitive information (passwords, tokens, full client contact info)
+  in `structlog` output. Audit logs (Section 17) are the correct place for
+  "who changed what," not general application logs.
+
+---
+
+## 16. Database
+
+- PostgreSQL, single schema, single tenant (per current scope).
+- Migrations: one per logical change, committed alongside the code that
+  needs them; never hand-edit an applied migration.
+- Constraints do real work: non-nullable FKs where the domain requires
+  them (`Client.price_list`), `unique_together`/`UniqueConstraint` where
+  duplicates would be a data-integrity bug (`PriceListItem(price_list,
+  product)`, `ReceiptSequence(year)`).
+- Transactions wrap any multi-model write that must succeed or fail
+  together: sale + sale items + receipt + receipt sequence increment is
+  the canonical example (ADR 0003) and must use `transaction.atomic()`.
+- Soft deactivation, not deletion, for `Client`, `Product`, and `User`
+  (`is_active`-style flag) - historical `Sale` data must never reference a
+  deleted row.
+
+---
+
+## 17. Dependencies
+
+No new dependency is added without stating, in the PR/commit description:
+
+1. The concrete problem it solves (not "might be useful").
+2. What was considered instead (including "write it ourselves").
+3. Its ongoing maintenance cost (is it actively maintained? how large is it?).
+
+Current baseline (`pyproject.toml`) is intentionally minimal: Django,
+`django-environ`, `django-htmx`, `psycopg`, `gunicorn`, `structlog`,
+`uuid-utils`, `whitenoise`, plus dev/test tooling. DRF, JWT libraries, and
+any frontend JS framework are explicitly out unless a future ADR
+introduces them (see ADR 0004).
+
+---
+
+## 18. Frontend
+
+- **Django Templates** for structure, **HTMX** for interactivity (partial
+  page updates without a JS framework), **Alpine.js** for small client-side
+  behavior (toggles, simple validation feedback), **Tailwind CSS** for
+  styling, compiled via the Tailwind standalone CLI (no Node.js dependency
+  in the base image).
+- **Mobile-first for Vendor-facing screens** (sale registration, "my
+  sales"): large touch targets, minimal steps, usable one-handed where
+  reasonable (`PRD.md` Section 12). **Desktop-oriented for Administrator
+  screens** (tables, filters, forms) but must remain usable on a tablet.
+- Reusable fragments live in `templates/components/`; HTMX targets a named
+  fragment, never a full-page reload for in-flow interactions like "add
+  product to sale" or "search client."
+- Forms render server-side errors inline, next to the field - no toast-only
+  error handling for form validation.
+- No client-side state management library. If a screen feels like it needs
+  one, that is a signal to reconsider the interaction, not to add React.
+
+---
+
+## 19. Definition of Done
+
+A task is not done until, as applicable:
+
+- [ ] Code implements the behavior described in `PRD.md` (referencing the
+      `FR-00x`/`BR-00x` IDs it satisfies, where relevant).
+- [ ] Tests written and passing (unit and/or integration per Section 12).
+- [ ] `ruff check .` and `ruff format --check .` pass.
+- [ ] `mypy .` passes with no new suppressions.
+- [ ] Migrations included, reviewed, and applied cleanly on a fresh DB.
+- [ ] Permission checks verified for both `Vendor` and `Administrator`
+      paths where the change touches access control.
+- [ ] Audit logging added for any new sensitive operation, per the mapping
+      in `PRD.md` Section 15.
+- [ ] Documentation updated if the change affects `PRD.md`,
+      `CONTEXT.md`, an ADR, or this file.
+
+"It works when I click through it" is not sufficient on its own.
+
+---
+
+## 20. AI Agent Rules
+
+1. Read `AGENTS.md` first, then `PRD.md` and `CONTEXT.md` for any
+   product/domain question, then the relevant ADR in `docs/adr/` before
+   touching architecture-sensitive code (sale lifecycle, pricing,
+   receipts, auth, audit).
+2. Understand the owning app/module (Section 5) before modifying it.
+3. Do not introduce architecture beyond what Sections 3-4 describe
+   (no new layers, no API framework, no message queue) without a new ADR
+   proposal presented to the user first.
+4. Do not modify business rules (`PRD.md` `FR-00x`/`BR-00x`) unilaterally -
+   flag the ambiguity or conflict and ask, per the PRD's own contradiction-
+   handling rule.
+5. Do not delete or weaken tests to make an implementation pass.
+6. Do not ignore `ruff` or `mypy` errors, and do not add suppressions
+   without an inline justification comment.
+7. Do not add a dependency without the justification described in
+   Section 18.
+8. Do not perform large refactors without explaining the reason and
+   scope first.
+9. Keep changes small and independently verifiable; avoid bundling
+   unrelated changes in one commit or PR.
+10. Run the relevant tests after any code change before considering it done.
+11. Explain non-obvious technical decisions in the PR/commit description,
+    especially anything touching pricing, sale state, or receipts.
+12. Ask when a requirement is ambiguous rather than guessing - the PRD
+    explicitly documents open questions (Section 18) and assumptions
+    (Section 19); check there before assuming.
+13. Never invent business behavior not present in `PRD.md` or an ADR -
+    if something seems missing, say so instead of filling the gap silently.
+14. Use the English ubiquitous language from `CONTEXT.md` in all code,
+    comments, docstrings, and commit messages, even when the surrounding
+    conversation is in Spanish.
+
+---
+
+## 21. Technical Decisions Pending
+
+These are open items not yet resolved by an ADR or explicit confirmation
+from the business owner. Do not resolve them unilaterally in code - surface
+them for a decision first.
+
+**Outbound email provider (password recovery, and later notifications).**
+- *Problem:* FR-002 requires password recovery by email; no provider is
+  chosen yet.
+- *Options:* Django console backend only for dev (already the `.env.example`
+  default) plus, for production, a transactional email provider (e.g. a
+  low-cost SMTP relay) vs. a dedicated email API service.
+- *Trade-offs:* SMTP relays are simpler and cheaper for low volume; email
+  API services add a dependency but are easier to extend to WhatsApp/email
+  receipt delivery later (Post-MVP, `PRD.md` Section 22).
+- *Recommendation:* start with a low-cost SMTP relay in production; revisit
+  if/when automatic receipt delivery (Post-MVP) is prioritized.
+
+**Coverage threshold (`fail_under` in `pyproject.toml`).**
+- *Problem:* currently set to `75.0`, inherited from a previous project,
+  not derived from this project's risk profile.
+- *Recommendation:* keep as a starting point, but treat `pricing` and
+  `sales` as needing effectively full branch coverage regardless of the
+  global number - adjust the global threshold once the initial test suite
+  for those two apps is in place.
+
+**Session invalidation on user deactivation.**
+- *Problem:* Section 11 notes deactivating a `User` does not, by itself,
+  invalidate an already-active session.
+- *Options:* accept the gap (low risk at current scale) vs. add a
+  middleware/session check on every request.
+- *Recommendation:* accept the gap for the MVP given the small, trusted
+  user base (`PRD.md` Section 17 risk profile), revisit if the user base
+  grows.
+
+**Git branching/PR policy.**
+- *Problem:* no explicit team agreement yet, only the default trunk-based
+  recommendation in Section 15.
+- *Recommendation:* keep the default unless the business owner or a future
+  additional contributor needs something more formal.
