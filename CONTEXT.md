@@ -1,0 +1,84 @@
+# SnackSales
+
+Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el proceso de venta en campo y la gestión administrativa (clientes, productos, precios, usuarios), estableciendo el comprobante digital como fuente de verdad de las ventas.
+
+## Language
+
+### Users and Access
+
+**User**:
+Persona con acceso al sistema (Administrador o Vendedor). Se autentica con correo y contraseña. Puede estar activa o inactiva; desactivar un usuario revoca acceso sin eliminar historial.
+_Avoid_: usuario, cuenta, empleado
+
+**Vendor**:
+User con permisos para registrar ventas en campo desde su celular. Su nombre completo es obligatorio y se muestra en los comprobantes.
+_Avoid_: vendedor, vendedora
+
+**Administrator**:
+User con control total del sistema: gestiona usuarios, clientes, productos, listas de precios, permisos y consulta ventas y auditoría.
+_Avoid_: admin, administrador (en código usar `admin`)
+
+**Group**:
+Conjunto de permisos asignado a un User. Representa el rol del usuario. Los permisos efectivos de un User son la unión de los permisos de sus Groups y sus permisos directos.
+_Avoid_: role, rol
+
+**Permission**:
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`, `customers.edit`). El catálogo se define en código y es extensible.
+_Avoid_: permiso, derecho
+
+### Business Entities
+
+**Client**:
+Tienda de barrio o puesto de comida al que se le vende. Entidad pasiva del dominio (no inicia sesión). Siempre tiene exactamente una PriceList asignada. Se desactiva en lugar de eliminarse para preservar historial.
+_Avoid_: customer, comprador, negocio
+
+**Product**:
+Snack vendible. Entidad independiente sin categorías ni variantes jerárquicas. Tiene estado activo/inactivo y foto opcional. Se desactiva en lugar de eliminarse.
+_Avoid_: artículo, ítem, producto
+
+**PriceList**:
+Agrupación de precios por producto, asignable a uno o más Clients. Exactamente una PriceList está marcada como predeterminada (fallback). Cuando un producto no tiene precio en la lista del Client, se busca en la predeterminada.
+_Avoid_: lista de precios, tarifa
+
+**PriceListItem**:
+Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
+_Avoid_: precio de lista, entrada de precio
+
+### Sales
+
+**Sale**:
+Transacción registrada por un Vendor para un Client. Tiene estados: `active`, `modified`, `cancelled`. Se crea inmediatamente como `active` (sin borradores). El número de comprobante se genera atómicamente al crearla. El precio unitario de cada línea queda congelado al momento de la venta.
+_Avoid_: venta, factur
+
+**SaleItem**:
+Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (congelado) y subtotal. Los productos inactivos permanecen intactos en el historial.
+_Avoid_: detalle de venta, línea de venta
+
+**Receipt**:
+Documento digital interno generado automáticamente al confirmar una Sale. Es HTML renderizado (Django Template), accesible por URL, optimizado para pantalla e impresión. Número secuencial inmutable por año (YYYY-NNNNN). Se crea en la misma transacción atómica que la Sale.
+_Avoid_: comprobante, factura
+
+**ReceiptSequence**:
+Control de secuencia de números de comprobante por año. Una fila por año con `last_number`. Se usa `SELECT ... FOR UPDATE` para seguridad ante concurrencia.
+_Avoid_: secuencia, numeración
+
+### Operations
+
+**AuditLog**:
+Registro inmutable de operaciones sensibles. Un registro por campo modificado en UPDATE. Almacena: user, timestamp, action, entity_type, entity_id, field, old_value, new_value. Soporta acciones semánticas (ej: `SALE_CANCELLED`).
+_Avoid_: auditoría, log de auditoría
+
+**Price Resolution**:
+Proceso de determinar el precio aplicable a un Product para un Client en el momento de una Sale. Busca en la PriceList del Client; si no existe, busca en la PriceList predeterminada; si tampoco, el producto no está disponible para ese Client.
+_Avoid_: resolución de precio, lookup de precio
+
+## Rules
+
+- A Client always has exactly one PriceList assigned (never null).
+- The unit_price in a SaleItem is frozen at the moment of sale; it does not change if PriceLists are modified later.
+- A Sale cannot be created without an associated Client.
+- A Product without a resolvable price (neither in the Client's list nor in the default list) cannot be included in a Sale for that Client.
+- A Vendor can only modify or cancel Sales where they are the registered vendor.
+- Deactivating a Product or Client preserves all historical Sale data intact.
+- Deactivating a User does not invalidate existing sessions.
+- A Sale always generates a Receipt atomically in the same transaction; a Sale without a Receipt cannot exist.
