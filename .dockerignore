@@ -1,0 +1,99 @@
+# =========================
+# Git
+# =========================
+.git/
+.gitignore
+.gitattributes
+.github/
+
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*.pyo
+
+
+# =========================
+# Virtual environments
+# =========================
+.venv/
+
+
+# =========================
+# Build artifacts
+# =========================
+build/
+dist/
+*.egg-info/
+
+
+# =========================
+# Python tooling caches
+# =========================
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+
+# =========================
+# Environment & secrets
+# =========================
+.env
+.env.*
+!.env.example
+
+
+# =========================
+# Local dev configuration
+# =========================
+*.local
+
+
+# =========================
+# Django assets & media
+# =========================
+staticfiles/
+media/
+
+
+# =========================
+# IDE / Editor
+# =========================
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+
+# =========================
+# Docker
+# =========================
+Dockerfile*
+docker-compose*.yml
+docker-compose*.yaml
+.dockerignore
+
+
+# =========================
+# UV
+# =========================
+.uv/
+
+
+# =========================
+# Documentation
+# =========================
+docs/
+AGENTS.md
+
+
+# =========================
+# Local databases
+# =========================
+*.sqlite3
+*.db
