@@ -151,7 +151,7 @@ Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
 | Services | Models, other Services, domain exceptions | `django.http`, `django_htmx`, templates |
 | Models | Django ORM, Python stdlib | Services, Views |
 
-### Why not DRF (ADR 0004)
+### Why not DRF
 
 Business logic lives in `services.py`, decoupled from the HTTP layer. If a
 mobile app, public API, or the long-term commercialization vision (`docs/PRD.md`
@@ -472,7 +472,7 @@ chore(deps): add django-htmx
   elements in templates - a vendor without a permission must be denied at
   the service call, not just at the "there's no button for it" level.
 - No sensitive information (passwords, tokens, full client contact info)
-  in `structlog` output. Audit logs (Section 17) are the correct place for
+  in application logs. Audit logs (Section 17) are the correct place for
   "who changed what," not general application logs.
 
 ---
@@ -504,10 +504,10 @@ No new dependency is added without stating, in the PR/commit description:
 3. Its ongoing maintenance cost (is it actively maintained? how large is it?).
 
 Current baseline (`pyproject.toml`) is intentionally minimal: Django,
-`django-environ`, `django-htmx`, `psycopg`, `gunicorn`, `structlog`,
-`uuid-utils`, `whitenoise`, plus dev/test tooling. DRF, JWT libraries, and
+`django-environ`, `django-htmx`, `psycopg`, `gunicorn`, `uuid-utils`,
+`whitenoise`, plus dev/test tooling. DRF, JWT libraries, `structlog`, and
 any frontend JS framework are explicitly out unless a future ADR
-introduces them (see ADR 0004).
+introduces them.
 
 ---
 
