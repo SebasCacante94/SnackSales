@@ -19,6 +19,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "django-stubs>=5.0",
+    "django-debug-toolbar",
     "mypy>=1.11.0",
     "ruff>=0.5.0",
 ]
@@ -90,7 +91,21 @@ ignore_missing_imports = true
 django_settings_module = "config.settings.dev"
 
 [tool.pyright]
-reportIncompatibleVariableOverride = false
+pythonVersion = "3.13"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "basic"
+
+# Relaxed rules for Django metamenu/dynamic templates
+reportIncompatibleVariableOverride = "none"
+reportIncompatibleMethodOverride = "none"
+reportGeneralTypeIssues = "none"
+reportAttributeAccessIssue = "none"
+reportOptionalMemberAccess = "none"
+
+# Reports actual code errors (undefined variables or broken imports)
+reportMissingImports = "warning"
+reportUndefinedVariable = "error"
 
 [tool.pytest.ini_options]
 minversion = "8.0"
