@@ -5,6 +5,8 @@ resolves prices, and atomically generates a Receipt as proof of the
 transaction.
 """
 
+from decimal import Decimal
+
 from django.db import models
 
 from core.models import UUIDModel
@@ -51,7 +53,7 @@ class Sale(UUIDModel):
         "total",
         max_digits=12,
         decimal_places=2,
-        default=0,
+        default=Decimal("0"),
     )
     created_at = models.DateTimeField(
         "fecha de creación",
