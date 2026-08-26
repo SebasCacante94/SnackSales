@@ -18,9 +18,9 @@ if env_file.is_file():
     env.read_env(str(env_file))
 
 # Security
-SECRET_KEY = env("SECRET_KEY", default="django-insecure-change-me-in-production")
+SECRET_KEY = env("SECRET_KEY")  # pyright: ignore[reportArgumentType]
 DEBUG = env.bool("DEBUG", default=False)
-ALLOWED_HOSTS: list[str] = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
+ALLOWED_HOSTS: list[str] = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])  # pyright: ignore[reportArgumentType]
 
 # Application definition
 INSTALLED_APPS = [
@@ -78,7 +78,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 DATABASES = {
     "default": env.db(
         "DATABASE_URL",
-        default=f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:{env.str('POSTGRES_PASSWORD', 'snacksales-dev-password')}@{env.str('POSTGRES_HOST', 'localhost')}:{env.str('POSTGRES_PORT', '5432')}/{env.str('POSTGRES_DB', 'snacksales')}",
+        default=f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:{env.str('POSTGRES_PASSWORD', 'snacksales-dev-password')}@{env.str('POSTGRES_HOST', 'localhost')}:{env.str('POSTGRES_PORT', '5432')}/{env.str('POSTGRES_DB', 'snacksales')}",  # pyright: ignore[reportArgumentType]
     ),
 }
 
@@ -128,7 +128,7 @@ DEFAULT_FROM_EMAIL = env.str("DEFAULT_FROM_EMAIL", default="no-reply@snacksales.
 # Sessions
 SESSION_COOKIE_AGE = env.int("SESSION_COOKIE_AGE_SECONDS", default=1209600)
 
-# Structlog
+# Logging
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
