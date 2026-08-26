@@ -17,3 +17,13 @@ class UnresolvablePriceError(SnackSalesError):
         super().__init__(
             f"No price found for product '{product_name}' for client '{client_name}'."
         )
+
+
+class DuplicateDefaultPriceListError(SnackSalesError):
+    """Raised when a PriceList is set as default but another already exists."""
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive error message."""
+        super().__init__(
+            "Ya existe una lista de precios predeterminada. Solo puede haber una."
+        )
