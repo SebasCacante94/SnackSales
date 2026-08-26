@@ -19,7 +19,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "django-stubs>=5.0",
-    "django-debug-toolbar",
     "mypy>=1.11.0",
     "ruff>=0.5.0",
 ]
