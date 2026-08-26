@@ -12,10 +12,8 @@ from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.db import models
 
-from core.models import UUIDModel
 
-
-class User(UUIDModel, AbstractUser):
+class User(AbstractUser):
     """Custom user model with email login and UUIDv7 PK.
 
     Attributes:
