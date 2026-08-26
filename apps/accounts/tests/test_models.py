@@ -1,6 +1,5 @@
-import uuid
-
 import pytest
+import uuid_utils
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 
@@ -41,12 +40,11 @@ class TestUserModel:
             email="test@example.com",
             first_name="Carlos",
             last_name="Pérez",
+            username="test@example.com",
+            password="testpass123",
         )
 
-        user.full_clean(
-            validate_unique=False,
-            validate_constraints=False,
-        )
+        user.clean()
 
     def test_user_should_have_uuid_primary_key(self) -> None:
         """User primary key should be a UUID."""
@@ -56,7 +54,7 @@ class TestUserModel:
             last_name="Pérez",
         )
 
-        assert isinstance(user.pk, uuid.UUID)
+        assert isinstance(user.pk, uuid_utils.UUID)
 
     @pytest.mark.django_db
     def test_create_user_when_valid_data_should_succeed(self) -> None:
@@ -71,4 +69,4 @@ class TestUserModel:
         assert user.email == "vendor@example.com"
         assert user.first_name == "Carlos"
         assert user.last_name == "Pérez"
-        assert isinstance(user.pk, uuid.UUID)
+        assert isinstance(user.pk, uuid_utils.UUID)
