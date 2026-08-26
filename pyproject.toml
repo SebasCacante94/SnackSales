@@ -8,6 +8,7 @@ dependencies = [
     "django>=6.0.8",
     "django-environ>=0.11",
     "django-htmx>=1.19",
+    "pillow>=11.0",
     "psycopg[binary]>=3.2",
     "gunicorn>=22.0",
     "python-dateutil>=2.9",
