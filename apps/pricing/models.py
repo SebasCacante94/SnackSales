@@ -7,7 +7,6 @@ and service level). One list is marked as the default (fallback) list.
 
 from __future__ import annotations
 
-from django.core.exceptions import ValidationError
 from django.db import models
 
 from core.models import UUIDModel
@@ -50,27 +49,6 @@ class PriceList(UUIDModel):
         """Return the list name with default indicator if applicable."""
         suffix = " (predeterminada)" if self.is_default else ""
         return f"{self.name}{suffix}"
-
-    def clean(self) -> None:
-        """Validate that at most one list is marked as default.
-
-        Raises:
-            ValidationError: If another PriceList is already the default.
-        """
-        super().clean()
-        if self.is_default:
-            existing = PriceList.objects.filter(is_default=True)
-            if self.pk:
-                existing = existing.exclude(pk=self.pk)
-            if existing.exists():
-                raise ValidationError(
-                    {
-                        "is_default": (
-                            "Ya existe una lista de precios predeterminada. "
-                            "Solo puede haber una."
-                        )
-                    }
-                )
 
 
 class PriceListItem(UUIDModel):
