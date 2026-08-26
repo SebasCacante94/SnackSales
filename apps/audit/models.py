@@ -2,7 +2,26 @@
 
 Each AuditLog row is write-once: no update or delete code path may
 ever target this model (ADR 0002). Logs record who did what, when,
-and to which entity, with arbitrary metadata for field-level detail.
+and to which entity, with field-level metadata for change tracking.
+
+Entity types use stable domain identifiers (e.g. ``accounts.user``,
+``customers.client``) rather than Python class names, so the audit
+trail remains readable even if the underlying model is renamed.
+
+Each AuditLog represents a single field change. If an operation
+modifies multiple fields, multiple AuditLog rows are created (one
+per field), sharing the same action, entity, and user.
+
+Metadata structure for a single field change::
+
+    {
+        "field": "price",
+        "old": "10.00",
+        "new": "12.50"
+    }
+
+The audit service filters out sensitive data (passwords, tokens,
+secrets) before persisting.
 """
 
 from __future__ import annotations
@@ -11,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from django.db import models
 
+from apps.audit.exceptions import AuditLogWriteError
 from core.models import UUIDModel
 
 if TYPE_CHECKING:
@@ -24,14 +44,26 @@ class AuditLog(UUIDModel):
         user: The user who performed the action (nullable for system-initiated).
         action: Semantic action identifier (e.g. ``PRICE_CHANGED``,
             ``USER_DEACTIVATED``).
-        entity_type: The model name affected (e.g. ``Client``, ``Product``).
+        entity_type: Stable domain identifier (e.g. ``accounts.user``,
+            ``customers.client``). Not a Python class name.
         entity_id: UUID of the affected entity (nullable for global actions).
-        metadata: Arbitrary JSON payload with field-level detail.
+        metadata: JSON payload representing a single field change
+            (``{"field": ..., "old": ..., "new": ...}``).
         created_at: Timestamp of the action.
+
+    Notes:
+        AuditLog rows are immutable at the application level. The
+        ``save()`` method blocks updates on existing instances, and
+        ``delete()`` always raises. All writes must go through the
+        audit service (``apps.audit.services``).
     """
 
     class Action(models.TextChoices):
-        """Semantic action identifiers for audit events."""
+        """Semantic action identifiers for audit events.
+
+        This catalog is the explicit domain contract. New actions
+        must be added here and reflected in the spec before use.
+        """
 
         PRICE_CHANGED = "PRICE_CHANGED", "Precio cambiado"
         USER_DEACTIVATED = "USER_DEACTIVATED", "Usuario desactivado"
@@ -64,6 +96,7 @@ class AuditLog(UUIDModel):
     entity_type = models.CharField(
         max_length=100,
         verbose_name="tipo de entidad",
+        help_text="Stable domain identifier, e.g. 'accounts.user'.",
     )
     entity_id = models.UUIDField(
         null=True,
@@ -74,6 +107,7 @@ class AuditLog(UUIDModel):
         default=dict,
         blank=True,
         verbose_name="metadatos",
+        help_text=("Single field change: {'field': ..., 'old': ..., 'new': ...}."),
     )
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -81,14 +115,31 @@ class AuditLog(UUIDModel):
     )
 
     class Meta:
-        """Immutable audit log - no updates or deletes allowed at the ORM level."""
+        """Immutable audit log - no updates or deletes allowed."""
 
         verbose_name = "registro de auditoría"
         verbose_name_plural = "registros de auditoría"
         ordering = ["-created_at"]
-        # Prevent updates/deletes via the ORM as an extra safety net.
-        # Business code must also never call update() or delete() on this model.
-        managed = True
+
+    def save(self, *args: object, **kwargs: object) -> None:
+        """Prevent updates to existing audit log rows.
+
+        Raises:
+            AuditLogWriteError: If called on an existing instance.
+        """
+        if not self._state.adding:
+            raise AuditLogWriteError(
+                "AuditLog rows are immutable and cannot be updated."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *_args: object, **_kwargs: object) -> None:
+        """Prevent deletion of audit log rows.
+
+        Raises:
+            AuditLogWriteError: Always, since audit logs are immutable.
+        """
+        raise AuditLogWriteError("AuditLog rows are immutable and cannot be deleted.")
 
     def __str__(self) -> str:
         """Human-readable representation of the audit event."""
