@@ -7,7 +7,7 @@ import pytest
 from apps.audit.exceptions import AuditLogWriteError
 from apps.audit.models import AuditLog
 
-SAMPLE_UUID = UUID("123e4567-e89b-12d3-a456-426614174000")
+FIXED_AUDIT_ENTITY_ID = UUID("123e4567-e89b-12d3-a456-426614174000")
 
 
 class TestAuditLogModel:
@@ -18,7 +18,7 @@ class TestAuditLogModel:
         log = AuditLog(
             action=AuditLog.Action.SALE_CANCELLED,
             entity_type="sales.sale",
-            entity_id=SAMPLE_UUID,
+            entity_id=FIXED_AUDIT_ENTITY_ID,
         )
         result = str(log)
         assert "SALE_CANCELLED" in result
@@ -74,6 +74,6 @@ class TestAuditLogModel:
         log = AuditLog.objects.create(
             action=AuditLog.Action.PRICE_CHANGED,
             entity_type="products.product",
-            entity_id=SAMPLE_UUID,
+            entity_id=FIXED_AUDIT_ENTITY_ID,
         )
-        assert log.entity_id == SAMPLE_UUID
+        assert log.entity_id == FIXED_AUDIT_ENTITY_ID
