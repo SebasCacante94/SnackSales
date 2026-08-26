@@ -122,14 +122,19 @@ class AuditLog(UUIDModel):
         ordering = ["-created_at"]
 
     def save(self, *args: object, **kwargs: object) -> None:
-        """Prevent updates to existing audit log rows.
+        """Prevent updates and enforce entity_type on creation.
 
         Raises:
-            AuditLogWriteError: If called on an existing instance.
+            AuditLogWriteError: If called on an existing instance
+                or if entity_type is empty.
         """
         if not self._state.adding:
             raise AuditLogWriteError(
                 "AuditLog rows are immutable and cannot be updated."
+            )
+        if not self.entity_type:
+            raise AuditLogWriteError(
+                "AuditLog.entity_type is required and cannot be empty."
             )
         super().save(*args, **kwargs)
 
