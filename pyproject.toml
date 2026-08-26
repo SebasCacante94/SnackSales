@@ -14,7 +14,6 @@ dependencies = [
     "python-dateutil>=2.9",
     "uuid-utils>=0.9",
     "whitenoise>=6.7",
-    "pytest>=9.1.1",
 ]
 
 [dependency-groups]
