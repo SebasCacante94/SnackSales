@@ -80,7 +80,7 @@ class AuditLog(UUIDModel):
         SALE_MODIFIED = "SALE_MODIFIED", "Venta modificada"
         SALE_CANCELLED = "SALE_CANCELLED", "Venta cancelada"
 
-    user: models.ForeignKey[User | None] = models.ForeignKey(
+    user: models.ForeignKey[User] = models.ForeignKey(
         "accounts.User",
         on_delete=models.SET_NULL,
         null=True,
