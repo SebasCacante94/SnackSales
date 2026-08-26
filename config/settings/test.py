@@ -17,7 +17,7 @@ DATABASES = {
 }
 
 # Password validation disabled for faster test setup
-AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []
+AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []  # type: ignore[no-redef]
 
 # Faster password hashing for tests
 PASSWORD_HASHERS = [

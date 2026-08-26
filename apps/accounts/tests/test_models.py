@@ -61,6 +61,7 @@ class TestUserModel:
         """Creating a user with valid data should succeed."""
         user = User.objects.create_user(
             email="vendor@example.com",
+            username="vendor@example.com",
             password="testpass123",
             first_name="Carlos",
             last_name="Pérez",

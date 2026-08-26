@@ -80,7 +80,7 @@ class AuditLog(UUIDModel):
         SALE_MODIFIED = "SALE_MODIFIED", "Venta modificada"
         SALE_CANCELLED = "SALE_CANCELLED", "Venta cancelada"
 
-    user: models.ForeignKey[User] = models.ForeignKey(
+    user: models.ForeignKey[User | None] = models.ForeignKey(
         "accounts.User",
         on_delete=models.SET_NULL,
         null=True,
@@ -136,9 +136,9 @@ class AuditLog(UUIDModel):
             raise AuditLogWriteError(
                 "AuditLog.entity_type is required and cannot be empty."
             )
-        super().save(*args, **kwargs)
+        super().save(*args, **kwargs)  # type: ignore[arg-type]
 
-    def delete(self, *_args: object, **_kwargs: object) -> None:
+    def delete(self, *_args: object, **_kwargs: object) -> None:  # type: ignore[override]
         """Prevent deletion of audit log rows.
 
         Raises:
