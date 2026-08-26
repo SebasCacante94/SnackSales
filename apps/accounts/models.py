@@ -9,7 +9,6 @@ from typing import ClassVar
 
 import uuid_utils
 from django.contrib.auth.models import AbstractUser
-from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -35,6 +34,10 @@ class User(AbstractUser):
         },
     )
 
+    # Redefine the fields solely to ensure that `blank=False` is explicitly set
+    first_name = models.CharField("nombre", max_length=150, blank=False)
+    last_name = models.CharField("apellido", max_length=150, blank=False)
+
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS: ClassVar[list[str]] = ["first_name", "last_name"]
 
@@ -43,15 +46,11 @@ class User(AbstractUser):
 
         verbose_name = "usuario"
         verbose_name_plural = "usuarios"
-
-    def clean(self) -> None:
-        """Validate that first_name and last_name are provided."""
-        super().clean()
-        if not self.first_name:
-            raise ValidationError(
-                {"first_name": "El nombre es obligatorio para todos los usuarios."}
-            )
-        if not self.last_name:
-            raise ValidationError(
-                {"last_name": "El apellido es obligatorio para todos los usuarios."}
-            )
+        constraints = [
+            # Ensures at the PostgreSQL level that no empty strings
+            models.CheckConstraint(
+                condition=~models.Q(first_name__exact="")
+                & ~models.Q(last_name__exact=""),
+                name="user_first_and_last_name_not_empty",
+            ),
+        ]
