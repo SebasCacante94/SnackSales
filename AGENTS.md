@@ -1,10 +1,17 @@
 # SnackSales - Engineering Guidelines (AGENTS.md)
 
 > This document is the primary contributor and agent reference for SnackSales.
-> The product specification lives in `PRD.md`. The ubiquitous language lives in
-> `CONTEXT.md`. Architectural decisions live in `docs/adr/`.
+> The product specification lives in `docs/PRD.md`. The ubiquitous language
+> lives in `CONTEXT.md`. Architectural decisions live in `docs/adr/`.
+> The MVP implementation spec (user stories, concrete implementation and
+> testing decisions) lives in `docs/spec-mvp.md`.
 > When this document conflicts with an ADR, the ADR takes precedence.
-> When this document conflicts with `PRD.md` on a business rule, `PRD.md` takes precedence.
+> When this document conflicts with `docs/PRD.md` on a business rule,
+> `docs/PRD.md` takes precedence.
+> When this document conflicts with `docs/spec-mvp.md` on an implementation
+> detail already decided there (stack, data model, permission catalog,
+> out-of-scope items), `docs/spec-mvp.md` takes precedence and this file
+> should be updated to match rather than silently diverge.
 
 ---
 
@@ -23,8 +30,21 @@ receipt that becomes the single source of truth for the business's accounting.
 - Not an offline-first application (connectivity is assumed to always be available).
 - Not a multi-tenant SaaS (single business, single deployment, for now).
 
-Full functional scope, business rules, and acceptance criteria live in `PRD.md`.
-This file does not duplicate them - it explains how to build the system correctly.
+Full functional scope, business rules, and acceptance criteria live in
+`docs/PRD.md`; concrete implementation decisions and the full user-story
+backlog live in `docs/spec-mvp.md`. This file does not duplicate them - it
+explains how to build the system correctly.
+
+**Two distinct presentation surfaces, by design:**
+- **Administrator CRUD** (users, clients, products, price lists, audit log
+  read-only view) is built on a **customized Django Admin**, not custom
+  templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
+  a shortcut - it avoids building and maintaining CRUD screens the
+  framework already provides well.
+- **The Vendor sales flow (and the Administrator dashboard)** are the only
+  parts of the system with **custom Django Templates + HTMX**, because
+  they need an interaction model (mobile-first, price resolution, running
+  totals) Django Admin cannot express.
 
 ---
 
@@ -41,8 +61,19 @@ The core business object is the **Sale**: always tied to a registered Client,
 paid immediately, confirmed with no draft stage, and always accompanied by a
 **Receipt** generated atomically in the same transaction. Prices are resolved
 per Client through a **PriceList** (with a mandatory default list as fallback).
-See `CONTEXT.md` for the full glossary and `PRD.md` Section 10 for the
+See `CONTEXT.md` for the full glossary and `docs/PRD.md` Section 10 for the
 conceptual domain model.
+
+**Language split (`docs/spec-mvp.md`, Implementation Decisions):** code
+(models, services, variables, enums) is written in English per `CONTEXT.md`;
+everything user-facing (templates, form labels, validation messages, Django
+Admin labels) is written in Spanish. Do not translate domain terms into
+Spanish in code, and do not leave English text in a screen a Vendor or
+Administrator will read.
+
+A `User` who can register sales (a `Vendor`) must have `first_name` and
+`last_name` populated - they are displayed on the `Receipt` (`docs/PRD.md`
+FR-019 / `spec-mvp.md` user story 53) and cannot be blank for that role.
 
 ---
 
@@ -78,16 +109,28 @@ The dependency graph is strictly unidirectional. No layer bypasses another.
 
 ### Layer Responsibilities
 
-**Presentation Layer** - Views, Forms, Templates.
-- Parse the request, validate form input via Django Forms, call a service,
-  render a template or HTMX fragment.
+**Presentation Layer** - Views, Forms, Templates, **and Django Admin**
+(`admin.py` per app). Django Admin is a second presentation entry point for
+Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
+- Parse the request, validate form input via Django Forms (or `ModelAdmin`
+  forms), call a service, render a template, HTMX fragment, or the Admin's
+  own change form.
 - Must not: contain business rules, perform multi-step ORM writes, resolve
   prices, or decide sale state transitions directly.
+- **Critical:** `ModelAdmin.save_model`/`delete_model` must call the
+  corresponding `services.py` function for any entity with business rules
+  or audit requirements (`Client`, `Product`, `PriceList`, `PriceListItem`,
+  `User` deactivation, permission changes). Django Admin's default
+  `obj.save()` bypasses both business-rule enforcement and the semantic
+  `AuditLog` actions (`PRICE_CHANGED`, `USER_DEACTIVATED`,
+  `PERMISSION_CHANGED`) required by `docs/spec-mvp.md`. Plain read-only
+  Admin views (e.g. `AuditLog` browsing) are the one place where no
+  service call is needed, since there is nothing to write.
 
 **Application Layer** - `services.py` per app.
 - Implement use cases (`register_sale`, `cancel_sale`, `resolve_price`,
   `assign_price_list`, `deactivate_client`, ...), enforce business rules
-  from `PRD.md` Sections 7-8, coordinate multiple model writes inside a
+  from `docs/PRD.md` Sections 7-8, coordinate multiple model writes inside a
   transaction, and raise domain exceptions.
 - Must not: import anything from `django.http` (`HttpRequest`, `HttpResponse`),
   know about HTMX headers, or render templates. Services never know HTTP exists.
@@ -111,7 +154,7 @@ The dependency graph is strictly unidirectional. No layer bypasses another.
 ### Why not DRF (ADR 0004)
 
 Business logic lives in `services.py`, decoupled from the HTTP layer. If a
-mobile app, public API, or the long-term commercialization vision (`PRD.md`
+mobile app, public API, or the long-term commercialization vision (`docs/PRD.md`
 Section 22) ever requires one, DRF views/serializers can be added later that
 call the *same* services - without moving business logic out of the service
 layer first. This is the symmetric cost the team accepted deliberately.
@@ -122,18 +165,18 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups, Permission catalog | Email login, account activation/deactivation, base + individual permissions |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions |
 | `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
-| `products` | `Product` | Soft deactivation, no categories/variants |
-| `pricing` | `PriceList`, `PriceListItem` | One default (fallback) list; price resolution logic |
-| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence` | Sale lifecycle, frozen unit price, atomic receipt generation |
-| `reports` | Read-only queries over `sales` | Filtering and aggregation only - no writes |
-| `audit` | `AuditLog` | Immutable audit trail for sensitive operations |
+| `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
+| `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; price resolution logic |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence` | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
+| `reports` | Read-only queries over `sales`; Administrator dashboard metrics | Filtering and aggregation only - no writes; dashboard loads once per page view, no auto-refresh |
+| `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
 
 Naming inside code (models, services, variables, templates, commit messages)
 follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
 `Vendor`, `Administrator`, never their Spanish equivalents in code**, even
-though `PRD.md` and product conversations are in Spanish. This is not
+though `docs/PRD.md` and product conversations are in Spanish. This is not
 stylistic preference; it is the agreed ubiquitous language and prevents
 translation drift between docs and code.
 
@@ -142,11 +185,11 @@ translation drift between docs and code.
 ## 5. Engineering Principles
 
 - **Simplicity over cleverness.** This is a small team, small scale project
-  (`PRD.md` Section 17, NFR-007). No distributed architecture, no
+  (`docs/PRD.md` Section 17, NFR-007). No distributed architecture, no
   premature multi-tenancy, no speculative abstractions "for later."
 - **High cohesion, low coupling.** Each app owns its slice of the domain
   end-to-end (model + service + view + template).
-- **Business logic is not optional to isolate.** Every rule in `PRD.md`
+- **Business logic is not optional to isolate.** Every rule in `docs/PRD.md`
   Section 8 (`BR-00x`) must live in a service, not scattered across views
   or templates.
 - **Testability drives design**, not the other way around: if a rule is
@@ -169,7 +212,7 @@ translation drift between docs and code.
   service method per meaningful action, translate the service's result or
   raised exception into a template render (full page or HTMX fragment).
 - Identifiers use **UUIDv7** via `uuid_utils.uuid7()` (see `pyproject.toml`),
-  consistent with `PRD.md` FR-026. Never use auto-increment integer PKs for
+  consistent with `docs/PRD.md` FR-026. Never use auto-increment integer PKs for
   business entities; the `code` field (FR-026) is separate from the `id`
   and remains free-form/optional until a prefix format is defined.
 
@@ -177,7 +220,7 @@ translation drift between docs and code.
 
 ## 7. Domain Guidelines
 
-Enforce the invariants from `CONTEXT.md` "Rules" and `PRD.md` Section 10 as
+Enforce the invariants from `CONTEXT.md` "Rules" and `docs/PRD.md` Section 10 as
 executable checks in services, not as comments:
 
 - A `Client` always has exactly one `PriceList` (never null) - enforced at
@@ -195,6 +238,19 @@ executable checks in services, not as comments:
 - A `Sale` is mutable in place (`active` → `modified` | `cancelled`), per
   ADR 0005 - there is no versioning, no draft state, no limit on the number
   of modifications (BR-008).
+- The `Client` is **re-validated as active at confirmation time**, not only
+  at selection time - a `Client` deactivated between selection and
+  confirmation must block the sale with a clear error, not fail silently
+  or succeed with stale data (`docs/spec-mvp.md` user stories 37-38).
+- When **modifying** an existing `Sale`, only currently active `Product`s
+  may be newly added; a `Product` already in the `Sale` that has since been
+  deactivated remains visible as part of that `Sale`'s historical content
+  and must not be removed or blocked by the modification flow.
+- A `cancelled` `Sale` is **read-only** everywhere it is displayed to a
+  `Vendor` - no modification action should be reachable once cancelled.
+- A deactivated `Vendor` may finish a sale already in progress in an active
+  session, but is blocked starting from their next login attempt - this is
+  an accepted, deliberate gap (see Section 11), not a bug.
 
 Domain exceptions should be specific and map to something a view can
 present as a form/flash error, e.g. `UnresolvablePriceError`,
@@ -204,6 +260,12 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 
 ## 8. Persistence Guidelines
 
+- **PostgreSQL is required in every environment, including local
+  development and the test suite - SQLite is not an acceptable substitute**
+  (`docs/spec-mvp.md`, Testing Decisions). `SELECT ... FOR UPDATE` locking
+  for `ReceiptSequence` and UUID7 primary keys are not reliably supported
+  the same way on SQLite; a "SQLite for quick local dev" shortcut would
+  silently invalidate the concurrency guarantee from ADR 0003.
 - PostgreSQL via Django ORM (`psycopg`). No raw SQL unless a specific
   aggregation genuinely cannot be expressed reasonably in the ORM - and if
   so, isolate it in the repository-like query method, not inline in a view.
@@ -217,7 +279,7 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   unique `(price_list, product)` on `PriceListItem`, unique `event year`
   on `ReceiptSequence`.
 - Index fields used in `reports` filters (`Sale.created_at`, `Sale.client`,
-  `Sale.vendor`) since Section 16 of `PRD.md` requires filtering by all three.
+  `Sale.vendor`) since Section 16 of `docs/PRD.md` requires filtering by all three.
 - `AuditLog` rows are write-once from the application layer: no update/delete
   code path may ever target this model (ADR 0002).
 
@@ -226,8 +288,14 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are Django views returning either full-page HTML or HTMX fragments.
-Even so, keep them disciplined:
+project are either **Django Admin** (Administrator CRUD - `customers`,
+`products`, `pricing`, `accounts`, read-only `audit`) or **custom Django
+views** returning full-page HTML or HTMX fragments (the `sales` flow and
+the `reports` dashboard). Do not build a parallel custom CRUD UI for
+anything Django Admin already covers per `docs/spec-mvp.md` - that would
+duplicate maintenance for no product benefit.
+
+For the custom (non-Admin) views, keep them disciplined:
 
 - URL names are resource-oriented and namespaced per app:
   `sales:create`, `sales:detail`, `customers:list`, etc.
@@ -258,19 +326,32 @@ Even so, keep them disciplined:
   overrides behavior the PRD requires (FR-005, FR-006, BR-010): a
   `User`'s effective permissions are the union of their `Group`s'
   permissions and their direct `user_permissions`.
-- The **permission catalog is defined in code**, as Django `Permission`
-  entries (via each model's `Meta.permissions` or a dedicated registry),
-  with codenames following `<app_label>.<action>_<model>` or explicit
-  business-level codenames like `sales.cancel_any_sale` where the built-in
-  CRUD codenames aren't granular enough. This keeps the catalog extensible
-  (NFR-005) without a bespoke permissions model.
+- The **permission catalog is defined in code** (`accounts` app), as Django
+  `Permission` entries with explicit codenames, per `docs/spec-mvp.md`:
+
+  ```
+  sales.create, sales.view, sales.cancel
+  customers.view, customers.create, customers.update, customers.delete
+  products.view, products.create, products.update, products.delete
+  price_lists.view, price_lists.create, price_lists.update, price_lists.delete
+  users.view, users.create, users.update, users.deactivate, users.permissions
+  audit.view
+  ```
+
+  `Administrador` group: all permissions. `Usuario general` group:
+  `sales.create`, `sales.view`, `customers.view`, `products.view`. This
+  keeps the catalog extensible (NFR-005) without a bespoke permissions
+  model - adding a permission means adding a codename here, not migrating
+  a custom schema.
 - Password recovery uses Django's built-in token-based reset flow over
-  email (`EMAIL_BACKEND` is pending a provider decision - see Section 19).
-- Deactivating a `User` revokes future access but does not retroactively
-  invalidate already-issued sessions instantly by itself; if immediate
-  session invalidation on deactivation is required, this needs an explicit
-  session-check middleware - **flagged as a decision to confirm**, not yet
-  implemented by default.
+  email (`EMAIL_BACKEND` is pending a provider decision - see Section 22).
+- **Deactivating a `User` does not invalidate already-issued sessions.**
+  This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
+  of Scope: "Session invalidation on user deactivation"), not an oversight
+  to fix silently - a `Vendor` mid-session can finish an in-progress sale
+  after being deactivated, and is only blocked on their next login attempt.
+  Do not add session-invalidation middleware without first confirming the
+  scope has changed.
 
 ---
 
@@ -290,12 +371,29 @@ Even so, keep them disciplined:
 - Naming convention: `test_<behavior>_when_<condition>_should_<outcome>`,
   e.g. `test_resolve_price_when_missing_in_client_list_should_use_default`.
 - Price resolution (`pricing`) and the sale lifecycle (`sales`) are the
-  highest-risk areas per `PRD.md` Section 17 - they require the most
+  highest-risk areas per `docs/PRD.md` Section 17 - they require the most
   thorough test coverage, including edge cases explicitly listed in
-  `PRD.md` Section 20 (Given/When/Then acceptance criteria) - treat those
+  `docs/PRD.md` Section 20 (Given/When/Then acceptance criteria) - treat those
   as a starting checklist of required test cases, not just documentation.
 - Mock external boundaries (email sending) in unit tests; use the real
   console/test email backend in integration tests where feasible.
+
+**Minimum required test seams** (`docs/spec-mvp.md`, Testing Decisions) -
+treat these as non-negotiable coverage, not aspirational:
+1. Price resolution: `Client`'s list → default list → unavailable, for a
+   given `Product`.
+2. Sale creation: atomic creation of `Sale` + `SaleItem`s + `Receipt` +
+   `ReceiptSequence` increment, all-or-nothing.
+3. Sale modification: only active `Product`s addable; inactive `Product`s
+   already present remain; status transitions correctly.
+4. Permission enforcement: a `Vendor` cannot reach Administrator-only
+   views/Admin pages, cannot modify another `Vendor`'s `Sale`.
+5. `AuditLog` generation: correct records for each auditable operation
+   listed in `docs/spec-mvp.md` user story 69.
+6. Receipt number concurrency: concurrent sale creation produces unique,
+   sequential numbers (this is the test that exercises the `SELECT ...
+   FOR UPDATE` locking from ADR 0003 - it must run against real
+   PostgreSQL, not a mock).
 
 ---
 
@@ -312,7 +410,7 @@ TDD is optional (but tests are still required before merging) for:
 - Template/markup-only changes.
 
 Write the test first when the expected behavior is unambiguous from
-`PRD.md`. When the behavior is still being discovered/discussed, prototype
+`docs/PRD.md`. When the behavior is still being discovered/discussed, prototype
 first, then backfill tests before considering the work done.
 
 ---
@@ -422,8 +520,14 @@ introduces them (see ADR 0004).
   in the base image).
 - **Mobile-first for Vendor-facing screens** (sale registration, "my
   sales"): large touch targets, minimal steps, usable one-handed where
-  reasonable (`PRD.md` Section 12). **Desktop-oriented for Administrator
-  screens** (tables, filters, forms) but must remain usable on a tablet.
+  reasonable (`docs/PRD.md` Section 12). These, plus the Administrator
+  dashboard, are the **only** screens with custom Templates/HTMX -
+  Administrator CRUD (clients, products, price lists, users, audit) is
+  Django Admin, customized with Tailwind-friendly styling where it helps
+  readability, not rebuilt from scratch.
+- The `Receipt` template needs a `@media print` stylesheet in addition to
+  its normal responsive layout, since it must render usably both on screen
+  and via browser print (`docs/spec-mvp.md` user story 52).
 - Reusable fragments live in `templates/components/`; HTMX targets a named
   fragment, never a full-page reload for in-flow interactions like "add
   product to sale" or "search client."
@@ -438,7 +542,7 @@ introduces them (see ADR 0004).
 
 A task is not done until, as applicable:
 
-- [ ] Code implements the behavior described in `PRD.md` (referencing the
+- [ ] Code implements the behavior described in `docs/PRD.md` (referencing the
       `FR-00x`/`BR-00x` IDs it satisfies, where relevant).
 - [ ] Tests written and passing (unit and/or integration per Section 12).
 - [ ] `ruff check .` and `ruff format --check .` pass.
@@ -447,9 +551,9 @@ A task is not done until, as applicable:
 - [ ] Permission checks verified for both `Vendor` and `Administrator`
       paths where the change touches access control.
 - [ ] Audit logging added for any new sensitive operation, per the mapping
-      in `PRD.md` Section 15.
-- [ ] Documentation updated if the change affects `PRD.md`,
-      `CONTEXT.md`, an ADR, or this file.
+      in `docs/PRD.md` Section 15.
+- [ ] Documentation updated if the change affects `docs/PRD.md`,
+      `docs/spec-mvp.md`, `CONTEXT.md`, an ADR, or this file.
 
 "It works when I click through it" is not sufficient on its own.
 
@@ -457,15 +561,17 @@ A task is not done until, as applicable:
 
 ## 20. AI Agent Rules
 
-1. Read `AGENTS.md` first, then `PRD.md` and `CONTEXT.md` for any
-   product/domain question, then the relevant ADR in `docs/adr/` before
-   touching architecture-sensitive code (sale lifecycle, pricing,
-   receipts, auth, audit).
+1. Read `AGENTS.md` first, then `docs/PRD.md`, `docs/spec-mvp.md`, and
+   `CONTEXT.md` for any product/domain question, then the relevant ADR in
+   `docs/adr/` before touching architecture-sensitive code (sale lifecycle,
+   pricing, receipts, auth, audit). `docs/spec-mvp.md` is where the
+   permission catalog, the exact data model, and the Out of Scope list
+   live - check it before assuming something is undecided.
 2. Understand the owning app/module (Section 5) before modifying it.
 3. Do not introduce architecture beyond what Sections 3-4 describe
    (no new layers, no API framework, no message queue) without a new ADR
    proposal presented to the user first.
-4. Do not modify business rules (`PRD.md` `FR-00x`/`BR-00x`) unilaterally -
+4. Do not modify business rules (`docs/PRD.md` `FR-00x`/`BR-00x`) unilaterally -
    flag the ambiguity or conflict and ask, per the PRD's own contradiction-
    handling rule.
 5. Do not delete or weaken tests to make an implementation pass.
@@ -483,7 +589,7 @@ A task is not done until, as applicable:
 12. Ask when a requirement is ambiguous rather than guessing - the PRD
     explicitly documents open questions (Section 18) and assumptions
     (Section 19); check there before assuming.
-13. Never invent business behavior not present in `PRD.md` or an ADR -
+13. Never invent business behavior not present in `docs/PRD.md` or an ADR -
     if something seems missing, say so instead of filling the gap silently.
 14. Use the English ubiquitous language from `CONTEXT.md` in all code,
     comments, docstrings, and commit messages, even when the surrounding
@@ -497,6 +603,15 @@ These are open items not yet resolved by an ADR or explicit confirmation
 from the business owner. Do not resolve them unilaterally in code - surface
 them for a decision first.
 
+*Note:* several items previously listed here (session invalidation on
+deactivation, PDF receipts, draft sale state, time limits on modification,
+multi-tenancy, offline mode, DIAN integration, inventory, payment gateways,
+product categories, code-prefix validation, automated receipt delivery,
+chart-based dashboards, self-service profile editing, backup policy) are
+now **confirmed decisions**, not open questions - they are explicitly listed
+as "Out of Scope" in `docs/spec-mvp.md`. Do not re-litigate them without a
+new instruction from the business owner; treat that list as authoritative.
+
 **Outbound email provider (password recovery, and later notifications).**
 - *Problem:* FR-002 requires password recovery by email; no provider is
   chosen yet.
@@ -505,7 +620,7 @@ them for a decision first.
   low-cost SMTP relay) vs. a dedicated email API service.
 - *Trade-offs:* SMTP relays are simpler and cheaper for low volume; email
   API services add a dependency but are easier to extend to WhatsApp/email
-  receipt delivery later (Post-MVP, `PRD.md` Section 22).
+  receipt delivery later (Post-MVP, `docs/PRD.md` Section 22).
 - *Recommendation:* start with a low-cost SMTP relay in production; revisit
   if/when automatic receipt delivery (Post-MVP) is prioritized.
 
@@ -517,17 +632,20 @@ them for a decision first.
   global number - adjust the global threshold once the initial test suite
   for those two apps is in place.
 
-**Session invalidation on user deactivation.**
-- *Problem:* Section 11 notes deactivating a `User` does not, by itself,
-  invalidate an already-active session.
-- *Options:* accept the gap (low risk at current scale) vs. add a
-  middleware/session check on every request.
-- *Recommendation:* accept the gap for the MVP given the small, trusted
-  user base (`PRD.md` Section 17 risk profile), revisit if the user base
-  grows.
-
 **Git branching/PR policy.**
 - *Problem:* no explicit team agreement yet, only the default trunk-based
   recommendation in Section 15.
 - *Recommendation:* keep the default unless the business owner or a future
   additional contributor needs something more formal.
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files in `.scratch/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

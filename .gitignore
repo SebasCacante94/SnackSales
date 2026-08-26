@@ -39,6 +39,7 @@ db.sqlite3
 .mypy_cache/
 .dmypy.json
 dmypy.json
+.scratch/
 
 # =========================
 # UV
