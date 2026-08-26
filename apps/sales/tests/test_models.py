@@ -1,0 +1,42 @@
+"""Tests for the sales domain models."""
+
+from apps.sales.models import Receipt, ReceiptSequence, Sale, SaleItem
+
+
+class TestSaleModel:
+    """Tests for the Sale model."""
+
+    def test_str_returns_venta_with_pk(self) -> None:
+        """Sale.__str__ should return the display representation."""
+        sale = Sale()
+        assert str(sale).startswith("Venta #")
+
+
+class TestSaleItemModel:
+    """Tests for the SaleItem model."""
+
+    def test_str_returns_product_and_quantity(self) -> None:
+        """SaleItem.__str__ should show product and quantity."""
+        from apps.products.models import Product
+
+        product = Product(name="Papas Limón", price="1500.00")
+        item = SaleItem(product=product, quantity=5)
+        assert str(item).endswith("x5")
+
+
+class TestReceiptModel:
+    """Tests for the Receipt model."""
+
+    def test_str_returns_receipt_number(self) -> None:
+        """Receipt.__str__ should return the receipt display."""
+        receipt = Receipt(number=42)
+        assert str(receipt) == "Recibo #42"
+
+
+class TestReceiptSequenceModel:
+    """Tests for the ReceiptSequence model."""
+
+    def test_str_returns_year_and_number(self) -> None:
+        """ReceiptSequence.__str__ should show year and last number."""
+        seq = ReceiptSequence(year=2026, last_number=10)
+        assert str(seq) == "Secuencia 2026: #10"
