@@ -3,7 +3,7 @@
 # ==============================================
 FROM python:3.13-slim AS builder
 
-WORKDIR /build
+WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -32,8 +32,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/app/.venv/bin:$PATH" \
-    PYTHONPATH="/app:/app/apps:$PYTHONPATH"
+    PATH="/app/.venv/bin:$PATH"
 
 # Copy UV binary and install PostgreSQL client runtime libraries
 COPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /uvx /bin/
@@ -43,8 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
-# Bring over production virtualenv from builder stage as a baseline
-COPY --from=builder /build/.venv /app/.venv
+# Bring over production virtualenv from builder stage as a baseline.
+COPY --from=builder /app/.venv /app/.venv
 COPY pyproject.toml uv.lock .python-version README.md ./
 
 # Sync all dependency groups (including dev/pytest/ruff/mypy) without main project source
@@ -52,6 +51,8 @@ RUN uv sync --frozen --all-groups --no-install-project
 
 # Copy application source code for local development
 COPY . .
+
+EXPOSE 8000
 
 # Default command for development (Django dev server)
 CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
@@ -66,8 +67,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/app/.venv/bin:$PATH" \
-    PYTHONPATH="/app:/app/apps:$PYTHONPATH"
+    PATH="/app/.venv/bin:$PATH"
 
 # Install runtime dependencies for PostgreSQL
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -81,8 +81,8 @@ RUN useradd \
     --uid 10001 \
     appuser
 
-# Copy the fully resolved virtual environment from builder stage
-COPY --from=builder /build/.venv /app/.venv
+# Copy the fully resolved virtual environment from builder stage.
+COPY --from=builder /app/.venv /app/.venv
 
 # Copy application source and project configuration with proper ownership
 COPY --chown=appuser:appuser . .
@@ -91,9 +91,16 @@ COPY --chown=appuser:appuser . .
 RUN mkdir -p /app/media /app/staticfiles && \
     chown -R appuser:appuser /app/media /app/staticfiles
 
+# Entrypoint script runs migrations and collects static files before
+# starting the actual process (gunicorn, by default). Must be executable
+# and readable before dropping privileges.
+RUN chmod +x /app/docker/entrypoint.sh
+
 USER appuser
 
 EXPOSE 8000
+
+ENTRYPOINT ["/app/docker/entrypoint.sh"]
 
 # Production WSGI server
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "config.wsgi:application"]
