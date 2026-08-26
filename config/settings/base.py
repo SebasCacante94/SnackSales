@@ -78,7 +78,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 DATABASES = {
     "default": env.db(
         "DATABASE_URL",
-        default=f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:{env.str('POSTGRES_PASSWORD', 'snacksales-dev-password')}@{env.str('POSTGRES_HOST', 'localhost')}:{env.str('POSTGRES_PORT', '5432')}/{env.str('POSTGRES_DB', 'snacksales')}",  # pyright: ignore[reportArgumentType]
+        default=f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:{env.str('POSTGRES_PASSWORD')}@{env.str('POSTGRES_HOST', 'localhost')}:{env.str('POSTGRES_PORT', '5432')}/{env.str('POSTGRES_DB', 'snacksales')}",  # pyright: ignore[reportArgumentType]
     ),
 }
 

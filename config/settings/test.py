@@ -10,7 +10,7 @@ DATABASES = {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": env.str("POSTGRES_DB_TEST", default="snacksales_test"),
         "USER": env.str("POSTGRES_USER", default="snacksales"),
-        "PASSWORD": env.str("POSTGRES_PASSWORD", default="snacksales-dev-password"),
+        "PASSWORD": env.str("POSTGRES_PASSWORD"),
         "HOST": env.str("POSTGRES_HOST", default="localhost"),
         "PORT": env.str("POSTGRES_PORT", default="5432"),
     },
