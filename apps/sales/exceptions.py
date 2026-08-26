@@ -1,9 +1,9 @@
 """Domain exceptions for the sales domain."""
 
-from core.exceptions import SnackSalesException
+from core.exceptions import SnackSalesError
 
 
-class SaleNotOwnedByVendorError(SnackSalesException):
+class SaleNotOwnedByVendorError(SnackSalesError):
     """Raised when a vendor tries to modify/cancel another vendor's sale."""
 
     def __init__(self, sale_id: str, vendor_name: str) -> None:
@@ -16,7 +16,7 @@ class SaleNotOwnedByVendorError(SnackSalesException):
         )
 
 
-class InactiveClientError(SnackSalesException):
+class InactiveClientError(SnackSalesError):
     """Raised when an operation targets a deactivated client."""
 
     def __init__(self, client_name: str) -> None:

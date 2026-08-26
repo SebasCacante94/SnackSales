@@ -1,9 +1,9 @@
 """Domain exceptions for the pricing domain."""
 
-from core.exceptions import SnackSalesException
+from core.exceptions import SnackSalesError
 
 
-class UnresolvablePriceError(SnackSalesException):
+class UnresolvablePriceError(SnackSalesError):
     """Raised when a product has no price for a given client.
 
     Covers both cases: the client's price list has no entry for the
