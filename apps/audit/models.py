@@ -7,7 +7,7 @@ and to which entity, with arbitrary metadata for field-level detail.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from django.db import models
 
@@ -85,7 +85,7 @@ class AuditLog(UUIDModel):
 
         verbose_name = "registro de auditoría"
         verbose_name_plural = "registros de auditoría"
-        ordering: ClassVar[list[str]] = ["-created_at"]
+        ordering = ["-created_at"]
         # Prevent updates/deletes via the ORM as an extra safety net.
         # Business code must also never call update() or delete() on this model.
         managed = True

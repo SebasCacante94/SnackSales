@@ -5,8 +5,6 @@ resolves prices, and atomically generates a Receipt as proof of the
 transaction.
 """
 
-from typing import ClassVar
-
 from django.db import models
 
 from core.models import UUIDModel
@@ -69,8 +67,8 @@ class Sale(UUIDModel):
 
         verbose_name = "venta"
         verbose_name_plural = "ventas"
-        ordering: ClassVar[list[str]] = ["-created_at"]
-        indexes: ClassVar[list[models.Index]] = [
+        ordering = ["-created_at"]
+        indexes = [
             models.Index(fields=["vendor", "created_at"]),
             models.Index(fields=["client", "created_at"]),
         ]
@@ -160,7 +158,7 @@ class Receipt(UUIDModel):
 
         verbose_name = "recibo"
         verbose_name_plural = "recibos"
-        ordering: ClassVar[list[str]] = ["-issued_at"]
+        ordering = ["-issued_at"]
 
     def __str__(self) -> str:
         """Return a human-readable receipt identifier."""

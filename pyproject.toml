@@ -12,9 +12,9 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "gunicorn>=22.0",
     "python-dateutil>=2.9",
-    "structlog>=24.0",
     "uuid-utils>=0.9",
     "whitenoise>=6.7",
+    "pytest>=9.1.1",
 ]
 
 [dependency-groups]
@@ -75,6 +75,7 @@ known-first-party = ["apps", "config", "core"]
 "tests/*" = ["D"]
 "*/tests/*" = ["D"]
 "*/migrations/*" = ["D", "E402", "E501"]
+"*/models.py" = ["RUF012"]
 "config/settings/*" = ["D", "E501", "F403", "F405"]
 
 [tool.mypy]
@@ -88,6 +89,9 @@ ignore_missing_imports = true
 
 [tool.django-stubs]
 django_settings_module = "config.settings.dev"
+
+[tool.pyright]
+reportIncompatibleVariableOverride = false
 
 [tool.pytest.ini_options]
 minversion = "8.0"

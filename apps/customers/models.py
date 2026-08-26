@@ -5,8 +5,6 @@ route. Each Client is assigned exactly one PriceList, which determines the
 prices offered to them during a sale.
 """
 
-from typing import ClassVar
-
 from django.db import models
 
 from core.models import UUIDModel
@@ -60,7 +58,7 @@ class Client(UUIDModel):
 
         verbose_name = "cliente"
         verbose_name_plural = "clientes"
-        ordering: ClassVar[list[str]] = ["name"]
+        ordering = ["name"]
 
     def __str__(self) -> str:
         """Return the client's display name."""

@@ -7,8 +7,6 @@ and service level). One list is marked as the default (fallback) list.
 
 from __future__ import annotations
 
-from typing import ClassVar
-
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -46,7 +44,7 @@ class PriceList(UUIDModel):
 
         verbose_name = "lista de precios"
         verbose_name_plural = "listas de precios"
-        ordering: ClassVar[list[str]] = ["name"]
+        ordering = ["name"]
 
     def __str__(self) -> str:
         """Return the list name with default indicator if applicable."""
@@ -107,7 +105,7 @@ class PriceListItem(UUIDModel):
 
         verbose_name = "ítem de lista de precios"
         verbose_name_plural = "ítems de listas de precios"
-        constraints: ClassVar[list[models.UniqueConstraint]] = [
+        constraints = [
             models.UniqueConstraint(
                 fields=["price_list", "product"],
                 name="unique_price_list_product",

@@ -4,8 +4,6 @@ A Product represents a snack item (e.g. a bag of chips) that can be sold
 to Clients through the Vendor sales flow.
 """
 
-from typing import ClassVar
-
 from django.db import models
 
 from core.models import UUIDModel
@@ -59,7 +57,7 @@ class Product(UUIDModel):
 
         verbose_name = "producto"
         verbose_name_plural = "productos"
-        ordering: ClassVar[list[str]] = ["name"]
+        ordering = ["name"]
 
     def __str__(self) -> str:
         """Return the product's display name."""
