@@ -5,8 +5,9 @@ Login, logout, password reset, and the vendor dashboard.
 
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import render
 from django.urls import reverse_lazy
 from django.views import View
 
@@ -68,16 +69,10 @@ class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
     success_url = reverse_lazy("accounts:password_reset_complete")
 
 
-class DashboardView(View):
+class DashboardView(LoginRequiredMixin, View):
     """Dashboard view requiring authentication."""
 
-    def dispatch(
-        self, request: HttpRequest, *args: object, **kwargs: object
-    ) -> HttpResponse:
-        """Redirect unauthenticated users to login."""
-        if not request.user.is_authenticated:
-            return redirect("accounts:login")
-        return super().dispatch(request, *args, **kwargs)  # type: ignore[return-value]
+    login_url = "accounts:login"
 
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the dashboard page."""
