@@ -6,40 +6,91 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('products', '0001_initial'),
+        ("products", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='PriceList',
+            name="PriceList",
             fields=[
-                ('id', models.UUIDField(default=uuid_utils._uuid_utils.uuid7, editable=False, primary_key=True, serialize=False)),
-                ('name', models.CharField(max_length=200, verbose_name='nombre')),
-                ('is_default', models.BooleanField(default=False, verbose_name='es predeterminada')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='fecha de creación')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid_utils._uuid_utils.uuid7,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                ("name", models.CharField(max_length=200, verbose_name="nombre")),
+                (
+                    "is_default",
+                    models.BooleanField(
+                        default=False, verbose_name="es predeterminada"
+                    ),
+                ),
+                (
+                    "created_at",
+                    models.DateTimeField(
+                        auto_now_add=True, verbose_name="fecha de creación"
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'lista de precios',
-                'verbose_name_plural': 'listas de precios',
-                'ordering': ['name'],
+                "verbose_name": "lista de precios",
+                "verbose_name_plural": "listas de precios",
+                "ordering": ["name"],
             },
         ),
         migrations.CreateModel(
-            name='PriceListItem',
+            name="PriceListItem",
             fields=[
-                ('id', models.UUIDField(default=uuid_utils._uuid_utils.uuid7, editable=False, primary_key=True, serialize=False)),
-                ('price', models.DecimalField(decimal_places=2, max_digits=10, verbose_name='precio')),
-                ('price_list', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='items', to='pricing.pricelist', verbose_name='lista de precios')),
-                ('product', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='price_list_items', to='products.product', verbose_name='producto')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid_utils._uuid_utils.uuid7,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                (
+                    "price",
+                    models.DecimalField(
+                        decimal_places=2, max_digits=10, verbose_name="precio"
+                    ),
+                ),
+                (
+                    "price_list",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="items",
+                        to="pricing.pricelist",
+                        verbose_name="lista de precios",
+                    ),
+                ),
+                (
+                    "product",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="price_list_items",
+                        to="products.product",
+                        verbose_name="producto",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'ítem de lista de precios',
-                'verbose_name_plural': 'ítems de listas de precios',
-                'constraints': [models.UniqueConstraint(fields=('price_list', 'product'), name='unique_price_list_product')],
+                "verbose_name": "ítem de lista de precios",
+                "verbose_name_plural": "ítems de listas de precios",
+                "constraints": [
+                    models.UniqueConstraint(
+                        fields=("price_list", "product"),
+                        name="unique_price_list_product",
+                    )
+                ],
             },
         ),
     ]

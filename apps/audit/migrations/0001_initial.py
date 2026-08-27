@@ -7,7 +7,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
@@ -16,20 +15,85 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
-            name='AuditLog',
+            name="AuditLog",
             fields=[
-                ('id', models.UUIDField(default=uuid_utils._uuid_utils.uuid7, editable=False, primary_key=True, serialize=False)),
-                ('action', models.CharField(choices=[('PRICE_CHANGED', 'Precio cambiado'), ('USER_DEACTIVATED', 'Usuario desactivado'), ('PERMISSION_CHANGED', 'Permiso cambiado'), ('CLIENT_CREATED', 'Cliente creado'), ('CLIENT_UPDATED', 'Cliente actualizado'), ('CLIENT_DEACTIVATED', 'Cliente desactivado'), ('PRODUCT_CREATED', 'Producto creado'), ('PRODUCT_UPDATED', 'Producto actualizado'), ('PRODUCT_DEACTIVATED', 'Producto desactivado'), ('PRICE_LIST_CREATED', 'Lista de precios creada'), ('PRICE_LIST_UPDATED', 'Lista de precios actualizada'), ('SALE_REGISTERED', 'Venta registrada'), ('SALE_MODIFIED', 'Venta modificada'), ('SALE_CANCELLED', 'Venta cancelada')], max_length=50, verbose_name='acción')),
-                ('entity_type', models.CharField(help_text="Stable domain identifier, e.g. 'accounts.user'.", max_length=100, verbose_name='tipo de entidad')),
-                ('entity_id', models.UUIDField(blank=True, null=True, verbose_name='ID de entidad')),
-                ('metadata', models.JSONField(blank=True, default=dict, help_text="Single field change: {'field': ..., 'old': ..., 'new': ...}.", verbose_name='metadatos')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='fecha de creación')),
-                ('user', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='audit_logs', to=settings.AUTH_USER_MODEL, verbose_name='usuario')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid_utils._uuid_utils.uuid7,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                (
+                    "action",
+                    models.CharField(
+                        choices=[
+                            ("PRICE_CHANGED", "Precio cambiado"),
+                            ("USER_DEACTIVATED", "Usuario desactivado"),
+                            ("PERMISSION_CHANGED", "Permiso cambiado"),
+                            ("CLIENT_CREATED", "Cliente creado"),
+                            ("CLIENT_UPDATED", "Cliente actualizado"),
+                            ("CLIENT_DEACTIVATED", "Cliente desactivado"),
+                            ("PRODUCT_CREATED", "Producto creado"),
+                            ("PRODUCT_UPDATED", "Producto actualizado"),
+                            ("PRODUCT_DEACTIVATED", "Producto desactivado"),
+                            ("PRICE_LIST_CREATED", "Lista de precios creada"),
+                            ("PRICE_LIST_UPDATED", "Lista de precios actualizada"),
+                            ("SALE_REGISTERED", "Venta registrada"),
+                            ("SALE_MODIFIED", "Venta modificada"),
+                            ("SALE_CANCELLED", "Venta cancelada"),
+                        ],
+                        max_length=50,
+                        verbose_name="acción",
+                    ),
+                ),
+                (
+                    "entity_type",
+                    models.CharField(
+                        help_text="Stable domain identifier, e.g. 'accounts.user'.",
+                        max_length=100,
+                        verbose_name="tipo de entidad",
+                    ),
+                ),
+                (
+                    "entity_id",
+                    models.UUIDField(
+                        blank=True, null=True, verbose_name="ID de entidad"
+                    ),
+                ),
+                (
+                    "metadata",
+                    models.JSONField(
+                        blank=True,
+                        default=dict,
+                        help_text="Single field change: {'field': ..., 'old': ..., 'new': ...}.",
+                        verbose_name="metadatos",
+                    ),
+                ),
+                (
+                    "created_at",
+                    models.DateTimeField(
+                        auto_now_add=True, verbose_name="fecha de creación"
+                    ),
+                ),
+                (
+                    "user",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="audit_logs",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="usuario",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'registro de auditoría',
-                'verbose_name_plural': 'registros de auditoría',
-                'ordering': ['-created_at'],
+                "verbose_name": "registro de auditoría",
+                "verbose_name_plural": "registros de auditoría",
+                "ordering": ["-created_at"],
             },
         ),
     ]

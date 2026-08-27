@@ -5,28 +5,57 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
-    dependencies = [
-    ]
+    dependencies = []
 
     operations = [
         migrations.CreateModel(
-            name='Product',
+            name="Product",
             fields=[
-                ('id', models.UUIDField(default=uuid_utils._uuid_utils.uuid7, editable=False, primary_key=True, serialize=False)),
-                ('name', models.CharField(max_length=200, verbose_name='nombre')),
-                ('description', models.TextField(blank=True, default='', verbose_name='descripción')),
-                ('price', models.DecimalField(decimal_places=2, max_digits=10, verbose_name='precio base')),
-                ('is_active', models.BooleanField(default=True, verbose_name='activo')),
-                ('photo', models.ImageField(blank=True, default='', upload_to='products/', verbose_name='foto')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='fecha de creación')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid_utils._uuid_utils.uuid7,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                ("name", models.CharField(max_length=200, verbose_name="nombre")),
+                (
+                    "description",
+                    models.TextField(
+                        blank=True, default="", verbose_name="descripción"
+                    ),
+                ),
+                (
+                    "price",
+                    models.DecimalField(
+                        decimal_places=2, max_digits=10, verbose_name="precio base"
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="activo")),
+                (
+                    "photo",
+                    models.ImageField(
+                        blank=True,
+                        default="",
+                        upload_to="products/",
+                        verbose_name="foto",
+                    ),
+                ),
+                (
+                    "created_at",
+                    models.DateTimeField(
+                        auto_now_add=True, verbose_name="fecha de creación"
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'producto',
-                'verbose_name_plural': 'productos',
-                'ordering': ['name'],
+                "verbose_name": "producto",
+                "verbose_name_plural": "productos",
+                "ordering": ["name"],
             },
         ),
     ]

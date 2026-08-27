@@ -120,6 +120,7 @@ class AuditLog(UUIDModel):
         verbose_name = "registro de auditoría"
         verbose_name_plural = "registros de auditoría"
         ordering = ["-created_at"]
+        indexes = [models.Index(fields=["entity_type", "entity_id"])]
 
     def save(self, *args: object, **kwargs: object) -> None:
         """Prevent updates and enforce entity_type on creation.

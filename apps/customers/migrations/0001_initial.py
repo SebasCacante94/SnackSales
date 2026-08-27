@@ -6,29 +6,57 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('pricing', '0001_initial'),
+        ("pricing", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Client',
+            name="Client",
             fields=[
-                ('id', models.UUIDField(default=uuid_utils._uuid_utils.uuid7, editable=False, primary_key=True, serialize=False)),
-                ('name', models.CharField(max_length=200, verbose_name='nombre')),
-                ('phone', models.CharField(blank=True, default='', max_length=30, verbose_name='teléfono')),
-                ('address', models.TextField(blank=True, default='', verbose_name='dirección')),
-                ('is_active', models.BooleanField(default=True, verbose_name='activo')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='fecha de creación')),
-                ('price_list', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='clients', to='pricing.pricelist', verbose_name='lista de precios')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid_utils._uuid_utils.uuid7,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                ("name", models.CharField(max_length=200, verbose_name="nombre")),
+                (
+                    "phone",
+                    models.CharField(
+                        blank=True, default="", max_length=30, verbose_name="teléfono"
+                    ),
+                ),
+                (
+                    "address",
+                    models.TextField(blank=True, default="", verbose_name="dirección"),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="activo")),
+                (
+                    "created_at",
+                    models.DateTimeField(
+                        auto_now_add=True, verbose_name="fecha de creación"
+                    ),
+                ),
+                (
+                    "price_list",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="clients",
+                        to="pricing.pricelist",
+                        verbose_name="lista de precios",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'cliente',
-                'verbose_name_plural': 'clientes',
-                'ordering': ['name'],
+                "verbose_name": "cliente",
+                "verbose_name_plural": "clientes",
+                "ordering": ["name"],
             },
         ),
     ]
