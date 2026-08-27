@@ -101,6 +101,21 @@ class TestLoginView:
         assert response["Location"] == reverse("accounts:dashboard")
 
     @pytest.mark.django_db
+    def test_login_when_valid_credentials_should_set_session(self) -> None:
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        django_client.post(
+            reverse("accounts:login"),
+            {"username": "vendor@example.com", "password": "testpass123"},
+        )
+        assert "_auth_user_id" in django_client.session
+
+    @pytest.mark.django_db
     def test_login_when_invalid_password_should_show_error(self) -> None:
         User.objects.create_user(
             email="vendor@example.com",
@@ -364,3 +379,59 @@ class TestUserAdmin:
         response = django_client.get(reverse("admin:accounts_user_changelist"))
         assert response.status_code == 200
         assert b"vendor@example.com" in response.content
+
+    @pytest.mark.django_db
+    def test_admin_add_user_form_should_use_email_as_username_field(self) -> None:
+        User.objects.create_superuser(
+            email="admin@example.com",
+            password="adminpass123",
+            first_name="Admin",
+            last_name="User",
+        )
+        django_client = Client()
+        django_client.login(username="admin@example.com", password="adminpass123")
+        response = django_client.get(reverse("admin:accounts_user_add"))
+        assert response.status_code == 200
+        assert b"email" in response.content.lower()
+        assert b"username" not in response.content.lower()
+
+    @pytest.mark.django_db
+    def test_admin_add_user_via_form_with_email(self) -> None:
+        User.objects.create_superuser(
+            email="admin@example.com",
+            password="adminpass123",
+            first_name="Admin",
+            last_name="User",
+        )
+        django_client = Client()
+        django_client.login(username="admin@example.com", password="adminpass123")
+        response = django_client.post(
+            reverse("admin:accounts_user_add"),
+            {
+                "email": "newvendor@example.com",
+                "first_name": "New",
+                "last_name": "Vendor",
+                "password1": "securepass123!",
+                "password2": "securepass123!",
+                "is_active": True,
+                "is_staff": False,
+            },
+        )
+        assert response.status_code == 302
+        assert User.objects.filter(email="newvendor@example.com").exists()
+
+    @pytest.mark.django_db
+    def test_admin_edit_user_form_should_prepopulate_email(self) -> None:
+        user = User.objects.create_superuser(
+            email="admin@example.com",
+            password="adminpass123",
+            first_name="Admin",
+            last_name="User",
+        )
+        django_client = Client()
+        django_client.login(username="admin@example.com", password="adminpass123")
+        response = django_client.get(
+            reverse("admin:accounts_user_change", args=[user.pk])
+        )
+        assert response.status_code == 200
+        assert b"admin@example.com" in response.content

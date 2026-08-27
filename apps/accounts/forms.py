@@ -1,36 +1,17 @@
 """Django Forms for the accounts application."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django import forms
 from django.contrib.auth import get_user_model
-from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.forms import AuthenticationForm
+from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 
-User = get_user_model()
-
-
-class EmailBackend(ModelBackend):
-    """Authenticate using email address instead of username."""
-
-    def authenticate(
-        self,
-        request: object,  # noqa: ARG002
-        username: str | None = None,
-        password: str | None = None,
-        **kwargs: object,  # noqa: ARG002
-    ) -> Any:
-        """Authenticate a user by email address and password."""
-        if username is None or password is None:
-            return None
-        try:
-            user = User.objects.get(email=username)
-        except User.DoesNotExist:
-            return None
-        if user.check_password(password) and self.user_can_authenticate(user):
-            return user
-        return None
+if TYPE_CHECKING:
+    from apps.accounts.models import User
+else:
+    User = get_user_model()
 
 
 class LoginForm(AuthenticationForm):
@@ -54,22 +35,24 @@ class LoginForm(AuthenticationForm):
         **kwargs: Any,
     ) -> None:
         super().__init__(request, *args, **kwargs)
-        self._inactive_user: Any = None
+        self._inactive_user: User | None = None
 
     def clean(self) -> dict[str, Any]:  # noqa: D102
-        username = self.cleaned_data.get("username")
-        password = self.cleaned_data.get("password")
+        try:
+            return super().clean()
+        except ValidationError:
+            username = self.cleaned_data.get("username")
+            password = self.cleaned_data.get("password")
 
-        if username and password:
-            try:
-                user = User.objects.get(email=username)
-                if not user.is_active:
-                    self._inactive_user = user
-            except User.DoesNotExist:
-                pass
-
-        return super().clean()
+            if username and password:
+                try:
+                    user = User.objects.get(email=username)
+                    if user.check_password(password) and not user.is_active:
+                        self._inactive_user = user
+                except User.DoesNotExist:
+                    pass
+            raise
 
     @property
-    def inactive_user(self) -> Any:  # noqa: D102
+    def inactive_user(self) -> User | None:  # noqa: D102
         return self._inactive_user

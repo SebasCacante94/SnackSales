@@ -49,7 +49,7 @@ class LoginView(auth_views.LoginView):
 class LogoutView(auth_views.LogoutView):
     """Logout view that redirects to the login page."""
 
-    next_page = reverse_lazy("accounts:login")
+    next_page = reverse_lazy("accounts:login")  # type: ignore[assignment]
 
 
 class PasswordResetView(auth_views.PasswordResetView):
