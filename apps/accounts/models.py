@@ -5,11 +5,19 @@ login identifier. first_name and last_name are required fields
 because they appear on vendor receipts (FR-019).
 """
 
+import uuid
 from typing import ClassVar
 
 import uuid_utils
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+
+from apps.accounts.managers import UserManager
+
+
+def generate_uuid7() -> uuid.UUID:
+    """Generate a UUIDv7 and return it as a standard uuid.UUID."""
+    return uuid.UUID(bytes=uuid_utils.uuid7().bytes)
 
 
 class User(AbstractUser):
@@ -23,7 +31,7 @@ class User(AbstractUser):
 
     id = models.UUIDField(
         primary_key=True,
-        default=uuid_utils.uuid7,
+        default=generate_uuid7,
         editable=False,
     )
     email = models.EmailField(
@@ -40,6 +48,8 @@ class User(AbstractUser):
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS: ClassVar[list[str]] = ["first_name", "last_name"]
+
+    objects: ClassVar[UserManager] = UserManager()
 
     class Meta:
         """Metadata for the User model."""

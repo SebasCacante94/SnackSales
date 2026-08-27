@@ -73,7 +73,7 @@ known-first-party = ["apps", "config", "core"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
 "*/tests/*" = ["D"]
-"*/migrations/*" = ["D", "E402", "E501"]
+"*/migrations/*" = ["D", "E402", "E501", "RUF012"]
 "*/models.py" = ["RUF012"]
 "config/settings/*" = ["D", "E501", "F403", "F405"]
 

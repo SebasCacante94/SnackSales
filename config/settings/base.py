@@ -95,6 +95,11 @@ AUTH_PASSWORD_VALIDATORS = [
 # Custom User model
 AUTH_USER_MODEL = "accounts.User"
 
+# Authentication backends (email-based login)
+AUTHENTICATION_BACKENDS = [
+    "apps.accounts.forms.EmailBackend",
+]
+
 # Internationalization
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

@@ -1,5 +1,6 @@
+import uuid
+
 import pytest
-import uuid_utils
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 
@@ -54,7 +55,7 @@ class TestUserModel:
             last_name="Pérez",
         )
 
-        assert isinstance(user.pk, uuid_utils.UUID)
+        assert isinstance(user.pk, uuid.UUID)
 
     @pytest.mark.django_db
     def test_create_user_when_valid_data_should_succeed(self) -> None:
@@ -70,4 +71,4 @@ class TestUserModel:
         assert user.email == "vendor@example.com"
         assert user.first_name == "Carlos"
         assert user.last_name == "Pérez"
-        assert isinstance(user.pk, uuid_utils.UUID)
+        assert isinstance(user.pk, uuid.UUID)
