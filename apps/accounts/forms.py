@@ -15,7 +15,12 @@ else:
 
 
 class LoginForm(AuthenticationForm):
-    """Login form using email instead of username."""
+    """Login form using email instead of username.
+
+    Overrides ``clean`` solely to detect inactive users after
+    ``authenticate()`` returns ``None``.  On the happy path no
+    extra query is performed, ``super().clean()`` handles everything.
+    """
 
     username = forms.EmailField(
         label="Correo electrónico",
@@ -41,17 +46,28 @@ class LoginForm(AuthenticationForm):
         try:
             return super().clean()
         except ValidationError:
-            username = self.cleaned_data.get("username")
-            password = self.cleaned_data.get("password")
-
-            if username and password:
-                try:
-                    user = User.objects.get(email=username)
-                    if user.check_password(password) and not user.is_active:
-                        self._inactive_user = user
-                except User.DoesNotExist:
-                    pass
+            self._check_inactive_user()
             raise
+
+    def _check_inactive_user(self) -> None:
+        """Detect an inactive user after failed authentication.
+
+        Only queries the database when authentication has already failed,
+        so the happy path (valid credentials + active user) pays no extra
+        cost.  ``check_password`` is called to distinguish *inactive +
+        correct password* (show inactive message) from *inactive + wrong
+        password* (show generic message).
+        """
+        username = self.cleaned_data.get("username")
+        password = self.cleaned_data.get("password")
+        if not username or not password:
+            return
+        try:
+            user = User.objects.get(email=username)
+        except User.DoesNotExist:
+            return
+        if not user.is_active and user.check_password(password):
+            self._inactive_user = user
 
     @property
     def inactive_user(self) -> User | None:  # noqa: D102
