@@ -13,7 +13,7 @@ from apps.accounts.models import User
 
 
 @admin.register(User)
-class UserAdmin(DjangoUserAdmin):
+class UserAdmin(DjangoUserAdmin):  # type: ignore[type-arg]
     """Admin for the custom User model with email as the primary field.
 
     Note on ``is_superuser``: This flag grants unrestricted access and
@@ -22,6 +22,10 @@ class UserAdmin(DjangoUserAdmin):
     other superuser accounts, but in normal operation regular vendors
     must never receive this flag. Protect against accidental elevation
     by limiting who can modify this field (see ``get_readonly_fields``).
+
+    The ``type: ignore`` below is required because django-stubs declares
+    ``UserAdmin`` as generic, but the Django 6.1 runtime class is not
+    subscriptable - generic subclassing would crash the admin autodiscover.
     """
 
     model = User

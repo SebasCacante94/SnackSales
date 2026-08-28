@@ -86,6 +86,10 @@ plugins = ["mypy_django_plugin.main"]
 module = ["environ"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["uuid_utils._uuid_utils"]
+ignore_missing_imports = true
+
 [tool.django-stubs]
 django_settings_module = "config.settings.dev"
 
