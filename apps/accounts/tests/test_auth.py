@@ -190,6 +190,29 @@ class TestDeactivatedUserBlocking:
         )
         assert "_auth_user_id" not in django_client.session
 
+    @pytest.mark.django_db
+    def test_login_when_user_inactive_wrong_password_should_show_generic_error(
+        self,
+    ) -> None:
+        user = User.objects.create_user(
+            email="inactive@example.com",
+            password="testpass123",
+            first_name="Inactive",
+            last_name="User",
+        )
+        user.is_active = False
+        user.save()
+
+        django_client = Client()
+        response = django_client.post(
+            reverse("accounts:login"),
+            {"username": "inactive@example.com", "password": "wrongpass"},
+        )
+        assert response.status_code == 200
+        messages = list(get_messages(response.wsgi_request))
+        assert not any("inactiva" in str(m).lower() for m in messages)
+        assert any("inválidos" in str(m) or "incorrectos" in str(m) for m in messages)
+
 
 # ---------------------------------------------------------------------------
 # Logout view tests
