@@ -46,7 +46,6 @@ class Product(UUIDModel):
         "foto",
         upload_to="products/",
         blank=True,
-        default="",
     )
     created_at = models.DateTimeField(
         "fecha de creación",
