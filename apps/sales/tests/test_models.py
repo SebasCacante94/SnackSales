@@ -19,7 +19,7 @@ class TestSaleItemModel:
         """SaleItem.__str__ should show product and quantity."""
         from apps.products.models import Product
 
-        product = Product(name="Papas Limón", price="1500.00")
+        product = Product(name="Papas Limón")
         item = SaleItem(product=product, quantity=5)
         assert str(item).endswith("x5")
 

@@ -29,6 +29,6 @@ class TestPriceListItemModel:
     def test_str_should_show_list_product_and_price(self) -> None:
         """PriceListItem.__str__ should show list, product, and price."""
         price_list = PriceList(name="Lista A")
-        product = Product(name="Papas Limón", price="1500.00")
+        product = Product(name="Papas Limón")
         item = PriceListItem(price_list=price_list, product=product, price="1500.00")
         assert str(item) == "Lista A - Papas Limón: 1500.00"

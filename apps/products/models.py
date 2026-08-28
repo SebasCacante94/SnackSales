@@ -13,16 +13,22 @@ class Product(UUIDModel):
     """A snack product available for sale.
 
     Attributes:
+        code: Optional free-form product code. Its format is a pending
+            business decision (FR-026); no validation in the MVP.
         name: Display name of the product.
         description: Optional longer description of the product.
-        price: Base retail price. This is used as a reference; actual sale
-            prices are resolved through PriceList assignments.
         is_active: Soft deactivation flag - inactive products cannot be
             added to new sales, but remain visible in historical data.
         photo: Optional product photo.
         created_at: Timestamp of product creation.
     """
 
+    code = models.CharField(
+        "código",
+        max_length=50,
+        blank=True,
+        default="",
+    )
     name = models.CharField(
         "nombre",
         max_length=200,
@@ -31,11 +37,6 @@ class Product(UUIDModel):
         "descripción",
         blank=True,
         default="",
-    )
-    price = models.DecimalField(
-        "precio base",
-        max_digits=10,
-        decimal_places=2,
     )
     is_active = models.BooleanField(
         "activo",
