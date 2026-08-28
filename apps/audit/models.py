@@ -74,6 +74,7 @@ class AuditLog(UUIDModel):
         PRODUCT_CREATED = "PRODUCT_CREATED", "Producto creado"
         PRODUCT_UPDATED = "PRODUCT_UPDATED", "Producto actualizado"
         PRODUCT_DEACTIVATED = "PRODUCT_DEACTIVATED", "Producto desactivado"
+        PRODUCT_ACTIVATED = "PRODUCT_ACTIVATED", "Producto reactivado"
         PRICE_LIST_CREATED = "PRICE_LIST_CREATED", "Lista de precios creada"
         PRICE_LIST_UPDATED = "PRICE_LIST_UPDATED", "Lista de precios actualizada"
         SALE_REGISTERED = "SALE_REGISTERED", "Venta registrada"
