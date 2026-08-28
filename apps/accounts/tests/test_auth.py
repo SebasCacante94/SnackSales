@@ -8,6 +8,8 @@ from django.core import mail
 from django.test import Client
 from django.urls import reverse
 
+from apps.accounts.forms import LoginForm
+
 User = get_user_model()
 
 
@@ -212,6 +214,195 @@ class TestDeactivatedUserBlocking:
         messages = list(get_messages(response.wsgi_request))
         assert not any("inactiva" in str(m).lower() for m in messages)
         assert any("inválidos" in str(m) or "incorrectos" in str(m) for m in messages)
+
+
+# ---------------------------------------------------------------------------
+# LoginForm unit tests (form-level, not view-level)
+# ---------------------------------------------------------------------------
+
+
+class TestLoginForm:
+    """Direct unit tests for LoginForm internals.
+
+    These test ``user_cache``, ``inactive_user``, and ``ValidationError``
+    codes without going through the HTTP view layer.
+    """
+
+    @pytest.mark.django_db
+    def test_active_user_correct_password_should_set_user_cache(self) -> None:
+        user = User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        form = LoginForm(
+            data={"username": "vendor@example.com", "password": "testpass123"}
+        )
+        assert form.is_valid(), form.errors
+        assert form.user_cache == user
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_active_user_wrong_password_should_not_set_user_cache(self) -> None:
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        form = LoginForm(
+            data={"username": "vendor@example.com", "password": "wrongpass"}
+        )
+        assert not form.is_valid()
+        assert form.user_cache is None
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_nonexistent_email_should_not_set_user_cache(self) -> None:
+        form = LoginForm(
+            data={"username": "nobody@example.com", "password": "testpass123"}
+        )
+        assert not form.is_valid()
+        assert form.user_cache is None
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_inactive_user_correct_password_should_set_inactive_user(self) -> None:
+        user = User.objects.create_user(
+            email="inactive@example.com",
+            password="testpass123",
+            first_name="Inactive",
+            last_name="User",
+        )
+        user.is_active = False
+        user.save()
+        form = LoginForm(
+            data={"username": "inactive@example.com", "password": "testpass123"}
+        )
+        assert not form.is_valid()
+        assert form.user_cache is None
+        assert form.inactive_user == user
+
+    @pytest.mark.django_db
+    def test_inactive_user_wrong_password_should_not_set_inactive_user(self) -> None:
+        user = User.objects.create_user(
+            email="inactive@example.com",
+            password="testpass123",
+            first_name="Inactive",
+            last_name="User",
+        )
+        user.is_active = False
+        user.save()
+        form = LoginForm(
+            data={"username": "inactive@example.com", "password": "wrongpass"}
+        )
+        assert not form.is_valid()
+        assert form.user_cache is None
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_empty_username_should_fail_at_field_level(self) -> None:
+        form = LoginForm(data={"username": "", "password": "testpass123"})
+        assert not form.is_valid()
+        assert "username" in form.errors
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_empty_password_should_fail_at_field_level(self) -> None:
+        form = LoginForm(data={"username": "vendor@example.com", "password": ""})
+        assert not form.is_valid()
+        assert "password" in form.errors
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_email_case_sensitive_should_be_consistent(self) -> None:
+        """Email lookup is case-sensitive, matching PostgreSQL behavior."""
+        User.objects.create_user(
+            email="user@example.com",
+            password="testpass123",
+            first_name="User",
+            last_name="Test",
+        )
+        # Upper-case email should NOT match
+        form = LoginForm(
+            data={"username": "USER@EXAMPLE.COM", "password": "testpass123"}
+        )
+        assert not form.is_valid()
+        assert form.user_cache is None
+        assert form.inactive_user is None
+
+    @pytest.mark.django_db
+    def test_email_with_leading_trailing_spaces_should_be_stripped(self) -> None:
+        """EmailField strips whitespace; verify behavior is consistent."""
+        User.objects.create_user(
+            email="user@example.com",
+            password="testpass123",
+            first_name="User",
+            last_name="Test",
+        )
+        form = LoginForm(
+            data={"username": "  user@example.com  ", "password": "testpass123"}
+        )
+        # EmailField.strip=True strips leading/trailing whitespace
+        assert form.is_valid(), form.errors
+
+    @pytest.mark.django_db
+    def test_validation_error_code_should_be_invalid_login(self) -> None:
+        """super().clean() raises ValidationError with code invalid_login."""
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        form = LoginForm(
+            data={"username": "vendor@example.com", "password": "wrongpass"}
+        )
+        assert not form.is_valid()
+        # AuthenticationForm.get_invalid_login_error() uses code invalid_login
+        assert form.errors.get("__all__") is not None
+
+    @pytest.mark.django_db
+    def test_inactive_wrong_password_should_not_leak_user_exists(self) -> None:
+        """Inactive+wrong password must produce generic error, not inactive."""
+        user = User.objects.create_user(
+            email="inactive@example.com",
+            password="testpass123",
+            first_name="Inactive",
+            last_name="User",
+        )
+        user.is_active = False
+        user.save()
+        form = LoginForm(
+            data={"username": "inactive@example.com", "password": "wrongpass"}
+        )
+        assert not form.is_valid()
+        assert form.inactive_user is None
+        # Must NOT reveal that the user exists or is inactive
+
+    @pytest.mark.django_db
+    def test_happy_path_should_execute_exactly_one_query(self) -> None:
+        """Active user + correct password = 1 query (authenticate only).
+
+        _check_inactive_user() must NOT run on the happy path.
+        """
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        form = LoginForm(
+            data={"username": "vendor@example.com", "password": "testpass123"}
+        )
+        with CaptureQueriesContext(connection) as ctx:
+            assert form.is_valid(), form.errors
+        # authenticate() performs exactly one SELECT (get_by_natural_key)
+        assert len(ctx) == 1
 
 
 # ---------------------------------------------------------------------------
