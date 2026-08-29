@@ -19,12 +19,20 @@ class PriceList(UUIDModel):
     a Client's assigned list does not contain a specific Product.
 
     Attributes:
+        code: Optional free-form price list code. Its format is a pending
+            business decision (FR-026); no validation in the MVP.
         name: Display name of the price list.
         is_default: Whether this is the fallback list. Only one list may
             have this flag set to True at any time.
         created_at: Timestamp of list creation.
     """
 
+    code = models.CharField(
+        "código",
+        max_length=50,
+        blank=True,
+        default="",
+    )
     name = models.CharField(
         "nombre",
         max_length=200,
