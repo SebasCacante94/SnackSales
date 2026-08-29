@@ -10,10 +10,12 @@ Prices are not managed here; they live in ``apps.pricing`` through
 
 Audit integration (``PRODUCT_CREATED``, ``PRODUCT_UPDATED``,
 ``PRODUCT_DEACTIVATED``, ``PRODUCT_ACTIVATED``) is a deliberate later
-ticket. Once wired, the record call belongs immediately after ``save()``
-in ``create_product``, and after each branch change in
+ticket. The event catalog already defines these values on
+``AuditLog.Action``, but emitting records from this module is not wired
+yet. Once that ticket is in progress, the record call belongs immediately
+after ``save()`` in ``create_product``, and after each branch change in
 ``deactivate_product`` and ``activate_product``; no service should import
-``apps.audit`` until that ticket is in progress.
+``apps.audit`` until then.
 """
 
 from __future__ import annotations

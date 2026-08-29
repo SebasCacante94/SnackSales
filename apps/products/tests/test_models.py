@@ -22,7 +22,7 @@ class TestProductModel:
         assert product.description == ""
 
     def test_photo_when_not_provided_should_be_empty(self) -> None:
-        """Photo should default to empty string."""
+        """Photo should be empty (blank=True) when no image is uploaded."""
         product = Product(name="Chips")
         assert product.photo == ""
 

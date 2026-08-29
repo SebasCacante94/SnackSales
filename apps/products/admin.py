@@ -133,7 +133,7 @@ class ProductAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         self,
         request: HttpRequest,
         obj_display: str,
-        _obj_id: int,
+        _obj_id: str,  # type: ignore[override]  # Django stubs assume int PKs; Product uses UUID7 (FR-026).
     ) -> HttpResponseRedirect:
         """Return an accurate success message after individual deactivation.
 
