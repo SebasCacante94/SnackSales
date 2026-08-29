@@ -352,7 +352,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
 - Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
 - Cada Venta tiene un Comprobante asociado.
-- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta) genera un Registro de auditoría.
+- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto) genera un Registro de auditoría.
 
 ### Estados relevantes
 
@@ -448,7 +448,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 
 ## 15. Auditoría
 
-- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, desactivación).
+- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, activación/reactivación y desactivación).
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.

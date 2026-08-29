@@ -110,7 +110,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 66. As the system, I want AuditLog records to be immutable (no edit or delete from the application), so that the audit trail is tamper-proof
 67. As the system, I want one AuditLog record per modified field on UPDATE operations, so that changes are granular and traceable
 68. As the system, I want semantic actions like `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED` to be supported in addition to field-level changes, so that business events are clearly represented
-69. As the system, I want AuditLog entries for: Sale creation/modification/cancellation, PriceList creation/price changes/default status changes, User creation/deactivation, Client creation/edit/deactivation/PriceList assignment, Product creation/edit/deactivation, and Permission changes
+69. As the system, I want AuditLog entries for: Sale creation/modification/cancellation, PriceList creation/price changes/default status changes, User creation/deactivation, Client creation/edit/deactivation/PriceList assignment, Product creation/edit/deactivation/reactivation, and Permission changes
 
 ## Implementation Decisions
 
@@ -185,7 +185,7 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - `AuditLog` model: user, timestamp, action, entity_type, entity_id (UUID), field (nullable), old_value (nullable), new_value (nullable)
 - One record per modified field on UPDATE; CREATE and DELETE generate single records with appropriate nulls
-- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, etc.
+- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, `PRODUCT_DEACTIVATED`, `PRODUCT_ACTIVATED`, etc.
 - Implementation: explicit service for business-critical events + Django signals as auxiliary for generic CRUD
 - Immutable from application layer: no user-facing edit or delete
 
