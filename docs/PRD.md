@@ -307,6 +307,8 @@ BR-007  Un Usuario general solo puede modificar o anular las ventas que él mism
 BR-008  No existe, por ahora, límite de tiempo para modificar o anular una venta (sujeto a revisión futura por el negocio).
 BR-009  Los clientes y productos no se eliminan físicamente; se desactivan, preservando el historial de ventas asociado.
 BR-010  El conjunto de permisos de un Usuario general parte de una base por rol, pero puede ser individualmente ajustado por el Administrador.
+BR-011  Los precios siempre se expresan en pesos colombianos (COP) enteros; no se permiten decimales ni centavos (ej. 1250, nunca 1250.50). Un valor con centavos distintos de cero debe rechazarse, nunca redondearse ni truncarse.
+BR-012  El precio de un producto en una lista es de al menos 50 COP; un valor menor, cero o negativo no tiene sentido económico y debe rechazarse (decisión de diseño del dominio colombiano, no exigida en la entrevista).
 ```
 
 ---

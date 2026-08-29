@@ -1,11 +1,14 @@
 """Tests for the pricing domain models."""
 
-from decimal import Decimal
-
 import pytest
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
-from apps.pricing.models import PriceList, PriceListItem
+from apps.pricing.models import (
+    DEFAULT_PRICELIST_NAME,
+    MIN_PRICE,
+    PriceList,
+    PriceListItem,
+)
 from apps.products.models import Product
 
 
@@ -47,21 +50,19 @@ class TestPriceListItemModel:
     def test_str_should_show_list_product_and_price(self) -> None:
         """PriceListItem.__str__ should show list, product, and price."""
         price_list = PriceList(name="Lista A")
-        product = Product(name="Papas Limón")
-        item = PriceListItem(price_list=price_list, product=product, price="1500.00")
-        assert str(item) == "Lista A - Papas Limón: 1500.00"
+        product = Product(name="Papas Lim�n")
+        item = PriceListItem(price_list=price_list, product=product, price=1500)
+        assert str(item) == "Lista A - Papas Lim�n: 1500"
 
     @pytest.mark.django_db
     def test_same_product_in_same_list_should_be_rejected(self) -> None:
         """The unique (price_list, product) constraint must reject duplicates."""
         price_list = PriceList.objects.create(name="Lista A")
-        product = Product.objects.create(name="Papas Limón")
-        PriceListItem.objects.create(
-            price_list=price_list, product=product, price="1500.00"
-        )
-        with pytest.raises(IntegrityError):
+        product = Product.objects.create(name="Papas Lim�n")
+        PriceListItem.objects.create(price_list=price_list, product=product, price=1500)
+        with pytest.raises(IntegrityError), transaction.atomic():
             PriceListItem.objects.create(
-                price_list=price_list, product=product, price="2000.00"
+                price_list=price_list, product=product, price=2000
             )
 
     @pytest.mark.django_db
@@ -69,22 +70,67 @@ class TestPriceListItemModel:
         """The same product may appear in different price lists."""
         list_a = PriceList.objects.create(name="Lista A")
         list_b = PriceList.objects.create(name="Lista B")
-        product = Product.objects.create(name="Papas Limón")
-        PriceListItem.objects.create(
-            price_list=list_a, product=product, price="1500.00"
-        )
-        PriceListItem.objects.create(
-            price_list=list_b, product=product, price="1600.00"
-        )
+        product = Product.objects.create(name="Papas Lim�n")
+        PriceListItem.objects.create(price_list=list_a, product=product, price=1500)
+        PriceListItem.objects.create(price_list=list_b, product=product, price=1600)
         assert PriceListItem.objects.filter(product=product).count() == 2
 
     @pytest.mark.django_db
-    def test_price_should_be_stored_as_decimal(self) -> None:
-        """PriceListItem.price should round-trip as a Decimal, never a float."""
+    def test_price_should_be_stored_as_integer(self) -> None:
+        """PriceListItem.price should round-trip as an int, never a float."""
         price_list = PriceList.objects.create(name="Lista A")
-        product = Product.objects.create(name="Papas Limón")
+        product = Product.objects.create(name="Papas Lim�n")
         item = PriceListItem.objects.create(
-            price_list=price_list, product=product, price="1500.00"
+            price_list=price_list, product=product, price=1500
         )
         item.refresh_from_db()
-        assert item.price == Decimal("1500.00")
+        assert item.price == 1500
+        assert isinstance(item.price, int)
+
+    @pytest.mark.django_db
+    def test_price_below_minimum_should_be_rejected_by_check_constraint(self) -> None:
+        """A price below the 50-COP minimum must violate the DB check constraint."""
+        price_list = PriceList.objects.create(name="Lista A")
+        product = Product.objects.create(name="Papas Lim�n")
+        with pytest.raises(IntegrityError), transaction.atomic():
+            PriceListItem.objects.create(
+                price_list=price_list, product=product, price=49
+            )
+
+    @pytest.mark.django_db
+    def test_price_at_minimum_should_be_accepted_by_check_constraint(self) -> None:
+        """A price exactly at the minimum passes the DB check constraint."""
+        price_list = PriceList.objects.create(name="Lista A")
+        product = Product.objects.create(name="Papas Lim�n")
+        item = PriceListItem.objects.create(
+            price_list=price_list, product=product, price=MIN_PRICE
+        )
+        item.refresh_from_db()
+        assert item.price == MIN_PRICE
+
+
+class TestPriceListDefaultInvariant:
+    """Tests for the 'exactly one default list' invariant at the DB level."""
+
+    @pytest.mark.django_db
+    def test_initialized_system_should_have_exactly_one_default(self) -> None:
+        """After init the bootstrap migration leaves exactly one default."""
+        assert PriceList.objects.filter(is_default=True).count() == 1
+        assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
+
+    @pytest.mark.django_db
+    def test_second_default_row_should_be_rejected_by_partial_unique_index(
+        self,
+    ) -> None:
+        """The partial unique index rejects a second default (concurrency guard)."""
+        with pytest.raises(IntegrityError), transaction.atomic():
+            PriceList.objects.create(name="Lista B", is_default=True)
+        assert PriceList.objects.filter(is_default=True).count() == 1
+
+    @pytest.mark.django_db
+    def test_adding_normal_lists_should_keep_exactly_one_default(self) -> None:
+        """Adding non-default lists must never duplicate or drop the default."""
+        PriceList.objects.create(name="Lista B")
+        PriceList.objects.create(name="Lista C")
+        assert PriceList.objects.count() == 3
+        assert PriceList.objects.filter(is_default=True).count() == 1

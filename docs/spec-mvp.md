@@ -162,6 +162,13 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 - ReceiptSequence: table with (year, last_number), SELECT FOR UPDATE for concurrency safety
 - AuditLog: independent model, immutable, one record per modified field; supports semantic actions
 
+### Pricing (monetary representation)
+
+- Prices are expressed in Colombian pesos (COP) as **whole integers only** — no decimals or cents (e.g. 1250, never 1250.50). This matches the COD/Cash-and-carry nature of the business and avoids floating-point errors (BR-011).
+- `PriceListItem.price` is a `PositiveIntegerField`; a value with non-zero cents (from any source, including decimal strings) is **rejected**, never rounded or truncated (BR-011).
+- The admin inline form and the `add_pricelist_item` service reject non-integer values uniformly; both also enforce the minimum of 50 COP (`MIN_PRICE`), backed by a DB `CheckConstraint` (BR-012).
+- The minimum unit for any reference to money is the peso; future `resolve_price`/sale totals operate directly on integers without precision loss.
+
 ### Sale lifecycle
 
 - No drafts; sale created as `active` immediately upon vendor confirmation

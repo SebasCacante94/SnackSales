@@ -20,13 +20,18 @@ class UnresolvablePriceError(SnackSalesError):
 
 
 class DuplicateDefaultPriceListError(SnackSalesError):
-    """Raised when a PriceList is created as default but another already exists.
+    """Raised when a second default PriceList would be produced.
 
-    Creation is the strict path: a second default must never silently
-    appear, and the invariant "at most one default list" (FR-014) must hold
-    at every point in time. Promoting an existing list to default goes
-    through ``set_default_pricelist``, which intentionally un-sets the
-    previous default counterpart rather than raising.
+    Once the system is initialized a default always exists: the bootstrap
+    migration creates it, and the *only* way to change WHICH list is
+    default is ``set_default_pricelist``, which atomically un-sets the
+    previous one. ``create_pricelist`` never creates or promotes a default
+    anymore, so this exception surfaces only when the "exactly one default"
+    invariant (FR-014) is about to be violated - e.g. a concurrent
+    ``set_default_pricelist`` that trips the partial unique index, or a
+    defensive call to ``create_pricelist(is_default=True)`` while a default
+    already exists. It guarantees the invariant at "at most one" regardless
+    of code path.
     """
 
     def __init__(self) -> None:
@@ -59,6 +64,8 @@ class DuplicatePriceListItemError(SnackSalesError):
     database enforces this via the unique ``(price_list, product)``
     constraint; this service-level exception gives the Presentation layer
     a friendly, actionable error instead of an unhandled IntegrityError.
+    Also raised when the database constraint trips during a concurrent
+    insert that slipped past the service pre-check.
     """
 
     def __init__(self, product_name: str, price_list_name: str) -> None:
@@ -66,4 +73,41 @@ class DuplicatePriceListItemError(SnackSalesError):
         super().__init__(
             f"El producto '{product_name}' ya tiene un precio en la lista "
             f"'{price_list_name}'. Cada producto solo puede aparecer una vez por lista."
+        )
+
+
+class PriceBelowMinimumError(SnackSalesError):
+    """Raised when a PriceListItem price is below the domain minimum.
+
+    The business rule (Colombian context) states a product price must be
+    at least 50 Colombian pesos; a lower or zero value has no economic
+    meaning and would corrupt reports/totals. Prices are whole pesos, so
+    the minimum is the integer 50. Not specified in the PRD - it is a
+    project design decision enforced both in the service and by a DB
+    ``CheckConstraint``.
+    """
+
+    def __init__(self, price: object, minimum: object) -> None:
+        """Initialize with the offending and minimum values for context."""
+        super().__init__(
+            f"El precio debe ser de al menos {minimum} pesos (COP) enteros. "
+            f"Se recibió: {price}."
+        )
+
+
+class NonIntegerPriceError(SnackSalesError):
+    """Raised when a PriceListItem price is not a whole number of pesos.
+
+    The COP domain expresses prices only in integer pesos (never fractions),
+    so a fractional value such as ``"50.50"`` has no meaning and must be
+    rejected rather than silently rounded or truncated. The rejection
+    happens up front at the service layer (``normalize_price``) and in the
+    admin inline form, and the model column is an integer, so a fractional
+    value can never be persisted.
+    """
+
+    def __init__(self, price: object) -> None:
+        """Initialize with the offending value for context."""
+        super().__init__(
+            f"El precio debe ser un número entero de pesos (COP). Se recibió: {price}."
         )
