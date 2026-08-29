@@ -1,6 +1,9 @@
 """Tests for the pricing domain services."""
 
+import uuid
+from decimal import Decimal
 from typing import Any, cast
+from unittest import mock
 
 import pytest
 
@@ -63,6 +66,56 @@ class TestCreatePriceList:
         assert PriceList.objects.count() == 1
 
     @pytest.mark.django_db
+    def test_create_with_empty_string_name_should_raise(self) -> None:
+        """``name=""`` must be rejected and must not persist a list."""
+        with pytest.raises(PriceListNameRequiredError):
+            create_pricelist(name="")
+        assert PriceList.objects.count() == 1
+
+    @pytest.mark.django_db
+    def test_create_with_single_space_name_should_raise(self) -> None:
+        """``name=" "`` must be rejected like an empty name."""
+        with pytest.raises(PriceListNameRequiredError):
+            create_pricelist(name=" ")
+        assert PriceList.objects.count() == 1
+
+    @pytest.mark.django_db
+    def test_create_invalid_name_should_not_persist_any_new_list(self) -> None:
+        """An invalid name must never leave any of its attempted rows behind."""
+        for name in ("", " ", "   "):
+            with pytest.raises(PriceListNameRequiredError):
+                create_pricelist(name=name)
+        assert PriceList.objects.count() == 1
+
+    @pytest.mark.django_db
+    def test_create_without_code_should_default_to_empty(self) -> None:
+        """An absent code is stored as an empty string."""
+        price_list = create_pricelist(name="Lista A")
+        price_list.refresh_from_db()
+        assert price_list.code == ""
+
+    @pytest.mark.django_db
+    def test_create_with_freeform_code_should_be_accepted(self) -> None:
+        """Free-form codes are accepted; no format rule exists (FR-026 pending)."""
+        for code in ("ABC-123", "001-A"):
+            price_list = create_pricelist(name=f"Lista {code}", code=code)
+            price_list.refresh_from_db()
+            assert price_list.code == code
+
+    @pytest.mark.django_db
+    def test_create_should_generate_uuid7_pk(self) -> None:
+        """The created list must have a UUIDv7 primary key (FR-026)."""
+        price_list = create_pricelist(name="Lista A")
+        assert isinstance(price_list.pk, uuid.UUID)
+        assert price_list.pk.version == 7
+
+    @pytest.mark.django_db
+    def test_create_should_set_created_at_automatically(self) -> None:
+        """created_at must be populated automatically on creation."""
+        price_list = create_pricelist(name="Lista A")
+        assert price_list.created_at is not None
+
+    @pytest.mark.django_db
     def test_create_normal_list_should_keep_exactly_one_default(self) -> None:
         """Creating a normal list must leave exactly one default (the seed)."""
         create_pricelist(name="Lista A")
@@ -76,6 +129,8 @@ class TestCreatePriceList:
         with pytest.raises(DuplicateDefaultPriceListError):
             create_pricelist(name="Lista General", is_default=True)
         assert PriceList.objects.filter(is_default=True).count() == 1
+        assert not PriceList.objects.filter(name="Lista General").exists()
+        assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
 
 
 class TestSetDefaultPriceList:
@@ -140,6 +195,55 @@ class TestSetDefaultPriceList:
         set_default_pricelist(current)
         assert PriceList.objects.filter(is_default=True).count() == 1
 
+    @pytest.mark.django_db
+    def test_promote_should_preserve_uuids_and_other_fields(self) -> None:
+        """A promotion must only flip is_default; every other field is untouched."""
+        previous = self._current_default()
+        promoted = create_pricelist(name="Lista A", code="A")
+        previous_uuid = previous.pk
+        promoted_uuid = promoted.pk
+        previous_created = previous.created_at
+        promoted_created = promoted.created_at
+        set_default_pricelist(promoted)
+        previous.refresh_from_db()
+        promoted.refresh_from_db()
+        assert promoted.pk == promoted_uuid
+        assert previous.pk == previous_uuid
+        assert promoted.created_at == promoted_created
+        assert previous.created_at == previous_created
+        assert promoted.name == "Lista A"
+        assert promoted.code == "A"
+        assert previous.name == DEFAULT_PRICELIST_NAME
+        assert previous.code == ""
+        assert promoted.is_default is True
+        assert previous.is_default is False
+
+    @pytest.mark.django_db
+    def test_promote_when_race_trips_index_should_translate_integrity_error(
+        self,
+    ) -> None:
+        """A concurrent promotion that trips the partial index surfaces as a
+        domain error.
+
+        The unique-index backstop is exercised deterministically by simulating
+        the race state: the patched ``update`` no-op keeps the previous default
+        in place, so saving the promoted list as default trips the partial
+        unique index. The service must translate the IntegrityError into
+        ``DuplicateDefaultPriceListError`` and leave exactly one default.
+        """
+        default_before = self._current_default()
+        promoted = create_pricelist(name="Lista Concurrente")
+        with mock.patch.object(PriceList, "objects") as patched_manager:
+            patched_filter = patched_manager.filter.return_value
+            patched_filter.exclude.return_value.update.return_value = None
+            with pytest.raises(DuplicateDefaultPriceListError):
+                set_default_pricelist(promoted)
+        assert PriceList.objects.filter(is_default=True).count() == 1
+        assert PriceList.objects.get(is_default=True).pk == default_before.pk
+        assert PriceList.objects.get(pk=promoted.pk).is_default is False
+        create_pricelist(name="Lista Posterror")
+        assert PriceList.objects.filter(is_default=True).count() == 1
+
 
 class TestAddPriceListItem:
     """Tests for add_pricelist_item."""
@@ -195,7 +299,7 @@ class TestAddPriceListItem:
     def test_add_price_below_minimum_should_raise(self) -> None:
         """A price below the 50-COP minimum must be rejected by the service."""
         price_list, product = self._make_list_and_product()
-        for price in (49, 0, -5):
+        for price in (49, 1, 0, -5):
             with pytest.raises(PriceBelowMinimumError):
                 add_pricelist_item(price_list, product, price)
         assert PriceListItem.objects.count() == 0
@@ -219,17 +323,86 @@ class TestAddPriceListItem:
         assert not PriceListItem.objects.filter(product=product).exists()
 
     @pytest.mark.django_db
-    def test_add_float_price_should_be_rejected(self) -> None:
-        """A float, even an integral one, is out of the service contract."""
+    def test_add_remaining_fractional_values_should_be_rejected(self) -> None:
+        """Values from the current COP contract that are never persisted."""
         price_list, product = self._make_list_and_product()
-        with pytest.raises(NonIntegerPriceError):
-            add_pricelist_item(price_list, product, cast(Any, 1250.0))
+        for price in ("50.99", "1250.50", "50.123", "50.01"):
+            with pytest.raises(NonIntegerPriceError):
+                add_pricelist_item(price_list, product, price)
+        assert PriceListItem.objects.count() == 0
+        assert not PriceListItem.objects.filter(price__in=(50, 1250, 1251)).exists()
+
+    @pytest.mark.django_db
+    def test_add_non_numeric_empty_and_ambiguous_strings_should_be_rejected(
+        self,
+    ) -> None:
+        """Non-numeric, empty, and ambiguous strings trip NonIntegerPriceError."""
+        price_list, product = self._make_list_and_product()
+        for price in ("abc", "", ",", "12,5", "1,000", "0x10", "50x"):
+            with pytest.raises(NonIntegerPriceError):
+                add_pricelist_item(price_list, product, price)
+        assert PriceListItem.objects.count() == 0
+
+    @pytest.mark.django_db
+    def test_add_representative_whole_prices_should_be_accepted(self) -> None:
+        """Representative whole-COP values are all accepted and stored intact."""
+        price_list = create_pricelist(name="Lista A")
+        for price in (50, 100, 1250, 100000):
+            product = Product.objects.create(name=f"Papas {price}")
+            item = add_pricelist_item(price_list, product, price)
+            assert item.price == price
+            assert isinstance(item.price, int)
+
+    @pytest.mark.django_db
+    def test_add_should_generate_uuid7_pk(self) -> None:
+        """A PriceListItem gets a UUIDv7 primary key (FR-026)."""
+        price_list, product = self._make_list_and_product()
+        item = add_pricelist_item(price_list, product, 1500)
+        assert isinstance(item.pk, uuid.UUID)
+        assert item.pk.version == 7
+
+    @pytest.mark.django_db
+    def test_add_multiple_products_to_same_list_should_succeed(self) -> None:
+        """Different products can be priced together in the same list."""
+        price_list = create_pricelist(name="Lista A")
+        first = Product.objects.create(name="Papas Limón")
+        second = Product.objects.create(name="Papas BBQ")
+        add_pricelist_item(price_list, first, 1500)
+        add_pricelist_item(price_list, second, 1800)
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
+
+    @pytest.mark.django_db
+    def test_concurrent_duplicate_should_translate_integrity_error(self) -> None:
+        """A duplicate that slips past the pre-check still surfaces as a domain error.
+
+        The unique (price_list, product) constraint is the real guarantee under
+        concurrency. The pre-check is defeated deterministically so the save
+        trips the constraint; the service must translate the IntegrityError into
+        ``DuplicatePriceListItemError``, persist nothing, and stay usable.
+        """
+        price_list, product = self._make_list_and_product()
+        add_pricelist_item(price_list, product, 1500)
+        with mock.patch.object(PriceListItem, "objects") as patched_manager:
+            patched_manager.filter.return_value.exists.return_value = False
+            with pytest.raises(DuplicatePriceListItemError):
+                add_pricelist_item(price_list, product, 2000)
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+        other = Product.objects.create(name="Papas BBQ")
+        add_pricelist_item(price_list, other, 1500)
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
+
+    @pytest.mark.django_db
+    def test_add_float_price_should_be_rejected(self) -> None:
+        """Floats are out of the service contract, regardless of their value."""
+        price_list, product = self._make_list_and_product()
+        for price in (1250.0, 50.01, 1250.5):
+            with pytest.raises(NonIntegerPriceError):
+                add_pricelist_item(price_list, product, cast(Any, price))
+        assert PriceListItem.objects.count() == 0
 
     @pytest.mark.django_db
     def test_add_decimal_object_should_be_rejected(self) -> None:
         """A Decimal, even ``Decimal("1250.00")``, is out of the service contract."""
-        from decimal import Decimal
-
         price_list, product = self._make_list_and_product()
         with pytest.raises(NonIntegerPriceError):
             add_pricelist_item(price_list, product, cast(Any, Decimal("1250.00")))
@@ -303,3 +476,35 @@ class TestUpdatePriceList:
         update_pricelist(other, name="Lista Renombrada", code="B")
         assert PriceList.objects.filter(is_default=True).get().pk == default.pk
         assert other.is_default is False
+
+    @pytest.mark.django_db
+    def test_update_with_empty_code_should_be_valid(self) -> None:
+        """Clearing a code to an empty string is allowed (code is optional)."""
+        price_list = create_pricelist(name="Lista A", code="A")
+        update_pricelist(price_list, name="Lista A", code="")
+        price_list.refresh_from_db()
+        assert price_list.code == ""
+
+    @pytest.mark.django_db
+    def test_update_with_empty_name_should_raise_and_not_persist(self) -> None:
+        """``name=""`` is rejected exactly like a whitespace-only name."""
+        price_list = create_pricelist(name="Lista A", code="A")
+        with pytest.raises(PriceListNameRequiredError):
+            update_pricelist(price_list, name="", code="B")
+        refreshed = PriceList.objects.get(pk=price_list.pk)
+        assert refreshed.name == "Lista A"
+        assert refreshed.code == "A"
+
+    @pytest.mark.django_db
+    def test_update_of_default_list_should_keep_it_default(self) -> None:
+        """Editing the default list's fields must not remove its default flag."""
+        default = PriceList.objects.get(is_default=True)
+        default_pk = default.pk
+        update_pricelist(default, name="Lista Renombrada", code="DEF")
+        default.refresh_from_db()
+        assert default.pk == default_pk
+        assert default.name == "Lista Renombrada"
+        assert default.code == "DEF"
+        assert default.is_default is True
+        assert PriceList.objects.filter(is_default=True).count() == 1
+        assert PriceList.objects.get(is_default=True).pk == default_pk

@@ -1,20 +1,23 @@
 """Tests for the pricing Django Admin configuration."""
 
+import re
 from typing import Any
 
 import pytest
 from django.contrib import admin as django_admin
 from django.contrib import messages
 from django.contrib.admin import site
-from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.contrib.messages import get_messages
 from django.contrib.messages.storage.fallback import FallbackStorage
+from django.forms import IntegerField
 from django.forms.models import BaseInlineFormSet, inlineformset_factory
 from django.http import HttpRequest
+from django.test import Client as AdminClient
 from django.test import RequestFactory
 from django.urls import reverse
 
+from apps.accounts.models import User
 from apps.customers.models import Client
 from apps.pricing.admin import (
     PriceListAdmin,
@@ -32,7 +35,36 @@ from apps.pricing.models import (
 from apps.pricing.services import add_pricelist_item, create_pricelist
 from apps.products.models import Product
 
-User = get_user_model()
+
+def _make_superuser() -> User:
+    """Return a staff superuser able to reach admin views."""
+    user = User.objects.create_superuser(
+        email="admin@snacksales.com",
+        password="s3cret-password",
+        first_name="Admin",
+        last_name="Dueño",
+    )
+    user.is_staff = True
+    user.user_permissions.add(*Permission.objects.all())
+    user.save()
+    return user
+
+
+def _management_fields(client: AdminClient, url: str) -> dict[str, str]:
+    """Extract the inline formset management-form values from the add page."""
+    response = client.get(url)
+    assert response.status_code == 200
+    content = response.content.decode()
+    fields: dict[str, str] = {}
+    total_match = re.search(r'name="([^"]*-TOTAL_FORMS)" value="([^"]*)"', content)
+    assert total_match, "no inline management form found on the add page"
+    prefix = total_match.group(1)[: -len("-TOTAL_FORMS")]
+    for suffix in ("TOTAL_FORMS", "INITIAL_FORMS", "MIN_NUM_FORMS", "MAX_NUM_FORMS"):
+        field = f"{prefix}-{suffix}"
+        match = re.search(rf'name="{re.escape(field)}" value="([^"]*)"', content)
+        assert match, field
+        fields[field] = match.group(1)
+    return fields
 
 
 def _make_admin() -> PriceListAdmin:
@@ -122,6 +154,45 @@ def test_is_default_should_not_be_editable_form_field() -> None:
     """is_default must not be an editable field on PriceListForm."""
     form = PriceListForm()
     assert "is_default" not in form.fields
+
+
+@pytest.mark.django_db
+def test_mark_as_default_should_be_registered_as_admin_action() -> None:
+    """The 'Marcar como lista predeterminada' action must be exposed."""
+    request = _make_request()
+    request.user = _make_superuser()
+    assert "mark_as_default" in _make_admin().get_actions(request)
+
+
+@pytest.mark.django_db
+def test_admin_add_view_should_create_pricelist_with_stripped_name() -> None:
+    """The real admin add view persists a valid list routing through the service."""
+    client = AdminClient()
+    client.force_login(_make_superuser())
+    url = reverse("admin:pricing_pricelist_add")
+    data = _management_fields(client, url)
+    data.update({"name": "  Lista Mayorista  ", "code": ""})
+    response = client.post(url, data, follow=True)
+    assert response.status_code == 200
+    created = PriceList.objects.get(name="Lista Mayorista")
+    assert created.code == ""
+    assert created.is_default is False
+
+
+@pytest.mark.django_db
+def test_admin_add_view_blank_name_should_show_friendly_error_and_not_persist() -> None:
+    """Blank and whitespace-only names render a friendly inline error in admin."""
+    client = AdminClient()
+    client.force_login(_make_superuser())
+    url = reverse("admin:pricing_pricelist_add")
+    for name in ("", "   "):
+        data = _management_fields(client, url)
+        data.update({"name": name, "code": ""})
+        response = client.post(url, data)
+        assert response.status_code == 200
+        assert b"obligatorio" in response.content
+        assert not PriceList.objects.filter(name=name).exists()
+    assert PriceList.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -307,6 +378,38 @@ def test_inline_editing_row_without_changing_product_should_not_false_positive()
         prefix="prices",
     )
     assert formset.is_valid() is True
+
+
+@pytest.mark.django_db
+def test_inline_editing_price_should_update_in_place_without_second_row() -> None:
+    """Changing an item's price edits the row in place; no duplicate is created."""
+    parent = create_pricelist(name="Lista A")
+    product = Product.objects.create(name="Papas Limón")
+    item = add_pricelist_item(parent, product, "1500.00")
+    formset_cls = _inline_formset_class()
+    formset = formset_cls(
+        data=_formset_data(
+            "prices",
+            [{"id": item.pk, "product": product.pk, "price": "1750.00"}],
+        ),
+        instance=parent,
+        prefix="prices",
+    )
+    assert formset.is_valid() is True
+    formset.save()
+    assert PriceListItem.objects.filter(price_list=parent).count() == 1
+    refreshed = PriceListItem.objects.get(pk=item.pk)
+    assert refreshed.price == 1750
+    assert isinstance(refreshed.price, int)
+
+
+@pytest.mark.django_db
+def test_inline_form_price_field_min_value_should_be_min_price() -> None:
+    """The inline price field enforces the domain minimum (MIN_PRICE)."""
+    form = PriceListItemInlineForm()
+    price_field = form.fields["price"]
+    assert isinstance(price_field, IntegerField)
+    assert price_field.min_value == MIN_PRICE
 
 
 def _price_form(product: Product, price: str) -> PriceListItemInlineForm:

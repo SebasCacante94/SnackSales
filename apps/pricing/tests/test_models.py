@@ -76,6 +76,40 @@ class TestPriceListItemModel:
         assert PriceListItem.objects.filter(product=product).count() == 2
 
     @pytest.mark.django_db
+    def test_different_products_in_same_list_should_be_allowed(self) -> None:
+        """Different products can be priced together in one list."""
+        price_list = PriceList.objects.create(name="Lista A")
+        first = Product.objects.create(name="Papas Uno")
+        second = Product.objects.create(name="Papas Dos")
+        PriceListItem.objects.create(price_list=price_list, product=first, price=1500)
+        PriceListItem.objects.create(price_list=price_list, product=second, price=1800)
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
+
+    @pytest.mark.django_db
+    def test_deleting_pricelist_should_cascade_delete_items(self) -> None:
+        """Deleting a PriceList removes its items via CASCADE."""
+        price_list = PriceList.objects.create(name="Lista A")
+        product = Product.objects.create(name="Papas Uno")
+        item = PriceListItem.objects.create(
+            price_list=price_list, product=product, price=1500
+        )
+        price_list.delete()
+        assert not PriceListItem.objects.filter(pk=item.pk).exists()
+        assert Product.objects.filter(pk=product.pk).exists()
+
+    @pytest.mark.django_db
+    def test_deleting_product_should_cascade_delete_items(self) -> None:
+        """Deleting a Product removes its price entries via CASCADE."""
+        price_list = PriceList.objects.create(name="Lista A")
+        product = Product.objects.create(name="Papas Uno")
+        item = PriceListItem.objects.create(
+            price_list=price_list, product=product, price=1500
+        )
+        product.delete()
+        assert not PriceListItem.objects.filter(pk=item.pk).exists()
+        assert PriceList.objects.filter(pk=price_list.pk).exists()
+
+    @pytest.mark.django_db
     def test_price_should_be_stored_as_integer(self) -> None:
         """PriceListItem.price should round-trip as an int, never a float."""
         price_list = PriceList.objects.create(name="Lista A")
@@ -117,6 +151,19 @@ class TestPriceListDefaultInvariant:
         """After init the bootstrap migration leaves exactly one default."""
         assert PriceList.objects.filter(is_default=True).count() == 1
         assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
+
+    @pytest.mark.django_db
+    def test_initial_default_should_have_no_items(self) -> None:
+        """The bootstrap default starts empty; items are added by Administrators."""
+        default = PriceList.objects.get(is_default=True)
+        assert default.items.count() == 0
+
+    @pytest.mark.django_db
+    def test_initial_default_should_have_valid_uuid_and_timestamps(self) -> None:
+        """The bootstrap default carries a UUIDv7 pk and an auto-created timestamp."""
+        default = PriceList.objects.get(is_default=True)
+        assert default.pk.version == 7
+        assert default.created_at is not None
 
     @pytest.mark.django_db
     def test_second_default_row_should_be_rejected_by_partial_unique_index(
