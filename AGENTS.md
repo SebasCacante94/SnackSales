@@ -168,7 +168,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions |
 | `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
-| `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; price resolution logic |
+| `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence` | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | Read-only queries over `sales`; Administrator dashboard metrics | Filtering and aggregation only - no writes; dashboard loads once per page view, no auto-refresh |
 | `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
@@ -205,7 +205,9 @@ translation drift between docs and code.
   (see Code Quality, Section 14).
 - Services are plain functions or small stateless classes in `services.py`,
   named as use cases: `register_sale(...)`, `cancel_sale(...)`,
-  `resolve_price(client, product)`, `deactivate_client(client)`.
+  `resolve_price(client, product)`, `deactivate_client(client)`,
+  `set_default_pricelist(pricelist)`, `deactivate_pricelist(pricelist)`,
+  `reactivate_pricelist(pricelist)`.
 - Services raise typed domain exceptions (`core/exceptions.py` or
   app-local exceptions); they never construct `HttpResponse` objects.
 - Views are thin: parse/validate input via a Django Form, call exactly one
@@ -235,6 +237,18 @@ executable checks in services, not as comments:
 - A `Vendor` may only modify/cancel `Sale`s where they are the registered
   vendor (BR-007) - enforced in the service layer, not only via UI hiding.
 - Deactivating a `Product` or `Client` never touches historical `Sale` data.
+- `PriceList` deactivation is logical (`is_active`), never a hard delete -
+  the row, UUID, items, and history survive (BR-009, `docs/spec-mvp.md` US 70).
+- The default `PriceList` is **untouchable**: it can never be deactivated or
+  deleted, and only stops being default when explicitly replaced through
+  `set_default_pricelist` (FR-028 / BR-013).
+- A `PriceList` assigned to one or more `Client`s **cannot be deactivated**;
+  the system never reassigns `Client`s automatically (FR-029 / BR-014 / US 72).
+- At most **5 active** `PriceList`s may exist at once (the default counts
+  toward the cap); the ceiling is enforced under a transaction-scoped
+  `pg_advisory_xact_lock` so it holds even under concurrent create/reactivate
+  (FR-030 / BR-015 / BR-016 / US 74-75). A deactivated list is simply
+  reactivated if a slot is free - inactive lists consume no quota.
 - A `Sale` is mutable in place (`active` → `modified` | `cancelled`), per
   ADR 0005 - there is no versioning, no draft state, no limit on the number
   of modifications (BR-008).
@@ -254,7 +268,9 @@ executable checks in services, not as comments:
 
 Domain exceptions should be specific and map to something a view can
 present as a form/flash error, e.g. `UnresolvablePriceError`,
-`SaleNotOwnedByVendorError`, `InactiveClientError`.
+`SaleNotOwnedByVendorError`, `InactiveClientError`,
+`DefaultPriceListUntouchableError`, `PriceListAssignedToClientsError`,
+`ActivePriceListQuotaExceededError`, `NonIntegerPriceError`.
 
 ---
 
@@ -277,7 +293,15 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 - Use database constraints (not just service-level checks) for invariants
   that must hold regardless of code path: non-nullable `Client.price_list`,
   unique `(price_list, product)` on `PriceListItem`, unique `event year`
-  on `ReceiptSequence`.
+  on `ReceiptSequence`. A partial unique index on `PriceList.is_default`
+  (where true) guarantees at most one default; a `CheckConstraint`
+  (`price >= MIN_PRICE`, 50 COP) backs BR-012.
+- The 5-active `PriceList` quota **cannot be a SQL constraint** (PostgreSQL
+  cannot count rows inside a check) - it is enforced in the service under a
+  transaction-scoped `pg_advisory_xact_lock` that serializes create and
+  reactivate, so the ceiling holds even concurrently (BR-015). This is the
+  single allowed raw-SQL advisory-lock call alongside the `ReceiptSequence`
+  row lock.
 - Index fields used in `reports` filters (`Sale.created_at`, `Sale.client`,
   `Sale.vendor`) since Section 16 of `docs/PRD.md` requires filtering by all three.
 - `AuditLog` rows are write-once from the application layer: no update/delete
@@ -394,6 +418,11 @@ treat these as non-negotiable coverage, not aspirational:
    sequential numbers (this is the test that exercises the `SELECT ...
    FOR UPDATE` locking from ADR 0003 - it must run against real
    PostgreSQL, not a mock).
+7. PriceList lifecycle: default untouchable, client-assigned block, idempotent
+   deactivate/reactivate, and the 5-active quota on create/reactivate -
+   including a real concurrent race at the quota edge that must yield exactly
+   one winner (`docs/spec-mvp.md`, Testing Decisions; exercises the
+   `pg_advisory_xact_lock` from BR-015).
 
 ---
 
@@ -404,6 +433,8 @@ TDD is expected for:
 - The sale lifecycle state machine (`active` → `modified` | `cancelled`).
 - `ReceiptSequence` numbering logic (concurrency-sensitive code deserves a
   failing test for the race condition before the fix).
+- The PriceList lifecycle and its 5-active quota (the concurrent-quota race,
+  like receipt numbering, deserves a failing test for the race before the fix).
 
 TDD is optional (but tests are still required before merging) for:
 - Simple CRUD views with no business logic beyond form validation.
@@ -429,8 +460,10 @@ first, then backfill tests before considering the work done.
   UPPER_SNAKE_CASE constants, `is_`/`has_`/`can_` for booleans. Avoid
   generic names (`helpers.py`, `utils.py`, `manager.py`) - name things
   after the domain concept they represent.
-- **Monetary values**: `DecimalField` in models, `Decimal` in Python -
-  never `float` for prices or totals.
+- **Monetary values**: prices are integer Colombian pesos (COP) - `PositiveIntegerField`
+  in models (`PriceListItem.price`), `int`/`Decimal` in Python (BR-011: fractions are
+  rejected, never rounded or truncated). Never `float` for prices or totals. Where
+  totals do not derive from prices, prefer `Decimal`; no money value is ever a float.
 
 ---
 
