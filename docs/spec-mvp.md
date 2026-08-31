@@ -110,7 +110,16 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 66. As the system, I want AuditLog records to be immutable (no edit or delete from the application), so that the audit trail is tamper-proof
 67. As the system, I want one AuditLog record per modified field on UPDATE operations, so that changes are granular and traceable
 68. As the system, I want semantic actions like `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED` to be supported in addition to field-level changes, so that business events are clearly represented
-69. As the system, I want AuditLog entries for: Sale creation/modification/cancellation, PriceList creation/price changes/default status changes, User creation/deactivation, Client creation/edit/deactivation/PriceList assignment, Product creation/edit/deactivation/reactivation, and Permission changes
+69. As the system, I want AuditLog entries for: Sale creation/modification/cancellation, PriceList creation/price changes/default status changes/deactivation/reactivation, User creation/deactivation, Client creation/edit/deactivation/PriceList assignment, Product creation/edit/deactivation/reactivation, and Permission changes
+
+### Ciclo de vida de listas de precios
+
+70. As an Administrator, I want to deactivate a PriceList without deleting it, so that its prices stop being assignable while its row, UUID, items, and history are preserved
+71. As an Administrator, I want the system to reject deactivating the default PriceList, so that the price-resolution fallback is never removed
+72. As an Administrator, I want the system to reject deactivating a PriceList assigned to Clients, so that clients' commercial conditions never change silently and I reassign affected Clients explicitly first
+73. As an Administrator, I want to reactivate a previously deactivated PriceList, so that I can bring a list back into use
+74. As the system, I want at most 5 active PriceLists at any time (the default counts toward the cap), so that the pricing catalog stays manageable
+75. As the system, I want the active cap to be enforced even under concurrent create/reactivate operations, so that it can never be exceeded
 
 ## Implementation Decisions
 
@@ -154,7 +163,9 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 - Optional `code` field on Client, Product, PriceList — free text, no validation in MVP
 - Client: always has exactly one PriceList (never null); deactivation preserves history
 - Product: active/inactive, optional photo via `ImageField` + `default_storage`; deactivation preserves history
-- PriceList: one marked as default (fallback); assigned to one or more Clients
+- PriceList: one marked as default (fallback); assigned to one or more Clients; active/inactive via logical deactivation
+- PriceList lifecycle: the default PriceList is untouchable (never deactivated or deleted; only explicit promotion through `set_default_pricelist` replaces it); a PriceList assigned to Clients cannot be deactivated (no automatic reassignment, the operator reassigns explicitly); there is no hard delete - deactivation preserves the row, UUID, items, and history
+- PriceList active quota: at most 5 active PriceLists at once (the default counts); enforced in services under a transaction-scoped `pg_advisory_xact_lock`, guaranteeing the ceiling even under concurrent create/reactivate
 - PriceListItem: explicit model (price_list, product, price) with unique constraint on (price_list, product); no M2M direct
 - Sale: states `active` → `modified` | `cancelled`; no draft state; created as `active` immediately
 - SaleItem: product, quantity, unit_price (frozen at sale creation), subtotal
@@ -192,7 +203,7 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - `AuditLog` model: user, timestamp, action, entity_type, entity_id (UUID), field (nullable), old_value (nullable), new_value (nullable)
 - One record per modified field on UPDATE; CREATE and DELETE generate single records with appropriate nulls
-- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, `PRODUCT_DEACTIVATED`, `PRODUCT_ACTIVATED`, etc.
+- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, `PRODUCT_DEACTIVATED`, `PRODUCT_ACTIVATED`, `PRICE_LIST_DEACTIVATED`, `PRICE_LIST_ACTIVATED`, etc.
 - Implementation: explicit service for business-critical events + Django signals as auxiliary for generic CRUD
 - Immutable from application layer: no user-facing edit or delete
 
@@ -220,6 +231,7 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
   - **Permission enforcement**: verify Vendor cannot access admin-only views, cannot modify other Vendors' Sales
   - **AuditLog generation**: verify correct records are created for each auditable operation
   - **Receipt number concurrency**: verify concurrent sale creation produces unique, sequential receipt numbers
+  - **PriceList lifecycle service**: default untouchable, client-assigned block, idempotent deactivate/activate, and the 5-active quota on create/reactivate (including a concurrent-creation race that must allow exactly one winner)
 - Prior art: project already configured with pytest markers (`unit`, `integration`, `e2e`) and factory-boy dependency
 
 ## Out of Scope

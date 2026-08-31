@@ -219,8 +219,13 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Flujos alternativos:**
   - El administrador edita precios existentes en una lista.
   - El administrador marca una lista como predeterminada (fallback).
-- **Errores:** Ninguno crítico identificado; una lista puede tener productos sin precio definido (comportamiento esperado, no un error).
-- **Postcondiciones:** La lista queda disponible para ser asignada a clientes y utilizada en la resolución de precios durante una venta.
+  - El administrador desactiva o reactiva una lista de precios: desactivar es el mecanismo de baja lógica; la lista nunca se elimina físicamente.
+- **Errores:**
+  - Una lista puede tener productos sin precio definido (comportamiento esperado, no un error).
+  - Desactivar la lista predeterminada se rechaza (la predeterminada es intocable).
+  - Desactivar una lista asignada a clientes se rechaza; el administrador debe reasignar a los clientes antes de continuar.
+  - Crear o reactivar una lista cuando ya hay 5 activas se rechaza (cupo máximo).
+- **Postcondiciones:** La lista queda disponible para ser asignada a clientes y utilizada en la resolución de precios durante una venta; si se desactivó, deja de poder asignarse a nuevos clientes conservando su historial.
 
 ### UC-006 — Consultar ventas (Administrador)
 
@@ -275,7 +280,7 @@ FR-009  Todo cliente debe tener asignada una lista de precios; si no se especifi
 FR-010  El Administrador puede crear, editar y desactivar productos.
 FR-011  Un producto debe registrar como mínimo: nombre y estado. Descripción y foto son opcionales.
 FR-012  El sistema no gestiona categorías ni variantes jerárquicas de producto; cada producto es una entidad independiente.
-FR-013  El Administrador puede crear y editar listas de precios, incluyendo el precio de productos individuales dentro de cada lista.
+FR-013  El Administrador puede crear, editar, desactivar y reactivar listas de precios, incluyendo el precio de productos individuales dentro de cada lista.
 FR-014  Debe existir una lista de precios marcada como predeterminada, usada como fallback.
 FR-015  Al resolver el precio de un producto para un cliente, el sistema debe usar el precio de la lista del cliente si existe; si no existe, debe usar el precio de la lista predeterminada; si tampoco existe allí, el producto no debe mostrarse como disponible para ese cliente.
 FR-016  El Usuario general puede buscar y seleccionar únicamente clientes activos para registrar una venta.
@@ -290,6 +295,9 @@ FR-024  El Administrador puede consultar el listado de ventas con filtros por fe
 FR-025  El Administrador puede consultar el detalle y comprobante de cualquier venta individual.
 FR-026  Las entidades principales (cliente, producto, lista de precios) deben contar con un identificador interno (UUID7) y un campo de código único, libre y opcional, sin formato validado en el MVP.
 FR-027  La interfaz debe ser responsive, con una experiencia optimizada para uso en celular (vendedor) y en escritorio (administrador).
+FR-028  La lista de precios predeterminada no puede desactivarse ni eliminarse; solo deja de ser predeterminada al ser reemplazada por otra mediante la acción explícita del Administrador.
+FR-029  Una lista de precios asignada a uno o más clientes no puede desactivarse; el sistema nunca reasigna clientes automáticamente y el Administrador debe reasignarlos explícitamente antes de desactivarla.
+FR-030  El sistema permite un máximo de 5 listas de precios activas a la vez (la lista predeterminada cuenta dentro del cupo); crear o reactivar una lista cuando el cupo está lleno debe rechazarse.
 ```
 
 ---
@@ -305,10 +313,14 @@ BR-005  Una venta ya confirmada conserva el precio con el que fue registrada, in
 BR-006  Un producto sin precio resoluble (ni en la lista del cliente ni en la predeterminada) no puede venderse a ese cliente.
 BR-007  Un Usuario general solo puede modificar o anular las ventas que él mismo registró.
 BR-008  No existe, por ahora, límite de tiempo para modificar o anular una venta (sujeto a revisión futura por el negocio).
-BR-009  Los clientes y productos no se eliminan físicamente; se desactivan, preservando el historial de ventas asociado.
+BR-009  Los clientes, productos y listas de precios no se eliminan físicamente; se desactivan, preservando el historial de ventas asociado.
 BR-010  El conjunto de permisos de un Usuario general parte de una base por rol, pero puede ser individualmente ajustado por el Administrador.
 BR-011  Los precios siempre se expresan en pesos colombianos (COP) enteros; no se permiten decimales ni centavos (ej. 1250, nunca 1250.50). Un valor con centavos distintos de cero debe rechazarse, nunca redondearse ni truncarse.
 BR-012  El precio de un producto en una lista es de al menos 50 COP; un valor menor, cero o negativo no tiene sentido económico y debe rechazarse (decisión de diseño del dominio colombiano, no exigida en la entrevista).
+BR-013  La lista de precios predeterminada es siempre activa e intocable: no puede desactivarse ni eliminarse, y solo deja de ser predeterminada al ser reemplazada explícitamente.
+BR-014  Una lista de precios asignada a uno o más clientes no puede desactivarse ni eliminarse; el sistema nunca reasigna clientes automáticamente.
+BR-015  En ningún momento pueden existir más de 5 listas de precios activas (la lista predeterminada cuenta dentro del cupo); el límite se garantiza incluso ante creación o reactivación concurrente.
+BR-016  Una lista de precios desactivada puede reactivarse si hay cupo disponible; las listas inactivas no consumen cupo.
 ```
 
 ---
@@ -339,7 +351,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Permiso**: acción concreta que puede activarse o desactivarse por usuario (ej. "crear cliente", "anular venta propia"). Relación muchos-a-muchos con Usuario.
 - **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), nombre, dirección, municipio, departamento, contacto, NIT (opcional), estado (activo/inactivo), lista de precios asignada.
 - **Producto**: snack vendible. Atributos: id (UUID7), código (opcional), nombre, descripción (opcional), foto (opcional), estado (activo/inactivo).
-- **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano).
+- **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano), estado (activo/inactivo).
 - **Precio de lista**: relación entre Lista de precios y Producto, con el valor del precio. No todo producto tiene precio en toda lista.
 - **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total.
 - **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal.
@@ -354,12 +366,13 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
 - Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
 - Cada Venta tiene un Comprobante asociado.
-- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto) genera un Registro de auditoría.
+- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios) genera un Registro de auditoría.
 
 ### Estados relevantes
 
 - **Cliente:** activo / inactivo.
 - **Producto:** activo / inactivo.
+- **Lista de precios:** activa / inactiva.
 - **Venta:** activa / modificada / anulada (sin eliminación física).
 - **Usuario:** activo / inactivo.
 
@@ -370,6 +383,9 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - No puede registrarse una Venta sin Cliente asociado.
 - Un Producto sin precio resoluble (ni en la lista del cliente ni en la lista predeterminada) no puede incluirse en una Venta para ese cliente.
 - Un Usuario general solo puede modificar/anular Ventas donde él mismo sea el vendedor registrado.
+- La lista de precios predeterminada es siempre activa y nunca puede desactivarse ni eliminarse.
+- Una lista de precios asignada a clientes no puede desactivarse; sus clientes nunca se reasignan automáticamente.
+- No pueden existir más de 5 listas de precios activas a la vez (la predeterminada cuenta dentro del cupo).
 
 ---
 
@@ -391,7 +407,7 @@ Administrador crea cliente con datos básicos → asigna lista de precios (o se 
 Administrador crea producto (nombre, descripción opcional, foto opcional) → producto queda activo por defecto → Administrador lo agrega con precio a una o más listas de precios → Administrador puede desactivarlo cuando ya no se venda.
 
 ### Gestión de listas de precios
-Administrador crea una lista → define precios por producto dentro de ella → asigna la lista a los clientes correspondientes → puede marcar una lista como predeterminada (fallback).
+Administrador crea una lista → define precios por producto dentro de ella → asigna la lista a los clientes correspondientes → puede marcar una lista como predeterminada (fallback). La predeterminada es intocable (no se desactiva ni elimina) y una lista con clientes asignados tampoco puede desactivarse; a lo sumo existen 5 listas activas. Una lista sin clientes y no predeterminada puede desactivarse, preservando su historial, y reactivarse después si hay cupo disponible.
 
 ### Registro de venta
 Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante.
@@ -450,7 +466,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 
 ## 15. Auditoría
 
-- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, activación/reactivación y desactivación).
+- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, activación/reactivación y desactivación).
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
@@ -544,6 +560,26 @@ Then el sistema deniega el acceso e informa que la cuenta está inactiva
 Given un administrador que modifica el precio de un producto en una lista
 When existe una venta previa ya registrada con ese producto
 Then el precio de la venta histórica no cambia (permanece el precio congelado al momento de la venta)
+
+Given un administrador que intenta desactivar la lista de precios predeterminada
+When confirma la desactivación
+Then el sistema rechaza la acción e informa que la lista predeterminada no puede desactivarse
+
+Given un administrador que intenta desactivar una lista de precios asignada a clientes
+When confirma la desactivación
+Then el sistema rechaza la acción e indica el número de clientes que deben reasignarse antes de continuar
+
+Given un administrador que desactiva una lista de precios sin clientes asignados y no predeterminada
+When confirma la desactivación
+Then la lista queda inactiva, conserva su historial, deja de poder asignarse a nuevos clientes y libera un cupo en el máximo de activas
+
+Given un administrador que desactiva una lista y luego la reactiva
+When aún quedan menos de 5 listas activas
+Then la lista vuelve a estar activa y puede asignarse a clientes nuevamente
+
+Given que ya existen 5 listas de precios activas
+When el administrador crea o reactiva una lista adicional
+Then el sistema rechaza la operación e informa que se alcanzó el cupo máximo de listas activas
 ```
 
 ---

@@ -37,7 +37,7 @@ Snack vendible. Entidad independiente sin categorías ni variantes jerárquicas.
 _Avoid_: artículo, ítem, producto
 
 **PriceList**:
-Agrupación de precios por producto, asignable a uno o más Clients. Exactamente una PriceList está marcada como predeterminada (fallback). Cuando un producto no tiene precio en la lista del Client, se busca en la predeterminada.
+Agrupación de precios por producto, asignable a uno o más Clients. Exactamente una PriceList está marcada como predeterminada (fallback). Cuando un producto no tiene precio en la lista del Client, se busca en la predeterminada. Tiene estado activo/inactivo y se desactiva en lugar de eliminarse (sin delete físico). La predeterminada nunca se desactiva ni se elimina; una lista asignada a Clients tampoco se desactiva sin reasignarlos antes.
 _Avoid_: lista de precios, tarifa
 
 **PriceListItem**:
@@ -80,5 +80,8 @@ _Avoid_: resolución de precio, lookup de precio
 - A Product without a resolvable price (neither in the Client's list nor in the default list) cannot be included in a Sale for that Client.
 - A Vendor can only modify or cancel Sales where they are the registered vendor.
 - Deactivating a Product or Client preserves all historical Sale data intact.
+- The default PriceList is always active and can never be deactivated or deleted; it stops being default only by explicit promotion through set_default_pricelist.
+- A PriceList assigned to one or more Clients cannot be deactivated; Clients are never reassigned automatically.
+- At most 5 PriceLists can be active at once (the default counts toward the cap); reactivating a deactivated PriceList requires an available slot.
 - Deactivating a User does not invalidate existing sessions.
 - A Sale always generates a Receipt atomically in the same transaction; a Sale without a Receipt cannot exist.
