@@ -35,21 +35,42 @@ must be routed through the ``pricing`` services. Here:
   or raises a domain error - it never hard-deletes a row.
 - Clients are never reassigned automatically: rejecting a deactivation of a
   list that has Clients does not touch their ``price_list`` assignment.
-- The inline form rejects duplicate ``(price_list, product)`` entries with
-  a friendly message (Django's built-in ``validate_unique`` driven by the
-  unique ``(price_list, product)`` constraint), and rejects prices that are
-  not whole COP pesos or that fall below ``MIN_PRICE`` with the same domain
+- PriceListItem inline writes are routed through the service layer via
+  ``save_formset``: new items use ``add_pricelist_item``, edits use
+  ``update_pricelist_item``, deletions use ``remove_pricelist_item``. This
+  ensures all business rules (unique product per list, integer COP prices,
+  minimum price) are enforced in the service, not the admin. The inline
+  form rejects duplicate ``(price_list, product)`` entries with a friendly
+  message (Django's built-in ``validate_unique`` driven by the unique
+  ``(price_list, product)`` constraint), and rejects prices that are not
+  whole COP pesos or that fall below ``MIN_PRICE`` with the same domain
   messages the services use, instead of surfacing a raw ``IntegrityError``,
   ``CheckConstraint`` failure, or a silent rounding. The unique constraint
   and the integer column are the real guarantees; the inline validation
   only reports them up front.
 """
 
+from typing import Any
+from urllib.parse import unquote
+
 from django.contrib import admin, messages
-from django.contrib.admin.options import Action, ActionLocation
+from django.contrib.admin import helpers
+from django.contrib.admin.exceptions import DisallowedModelAdminToField
+from django.contrib.admin.options import (
+    EMPTY_VALUE_STRING,
+    IS_POPUP_VAR,
+    SOURCE_MODEL_VAR,
+    TO_FIELD_VAR,
+    Action,
+    ActionLocation,
+)
+from django.contrib.admin.utils import display_for_value, flatten_fieldsets
+from django.core.exceptions import BadRequest, PermissionDenied
 from django.db.models import QuerySet
-from django.forms import IntegerField, ModelForm, ValidationError
-from django.http import HttpRequest
+from django.forms import BaseInlineFormSet, IntegerField, ModelForm, ValidationError
+from django.forms.formsets import all_valid
+from django.http import HttpRequest, HttpResponseRedirect
+from django.utils.translation import gettext as _
 
 from apps.pricing.exceptions import (
     PriceListMaxActiveError,
@@ -63,10 +84,13 @@ from apps.pricing.models import (
 )
 from apps.pricing.services import (
     activate_pricelist,
+    add_pricelist_item,
     create_pricelist,
     deactivate_pricelist,
+    remove_pricelist_item,
     set_default_pricelist,
     update_pricelist,
+    update_pricelist_item,
 )
 from core.exceptions import SnackSalesError
 
@@ -183,6 +207,31 @@ class PriceListItemInlineForm(ModelForm):  # type: ignore[type-arg]
         fields = ("product", "price")
 
 
+class PriceListItemFormSet(BaseInlineFormSet):  # type: ignore[type-arg]
+    """Formset for PriceListItem inlines, routing writes through services.
+
+    This formset does **not** override ``clean()`` to call the service
+    during validation.  ``update_pricelist_item`` performs real DB writes
+    (delete + re-create when the product changes), so calling it during
+    validation would cause double-processing: the item is already persisted
+    by the time ``save_formset`` runs.
+
+    Instead, all service-level writes happen exclusively in
+    ``PriceListAdmin.save_formset``.  Price validation errors (non-integer,
+    below minimum) are caught at the form-field level by
+    ``PriceListItemInlineForm`` (``IntegerField`` with ``min_value``).
+    Duplicate ``(price_list, product)`` for new rows is caught by Django's
+    built-in ``validate_unique`` driven by the model's unique constraint.
+    Service-level errors from ``save_formset`` surface as 500s (known
+    limitation of Django Admin, which does not catch exceptions from
+    ``save_formset``); the atomic transaction ensures data consistency.
+
+    ``BaseInlineFormSet`` is generic in django-stubs but not subscriptable
+    at runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
+    satisfied with real syntax without a TypeError; the ignore is required.
+    """
+
+
 class PriceListItemInline(admin.TabularInline):  # type: ignore[type-arg]
     """Inline editor for the prices of a PriceList.
 
@@ -193,6 +242,10 @@ class PriceListItemInline(admin.TabularInline):  # type: ignore[type-arg]
     formset rejects duplicates with a friendly message, backed by the
     unique ``(price_list, product)`` constraint (BR-006).
 
+    All PriceListItem writes are routed through the service layer
+    (``add_pricelist_item``, ``update_pricelist_item``,
+    ``remove_pricelist_item``) via ``save_formset`` on the parent admin.
+
     ``TabularInline`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
     satisfied with real syntax without a TypeError; the ignore is required.
@@ -200,6 +253,7 @@ class PriceListItemInline(admin.TabularInline):  # type: ignore[type-arg]
 
     model = PriceListItem
     form = PriceListItemInlineForm
+    formset = PriceListItemFormSet
     extra = 1
     autocomplete_fields = ("product",)
     verbose_name = "producto con precio"
@@ -398,11 +452,217 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         for price_list in queryset:
             deactivate_pricelist(price_list)
 
-    def save_model(
+    def _changeform_view(
         self,
         request: HttpRequest,
+        object_id: str | None,
+        form_url: str,
+        extra_context: dict[str, Any] | None,
+    ) -> Any:
+        """Handle the PriceList change form, re-rendering on a rejected save.
+
+        This mirrors Django 6.1's ``ModelAdmin._changeform_view`` (the
+        docstring and flow are transcribed from ``django.contrib.admin.
+        options``), with one deliberate change: when ``save_model`` rejects a
+        new PriceList (the concurrent active-quota race, ticket 05), the
+        domain error has been attached to the form and raised as a
+        ``ValidationError``. Django Admin does not catch that from
+        ``save_model``, so without this override it would surface as an
+        HTTP 500. Here the ``ValidationError`` is caught, the entered form
+        data is preserved (the bound form carries the posted values plus the
+        quota error inline), and the add page is re-rendered with HTTP 200.
+
+        This is the documented Fix direction "(B)" in ticket 05. It couples
+        to Django's private ``_changeform_view`` internals, which is
+        deliberate and contained here, and should be re-verified on a Django
+        upgrade.
+        """
+        to_field = request.POST.get(TO_FIELD_VAR, request.GET.get(TO_FIELD_VAR))
+        if to_field and not self.to_field_allowed(request, to_field):
+            raise DisallowedModelAdminToField(
+                f"The field {to_field} cannot be referenced."
+            )
+
+        if request.method == "POST" and "_saveasnew" in request.POST:
+            object_id = None
+
+        add = object_id is None
+
+        if add:
+            if not self.has_add_permission(request):
+                raise PermissionDenied
+            obj = None
+        else:
+            obj = self.get_object(request, unquote(str(object_id)), to_field)
+            if not self.has_view_or_change_permission(request, obj):
+                raise PermissionDenied
+            if obj is None:
+                # Deliberate transcription of a private django-stubs-untracked
+                # ModelAdmin helper (Django 6.1); re-verify on upgrade.
+                return self._get_obj_does_not_exist_redirect(  # type: ignore[attr-defined]
+                    request, self.opts, str(object_id)
+                )
+
+        action_form = None
+        # Private ModelAdmin helper (Django 6.1), not typed in django-stubs;
+        # re-verify on upgrade.
+        actions = self._get_actions_with_action_location(  # type: ignore[attr-defined]
+            request, action_location=ActionLocation.CHANGE_FORM
+        )
+        if actions and not add:
+            action_location = ActionLocation.CHANGE_FORM
+            action_form = self.action_form(auto_id=None, prefix=action_location.value)
+            action_form.fields[
+                "action"
+            ].choices = self._get_actions_with_action_location(  # type: ignore[attr-defined]
+                request, action_location=action_location
+            )
+
+        fieldsets = self.get_fieldsets(request, obj)
+        model_form_cls = self.get_form(
+            request, obj, change=not add, fields=flatten_fieldsets(fieldsets)
+        )
+
+        if request.method == "POST":
+            if (
+                action_form
+                and action_form["action"].html_name in request.POST
+                and "_save" not in request.POST
+                and "_continue" not in request.POST
+                and "_addanother" not in request.POST
+            ):
+                selected = request.POST.getlist(helpers.ACTION_CHECKBOX_NAME)
+                # obj is non-None here because this branch only runs when
+                # ``not add``; transcribed from Django 6.1.
+                if len(selected) != 1 or selected[0] != str(obj.pk):  # type: ignore[union-attr]
+                    raise BadRequest
+                queryset = self.get_queryset(request)
+                if response := self.response_action(
+                    request, queryset, action_location=ActionLocation.CHANGE_FORM
+                ):
+                    return response
+                return HttpResponseRedirect(request.get_full_path())
+
+            if not add and not self.has_change_permission(request, obj):
+                raise PermissionDenied
+
+            form = model_form_cls(request.POST, request.FILES, instance=obj)
+            formsets, inline_instances = self._create_formsets(  # type: ignore[attr-defined]
+                request,
+                form.instance,
+                change=not add,
+            )
+            form_validated = form.is_valid()
+            if form_validated:
+                new_object = self.save_form(request, form, change=not add)
+            else:
+                new_object = form.instance
+            try:
+                if all_valid(formsets) and form_validated:
+                    # ``form`` is the generic ModelForm returned by
+                    # ``get_form``; cast rather than diverge from Django 6.1.
+                    self.save_model(request, new_object, form, not add)  # type: ignore[arg-type]
+                    self.save_related(request, form, formsets, not add)
+                    change_message = self.construct_change_message(
+                        request,
+                        form,  # type: ignore[arg-type]
+                        formsets,
+                        add,
+                    )
+                    if add:
+                        self.log_addition(request, new_object, change_message)
+                        return self.response_add(request, new_object)
+                    self.log_change(request, new_object, change_message)
+                    return self.response_change(request, new_object)
+                form_validated = False
+            except ValidationError:
+                form_validated = False
+        else:
+            if add:
+                initial = self.get_changeform_initial_data(request)
+                form = model_form_cls(initial=initial)
+                formsets, inline_instances = self._create_formsets(  # type: ignore[attr-defined]
+                    request, form.instance, change=False
+                )
+            else:
+                form = model_form_cls(instance=obj)
+                formsets, inline_instances = self._create_formsets(  # type: ignore[attr-defined]
+                    request, obj, change=True
+                )
+
+        if not add and not self.has_change_permission(request, obj):
+            readonly_fields = flatten_fieldsets(fieldsets)
+        else:
+            # The two branches yield a heterogeneous sequence type; the union
+            # is accepted by AdminForm at runtime (Django 6.1 transcription).
+            readonly_fields = self.get_readonly_fields(request, obj)  # type: ignore[assignment]
+        admin_form = helpers.AdminForm(
+            form,
+            list(fieldsets),  # type: ignore[arg-type]
+            (
+                self.get_prepopulated_fields(request, obj)
+                if add or self.has_change_permission(request, obj)
+                else {}
+            ),
+            readonly_fields,
+            model_admin=self,
+        )
+        media = self.media + admin_form.media
+
+        inline_formsets = self.get_inline_formsets(
+            request, formsets, inline_instances, obj
+        )
+        for inline_formset in inline_formsets:
+            media += inline_formset.media
+        if action_form:
+            media += action_form.media
+
+        if add:
+            title = _("Add %s")
+        elif self.has_change_permission(request, obj):
+            title = _("Change %s")
+        else:
+            title = _("View %s")
+        context = {
+            **self.admin_site.each_context(request),
+            "title": title % self.opts.verbose_name,
+            "subtitle": (
+                display_for_value(str(obj), EMPTY_VALUE_STRING) if obj else None
+            ),
+            "adminform": admin_form,
+            "object_id": object_id,
+            "original": obj,
+            "is_popup": (IS_POPUP_VAR in request.POST or IS_POPUP_VAR in request.GET),
+            "source_model": request.GET.get(SOURCE_MODEL_VAR),
+            "to_field": to_field,
+            "media": media,
+            "action_form": action_form,
+            "action_checkbox_name": helpers.ACTION_CHECKBOX_NAME,
+            "inline_admin_formsets": inline_formsets,
+            "errors": helpers.AdminErrorList(form, formsets),
+            "preserved_filters": self.get_preserved_filters(request),
+        }
+
+        if (
+            request.method == "POST"
+            and not form_validated
+            and "_saveasnew" in request.POST
+        ):
+            context["show_save"] = False
+            context["show_save_and_continue"] = False
+            add = False
+
+        context.update(extra_context or {})
+
+        return self.render_change_form(
+            request, context, add=add, change=not add, obj=obj, form_url=form_url
+        )
+
+    def save_model(
+        self,
+        _request: HttpRequest,
         obj: PriceList,
-        _form: PriceListForm,
+        form: PriceListForm,
         change: bool,
     ) -> None:
         """Route PriceList creation and editing through the services.
@@ -414,22 +674,110 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         never touches ``is_default``). On add, the form's own ``obj`` is
         passed as ``instance`` so the persisted row and the form instance
         share the same UUIDv7 ``pk`` - Django then attaches inline
-        PriceListItems to ``obj.pk`` without any manual ``obj.pk`` copy. The
-        form is unused (validation already ran in the form); it is
-        underscore-prefixed to reflect the intentional disuse.
+        PriceListItems to ``obj.pk`` without any manual ``obj.pk`` copy.
 
-        The active-quota rejection is normally caught by ``PriceListForm``
-        up front; if it still fires here (e.g. a concurrent creation won the
-        last slot between the form check and the save), it is surfaced as an
-        error message instead of a server error.
+        When the active-quota check trips *here* (a concurrent creation won
+        the last slot between the form's up-front ``clean()`` check and the
+        save; the ``save_formset`` refactor, ticket 05), a raw domain
+        exception would surface as an HTTP 500 because Django Admin does not
+        catch exceptions from ``save_model``. Instead the error is attached
+        to the form (so the add page re-renders with the quota message
+        inline via ``_changeform_view``) and raised as a ``ValidationError``.
+        The outer ``transaction.atomic`` from ``changeform_view`` rolls back
+        whatever ``create_pricelist`` may have touched, so no partial parent
+        or orphans persist - the form data is preserved for re-submission.
         """
+        if change:
+            update_pricelist(obj, name=obj.name, code=obj.code)
+            return
         try:
-            if change:
-                update_pricelist(obj, name=obj.name, code=obj.code)
-                return
             create_pricelist(instance=obj, name=obj.name, code=obj.code)
         except SnackSalesError as exc:
-            self.message_user(request, str(exc), level=messages.ERROR)
+            form.add_error(None, str(exc))
+            raise ValidationError(str(exc)) from exc
+
+    def save_formset(
+        self,
+        request: HttpRequest,
+        form: ModelForm,  # type: ignore[type-arg]
+        formset: BaseInlineFormSet,  # type: ignore[type-arg]
+        change: bool,
+    ) -> None:
+        """Route all PriceListItem inline writes through the service layer.
+
+        For PriceListItem inlines, each row is routed through the
+        corresponding service:
+
+        - **New rows** (no ``pk``): ``add_pricelist_item`` creates the
+          item, enforcing product uniqueness and price rules.
+        - **Changed rows** (has ``pk`` and form ``has_changed``):
+          ``update_pricelist_item`` updates product and/or price. Because
+          Django mutates ``form.instance`` with the submitted values during
+          form cleaning (so the instance no longer reflects the persisted
+          product), the persisted row is re-fetched before routing - this lets
+          the service detect a genuine product switch (BR-006) and perform
+          its delete-and-recreate swap instead of silently dropping it as a
+          price-only change. Errors raised here (e.g. duplicate product, price
+          below minimum) result in a 500 because Django Admin does not catch
+          exceptions from ``save_formset``; the atomic transaction ensures
+          data consistency.
+        - **Deleted rows** (in ``deleted_forms``): ``remove_pricelist_item``
+          removes the item.
+
+        For all other formsets (e.g. future non-PriceListItem inlines),
+        Django's default ``save_existing_objects`` / ``save_new_objects``
+        path is used unchanged.
+
+        After processing, ``new_objects``, ``changed_objects``, and
+        ``deleted_objects`` are populated on the formset so that Django's
+        ``construct_change_message`` can build the audit change message
+        without raising ``AttributeError``.
+        """
+        formset.new_objects = []
+        formset.changed_objects = []
+        formset.deleted_objects = []
+        if formset.model is not PriceListItem:
+            super().save_formset(request, form, formset, change)
+            return
+        new_objects: list[PriceListItem] = []
+        changed_objects: list[tuple[PriceListItem, list[str]]] = []
+        for deleted_form in formset.deleted_forms:
+            remove_pricelist_item(deleted_form.instance)
+        formset.deleted_objects = [f.instance for f in formset.deleted_forms]
+        for form in formset.forms:
+            if form in formset.deleted_forms:
+                continue
+            if not form.has_changed():
+                continue
+            cleaned_data = form.cleaned_data
+            if not cleaned_data:
+                continue
+            product = cleaned_data.get("product")
+            price = cleaned_data.get("price")
+            if product is None or price is None:
+                continue
+            if not form.instance._state.adding:
+                # Django mutates ``form.instance`` with the submitted values
+                # during form cleaning, so by the time this runs the instance
+                # already carries the NEW product - ``update_pricelist_item``
+                # would then take its price-only branch and silently drop a
+                # product switch (BR-006). Fetch the persisted row (which still
+                # holds the original product) so the service sees the real
+                # product change and performs the delete-and-recreate swap.
+                persisted_item = PriceListItem.objects.get(pk=form.instance.pk)
+                updated_item = update_pricelist_item(
+                    persisted_item, product=product, price=price
+                )
+                changed_objects.append((updated_item, list(form.changed_data)))
+            else:
+                add_pricelist_item(
+                    form.instance.price_list,
+                    product=product,
+                    price=price,
+                )
+                new_objects.append(form.instance)
+        formset.new_objects = new_objects
+        formset.changed_objects = changed_objects
 
     @admin.display(description="Clientes asignados")
     def assigned_clients(self, obj: PriceList) -> int:

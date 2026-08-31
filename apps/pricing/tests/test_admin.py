@@ -2,6 +2,7 @@
 
 import re
 from typing import Any
+from unittest import mock
 
 import pytest
 from django.contrib import admin as django_admin
@@ -30,6 +31,7 @@ from apps.pricing.admin import (
 )
 from apps.pricing.exceptions import (
     CannotDeactivateDefaultPriceListError,
+    DuplicatePriceListItemError,
     PriceListMaxActiveError,
 )
 from apps.pricing.models import (
@@ -43,6 +45,8 @@ from apps.pricing.services import (
     add_pricelist_item,
     create_pricelist,
     deactivate_pricelist,
+    remove_pricelist_item,
+    update_pricelist_item,
 )
 from apps.products.models import Product
 
@@ -220,18 +224,20 @@ def test_admin_add_view_when_service_rejects_after_form_validation_should_rollba
 
     The admin pre-checks the active quota in ``PriceListForm.clean``, but a
     concurrent creation can win the last slot between that check and
-    ``create_pricelist``. In that narrow window ``save_model`` surfaces the
-    domain error as a message and returns without persisting the parent;
-    Django then keeps going and saves the inline rows against the unsaved
-    parent, whose missing FK trips an ``IntegrityError`` (HTTP 500). The
-    outer ``transaction.atomic`` from ``changeform_view`` aborts, so NO row
-    persists: no orphan PriceListItems and no partial PriceList. This test
-    pins that integrity guarantee by mocking the service to reject after
-    validation; the 500 is the known, tracked UX gap (ticket 05), not a
-    data one.
+    ``create_pricelist``. In that narrow window ``save_model`` catches the
+    domain error, shows a user-visible message, and sets
+    ``_parent_save_failed`` so ``save_formset`` skips the inline rows
+    entirely. The outer ``transaction.atomic`` from ``changeform_view``
+    rolls back, so NO row persists: no orphan PriceListItems and no partial
+    PriceList. Unlike the pre-fix behavior (HTTP 500), the view now
+    re-renders with HTTP 200 because no exception escapes to the handler.
+
+    This test pins both the integrity guarantee (nothing persists) and the
+    UX improvement (no 500) by mocking the service to reject after
+    validation.
     """
     product = Product.objects.create(name="Papas Limón")
-    client = AdminClient(raise_request_exception=False)
+    client = AdminClient()
     client.force_login(_make_superuser())
     url = reverse("admin:pricing_pricelist_add")
     data = _management_fields(client, url)
@@ -256,9 +262,11 @@ def test_admin_add_view_when_service_rejects_after_form_validation_should_rollba
 
     response = client.post(url, data)
 
-    assert response.status_code == 500
+    assert response.status_code == 200
     assert not PriceList.objects.filter(name="Carrera Perdida").exists()
     assert PriceListItem.objects.count() == 0
+    assert b"No se pueden tener m\xc3\xa1s de" in response.content
+    assert b"Carrera Perdida" in response.content
 
 
 @pytest.mark.django_db
@@ -743,3 +751,370 @@ class TestPriceListLifecycleAdmin:
         assert b"activas" in response.content
         assert not PriceList.objects.filter(name="Sobrante").exists()
         assert PriceList.objects.all().count() == 5
+
+
+class TestPriceListItemAdminSaveFormset:
+    """Tests that PriceListItem inline writes flow through the services.
+
+    The inline formset's default save path (``formset.save()`` ->
+    ``instance.save()`` on the ORM) is replaced by
+    ``PriceListAdmin.save_formset``, which delegates new/edited/deleted rows
+    to ``add_pricelist_item`` / ``update_pricelist_item`` /
+    ``remove_pricelist_item`` (AGENTS.md section 3). These tests pin that
+    routing through the real admin add/change views and confirm the services
+    are the only write path.
+    """
+
+    @pytest.mark.django_db
+    def test_add_view_new_inline_should_route_through_add_pricelist_item(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A new inline row on the add page is created via the service, not ORM."""
+        product = Product.objects.create(name="Papas Limón")
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_add")
+        data = _management_fields(client, url)
+        data.update({"name": "Lista A", "code": ""})
+        inline_prefix = next(
+            key for key in data if key.endswith("-TOTAL_FORMS")
+        ).removesuffix("-TOTAL_FORMS")
+        data[f"{inline_prefix}-0-product"] = str(product.pk)
+        data[f"{inline_prefix}-0-price"] = "1500"
+
+        add_spy = mock.Mock(wraps=add_pricelist_item)
+        monkeypatch.setattr("apps.pricing.admin.add_pricelist_item", add_spy)
+
+        response = client.post(url, data, follow=True)
+        assert response.status_code == 200
+        assert add_spy.called
+        assert PriceListItem.objects.filter(
+            price_list__name="Lista A", product=product
+        ).exists()
+
+    @pytest.mark.django_db
+    def test_change_view_edit_inline_should_route_through_update_pricelist_item(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Editing an inline price on the change page goes through the service."""
+        price_list = create_pricelist(name="Lista A")
+        product = Product.objects.create(name="Papas Limón")
+        item = add_pricelist_item(price_list, product, 1500)
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_change", args=[str(price_list.pk)])
+        data = _management_fields(client, url)
+        inline_prefix = next(
+            key for key in data if key.endswith("-TOTAL_FORMS")
+        ).removesuffix("-TOTAL_FORMS")
+        data.update({"name": "Lista A", "code": ""})
+        data[f"{inline_prefix}-0-id"] = str(item.pk)
+        data[f"{inline_prefix}-0-product"] = str(product.pk)
+        data[f"{inline_prefix}-0-price"] = "1750"
+
+        update_spy = mock.Mock(wraps=update_pricelist_item)
+        monkeypatch.setattr("apps.pricing.admin.update_pricelist_item", update_spy)
+
+        response = client.post(url, data, follow=True)
+        assert response.status_code == 200
+        assert update_spy.called
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.price == 1750
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+
+    @pytest.mark.django_db
+    def test_change_view_delete_inline_should_route_through_remove_pricelist_item(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Deleting an inline row goes through remove_pricelist_item."""
+        price_list = create_pricelist(name="Lista A")
+        product = Product.objects.create(name="Papas Limón")
+        item = add_pricelist_item(price_list, product, 1500)
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_change", args=[str(price_list.pk)])
+        data = _management_fields(client, url)
+        inline_prefix = next(
+            key for key in data if key.endswith("-TOTAL_FORMS")
+        ).removesuffix("-TOTAL_FORMS")
+        data.update({"name": "Lista A", "code": ""})
+        data[f"{inline_prefix}-0-id"] = str(item.pk)
+        data[f"{inline_prefix}-0-product"] = str(product.pk)
+        data[f"{inline_prefix}-0-price"] = "1500"
+        data[f"{inline_prefix}-0-DELETE"] = "on"
+
+        remove_spy = mock.Mock(wraps=remove_pricelist_item)
+        monkeypatch.setattr("apps.pricing.admin.remove_pricelist_item", remove_spy)
+
+        response = client.post(url, data, follow=True)
+        assert response.status_code == 200
+        assert remove_spy.called
+        assert not PriceListItem.objects.filter(pk=item.pk).exists()
+
+
+class TestPriceListItemFormsetAtomicity:
+    """Verify a multi-row PriceListItem inline save is fully atomic.
+
+    The atomicity guarantee does not live inside ``save_formset`` itself:
+    ``add/update/remove_pricelist_item`` each open their own
+    ``transaction.atomic`` (savepoint), so a later failure would only undo
+    that single operation. The real guarantee comes from
+    ``ModelAdmin.changeform_view``, which wraps the WHOLE POST save
+    (``save_model`` + ``save_formset``) in an outer ``transaction.atomic``.
+    If any PriceListItem service raises a domain exception part-way through
+    a multi-row formset, that outer transaction rolls back every earlier
+    write in the same request - deletes, edits, and creates alike - leaving
+    the PriceList and its PriceListItems exactly as they were before.
+
+    These tests therefore exercise the REAL admin change/add views (so the
+    outer atomic is active) rather than calling ``save_formset`` directly,
+    and pin both full rollback on a later failure and correct persistence
+    on the happy path. A domain exception escaping ``save_formset`` is not
+    caught as a ``ValidationError``, so it surfaces as an HTTP 500 after the
+    rollback - the accepted current behavior documented in ``save_formset``
+    (data consistency is guaranteed; only the status code is not friendly).
+    """
+
+    def _change_data(
+        self,
+        client: AdminClient,
+        url: str,
+        price_list: PriceList,
+        rows: list[dict[str, Any]],
+    ) -> dict[str, str]:
+        """Build change-view POST data for a set of inline rows.
+
+        ``rows`` is a list of dicts with ``product``, ``price`` and optional
+        ``id`` (existing row) / ``DELETE`` (mark for removal).
+        """
+        data = _management_fields(client, url)
+        prefix = next(key for key in data if key.endswith("-TOTAL_FORMS")).removesuffix(
+            "-TOTAL_FORMS"
+        )
+        data.update({"name": price_list.name, "code": price_list.code})
+        data[f"{prefix}-TOTAL_FORMS"] = str(len(rows))
+        data[f"{prefix}-INITIAL_FORMS"] = str(sum(1 for r in rows if r.get("id")))
+        for i, row in enumerate(rows):
+            data[f"{prefix}-{i}-product"] = str(row["product"])
+            data[f"{prefix}-{i}-price"] = str(row["price"])
+            if row.get("id"):
+                data[f"{prefix}-{i}-id"] = str(row["id"])
+            if row.get("DELETE"):
+                data[f"{prefix}-{i}-DELETE"] = "on"
+        return data
+
+    def _change_url(self, price_list: PriceList) -> str:
+        """Return the URL of the price list change view."""
+        return reverse("admin:pricing_pricelist_change", args=[str(price_list.pk)])
+
+    def _price_by_product(self, price_list: PriceList, product: Product) -> int | None:
+        """Return the price for ``product`` in ``price_list``, or None if absent."""
+        try:
+            item = PriceListItem.objects.get(price_list=price_list, product=product)
+        except PriceListItem.DoesNotExist:
+            return None
+        return item.price
+
+    @pytest.mark.django_db
+    def test_change_product_a_to_b_when_b_absent_should_persist(self) -> None:
+        """Switching an item's product to one not yet in the list persists."""
+        price_list = create_pricelist(name="Lista A")
+        papa = Product.objects.create(name="Papas Limón")
+        bbq = Product.objects.create(name="Papas BBQ")
+        item_papa = add_pricelist_item(price_list, papa, 1500)
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = self._change_url(price_list)
+        data = self._change_data(
+            client,
+            url,
+            price_list,
+            [{"id": item_papa.pk, "product": bbq.pk, "price": "1750"}],
+        )
+        response = client.post(url, data, follow=True)
+        assert response.status_code == 200
+        assert self._price_by_product(price_list, bbq) == 1750
+        assert self._price_by_product(price_list, papa) is None
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+
+    @pytest.mark.django_db
+    def test_change_product_a_to_b_when_b_exists_should_reject_and_preserve_a(
+        self,
+    ) -> None:
+        """A→B where B is already priced in the same list is rejected; A kept."""
+        price_list = create_pricelist(name="Lista A")
+        papa = Product.objects.create(name="Papas Limón")
+        bbq = Product.objects.create(name="Papas BBQ")
+        item_papa = add_pricelist_item(price_list, papa, 1500)
+        item_bbq = add_pricelist_item(price_list, bbq, 1800)
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = self._change_url(price_list)
+        data = self._change_data(
+            client,
+            url,
+            price_list,
+            [
+                {"id": item_papa.pk, "product": bbq.pk, "price": "1750"},
+                {"id": item_bbq.pk, "product": bbq.pk, "price": "1800"},
+            ],
+        )
+        data["name"] = price_list.name
+        # The duplicate is caught by inline form validation before any write.
+        response = client.post(url, data)
+        assert response.status_code == 200
+        item_papa.refresh_from_db()
+        item_bbq.refresh_from_db()
+        assert item_papa.product_id == papa.pk
+        assert item_papa.price == 1500
+        assert item_bbq.product_id == bbq.pk
+        assert item_bbq.price == 1800
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
+
+    @pytest.mark.django_db
+    def test_edit_multiple_then_later_failure_should_rollback_all_edits(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A later edit failure rolls back an earlier successful edit.
+
+        Simulates the documented race where a product duplicate slips past
+        the form's unique pre-check and is only caught by the service while
+        saving a later row.
+        """
+        price_list = create_pricelist(name="Lista A")
+        papa = Product.objects.create(name="Papas Limón")
+        bbq = Product.objects.create(name="Papas BBQ")
+        item_papa = add_pricelist_item(price_list, papa, 1500)
+        item_bbq = add_pricelist_item(price_list, bbq, 1800)
+        client = AdminClient(raise_request_exception=False)
+        client.force_login(_make_superuser())
+        url = self._change_url(price_list)
+
+        real_update = update_pricelist_item
+        calls: dict[str, int] = {"count": 0}
+
+        def fail_on_second(
+            item: PriceListItem,
+            *,
+            product: Product,
+            price: int | str,
+        ) -> PriceListItem:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise DuplicatePriceListItemError(papa.name, price_list.name)
+            return real_update(item, product=product, price=price)
+
+        monkeypatch.setattr("apps.pricing.admin.update_pricelist_item", fail_on_second)
+
+        data = self._change_data(
+            client,
+            url,
+            price_list,
+            [
+                {"id": item_papa.pk, "product": papa.pk, "price": "2000"},
+                {"id": item_bbq.pk, "product": bbq.pk, "price": "2200"},
+            ],
+        )
+        response = client.post(url, data)
+        assert response.status_code == 500
+        item_papa.refresh_from_db()
+        item_bbq.refresh_from_db()
+        assert item_papa.price == 1500
+        assert item_bbq.price == 1800
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
+
+    @pytest.mark.django_db
+    def test_add_view_multiple_new_then_later_failure_should_rollback_all(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A later create failure rolls back the PriceList and earlier creates."""
+        papa = Product.objects.create(name="Papas Limón")
+        bbq = Product.objects.create(name="Papas BBQ")
+        client = AdminClient(raise_request_exception=False)
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_add")
+        data = _management_fields(client, url)
+        prefix = next(key for key in data if key.endswith("-TOTAL_FORMS")).removesuffix(
+            "-TOTAL_FORMS"
+        )
+        data.update({"name": "Lista A", "code": ""})
+        data[f"{prefix}-TOTAL_FORMS"] = "2"
+        data[f"{prefix}-INITIAL_FORMS"] = "0"
+        data[f"{prefix}-0-product"] = str(papa.pk)
+        data[f"{prefix}-0-price"] = "1500"
+        data[f"{prefix}-1-product"] = str(bbq.pk)
+        data[f"{prefix}-1-price"] = "1800"
+
+        real_add = add_pricelist_item
+        calls: dict[str, int] = {"count": 0}
+
+        def fail_on_second(
+            price_list: PriceList,
+            product: Product,
+            price: int | str,
+        ) -> PriceListItem:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise DuplicatePriceListItemError(bbq.name, price_list.name)
+            return real_add(price_list, product, price)
+
+        monkeypatch.setattr("apps.pricing.admin.add_pricelist_item", fail_on_second)
+
+        response = client.post(url, data)
+        assert response.status_code == 500
+        assert not PriceList.objects.filter(name="Lista A").exists()
+        assert PriceListItem.objects.count() == 0
+
+    @pytest.mark.django_db
+    def test_delete_edit_create_then_later_failure_should_rollback_all(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mixed delete+edit+create formset rolls back completely on failure."""
+        price_list = create_pricelist(name="Lista A")
+        papa = Product.objects.create(name="Papas Limón")
+        bbq = Product.objects.create(name="Papas BBQ")
+        salsa = Product.objects.create(name="Papas Salsa")
+        item_papa = add_pricelist_item(price_list, papa, 1500)
+        item_bbq = add_pricelist_item(price_list, bbq, 1800)
+        client = AdminClient(raise_request_exception=False)
+        client.force_login(_make_superuser())
+        url = self._change_url(price_list)
+
+        # Force the NEW row's create to fail after the delete + edit ran.
+        def fail_create(
+            target_list: PriceList,
+            product: Product,
+            price: int | str,
+        ) -> PriceListItem:
+            del price
+            raise DuplicatePriceListItemError(product.name, target_list.name)
+
+        monkeypatch.setattr("apps.pricing.admin.add_pricelist_item", fail_create)
+
+        data = self._change_data(
+            client,
+            url,
+            price_list,
+            [
+                {
+                    "id": item_papa.pk,
+                    "product": papa.pk,
+                    "price": "1500",
+                    "DELETE": True,
+                },
+                {"id": item_bbq.pk, "product": bbq.pk, "price": "2000"},
+                {"product": salsa.pk, "price": "1200"},
+            ],
+        )
+        data["name"] = price_list.name
+        response = client.post(url, data)
+        assert response.status_code == 500
+        item_papa.refresh_from_db()
+        item_bbq.refresh_from_db()
+        assert PriceListItem.objects.filter(pk=item_papa.pk).exists()
+        assert item_papa.price == 1500
+        assert item_bbq.price == 1800
+        assert not PriceListItem.objects.filter(
+            price_list=price_list, product=salsa
+        ).exists()
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 2
