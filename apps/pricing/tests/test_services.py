@@ -124,13 +124,46 @@ class TestCreatePriceList:
         assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
 
     @pytest.mark.django_db
-    def test_create_as_default_when_system_initialized_should_raise(self) -> None:
-        """Creating with is_default=True is rejected once the system is initialized."""
-        with pytest.raises(DuplicateDefaultPriceListError):
-            create_pricelist(name="Lista General", is_default=True)
+    def test_create_should_never_make_a_default(self) -> None:
+        """Creating a list can never produce the default (FR-014, US 22).
+
+        The default exists only via the bootstrap migration and can change
+        only through ``set_default_pricelist``; ``create_pricelist`` has no
+        path to mark a list as default.
+        """
+        created = create_pricelist(name="Lista General")
+        created.refresh_from_db()
+        assert created.is_default is False
         assert PriceList.objects.filter(is_default=True).count() == 1
-        assert not PriceList.objects.filter(name="Lista General").exists()
         assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
+
+    @pytest.mark.django_db
+    def test_create_with_instance_should_persist_that_same_object(self) -> None:
+        """Passing ``instance`` persists that object, keeping its UUIDv7 pk.
+
+        Django Admin relies on this so the form's instance and the persisted
+        row are the same object and inline PriceListItems attach to the real
+        pk without a manual ``obj.pk`` copy.
+        """
+        prebuilt = PriceList(name="Lista Al por Mayor")
+        created = create_pricelist(instance=prebuilt, name="Lista Al por Mayor")
+        assert created.pk == prebuilt.pk
+        assert PriceList.objects.filter(
+            pk=prebuilt.pk, name="Lista Al por Mayor"
+        ).exists()
+        assert created.is_active is True
+        assert created.is_default is False
+
+    @pytest.mark.django_db
+    def test_create_with_instance_should_normalise_fields(self) -> None:
+        """The instance is normalised (trimmed name/code, forced non-default)
+        regardless of any values it carried before creation."""
+        prebuilt = PriceList(name=" bruto ", code=" X ", is_default=True)
+        created = create_pricelist(instance=prebuilt, name=" bruto ", code=" X ")
+        created.refresh_from_db()
+        assert created.name == "bruto"
+        assert created.code == "X"
+        assert created.is_default is False
 
 
 class TestSetDefaultPriceList:

@@ -280,7 +280,10 @@ def test_save_model_when_adding_should_route_through_create_pricelist() -> None:
     form = PriceListForm(data={"name": "Lista Nueva", "code": ""})
     admin_instance.save_model(HttpRequest(), obj, form, change=False)
     assert obj.pk is not None
-    assert PriceList.objects.filter(pk=obj.pk, name="Lista Nueva").exists()
+    persisted = PriceList.objects.get(pk=obj.pk)
+    assert persisted.name == "Lista Nueva"
+    assert persisted.is_active is True
+    assert persisted.is_default is False
 
 
 @pytest.mark.django_db
