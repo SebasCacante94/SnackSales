@@ -411,9 +411,12 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         corresponding service so business rules and future audit wiring live
         in the service layer, not the admin. New lists go through
         ``create_pricelist``; edits go through ``update_pricelist`` (which
-        never touches ``is_default``). The form is unused (validation
-        already ran in the form); it is underscore-prefixed to reflect the
-        intentional disuse.
+        never touches ``is_default``). On add, the form's own ``obj`` is
+        passed as ``instance`` so the persisted row and the form instance
+        share the same UUIDv7 ``pk`` - Django then attaches inline
+        PriceListItems to ``obj.pk`` without any manual ``obj.pk`` copy. The
+        form is unused (validation already ran in the form); it is
+        underscore-prefixed to reflect the intentional disuse.
 
         The active-quota rejection is normally caught by ``PriceListForm``
         up front; if it still fires here (e.g. a concurrent creation won the
@@ -424,9 +427,7 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
             if change:
                 update_pricelist(obj, name=obj.name, code=obj.code)
                 return
-            created = create_pricelist(name=obj.name, code=obj.code)
-            obj.id = created.id
-            obj.pk = created.pk
+            create_pricelist(instance=obj, name=obj.name, code=obj.code)
         except SnackSalesError as exc:
             self.message_user(request, str(exc), level=messages.ERROR)
 

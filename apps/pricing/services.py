@@ -52,19 +52,25 @@ def create_pricelist(
     *,
     name: str,
     code: str = "",
-    is_default: bool = False,
+    instance: PriceList | None = None,
 ) -> PriceList:
-    """Create and persist a new active PriceList.
+    """Create and persist a new active, non-default PriceList.
+
+    Creating a list never makes it the default (the invariant is "exactly
+    one default", spec-mvp US 22 / FR-014): the initial default is seeded
+    by the bootstrap migration, and changing WHICH list is default is done
+    exclusively via ``set_default_pricelist``. A newly created list is
+    therefore always active and never the default.
 
     Args:
         name: Display name of the price list (required).
         code: Optional free-form price list code.
-        is_default: Whether this list is the fallback default. Once the
-            system is initialized a default always exists (it is created
-            by the bootstrap migration), so requesting a new default here
-            is rejected - the invariant is "exactly one default"
-            (spec-mvp US 22, FR-014). Changing WHICH list is default is
-            done explicitly via ``set_default_pricelist``.
+        instance: Optional already-constructed (unsaved) PriceList to
+            persist instead of building a fresh one. Used by Django Admin
+            so the form's instance and the persisted row are the same
+            object - the form's pre-generated UUIDv7 ``pk`` stays the
+            row's ``pk`` and inline PriceListItems attach to the real row,
+            avoiding a manual ``obj.pk = created.pk`` copy.
 
     Returns:
         The newly created, already-persisted PriceList.
@@ -74,31 +80,21 @@ def create_pricelist(
             surrounding whitespace.
         PriceListMaxActiveError: If ``MAX_ACTIVE_PRICELISTS`` lists are
             already active (the default list counts toward this quota).
-        DuplicateDefaultPriceListError: If ``is_default`` is True and another
-            PriceList is already the default.
     """
     stripped_name = name.strip()
     if not stripped_name:
         raise PriceListNameRequiredError()
-    price_list = PriceList(
-        name=stripped_name,
-        code=code.strip(),
-        is_default=is_default,
-        is_active=True,
-    )
-    if is_default:
-        validate_no_other_default(price_list)
-    try:
-        with transaction.atomic():
-            _acquire_active_quota_lock()
-            active_count = PriceList.objects.filter(is_active=True).count()
-            if active_count >= MAX_ACTIVE_PRICELISTS:
-                raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
-            price_list.save()
-    except IntegrityError:
-        if is_default:
-            raise DuplicateDefaultPriceListError() from None
-        raise
+    price_list = instance or PriceList()
+    price_list.name = stripped_name
+    price_list.code = code.strip()
+    price_list.is_default = False
+    price_list.is_active = True
+    with transaction.atomic():
+        _acquire_active_quota_lock()
+        active_count = PriceList.objects.filter(is_active=True).count()
+        if active_count >= MAX_ACTIVE_PRICELISTS:
+            raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
+        price_list.save()
     return price_list
 
 
@@ -391,29 +387,3 @@ def normalize_price(price: Price) -> int:
     if isinstance(price, int):
         return price
     raise NonIntegerPriceError(price)
-
-
-def validate_no_other_default(price_list: PriceList) -> None:
-    """Validate that no other PriceList is marked as default.
-
-    This is the pre-check used when creating a list as the default; it
-    enforces the "at most one" half of the "exactly one default list"
-    invariant (spec-mvp US 22). A partial unique index on the model backs
-    this up at the database level, so this check is a friendly fast path
-    rather than the final authority.
-
-    Args:
-        price_list: The PriceList instance to validate (assumed to be on
-            the verge of becoming default).
-
-    Raises:
-        DuplicateDefaultPriceListError: If another PriceList is already
-            the default.
-    """
-    if not price_list.is_default:
-        return
-    existing = PriceList.objects.filter(is_default=True)
-    if price_list.pk:
-        existing = existing.exclude(pk=price_list.pk)
-    if existing.exists():
-        raise DuplicateDefaultPriceListError()

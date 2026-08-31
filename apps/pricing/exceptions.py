@@ -25,13 +25,11 @@ class DuplicateDefaultPriceListError(SnackSalesError):
     Once the system is initialized a default always exists: the bootstrap
     migration creates it, and the *only* way to change WHICH list is
     default is ``set_default_pricelist``, which atomically un-sets the
-    previous one. ``create_pricelist`` never creates or promotes a default
-    anymore, so this exception surfaces only when the "exactly one default"
-    invariant (FR-014) is about to be violated - e.g. a concurrent
-    ``set_default_pricelist`` that trips the partial unique index, or a
-    defensive call to ``create_pricelist(is_default=True)`` while a default
-    already exists. It guarantees the invariant at "at most one" regardless
-    of code path.
+    previous one. ``create_pricelist`` never creates or promotes a default,
+    so this exception surfaces only when the "exactly one default"
+    invariant (FR-014) is about to be violated - a concurrent
+    ``set_default_pricelist`` that trips the partial unique index. It
+    guarantees the invariant at "at most one" regardless of code path.
     """
 
     def __init__(self) -> None:
