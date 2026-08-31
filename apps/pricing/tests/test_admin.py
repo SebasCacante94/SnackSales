@@ -28,9 +28,13 @@ from apps.pricing.admin import (
     deactivate_selected,
     mark_as_default,
 )
-from apps.pricing.exceptions import CannotDeactivateDefaultPriceListError
+from apps.pricing.exceptions import (
+    CannotDeactivateDefaultPriceListError,
+    PriceListMaxActiveError,
+)
 from apps.pricing.models import (
     DEFAULT_PRICELIST_NAME,
+    MAX_ACTIVE_PRICELISTS,
     MIN_PRICE,
     PriceList,
     PriceListItem,
@@ -209,6 +213,55 @@ def test_admin_add_view_blank_name_should_show_friendly_error_and_not_persist() 
 
 
 @pytest.mark.django_db
+def test_admin_add_view_when_service_rejects_after_form_validation_should_rollback_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Simulating the concurrent quota race in the add view persists nothing.
+
+    The admin pre-checks the active quota in ``PriceListForm.clean``, but a
+    concurrent creation can win the last slot between that check and
+    ``create_pricelist``. In that narrow window ``save_model`` surfaces the
+    domain error as a message and returns without persisting the parent;
+    Django then keeps going and saves the inline rows against the unsaved
+    parent, whose missing FK trips an ``IntegrityError`` (HTTP 500). The
+    outer ``transaction.atomic`` from ``changeform_view`` aborts, so NO row
+    persists: no orphan PriceListItems and no partial PriceList. This test
+    pins that integrity guarantee by mocking the service to reject after
+    validation; the 500 is the known, tracked UX gap (ticket 05), not a
+    data one.
+    """
+    product = Product.objects.create(name="Papas Limón")
+    client = AdminClient(raise_request_exception=False)
+    client.force_login(_make_superuser())
+    url = reverse("admin:pricing_pricelist_add")
+    data = _management_fields(client, url)
+    data.update({"name": "Carrera Perdida", "code": ""})
+    inline_prefix = next(
+        key for key in data if key.endswith("-TOTAL_FORMS")
+    ).removesuffix("-TOTAL_FORMS")
+    data[f"{inline_prefix}-0-product"] = str(product.pk)
+    data[f"{inline_prefix}-0-price"] = "1500"
+
+    def reject_after_validation(
+        *, name: str, code: str, instance: PriceList
+    ) -> PriceList:
+        """Simulate the last quota slot being taken after the form validated."""
+        del name, code, instance
+        raise PriceListMaxActiveError(MAX_ACTIVE_PRICELISTS, MAX_ACTIVE_PRICELISTS)
+
+    monkeypatch.setattr(
+        "apps.pricing.admin.create_pricelist",
+        reject_after_validation,
+    )
+
+    response = client.post(url, data)
+
+    assert response.status_code == 500
+    assert not PriceList.objects.filter(name="Carrera Perdida").exists()
+    assert PriceListItem.objects.count() == 0
+
+
+@pytest.mark.django_db
 def test_mark_as_default_single_should_promote_and_unset_previous() -> None:
     """The action promotes the selected list and atomically un-sets the previous."""
     previous = PriceList.objects.get(is_default=True)
@@ -319,6 +372,29 @@ def test_inline_should_assign_parent_pricelist_to_new_rows() -> None:
     formset.save()
     item = PriceListItem.objects.get(product=product)
     assert item.price_list == parent
+
+
+@pytest.mark.django_db
+def test_inline_post_data_cannot_reassign_parent_pricelist() -> None:
+    """A forged ``price_list`` value in the inline POST data is rejected.
+
+    Django adds the parent FK to every inline form and validates the posted
+    value against the formset's instance, so submitting a ``price_list``
+    naming a different list makes the row invalid ("does not match the parent
+    instance") and persists nothing - a PriceListItem can never attach to a
+    different PriceList through the inline. The bad row is rejected before
+    any write, so no row appears against either list.
+    """
+    parent = create_pricelist(name="Lista A")
+    other = create_pricelist(name="Lista B")
+    product = Product.objects.create(name="Papas Limón")
+    formset_cls = _inline_formset_class()
+    data = _formset_data("prices", [{"product": product.pk, "price": "1500.00"}])
+    data["prices-0-price_list"] = str(other.pk)
+    formset = formset_cls(data=data, instance=parent, prefix="prices")
+    assert formset.is_valid() is False
+    assert "padre" in str(formset.errors[0])
+    assert not PriceListItem.objects.filter(product=product).exists()
 
 
 @pytest.mark.django_db

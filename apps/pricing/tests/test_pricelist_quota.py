@@ -4,13 +4,15 @@ At most ``MAX_ACTIVE_PRICELISTS`` lists may be active at once (the default
 list counts toward the quota). This ceiling cannot be expressed as a
 standard SQL constraint and is instead enforced in the services under a
 transaction-scoped PostgreSQL advisory lock. The non-concurrency tests
-verify the quota and the reactivation/creation interplay; the final test
-exercises the lock itself with two threads racing to create at the edge of
-the quota against the real test database.
+verify the quota and the reactivation/creation interplay; the concurrency
+tests race the two operations that can raise the active count - create and
+reactivate - against the real test database and prove the lock nets exactly
+one winner in every pairing.
 """
 
 import threading
 from collections import Counter
+from collections.abc import Callable
 
 import pytest
 from django.db import connections
@@ -144,47 +146,96 @@ class TestPriceListQuotaConcurrency:
     """Tests for the advisory-lock-backed quota under real concurrency.
 
     The test database is used transactionally (``transaction=True``) so the
-    two worker threads talk to PostgreSQL over their own connections, exactly
-    like two concurrent HTTP requests would. The non-transactional tests on
-    the other suites rely on the bootstrap default list surviving, so this
-    test starts from a reconciled state and leaves exactly one active default
+    worker threads talk to PostgreSQL over their own connections, exactly
+    like two concurrent HTTP requests would. All three operations that can
+    raise the active count - create+create, create+reactivate, and
+    reactivate+reactivate - are raced at the quota edge; the shared advisory
+    lock guarantees exactly one winner. The non-transactional tests on the
+    other suites rely on the bootstrap default list surviving, so each test
+    starts from a reconciled state and leaves exactly one active default
     behind in its ``finally`` (the same pattern ``test_migrations.py`` uses).
     """
 
-    def _run_races(self, names: tuple[str, str]) -> dict[str, str]:
-        """Run two create_pricelist calls concurrently, one per thread.
+    def _reset_to_default_only(self) -> PriceList:
+        """Reconcile the table to exactly one active default list."""
+        PriceList.objects.exclude(is_default=True).delete()
+        default = PriceList.objects.filter(is_default=True).first()
+        if default is None:
+            default = PriceList.objects.create(
+                name="Lista predeterminada", is_default=True, is_active=True
+            )
+        else:
+            default.is_active = True
+            default.save(update_fields=["is_active"])
+        return default
 
-        Each thread closes inherited connections and opens its own against
-        the same PostgreSQL database, then both release a common barrier
-        together so the two creations genuinely overlap.
+    def _reset_and_fill(
+        self,
+        active_normal: int,
+        inactive: int = 0,
+    ) -> list[PriceList]:
+        """Reset the table, then add ``active_normal`` active and ``inactive``
+        deactivated lists next to the single active default.
+
+        Args:
+            active_normal: How many active (non-default) lists to create.
+            inactive: How many deactivated lists to create.
 
         Returns:
-            A name-to-outcome mapping: each name maps to ``"created"`` or
-            ``"rejected"``.
+            The deactivated lists, for the reactivation races.
+        """
+        self._reset_to_default_only()
+        for i in range(active_normal):
+            create_pricelist(name=f"Activa {i}")
+        inactive_lists: list[PriceList] = []
+        for i in range(inactive):
+            price_list = create_pricelist(name=f"Inactiva {i}")
+            deactivate_pricelist(price_list)
+            inactive_lists.append(price_list)
+        assert PriceList.objects.filter(is_active=True).count() == 1 + active_normal
+        return inactive_lists
+
+    def _run_operations(
+        self,
+        operations: dict[str, Callable[[], object]],
+    ) -> dict[str, str]:
+        """Run each operation in its own thread on its own DB connection.
+
+        Each thread closes inherited connections and opens its own against
+        the same PostgreSQL database, then all threads release a common
+        barrier together so the operations genuinely overlap. An operation
+        returns on success; ``PriceListMaxActiveError`` is recorded as
+        ``"rejected"``.
+
+        Returns:
+            A label-to-outcome mapping: ``"succeeded"`` or ``"rejected"``.
 
         Raises:
             AssertionError: If a thread errors in any unexpected way or fails
                 to finish within the timeout.
         """
-        barrier = threading.Barrier(2)
+        barrier = threading.Barrier(len(operations))
         results: dict[str, str] = {}
         thread_errors: list[BaseException] = []
 
-        def worker(name: str) -> None:
+        def worker(label: str, operation: Callable[[], object]) -> None:
             connections.close_all()
             try:
                 barrier.wait()
                 try:
-                    create_pricelist(name=name)
-                    results[name] = "created"
+                    operation()
+                    results[label] = "succeeded"
                 except PriceListMaxActiveError:
-                    results[name] = "rejected"
+                    results[label] = "rejected"
                 except BaseException as exc:  # pragma: no cover - unexpected
                     thread_errors.append(exc)
             finally:
                 connections.close_all()
 
-        threads = [threading.Thread(target=worker, args=(name,)) for name in names]
+        threads = [
+            threading.Thread(target=worker, args=(label, operation))
+            for label, operation in operations.items()
+        ]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -203,36 +254,89 @@ class TestPriceListQuotaConcurrency:
         raises ``PriceListMaxActiveError``.
         """
         try:
-            PriceList.objects.exclude(is_default=True).delete()
-            default = PriceList.objects.filter(is_default=True).first()
-            if default is None:
-                default = PriceList.objects.create(
-                    name="Lista predeterminada", is_default=True, is_active=True
-                )
-            else:
-                default.is_active = True
-                default.save(update_fields=["is_active"])
-            for i in range(3):
-                create_pricelist(name=f"Semi Llena {i}")
-            assert PriceList.objects.filter(is_active=True).count() == 4
+            self._reset_and_fill(active_normal=3)
 
-            results = self._run_races(("Concurrente A", "Concurrente B"))
+            results = self._run_operations(
+                {
+                    "Concurrente A": lambda: create_pricelist(name="Concurrente A"),
+                    "Concurrente B": lambda: create_pricelist(name="Concurrente B"),
+                }
+            )
 
             outcomes = Counter(results.values())
-            assert outcomes == {"created": 1, "rejected": 1}
+            assert outcomes == {"succeeded": 1, "rejected": 1}
             assert PriceList.objects.filter(is_active=True).count() == 5
-            created_name = [
-                name for name, outcome in results.items() if outcome == "created"
+            winner = [
+                label for label, outcome in results.items() if outcome == "succeeded"
             ]
-            assert len(created_name) == 1
-            assert PriceList.objects.filter(
-                is_active=True, name=created_name[0]
-            ).exists()
+            assert len(winner) == 1
+            assert PriceList.objects.filter(is_active=True, name=winner[0]).exists()
         finally:
-            PriceList.objects.exclude(is_default=True).delete()
-            if not PriceList.objects.filter(is_default=True).exists():
-                PriceList.objects.create(
-                    name="Lista predeterminada", is_default=True, is_active=True
-                )
+            self._reset_to_default_only()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_concurrent_create_and_activate_at_quota_edge_should_allow_exactly_one(
+        self,
+    ) -> None:
+        """A creation racing a reactivation at 4 active nets exactly one more.
+
+        Both operations hold the same advisory lock, so either the creation
+        fills the last slot (and the reactivation is rejected) or the
+        reactivation does (and the creation is rejected). The active count
+        never exceeds five.
+        """
+        try:
+            inactive = self._reset_and_fill(active_normal=3, inactive=1)
+            assert PriceList.objects.filter(is_active=True).count() == 4
+
+            results = self._run_operations(
+                {
+                    "Crear": lambda: create_pricelist(name="Carrera Crear"),
+                    "Reactivar": lambda: activate_pricelist(inactive[0]),
+                }
+            )
+
+            outcomes = Counter(results.values())
+            assert outcomes == {"succeeded": 1, "rejected": 1}
+            assert PriceList.objects.filter(is_active=True).count() == 5
+            if results["Reactivar"] == "succeeded":
+                assert PriceList.objects.get(pk=inactive[0].pk).is_active is True
+                assert not PriceList.objects.filter(name="Carrera Crear").exists()
             else:
-                PriceList.objects.filter(is_default=True).update(is_active=True)
+                assert PriceList.objects.get(pk=inactive[0].pk).is_active is False
+                assert PriceList.objects.filter(
+                    name="Carrera Crear", is_active=True
+                ).exists()
+        finally:
+            self._reset_to_default_only()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_concurrent_activations_at_quota_edge_should_allow_exactly_one(
+        self,
+    ) -> None:
+        """Two racing reactivations at 4 active allow exactly one to succeed.
+
+        The two inactive lists cannot both reclaim a slot: the lock
+        serializes the activations, so the second sees the committed fifth
+        active list and is rejected.
+        """
+        try:
+            inactive = self._reset_and_fill(active_normal=3, inactive=2)
+            assert PriceList.objects.filter(is_active=True).count() == 4
+
+            results = self._run_operations(
+                {
+                    "Reactivar A": lambda: activate_pricelist(inactive[0]),
+                    "Reactivar B": lambda: activate_pricelist(inactive[1]),
+                }
+            )
+
+            outcomes = Counter(results.values())
+            assert outcomes == {"succeeded": 1, "rejected": 1}
+            assert PriceList.objects.filter(is_active=True).count() == 5
+            active_after = PriceList.objects.filter(
+                is_active=True, pk__in=[price_list.pk for price_list in inactive]
+            )
+            assert active_after.count() == 1
+        finally:
+            self._reset_to_default_only()
