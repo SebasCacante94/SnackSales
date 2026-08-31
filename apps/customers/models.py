@@ -14,15 +14,28 @@ class Client(UUIDModel):
     """A small store or food stall that receives sales from a Vendor.
 
     Attributes:
+        code: Optional free-form client code. Its format is a pending
+            business decision (FR-026); no validation in the MVP.
         name: Display name of the client (e.g. store name).
         phone: Optional contact phone number.
         address: Optional physical address or route description.
+        municipality: Optional municipality where the client is located.
+        department: Optional department (state) where the client is located.
+        contact_info: Optional additional contact information (e.g. owner name,
+            email, WhatsApp).
+        nit: Optional tax identification number (NIT) for Colombian clients.
         is_active: Soft deactivation flag - inactive clients cannot have new
             sales registered against them, but historical data is preserved.
         created_at: Timestamp of client creation.
         price_list: The price list assigned to this client for price resolution.
     """
 
+    code = models.CharField(
+        "código",
+        max_length=50,
+        blank=True,
+        default="",
+    )
     name = models.CharField(
         "nombre",
         max_length=200,
@@ -35,6 +48,29 @@ class Client(UUIDModel):
     )
     address = models.TextField(
         "dirección",
+        blank=True,
+        default="",
+    )
+    municipality = models.CharField(
+        "municipio",
+        max_length=100,
+        blank=True,
+        default="",
+    )
+    department = models.CharField(
+        "departamento",
+        max_length=100,
+        blank=True,
+        default="",
+    )
+    contact_info = models.TextField(
+        "info de contacto",
+        blank=True,
+        default="",
+    )
+    nit = models.CharField(
+        "NIT",
+        max_length=30,
         blank=True,
         default="",
     )

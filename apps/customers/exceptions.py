@@ -1,0 +1,62 @@
+"""Domain exceptions for the customers domain."""
+
+from core.exceptions import SnackSalesError
+
+
+class ClientNameRequiredError(SnackSalesError):
+    """Raised when a Client is created without a non-blank name.
+
+    The domain requires every Client to have a name (used on the Receipt
+    and in the client list). After stripping surrounding whitespace, a
+    name made only of spaces is indistinguishable from an empty one, so the
+    service rejects it rather than persisting a blank display name.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__("El nombre del cliente es obligatorio.")
+
+
+class InactiveClientError(SnackSalesError):
+    """Raised when an operation requires an active Client but the Client is inactive."""
+
+    def __init__(self, client_name: str) -> None:
+        """Initialize with the client name for context."""
+        super().__init__(
+            f"El cliente '{client_name}' está inactivo y no puede "
+            "usarse en esta operación."
+        )
+
+
+class ClientHasSalesError(SnackSalesError):
+    """Raised when trying to delete (hard delete) a Client that has sales.
+
+    Hard deletion of Clients with sales is never allowed - Clients are
+    soft-deactivated instead. This exception exists as a safety net for
+    any code path that might attempt a hard delete.
+    """
+
+    def __init__(self, client_name: str) -> None:
+        """Initialize with the client name for context."""
+        super().__init__(
+            f"No se puede eliminar el cliente '{client_name}' porque "
+            "tiene ventas registradas. "
+            "Use la desactivación en su lugar."
+        )
+
+
+class DefaultPriceListNotFoundError(SnackSalesError):
+    """Raised when the default PriceList cannot be found.
+
+    A Client must always have a PriceList assigned. When none is specified
+    during creation, the system attempts to auto-assign the default list.
+    If no default exists (e.g. the bootstrap migration has not run), this
+    exception is raised to prevent creating a Client without a price list.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__(
+            "No se encontró una lista de precios predeterminada. "
+            "Cree una lista predeterminada antes de agregar clientes."
+        )

@@ -3,4 +3,207 @@
 Services in this module handle client lifecycle operations such as
 creation, deactivation, and price list assignment. They enforce the
 business rules defined in docs/PRD.md Section 8.
+
+Audit integration (CLIENT_CREATED, CLIENT_UPDATED, CLIENT_DEACTIVATED)
+is a deliberate later ticket (11). The event catalog already defines
+these values on AuditLog.Action but emitting records from this module
+is not wired yet.
 """
+
+from __future__ import annotations
+
+from apps.customers.exceptions import (
+    ClientNameRequiredError,
+    DefaultPriceListNotFoundError,
+)
+from apps.customers.models import Client
+from apps.pricing.models import PriceList
+
+
+def get_default_pricelist() -> PriceList:
+    """Get the default (fallback) PriceList.
+
+    The bootstrap migration ensures exactly one default exists. This
+    function is the single accessor so callers don't need to repeat the
+    query logic.
+
+    Returns:
+        The default PriceList instance.
+
+    Raises:
+        DefaultPriceListNotFoundError: If no default exists.
+    """
+    price_list = PriceList.objects.filter(is_default=True).first()
+    if price_list is None:
+        raise DefaultPriceListNotFoundError()
+    return price_list
+
+
+def create_client(
+    *,
+    name: str,
+    code: str = "",
+    phone: str = "",
+    address: str = "",
+    municipality: str = "",
+    department: str = "",
+    contact_info: str = "",
+    nit: str = "",
+    price_list: PriceList | None = None,
+) -> Client:
+    """Create and persist a new active Client.
+
+    If no PriceList is provided, the default PriceList is assigned
+    automatically (FR-027 / spec-mvp US 23). The name is required and
+    must not be blank after stripping whitespace.
+
+    Args:
+        name: Display name of the client (required).
+        code: Optional free-form client code.
+        phone: Optional phone number.
+        address: Optional physical address.
+        municipality: Optional municipality.
+        department: Optional department.
+        contact_info: Optional additional contact information.
+        nit: Optional NIT (tax ID).
+        price_list: Optional PriceList to assign. If not provided, the
+            default PriceList is used.
+
+    Returns:
+        The newly created, already-persisted Client.
+
+    Raises:
+        ClientNameRequiredError: If name is blank after stripping
+            surrounding whitespace.
+        DefaultPriceListNotFoundError: If no default PriceList exists and
+            none was provided.
+    """
+    stripped_name = name.strip()
+    if not stripped_name:
+        raise ClientNameRequiredError()
+
+    if price_list is None:
+        price_list = get_default_pricelist()
+
+    client = Client(
+        name=stripped_name,
+        code=code.strip(),
+        phone=phone.strip(),
+        address=address.strip(),
+        municipality=municipality.strip(),
+        department=department.strip(),
+        contact_info=contact_info.strip(),
+        nit=nit.strip(),
+        is_active=True,
+        price_list=price_list,
+    )
+    client.save()
+    return client
+
+
+def deactivate_client(client: Client) -> Client:
+    """Soft-deactivate a Client so it cannot have new sales registered.
+
+    Deactivation never touches historical Sale data (BR-009). The
+    operation is logically idempotent: deactivating an already-inactive
+    Client returns immediately without issuing another UPDATE or firing
+    post_save signals, so repeated calls are no-ops.
+
+    Args:
+        client: The Client instance to deactivate.
+
+    Returns:
+        The deactivated Client (persisted as is_active=False).
+    """
+    if not client.is_active:
+        return client
+    client.is_active = False
+    client.save(update_fields=["is_active"])
+    return client
+
+
+def activate_client(client: Client) -> Client:
+    """Re-activate a previously deactivated Client.
+
+    Deactivation is reversible, so this returns a Client to an active
+    state so it can receive new sales again. The operation is logically
+    idempotent: activating an already-active Client returns immediately
+    without issuing another UPDATE or firing post_save signals.
+
+    Args:
+        client: The Client instance to activate.
+
+    Returns:
+        The activated Client (persisted as is_active=True).
+    """
+    if client.is_active:
+        return client
+    client.is_active = True
+    client.save(update_fields=["is_active"])
+    return client
+
+
+def update_client(
+    client: Client,
+    *,
+    name: str,
+    code: str = "",
+    phone: str = "",
+    address: str = "",
+    municipality: str = "",
+    department: str = "",
+    contact_info: str = "",
+    nit: str = "",
+) -> Client:
+    """Update a Client's display fields through the service.
+
+    Editing a Client has no business rules beyond the non-blank name
+    invariant shared with creation. This function is the service seam for
+    admin writes so future audit wiring lives here, not in the admin.
+
+    The price_list is intentionally not changed here; price list
+    reassignment is a separate operation if needed.
+
+    Args:
+        client: The Client instance to update (already persisted).
+        name: The new display name.
+        code: The new free-form code.
+        phone: The new phone number.
+        address: The new address.
+        municipality: The new municipality.
+        department: The new department.
+        contact_info: The new contact info.
+        nit: The new NIT.
+
+    Returns:
+        The updated, already-persisted Client.
+
+    Raises:
+        ClientNameRequiredError: If ``name`` is blank after stripping
+            surrounding whitespace.
+    """
+    stripped_name = name.strip()
+    if not stripped_name:
+        raise ClientNameRequiredError()
+
+    client.name = stripped_name
+    client.code = code.strip()
+    client.phone = phone.strip()
+    client.address = address.strip()
+    client.municipality = municipality.strip()
+    client.department = department.strip()
+    client.contact_info = contact_info.strip()
+    client.nit = nit.strip()
+    client.save(
+        update_fields=[
+            "name",
+            "code",
+            "phone",
+            "address",
+            "municipality",
+            "department",
+            "contact_info",
+            "nit",
+        ]
+    )
+    return client
