@@ -12,6 +12,19 @@ the bootstrap data migration (``0005_ensure_default_pricelist``), which
 creates the initial default list during a fresh deployment. Service
 operations may change WHICH list is default (via ``set_default_pricelist``)
 but never reduce the count below one.
+
+Soft-deactivation rule: a PriceList carries an ``is_active`` flag,
+mirroring ``Product`` and ``Client``. Deactivation is the logical delete
+mechanism: the row, its UUID, its PriceListItems, and any Client
+assignment are preserved. A list assigned to Clients cannot be
+deactivated, and the default list can never be deactivated or deleted.
+
+Active-quota rule: at most ``MAX_ACTIVE_PRICELISTS`` lists may be active
+at the same time (the default list counts toward the quota). A list
+inactive longer blocks nothing. The quota itself cannot be expressed as
+a standard SQL constraint (PostgreSQL has no way to count rows in a
+check), so it is enforced in the services under a transaction-scoped
+PostgreSQL advisory lock (see ``services._acquire_active_quota_lock``).
 """
 
 from __future__ import annotations
@@ -21,6 +34,8 @@ from django.db import models
 from core.models import UUIDModel
 
 MIN_PRICE = 50
+
+MAX_ACTIVE_PRICELISTS = 5
 
 DEFAULT_PRICELIST_NAME = "Lista predeterminada"
 
@@ -41,6 +56,11 @@ class PriceList(UUIDModel):
             (spec-mvp US 22): the bootstrap migration creates the first, a
             partial unique index forbids a second, and promotion via
             ``set_default_pricelist`` is the only way to change it.
+        is_active: Soft deactivation flag. An inactive list cannot be
+            assigned to new Clients and is removed from the usable quota;
+            its row, UUID, and PriceListItems are preserved. The default
+            list is always active and a list assigned to Clients cannot be
+            deactivated.
         created_at: Timestamp of list creation.
     """
 
@@ -57,6 +77,10 @@ class PriceList(UUIDModel):
     is_default = models.BooleanField(
         "es predeterminada",
         default=False,
+    )
+    is_active = models.BooleanField(
+        "activo",
+        default=True,
     )
     created_at = models.DateTimeField(
         "fecha de creación",

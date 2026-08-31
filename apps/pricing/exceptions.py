@@ -111,3 +111,77 @@ class NonIntegerPriceError(SnackSalesError):
         super().__init__(
             f"El precio debe ser un número entero de pesos (COP). Se recibió: {price}."
         )
+
+
+class PriceListMaxActiveError(SnackSalesError):
+    """Raised when creating or reactivating a PriceList would exceed the quota.
+
+    The business owns a hard ceiling: at most ``MAX_ACTIVE_PRICELISTS``
+    lists may be active at once, and the default list counts toward that
+    quota. Rejected operations callers have no way to free a slot (only
+    deactivation does), so the message reports the current active count to
+    explain the rejection.
+    """
+
+    def __init__(self, active_count: int, limit: int) -> None:
+        """Initialize with the current and maximum active counts for context."""
+        self.active_count = active_count
+        self.limit = limit
+        super().__init__(
+            f"No se pueden tener más de {limit} listas de precios activas. "
+            f"Actualmente hay {active_count}. Desactiva una lista antes de continuar."
+        )
+
+
+class CannotDeactivateDefaultPriceListError(SnackSalesError):
+    """Raised when deactivating the default PriceList is attempted.
+
+    The default list is the fallback used whenever a Client's assigned list
+    lacks a Product price (FR-014/FR-015). Deactivating it would leave the
+    system without its price-resolution backstop, so it is intouchable:
+    it can only stop being default by being replaced through
+    ``set_default_pricelist``, never by direct deactivation.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__("La lista de precios predeterminada no puede desactivarse.")
+
+
+class PriceListAssignedToClientsError(SnackSalesError):
+    """Raised when deactivating a PriceList that still has Clients assigned.
+
+    A list with assigned Clients must keep existing to preserve the Clients'
+    commercial conditions: reassigning Clients silently would silently change
+    their prices and provoke billing errors or claims. Operators must
+    reassign affected Clients explicitly first; the system never re-assigns
+    them automatically.
+    """
+
+    def __init__(self, price_list_name: str, client_count: int) -> None:
+        """Initialize with the list name and affected client count for context."""
+        self.price_list_name = price_list_name
+        self.client_count = client_count
+        noun = "clientes" if client_count != 1 else "cliente"
+        super().__init__(
+            f"No se puede desactivar la lista '{price_list_name}' porque está "
+            f"asignada a {client_count} {noun}. Reasigna a los clientes antes "
+            "de continuar."
+        )
+
+
+class CannotPromoteInactivePriceListError(SnackSalesError):
+    """Raised when an inactive PriceList is promoted to default.
+
+    The default list must always be active: promoting an inactive list would
+    make the fallback unavailable for price resolution (FR-015). Reactivation
+    is the only path back; promotion must never implicitly reactivate a list,
+    because that could bypass the active quota.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__(
+            "No se puede marcar como predeterminada una lista de precios "
+            "desactivada. Actívala antes de continuar."
+        )

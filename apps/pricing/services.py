@@ -5,28 +5,45 @@ product prices within lists. They enforce the business rules defined in
 docs/PRD.md Section 8.
 
 Price resolution (``resolve_price``) is deliberately a later ticket
-(06) - this module exposes only the list/item lifecycle services now.
-Audit integration (``PRICE_LIST_CREATED``, ``PRICE_CHANGED``,
-``PRICE_LIST_UPDATED``) is a deliberate later ticket (11); the event catalog
-already defines these values on ``AuditLog.Action`` but emitting records
-from this module is not wired yet.
+(06) - this module exposes the list/item lifecycle services and the
+PriceList activation lifecycle (``deactivate_pricelist``,
+``activate_pricelist``, and the active quota) now. Audit integration
+(``PRICE_LIST_CREATED``, ``PRICE_CHANGED``, ``PRICE_LIST_UPDATED``) is a
+deliberate later ticket (11); the event catalog already defines these
+values on ``AuditLog.Action`` but emitting records from this module is
+not wired yet.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 
 from apps.pricing.exceptions import (
+    CannotDeactivateDefaultPriceListError,
+    CannotPromoteInactivePriceListError,
     DuplicateDefaultPriceListError,
     DuplicatePriceListItemError,
     NonIntegerPriceError,
     PriceBelowMinimumError,
+    PriceListAssignedToClientsError,
+    PriceListMaxActiveError,
     PriceListNameRequiredError,
 )
-from apps.pricing.models import MIN_PRICE, PriceList, PriceListItem
+from apps.pricing.models import (
+    MAX_ACTIVE_PRICELISTS,
+    MIN_PRICE,
+    PriceList,
+    PriceListItem,
+)
 from apps.products.models import Product
+
+# Postgres advisory-lock key (constant, bigint) that serializes every
+# operation which increases the active PriceList count. The value is a fixed
+# application identifier, not derived from row data, so the lock works even
+# while the default list changes between transactions.
+_ACTIVE_QUOTA_LOCK_KEY = 0x534E41434B53414C
 
 type Price = int | str
 
@@ -37,7 +54,7 @@ def create_pricelist(
     code: str = "",
     is_default: bool = False,
 ) -> PriceList:
-    """Create and persist a new PriceList.
+    """Create and persist a new active PriceList.
 
     Args:
         name: Display name of the price list (required).
@@ -55,6 +72,8 @@ def create_pricelist(
     Raises:
         PriceListNameRequiredError: If ``name`` is blank after stripping
             surrounding whitespace.
+        PriceListMaxActiveError: If ``MAX_ACTIVE_PRICELISTS`` lists are
+            already active (the default list counts toward this quota).
         DuplicateDefaultPriceListError: If ``is_default`` is True and another
             PriceList is already the default.
     """
@@ -65,11 +84,16 @@ def create_pricelist(
         name=stripped_name,
         code=code.strip(),
         is_default=is_default,
+        is_active=True,
     )
     if is_default:
         validate_no_other_default(price_list)
     try:
         with transaction.atomic():
+            _acquire_active_quota_lock()
+            active_count = PriceList.objects.filter(is_active=True).count()
+            if active_count >= MAX_ACTIVE_PRICELISTS:
+                raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
             price_list.save()
     except IntegrityError:
         if is_default:
@@ -131,14 +155,25 @@ def set_default_pricelist(price_list: PriceList) -> PriceList:
     would create a second default trips the index and is surfaced as a
     domain error.
 
+    Promotion does not consume the active quota: it does not create a list,
+    so the max-``MAX_ACTIVE_PRICELISTS`` rule is untouched by it. However,
+    the default must always be active (the fallback must be usable for price
+    resolution, FR-015), so an inactive list is rejected rather than silently
+    reactivated - reactivation is explicit and quota-checked.
+
     Args:
         price_list: The list to promote to default.
 
     Returns:
         The promoted PriceList (persisted as ``is_default=True``).
+
+    Raises:
+        CannotPromoteInactivePriceListError: If ``price_list`` is inactive.
     """
     if price_list.is_default:
         return price_list
+    if not price_list.is_active:
+        raise CannotPromoteInactivePriceListError()
     try:
         with transaction.atomic():
             PriceList.objects.filter(is_default=True).exclude(pk=price_list.pk).update(
@@ -149,6 +184,114 @@ def set_default_pricelist(price_list: PriceList) -> PriceList:
     except IntegrityError:
         raise DuplicateDefaultPriceListError() from None
     return price_list
+
+
+def deactivate_pricelist(price_list: PriceList) -> PriceList:
+    """Soft-deactivate a PriceList (its logical delete mechanism).
+
+    Deactivation is the only supported way to "remove" a list: the row, its
+    UUID, and its PriceListItems are preserved, so nothing a Sale references
+    is ever lost. Two conditions are absolute blockers:
+
+    - The default list can never be deactivated: it is the price-resolution
+      fallback, so removing it directly would break FR-015. It stops being
+      default only by being replaced through ``set_default_pricelist``.
+    - A list that is assigned to one or more Clients cannot be deactivated:
+      silently removing it would change those Clients' commercial
+      conditions. The operator must reassign affected Clients first; the
+      service never reassigns them automatically.
+
+    Deactivating an already-inactive list is a no-op (the operation is
+    idempotent), which also means a call on a default that somehow ended up
+    inactive does not raise: it does not create any new violation.
+
+    Args:
+        price_list: The PriceList instance to deactivate.
+
+    Returns:
+        The deactivated PriceList (persisted as ``is_active=False``) or the
+        instance unchanged if it was already inactive.
+
+    Raises:
+        CannotDeactivateDefaultPriceListError: If ``price_list`` is the
+            current default.
+        PriceListAssignedToClientsError: If ``price_list`` has Clients
+            assigned; the message names the list and the affected count.
+    """
+    if not price_list.is_active:
+        return price_list
+    if price_list.is_default:
+        raise CannotDeactivateDefaultPriceListError()
+    client_count = price_list.clients.count()
+    if client_count:
+        raise PriceListAssignedToClientsError(price_list.name, client_count)
+    price_list.is_active = False
+    price_list.save(update_fields=["is_active"])
+    return price_list
+
+
+def activate_pricelist(price_list: PriceList) -> PriceList:
+    """Re-activate a previously deactivated PriceList.
+
+    Deactivation is reversible so an Administrator can bring a list back.
+    Reactivation never turns the list into the default implicitly - that
+    role is changed exclusively through ``set_default_pricelist`` - and it
+    respects the active quota: activating the Nth list when
+    ``MAX_ACTIVE_PRICELISTS`` are already active is rejected, so no
+    reactivation can ever push the active count over the ceiling. The
+    check runs under the same advisory lock as creation, so a concurrent
+    create + reactivate pair cannot both pass the count check.
+
+    Activating an already-active list is a no-op (the operation is
+    idempotent).
+
+    Args:
+        price_list: The PriceList instance to activate.
+
+    Returns:
+        The activated PriceList (persisted as ``is_active=True``) or the
+        instance unchanged if it was already active.
+
+    Raises:
+        PriceListMaxActiveError: If ``MAX_ACTIVE_PRICELISTS`` lists are
+            already active (the default list counts toward the quota).
+    """
+    if price_list.is_active:
+        return price_list
+    with transaction.atomic():
+        _acquire_active_quota_lock()
+        active_count = PriceList.objects.filter(is_active=True).count()
+        if active_count >= MAX_ACTIVE_PRICELISTS:
+            raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
+        price_list.is_active = True
+        price_list.save(update_fields=["is_active"])
+    return price_list
+
+
+def _acquire_active_quota_lock() -> None:
+    """Acquire the transaction-scoped advisory lock guarding the active quota.
+
+    The "at most ``MAX_ACTIVE_PRICELISTS`` active lists" ceiling cannot be
+    expressed as a standard SQL constraint (PostgreSQL has no way to count
+    rows inside a check), so it is enforced by serializing every operation
+    that can bump the count: ``create_pricelist`` and ``activate_pricelist``.
+    Without this mutual exclusion two concurrent calls could both observe
+    four active lists and both insert, producing six.
+
+    ``pg_advisory_xact_lock`` is the concurrency primitive: it blocks until
+    the named lock is free and releases it automatically when the enclosing
+    transaction commits or rolls back, so there is no lock leak and no need
+    for a sentinel row (a ``SELECT ... FOR UPDATE`` on the current default
+    would be racy while ``set_default_pricelist`` can move the default to a
+    different row between transactions).
+
+    This is raw SQL on purpose - the lock is not expressible through the
+    Django ORM - and is PostgreSQL-specific, which the project mandates in
+    every environment. Callers must run it inside a ``transaction.atomic()``
+    block; its guarantee is scoped to that transaction.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_ACTIVE_QUOTA_LOCK_KEY])
 
 
 def add_pricelist_item(
