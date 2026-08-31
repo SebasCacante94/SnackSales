@@ -202,12 +202,14 @@ translation drift between docs and code.
 ## 6. Backend Guidelines
 
 - Python 3.13+, Django 6.x. Type hints on all public functions/methods
-  (see Code Quality, Section 14).
+  (see Code Quality, Section 13).
 - Services are plain functions or small stateless classes in `services.py`,
   named as use cases: `register_sale(...)`, `cancel_sale(...)`,
   `resolve_price(client, product)`, `deactivate_client(client)`,
   `set_default_pricelist(pricelist)`, `deactivate_pricelist(pricelist)`,
-  `reactivate_pricelist(pricelist)`.
+  `activate_pricelist(pricelist)`. (`resolve_price` does not exist yet - it
+  is tracked as issue 06; `register_sale`/`cancel_sale` land with the `sales`
+  tickets.)
 - Services raise typed domain exceptions (`core/exceptions.py` or
   app-local exceptions); they never construct `HttpResponse` objects.
 - Views are thin: parse/validate input via a Django Form, call exactly one
@@ -233,7 +235,8 @@ executable checks in services, not as comments:
 - A `Sale` cannot exist without a `Client`.
 - A `Product` with no resolvable price for a given `Client` must not be
   offered in that `Client`'s sale flow - this is a `pricing` service
-  concern (`resolve_price`), not a template-level filter.
+  concern (`resolve_price`, tracked as issue 06), not a template-level
+  filter.
 - A `Vendor` may only modify/cancel `Sale`s where they are the registered
   vendor (BR-007) - enforced in the service layer, not only via UI hiding.
 - Deactivating a `Product` or `Client` never touches historical `Sale` data.
@@ -264,13 +267,13 @@ executable checks in services, not as comments:
   `Vendor` - no modification action should be reachable once cancelled.
 - A deactivated `Vendor` may finish a sale already in progress in an active
   session, but is blocked starting from their next login attempt - this is
-  an accepted, deliberate gap (see Section 11), not a bug.
+  an accepted, deliberate gap (see Section 10), not a bug.
 
 Domain exceptions should be specific and map to something a view can
 present as a form/flash error, e.g. `UnresolvablePriceError`,
 `SaleNotOwnedByVendorError`, `InactiveClientError`,
-`DefaultPriceListUntouchableError`, `PriceListAssignedToClientsError`,
-`ActivePriceListQuotaExceededError`, `NonIntegerPriceError`.
+`CannotDeactivateDefaultPriceListError`, `PriceListAssignedToClientsError`,
+`PriceListMaxActiveError`, `NonIntegerPriceError`.
 
 ---
 
@@ -460,10 +463,13 @@ first, then backfill tests before considering the work done.
   UPPER_SNAKE_CASE constants, `is_`/`has_`/`can_` for booleans. Avoid
   generic names (`helpers.py`, `utils.py`, `manager.py`) - name things
   after the domain concept they represent.
-- **Monetary values**: prices are integer Colombian pesos (COP) - `PositiveIntegerField`
-  in models (`PriceListItem.price`), `int`/`Decimal` in Python (BR-011: fractions are
-  rejected, never rounded or truncated). Never `float` for prices or totals. Where
-  totals do not derive from prices, prefer `Decimal`; no money value is ever a float.
+- **Monetary values**: prices are integer Colombian pesos (COP) -
+  `PositiveIntegerField` in models (`PriceListItem.price`), `int` in Python,
+  and `int | str` at the pricing service boundary: whole-peso strings like
+  `"1250"` and `"1250.00"` are accepted, while `float` and `Decimal` are
+  rejected outright - fractional values are rejected, never rounded or
+  truncated (BR-011). Never `float` for prices or totals. Where totals do not
+  derive from prices, prefer `Decimal`; no money value is ever a float.
 
 ---
 
@@ -538,7 +544,8 @@ No new dependency is added without stating, in the PR/commit description:
 
 Current baseline (`pyproject.toml`) is intentionally minimal: Django,
 `django-environ`, `django-htmx`, `psycopg`, `gunicorn`, `uuid-utils`,
-`whitenoise`, plus dev/test tooling. DRF, JWT libraries, `structlog`, and
+`whitenoise`, `pillow` (optional Product photos via `ImageField`), and
+`python-dateutil`, plus dev/test tooling. DRF, JWT libraries, `structlog`, and
 any frontend JS framework are explicitly out unless a future ADR
 introduces them.
 
