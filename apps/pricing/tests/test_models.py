@@ -30,6 +30,11 @@ class TestPriceListModel:
         price_list = PriceList(name="Lista B")
         assert price_list.is_default is False
 
+    def test_is_active_when_created_should_be_true(self) -> None:
+        """A PriceList is active by default (soft-deactivation opt-out)."""
+        price_list = PriceList(name="Lista B")
+        assert price_list.is_active is True
+
     @pytest.mark.django_db
     def test_code_when_created_without_value_should_be_empty(self) -> None:
         """A PriceList created without a code should default to an empty string."""
@@ -164,6 +169,12 @@ class TestPriceListDefaultInvariant:
         default = PriceList.objects.get(is_default=True)
         assert default.pk.version == 7
         assert default.created_at is not None
+
+    @pytest.mark.django_db
+    def test_initial_default_should_be_active(self) -> None:
+        """The bootstrap default must be usable (is_active=True) after init."""
+        default = PriceList.objects.get(is_default=True)
+        assert default.is_active is True
 
     @pytest.mark.django_db
     def test_second_default_row_should_be_rejected_by_partial_unique_index(

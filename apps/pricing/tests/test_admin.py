@@ -24,15 +24,22 @@ from apps.pricing.admin import (
     PriceListForm,
     PriceListItemInline,
     PriceListItemInlineForm,
+    activate_selected,
+    deactivate_selected,
     mark_as_default,
 )
+from apps.pricing.exceptions import CannotDeactivateDefaultPriceListError
 from apps.pricing.models import (
     DEFAULT_PRICELIST_NAME,
     MIN_PRICE,
     PriceList,
     PriceListItem,
 )
-from apps.pricing.services import add_pricelist_item, create_pricelist
+from apps.pricing.services import (
+    add_pricelist_item,
+    create_pricelist,
+    deactivate_pricelist,
+)
 from apps.products.models import Product
 
 
@@ -70,6 +77,12 @@ def _management_fields(client: AdminClient, url: str) -> dict[str, str]:
 def _make_admin() -> PriceListAdmin:
     """Return a PriceListAdmin instance for exercising admin methods."""
     return PriceListAdmin(model=PriceList, admin_site=site)
+
+
+def _fill_up_to_quota() -> None:
+    """Create normal lists until exactly five lists are active."""
+    for i in range(1, 5):
+        create_pricelist(name=f"Lista {i}")
 
 
 def _make_request() -> HttpRequest:
@@ -457,3 +470,197 @@ def test_inline_form_price_at_and_above_minimum_should_be_accepted() -> None:
         assert form.is_valid() is True, price
         assert form.cleaned_data["price"] >= MIN_PRICE
         assert isinstance(form.cleaned_data["price"], int)
+
+
+class TestPriceListLifecycleAdmin:
+    """Tests for the activation lifecycle exposed through the admin."""
+
+    def _deactivated_capable_list(self) -> PriceList:
+        """Return a persisted, Client-less, non-default list."""
+        return create_pricelist(name="Lista B")
+
+    @pytest.mark.django_db
+    def test_is_active_should_be_readonly_in_admin(self) -> None:
+        """Activation state must not be editable directly from the change form."""
+        assert "is_active" in _make_admin().get_readonly_fields(HttpRequest(), None)
+
+    @pytest.mark.django_db
+    def test_is_active_should_not_be_editable_form_field(self) -> None:
+        """is_active must not be an editable field on PriceListForm."""
+        form = PriceListForm()
+        assert "is_active" not in form.fields
+
+    @pytest.mark.django_db
+    def test_deactivate_and_activate_should_be_registered_actions(self) -> None:
+        """The Desactivar/Reactivar actions must be exposed in the changelist."""
+        request = _make_request()
+        request.user = _make_superuser()
+        actions = _make_admin().get_actions(request)
+        assert "deactivate_selected" in actions
+        assert "activate_selected" in actions
+
+    @pytest.mark.django_db
+    def test_delete_selected_should_not_be_registered_action(self) -> None:
+        """No bulk delete is offered; state changes flow via the actions."""
+        request = _make_request()
+        request.user = _make_superuser()
+        assert "delete_selected" not in _make_admin().get_actions(request)
+
+    @pytest.mark.django_db
+    def test_has_delete_permission_should_be_false(self) -> None:
+        """Physical deletion is disabled entirely from the admin."""
+        assert _make_admin().has_delete_permission(HttpRequest()) is False
+
+    @pytest.mark.django_db
+    def test_deactivate_selected_should_soft_deactivate_list(self) -> None:
+        """The action deactivates a selected Client-less, non-default list."""
+        price_list = self._deactivated_capable_list()
+        request = _make_request()
+        deactivate_selected(
+            _make_admin(), request, PriceList.objects.filter(pk=price_list.pk)
+        )
+        price_list.refresh_from_db()
+        assert price_list.is_active is False
+        assert PriceList.objects.filter(pk=price_list.pk).exists()
+        messages_seen = list(get_messages(request))
+        assert any(m.level == messages.SUCCESS for m in messages_seen)
+
+    @pytest.mark.django_db
+    def test_deactivate_selected_on_default_should_message_error(self) -> None:
+        """Deactivating the default is rejected with a clear message."""
+        default = PriceList.objects.get(is_default=True)
+        request = _make_request()
+        deactivate_selected(
+            _make_admin(), request, PriceList.objects.filter(pk=default.pk)
+        )
+        default.refresh_from_db()
+        assert default.is_active is True
+        assert default.is_default is True
+        messages_seen = list(get_messages(request))
+        assert any(
+            m.level == messages.ERROR and "predeterminada" in str(m.message)
+            for m in messages_seen
+        )
+
+    @pytest.mark.django_db
+    def test_deactivate_selected_on_list_with_clients_should_message(self) -> None:
+        """Deactivating a Client-assigned list is rejected; Clients untouched."""
+        price_list = self._deactivated_capable_list()
+        client = Client.objects.create(name="Tienda 1", price_list=price_list)
+        request = _make_request()
+        deactivate_selected(
+            _make_admin(), request, PriceList.objects.filter(pk=price_list.pk)
+        )
+        price_list.refresh_from_db()
+        assert price_list.is_active is True
+        client.refresh_from_db()
+        assert client.price_list_id == price_list.pk
+        messages_seen = list(get_messages(request))
+        assert any(m.level == messages.ERROR for m in messages_seen)
+
+    @pytest.mark.django_db
+    def test_deactivate_selected_on_mix_should_partially_succeed(self) -> None:
+        """Allowed lists are deactivated while blocked ones are reported."""
+        free = self._deactivated_capable_list()
+        default = PriceList.objects.get(is_default=True)
+        request = _make_request()
+        deactivate_selected(
+            _make_admin(),
+            request,
+            PriceList.objects.filter(pk__in=[free.pk, default.pk]),
+        )
+        free.refresh_from_db()
+        default.refresh_from_db()
+        assert free.is_active is False
+        assert default.is_active is True
+        messages_seen = list(get_messages(request))
+        assert any(m.level == messages.SUCCESS for m in messages_seen)
+        assert any(m.level == messages.ERROR for m in messages_seen)
+
+    @pytest.mark.django_db
+    def test_activate_selected_should_reactivate_list(self) -> None:
+        """The action reactivates a deactivated list through the service."""
+        price_list = self._deactivated_capable_list()
+        deactivate_pricelist(price_list)
+        request = _make_request()
+        activate_selected(
+            _make_admin(), request, PriceList.objects.filter(pk=price_list.pk)
+        )
+        price_list.refresh_from_db()
+        assert price_list.is_active is True
+        assert price_list.is_default is False
+        assert PriceList.objects.filter(is_default=True).count() == 1
+
+    @pytest.mark.django_db
+    def test_activate_selected_when_quota_full_should_message(self) -> None:
+        """Reactivation at the quota edge is rejected with the quota message."""
+        price_list = self._deactivated_capable_list()
+        deactivate_pricelist(price_list)
+        _fill_up_to_quota()
+        assert PriceList.objects.filter(is_active=True).count() == 5
+        request = _make_request()
+        activate_selected(
+            _make_admin(), request, PriceList.objects.filter(pk=price_list.pk)
+        )
+        price_list.refresh_from_db()
+        assert price_list.is_active is False
+        messages_seen = list(get_messages(request))
+        assert any(
+            m.level == messages.ERROR and "5" in str(m.message) for m in messages_seen
+        )
+
+    @pytest.mark.django_db
+    def test_delete_model_should_soft_deactivate_not_delete(self) -> None:
+        """Any stray delete_model call routes to guarded deactivation."""
+        price_list = self._deactivated_capable_list()
+        original_id = price_list.pk
+        _make_admin().delete_model(HttpRequest(), price_list)
+        assert PriceList.objects.filter(pk=original_id).exists()
+        assert PriceList.objects.get(pk=original_id).is_active is False
+
+    @pytest.mark.django_db
+    def test_delete_model_on_default_should_raise(self) -> None:
+        """delete_model proxies the domain rule: the default cannot be deleted."""
+        default = PriceList.objects.get(is_default=True)
+        with pytest.raises(CannotDeactivateDefaultPriceListError):
+            _make_admin().delete_model(HttpRequest(), default)
+        default.refresh_from_db()
+        assert default.is_active is True
+
+    @pytest.mark.django_db
+    def test_delete_queryset_should_soft_deactivate_each_row(self) -> None:
+        """Any stray delete_queryset call routes to per-row guarded deactivation."""
+        first = self._deactivated_capable_list()
+        second = create_pricelist(name="Lista C")
+        _make_admin().delete_queryset(
+            HttpRequest(), PriceList.objects.filter(pk__in=[first.pk, second.pk])
+        )
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert first.is_active is False
+        assert second.is_active is False
+
+    @pytest.mark.django_db
+    def test_quota_reached_form_should_show_inline_error(self) -> None:
+        """The add form rejects the sixth list with a friendly inline error."""
+        _fill_up_to_quota()
+        form = PriceListForm(data={"name": "Sobrante", "code": ""})
+        assert form.is_valid() is False
+        non_field = " ".join(str(e) for e in form.non_field_errors())
+        assert "5" in non_field
+        assert "Desactiva una lista" in non_field
+
+    @pytest.mark.django_db
+    def test_admin_add_view_when_quota_reached_should_not_persist(self) -> None:
+        """Posting at the quota ceiling renders the error, persists nothing."""
+        _fill_up_to_quota()
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_add")
+        data = _management_fields(client, url)
+        data.update({"name": "Sobrante", "code": ""})
+        response = client.post(url, data)
+        assert response.status_code == 200
+        assert b"activas" in response.content
+        assert not PriceList.objects.filter(name="Sobrante").exists()
+        assert PriceList.objects.all().count() == 5

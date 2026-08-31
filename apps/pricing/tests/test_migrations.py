@@ -90,6 +90,26 @@ class TestBootstrapDefaultPriceList:
         assert PriceList.objects.get(is_default=True).name == DEFAULT_PRICELIST_NAME
 
 
+def _restore_default_seed() -> None:
+    """Restore the single active default PriceList the suite's other tests need.
+
+    These tests run with ``transaction=True`` and un-apply then re-apply the
+    pricing migrations, which leaves the ``pricing_pricelist`` table in an
+    unpredictable state (it can end up empty). Other suites rely on the seed
+    created by the ``0005`` data migration, so after re-reaching the leaf the
+    single active default is re-created here if it is missing.
+    """
+    PriceList.objects.exclude(is_default=True).delete()
+    default = PriceList.objects.filter(is_default=True).first()
+    if default is None:
+        PriceList.objects.create(
+            name=DEFAULT_PRICELIST_NAME, is_default=True, is_active=True
+        )
+    else:
+        default.is_active = True
+        default.save(update_fields=["is_active"])
+
+
 class _FakePriceItem:
     """Duck-typed stand-in for a historical PriceListItem row."""
 
@@ -172,6 +192,7 @@ class TestMigration0006Apply:
                 "pricing", "PriceListItem"
             ).objects.all().delete()
             _migrate(leaf)
+            _restore_default_seed()
 
     @pytest.mark.django_db(transaction=True)
     def test_0006_should_convert_whole_prices_without_loss(self) -> None:
@@ -211,3 +232,4 @@ class TestMigration0006Apply:
             leaf = _migration_executor().loader.graph.leaf_nodes()
             PriceListItem.objects.all().delete()
             _migrate(leaf)
+            _restore_default_seed()
