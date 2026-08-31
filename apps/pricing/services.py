@@ -12,6 +12,11 @@ PriceList activation lifecycle (``deactivate_pricelist``,
 deliberate later ticket (11); the event catalog already defines these
 values on ``AuditLog.Action`` but emitting records from this module is
 not wired yet.
+
+Item lifecycle: ``add_pricelist_item``, ``update_pricelist_item``, and
+``remove_pricelist_item`` are the single authority for PriceListItem
+writes.  Django Admin routes all inline operations through these
+services (see ``PriceListAdmin.save_formset``).
 """
 
 from __future__ import annotations
@@ -348,6 +353,77 @@ def add_pricelist_item(
         error = DuplicatePriceListItemError(product.name, price_list.name)
         raise error from None
     return item
+
+
+def update_pricelist_item(
+    item: PriceListItem,
+    *,
+    product: Product,
+    price: Price,
+) -> PriceListItem:
+    """Update a PriceListItem's product and/or price.
+
+    Changing the product is a delete-then-create operation at the service
+    level: the unique ``(price_list, product)`` constraint means the old
+    row must be removed before the new one is inserted. Changing only the
+    price is a simple in-place update.
+
+    All business rules from ``add_pricelist_item`` apply: integer COP
+    prices only, minimum ``MIN_PRICE``, and unique product per list.
+
+    Args:
+        item: The existing PriceListItem to update (already persisted).
+        product: The new product (may be the same as the current one).
+        price: The new price as a whole number of COP.
+
+    Returns:
+        The updated (or re-created) PriceListItem, already persisted.
+
+    Raises:
+        DuplicatePriceListItemError: If ``product`` already has an entry
+            in the item's ``price_list`` (and it is not the item itself).
+        NonIntegerPriceError: If ``price`` is not a whole number.
+        PriceBelowMinimumError: If ``price`` is below ``MIN_PRICE``.
+    """
+    normalized = normalize_price(price)
+    if normalized < MIN_PRICE:
+        raise PriceBelowMinimumError(normalized, MIN_PRICE)
+    if item.product_id == product.pk:
+        item.price = normalized
+        item.save(update_fields=["price"])
+        return item
+    if (
+        PriceListItem.objects.filter(price_list=item.price_list, product=product)
+        .exclude(pk=item.pk)
+        .exists()
+    ):
+        raise DuplicatePriceListItemError(product.name, item.price_list.name)
+    item.delete()
+    new_item = PriceListItem(
+        price_list=item.price_list,
+        product=product,
+        price=normalized,
+    )
+    try:
+        with transaction.atomic():
+            new_item.save()
+    except IntegrityError:
+        raise DuplicatePriceListItemError(product.name, item.price_list.name) from None
+    return new_item
+
+
+def remove_pricelist_item(item: PriceListItem) -> None:
+    """Remove a PriceListItem from its PriceList.
+
+    This is a straightforward deletion of a single price entry. The
+    caller is responsible for ensuring the item exists and is the correct
+    one to remove; this function does not enforce additional business
+    rules beyond the deletion itself.
+
+    Args:
+        item: The PriceListItem to remove (already persisted).
+    """
+    item.delete()
 
 
 def normalize_price(price: Price) -> int:

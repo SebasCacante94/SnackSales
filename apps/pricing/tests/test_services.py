@@ -22,8 +22,10 @@ from apps.pricing.models import (
 from apps.pricing.services import (
     add_pricelist_item,
     create_pricelist,
+    remove_pricelist_item,
     set_default_pricelist,
     update_pricelist,
+    update_pricelist_item,
 )
 from apps.products.models import Product
 
@@ -541,3 +543,151 @@ class TestUpdatePriceList:
         assert default.is_default is True
         assert PriceList.objects.filter(is_default=True).count() == 1
         assert PriceList.objects.get(is_default=True).pk == default_pk
+
+
+class TestUpdatePriceListItem:
+    """Tests for update_pricelist_item."""
+
+    def _make_list_item(self, price: int = 1500) -> tuple[PriceList, PriceListItem]:
+        """Create a non-default list plus one item at ``price``."""
+        price_list = create_pricelist(name="Lista A")
+        product = Product.objects.create(name="Papas Limón")
+        return price_list, add_pricelist_item(price_list, product, price)
+
+    @pytest.mark.django_db
+    def test_update_price_should_edit_in_place(self) -> None:
+        """Changing only the price updates the same row, no new row is created."""
+        price_list, item = self._make_list_item()
+        result = update_pricelist_item(item, product=item.product, price=1750)
+        assert result.pk == item.pk
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.price == 1750
+        assert isinstance(refreshed.price, int)
+
+    @pytest.mark.django_db
+    def test_update_price_with_integer_string_should_persist(self) -> None:
+        """A whole-number string price is normalised to an int, in place."""
+        price_list, item = self._make_list_item()
+        update_pricelist_item(item, product=item.product, price="1750.00")
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.price == 1750
+        assert isinstance(refreshed.price, int)
+
+    @pytest.mark.django_db
+    def test_update_price_below_minimum_should_raise_and_not_change(self) -> None:
+        """A price below MIN_PRICE is rejected without changing the row."""
+        price_list, item = self._make_list_item(1500)
+        for price in (49, 1, 0, -5):
+            with pytest.raises(PriceBelowMinimumError):
+                update_pricelist_item(item, product=item.product, price=price)
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.price == 1500
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+
+    @pytest.mark.django_db
+    def test_update_fractional_price_should_be_rejected(self) -> None:
+        """Fractional prices are rejected, never rounded or truncated."""
+        _price_list, item = self._make_list_item(1500)
+        for price in ("50.50", "1250.99", "75.5"):
+            with pytest.raises(NonIntegerPriceError):
+                update_pricelist_item(item, product=item.product, price=price)
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.price == 1500
+
+    @pytest.mark.django_db
+    def test_update_float_and_decimal_should_be_rejected(self) -> None:
+        """Float and Decimal prices are out of the service contract on update."""
+        _price_list, item = self._make_list_item(1500)
+        # Deliberately pass out-of-contract types (float, Decimal) to prove
+        # they are rejected; ``Any`` silences the intentional type mismatch.
+        for price in (1250.0, cast(Any, Decimal("1250.00"))):
+            with pytest.raises(NonIntegerPriceError):
+                update_pricelist_item(item, product=item.product, price=price)  # type: ignore[arg-type]
+        assert PriceListItem.objects.get(pk=item.pk).price == 1500
+
+    @pytest.mark.django_db
+    def test_update_product_should_replace_row_keeping_entry(self) -> None:
+        """Switching the product keeps exactly one item in the list."""
+        price_list, item = self._make_list_item()
+        other = Product.objects.create(name="Papas BBQ")
+        result = update_pricelist_item(item, product=other, price=1800)
+        assert result.product_id == other.pk
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+        assert not PriceListItem.objects.filter(
+            pk=item.pk, product=item.product
+        ).exists()
+
+    @pytest.mark.django_db
+    def test_update_to_product_already_in_list_should_raise(self) -> None:
+        """Switching to a product already priced in the same list is rejected."""
+        price_list, item = self._make_list_item()
+        other = Product.objects.create(name="Papas BBQ")
+        add_pricelist_item(price_list, other, 1600)
+        with pytest.raises(DuplicatePriceListItemError):
+            update_pricelist_item(item, product=other, price=1800)
+        # The original item is untouched.
+        assert PriceListItem.objects.get(pk=item.pk).product_id == item.product_id
+
+    @pytest.mark.django_db
+    def test_update_changing_only_price_keeps_product(self) -> None:
+        """Editing only the price must not disturb the product association."""
+        _price_list, item = self._make_list_item()
+        original_product = item.product
+        update_pricelist_item(item, product=original_product, price=1750)
+        refreshed = PriceListItem.objects.get(pk=item.pk)
+        assert refreshed.product_id == original_product.pk
+        assert refreshed.price == 1750
+
+    @pytest.mark.django_db
+    def test_update_should_preserve_uuid7_pk(self) -> None:
+        """Updating the price keeps the same UUIDv7 primary key."""
+        _price_list, item = self._make_list_item()
+        original_pk = item.pk
+        result = update_pricelist_item(item, product=item.product, price=1750)
+        assert result.pk == original_pk
+        assert isinstance(original_pk, uuid.UUID)
+        assert original_pk.version == 7
+
+
+class TestRemovePriceListItem:
+    """Tests for remove_pricelist_item."""
+
+    @pytest.mark.django_db
+    def test_remove_should_delete_item(self) -> None:
+        """Removing an item deletes it from its PriceList."""
+        price_list, item = self._make_list_item()
+        remove_pricelist_item(item)
+        assert not PriceListItem.objects.filter(pk=item.pk).exists()
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 0
+
+    def _make_list_item(self) -> tuple[PriceList, PriceListItem]:
+        """Create a non-default list plus one item."""
+        price_list = create_pricelist(name="Lista A")
+        product = Product.objects.create(name="Papas Limón")
+        return price_list, add_pricelist_item(price_list, product, 1500)
+
+    @pytest.mark.django_db
+    def test_remove_one_should_leave_others_intact(self) -> None:
+        """Removing a single item leaves the other entries of the list present."""
+        price_list, item = self._make_list_item()
+        product_b = Product.objects.create(name="Papas BBQ")
+        add_pricelist_item(price_list, product_b, 1600)
+        remove_pricelist_item(item)
+        assert not PriceListItem.objects.filter(pk=item.pk).exists()
+        assert PriceListItem.objects.filter(price_list=price_list).count() == 1
+        assert (
+            PriceListItem.objects.get(price_list=price_list).product_id == product_b.pk
+        )
+
+    @pytest.mark.django_db
+    def test_remove_does_not_touch_price_list_or_other_lists(self) -> None:
+        """Removing a row never deletes its PriceList nor items of other lists."""
+        price_list_a, item = self._make_list_item()
+        price_list_b = create_pricelist(name="Lista B")
+        product_b = Product.objects.create(name="Papas BBQ")
+        add_pricelist_item(price_list_b, product_b, 1600)
+        remove_pricelist_item(item)
+        assert PriceList.objects.filter(pk=price_list_a.pk).exists()
+        assert PriceListItem.objects.filter(price_list=price_list_b).count() == 1
