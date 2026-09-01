@@ -215,8 +215,7 @@ translation drift between docs and code.
 - Views are thin: parse/validate input via a Django Form, call exactly one
   service method per meaningful action, translate the service's result or
   raised exception into a template render (full page or HTMX fragment).
-- Identifiers use **UUIDv7** via `uuid_utils.uuid7()` (see `pyproject.toml`),
-  consistent with `docs/PRD.md` FR-026. Never use auto-increment integer PKs for
+- Identifiers use **UUIDv7**. Never use auto-increment integer PKs for
   business entities; the `code` field (FR-026) is separate from the `id`
   and remains free-form/optional until a prefix format is defined.
 

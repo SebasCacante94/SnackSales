@@ -5,9 +5,7 @@ from typing import Any
 from django.db import migrations, models
 
 
-def migrate_client_names(
-    apps: "Any", _schema_editor: "Any"
-) -> None:
+def migrate_client_names(apps: "Any", _schema_editor: "Any") -> None:
     """Migrate existing 'name' field to new name structure."""
     Client = apps.get_model("customers", "Client")
     for client in Client.objects.all():
