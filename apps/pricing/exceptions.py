@@ -7,7 +7,9 @@ class UnresolvablePriceError(SnackSalesError):
     """Raised when a product has no price for a given client.
 
     Covers both cases: the client's price list has no entry for the
-    product AND the default price list also has no entry.
+    product AND the default price list also has no entry (BR-006 / FR-015).
+    The vendor-facing message is in Spanish, consistent with every other
+    pricing exception.
     """
 
     def __init__(self, product_name: str, client_name: str) -> None:
@@ -15,7 +17,8 @@ class UnresolvablePriceError(SnackSalesError):
         self.product_name = product_name
         self.client_name = client_name
         super().__init__(
-            f"No price found for product '{product_name}' for client '{client_name}'."
+            f"No se encontró un precio para el producto '{product_name}' "
+            f"para el cliente '{client_name}'."
         )
 
 

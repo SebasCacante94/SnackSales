@@ -1,17 +1,17 @@
 """Business logic for the pricing domain.
 
-Services in this module handle price list management and the assignment of
-product prices within lists. They enforce the business rules defined in
-docs/PRD.md Section 8.
+Services in this module handle price list management, the assignment of
+product prices within lists, and price resolution for a Client at the
+moment of a Sale. They enforce the business rules defined in docs/PRD.md
+Section 8.
 
-Price resolution (``resolve_price``) is deliberately a later ticket
-(06) - this module exposes the list/item lifecycle services and the
-PriceList activation lifecycle (``deactivate_pricelist``,
-``activate_pricelist``, and the active quota) now. Audit integration
-(``PRICE_LIST_CREATED``, ``PRICE_CHANGED``, ``PRICE_LIST_UPDATED``) is a
-deliberate later ticket (11); the event catalog already defines these
-values on ``AuditLog.Action`` but emitting records from this module is
-not wired yet.
+This module exposes the list/item lifecycle services, the PriceList
+activation lifecycle (``deactivate_pricelist``, ``activate_pricelist``,
+and the active quota), and the price-resolution rule (``resolve_price``).
+Audit integration (``PRICE_LIST_CREATED``, ``PRICE_CHANGED``,
+``PRICE_LIST_UPDATED``) is a deliberate later ticket (11); the event
+catalog already defines these values on ``AuditLog.Action`` but emitting
+records from this module is not wired yet.
 
 Item lifecycle: ``add_pricelist_item``, ``update_pricelist_item``, and
 ``remove_pricelist_item`` are the single authority for PriceListItem
@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, connection, transaction
 
+from apps.customers.models import Client
 from apps.pricing.exceptions import (
     CannotDeactivateDefaultPriceListError,
     CannotPromoteInactivePriceListError,
@@ -35,6 +36,7 @@ from apps.pricing.exceptions import (
     PriceListAssignedToClientsError,
     PriceListMaxActiveError,
     PriceListNameRequiredError,
+    UnresolvablePriceError,
 )
 from apps.pricing.models import (
     MAX_ACTIVE_PRICELISTS,
@@ -440,6 +442,52 @@ def remove_pricelist_item(item: PriceListItem) -> None:
         item: The PriceListItem to remove (already persisted).
     """
     item.delete()
+
+
+def resolve_price(client: Client, product: Product) -> int:
+    """Resolve the price a Product carries for a given Client at sale time.
+
+    This is the single authority for the FR-015 price-resolution rule and
+    the rule that drives the availability list in the sales flow: a Client's
+    assigned PriceList is consulted first (BR-004); if the Product has no
+    entry there, the default PriceList is the fallback; if neither list has
+    the Product, the price is unresolvable and the Product must not be
+    offered to that Client (BR-006 / US 30).
+
+    Both lists are always active in practice - a Client cannot be assigned
+    an inactive list and the default can never be deactivated - so no
+    ``is_active`` filtering happens here: the lookup is a pure
+    list-membership check.
+
+    Args:
+        client: The Client buying the Product. Its assigned PriceList is
+            consulted first.
+        product: The Product being sold.
+
+    Returns:
+        The price in whole Colombian pesos (COP) as an ``int``, taken from
+        the Client's PriceList when present, else from the default list.
+
+    Raises:
+        UnresolvablePriceError: If the Product has no price in the Client's
+            list and no price in the default list (or no default list
+            exists at all - an edge case the bootstrap migration prevents
+            in normal operation).
+    """
+    item = PriceListItem.objects.filter(
+        price_list_id=client.price_list_id, product=product
+    ).first()
+    if item is not None:
+        return item.price
+    default_list = PriceList.objects.filter(is_default=True).first()
+    if default_list is None:
+        raise UnresolvablePriceError(product.name, client.display_name)
+    item = PriceListItem.objects.filter(
+        price_list_id=default_list.pk, product=product
+    ).first()
+    if item is None:
+        raise UnresolvablePriceError(product.name, client.display_name)
+    return item.price
 
 
 def normalize_price(price: Price) -> int:

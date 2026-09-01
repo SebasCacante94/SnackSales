@@ -207,9 +207,9 @@ translation drift between docs and code.
   named as use cases: `register_sale(...)`, `cancel_sale(...)`,
   `resolve_price(client, product)`, `deactivate_client(client)`,
   `set_default_pricelist(pricelist)`, `deactivate_pricelist(pricelist)`,
-  `activate_pricelist(pricelist)`. (`resolve_price` does not exist yet - it
-  is tracked as issue 06; `register_sale`/`cancel_sale` land with the `sales`
-  tickets.)
+  `activate_pricelist(pricelist)`. (`resolve_price` returns an `int` - the
+  peso is the minimum money unit - and is implemented in `apps/pricing`;
+  `register_sale`/`cancel_sale` land with the `sales` tickets.)
 - Services raise typed domain exceptions (`core/exceptions.py` or
   app-local exceptions); they never construct `HttpResponse` objects.
 - Views are thin: parse/validate input via a Django Form, call exactly one
