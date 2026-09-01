@@ -12,6 +12,8 @@ is not wired yet.
 
 from __future__ import annotations
 
+from django.db import transaction
+
 from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
@@ -258,6 +260,15 @@ def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
     valid target. Reassigning an inactive Client is allowed. The operation
     is idempotent if the Client already has the target PriceList.
 
+    The active-target check and the write run under ``SELECT ... FOR UPDATE``
+    on the target PriceList row, the same lock ``deactivate_pricelist`` takes.
+    Without it, a concurrent deactivation that counts zero Clients could
+    commit ``is_active = False`` right after this check passed, leaving a
+    Client assigned to an inactive list. Holding the row lock serializes the
+    two operations: whichever commits first determines the outcome (the
+    deactivation sees the reassigned Client and is blocked, or this raises
+    ``InactivePriceListError`` after commit).
+
     Args:
         client: The Client to reassign (active or inactive).
         price_list: The target PriceList (must be active).
@@ -268,10 +279,12 @@ def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
     Raises:
         InactivePriceListError: If the target PriceList is inactive.
     """
-    if not price_list.is_active:
-        raise InactivePriceListError(price_list.name)
-    if client.price_list == price_list:
-        return client
-    client.price_list = price_list
-    client.save(update_fields=["price_list"])
+    with transaction.atomic():
+        locked: PriceList = PriceList.objects.select_for_update().get(pk=price_list.pk)
+        if not locked.is_active:
+            raise InactivePriceListError(price_list.name)
+        if client.price_list == price_list:
+            return client
+        client.price_list = price_list
+        client.save(update_fields=["price_list"])
     return client

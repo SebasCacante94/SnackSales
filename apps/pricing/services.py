@@ -223,11 +223,27 @@ def deactivate_pricelist(price_list: PriceList) -> PriceList:
         return price_list
     if price_list.is_default:
         raise CannotDeactivateDefaultPriceListError()
-    client_count = price_list.clients.count()
-    if client_count:
-        raise PriceListAssignedToClientsError(price_list.name, client_count)
+    with transaction.atomic():
+        # Lock the list's row so a concurrent assign_client_pricelist cannot
+        # land a Client onto it between the count below and the commit of the
+        # deactivation (see assign_client_pricelist, which takes the same
+        # lock). Under READ COMMITTED the count and the UPDATE otherwise read
+        # different snapshots, allowing a Client to be assigned to a list
+        # right as it flips inactive.
+        locked: PriceList = PriceList.objects.select_for_update().get(pk=price_list.pk)
+        if not locked.is_active:
+            return price_list
+        if locked.is_default:
+            raise CannotDeactivateDefaultPriceListError()
+        client_count = locked.clients.count()
+        if client_count:
+            raise PriceListAssignedToClientsError(locked.name, client_count)
+        locked.is_active = False
+        locked.save(update_fields=["is_active"])
+    # Mutate the caller's object in place, the service's original contract:
+    # a later call on the same object (e.g. activate_pricelist) must see the
+    # persisted inactive state rather than a stale active flag.
     price_list.is_active = False
-    price_list.save(update_fields=["is_active"])
     return price_list
 
 
