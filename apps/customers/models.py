@@ -16,7 +16,11 @@ class Client(UUIDModel):
     Attributes:
         code: Optional free-form client code. Its format is a pending
             business decision (FR-026); no validation in the MVP.
-        name: Display name of the client (e.g. store name).
+        business_name: Commercial name of the establishment (e.g. store name).
+        first_name: First name of the owner/contact person (required).
+        second_name: Second name of the owner/contact person (optional).
+        first_last_name: First last name of the owner/contact person (required).
+        second_last_name: Second last name of the owner/contact person (optional).
         phone: Optional contact phone number.
         address: Optional physical address or route description.
         municipality: Optional municipality where the client is located.
@@ -36,9 +40,29 @@ class Client(UUIDModel):
         blank=True,
         default="",
     )
-    name = models.CharField(
-        "nombre",
+    business_name = models.CharField(
+        "nombre comercial",
         max_length=200,
+    )
+    first_name = models.CharField(
+        "primer nombre",
+        max_length=100,
+    )
+    second_name = models.CharField(
+        "segundo nombre",
+        max_length=100,
+        blank=True,
+        default="",
+    )
+    first_last_name = models.CharField(
+        "primer apellido",
+        max_length=100,
+    )
+    second_last_name = models.CharField(
+        "segundo apellido",
+        max_length=100,
+        blank=True,
+        default="",
     )
     phone = models.CharField(
         "teléfono",
@@ -94,8 +118,24 @@ class Client(UUIDModel):
 
         verbose_name = "cliente"
         verbose_name_plural = "clientes"
-        ordering = ["name"]
+        ordering = ["business_name"]
+
+    @property
+    def full_name(self) -> str:
+        """Return the owner/contact person's full name."""
+        parts = [
+            self.first_name,
+            self.second_name,
+            self.first_last_name,
+            self.second_last_name,
+        ]
+        return " ".join(p for p in parts if p)
+
+    @property
+    def display_name(self) -> str:
+        """Return the display name for UI (business name or full name fallback)."""
+        return self.business_name or self.full_name
 
     def __str__(self) -> str:
         """Return the client's display name."""
-        return self.name
+        return self.display_name
