@@ -60,3 +60,14 @@ class DefaultPriceListNotFoundError(SnackSalesError):
             "No se encontró una lista de precios predeterminada. "
             "Cree una lista predeterminada antes de agregar clientes."
         )
+
+
+class InactivePriceListError(SnackSalesError):
+    """Raised when attempting to assign an inactive PriceList to a Client."""
+
+    def __init__(self, price_list_name: str) -> None:
+        """Initialize with the price list name for context."""
+        super().__init__(
+            f"La lista de precios '{price_list_name}' está inactiva y no "
+            "puede asignarse a un cliente."
+        )

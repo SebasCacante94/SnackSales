@@ -15,6 +15,7 @@ from __future__ import annotations
 from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
+    InactivePriceListError,
 )
 from apps.customers.models import Client
 from apps.pricing.models import PriceList
@@ -41,7 +42,11 @@ def get_default_pricelist() -> PriceList:
 
 def create_client(
     *,
-    name: str,
+    business_name: str,
+    first_name: str,
+    first_last_name: str,
+    second_name: str = "",
+    second_last_name: str = "",
     code: str = "",
     phone: str = "",
     address: str = "",
@@ -54,11 +59,16 @@ def create_client(
     """Create and persist a new active Client.
 
     If no PriceList is provided, the default PriceList is assigned
-    automatically (FR-027 / spec-mvp US 23). The name is required and
-    must not be blank after stripping whitespace.
+    automatically (FR-027 / spec-mvp US 23). The business_name, first_name,
+    and first_last_name are required and must not be blank after stripping
+    whitespace.
 
     Args:
-        name: Display name of the client (required).
+        business_name: Commercial name of the establishment (required).
+        first_name: First name of the owner/contact person (required).
+        first_last_name: First last name of the owner/contact person (required).
+        second_name: Second name of the owner/contact person (optional).
+        second_last_name: Second last name of the owner/contact person (optional).
         code: Optional free-form client code.
         phone: Optional phone number.
         address: Optional physical address.
@@ -73,20 +83,30 @@ def create_client(
         The newly created, already-persisted Client.
 
     Raises:
-        ClientNameRequiredError: If name is blank after stripping
-            surrounding whitespace.
+        ClientNameRequiredError: If any required name field is blank after
+            stripping surrounding whitespace.
         DefaultPriceListNotFoundError: If no default PriceList exists and
             none was provided.
     """
-    stripped_name = name.strip()
-    if not stripped_name:
+    stripped_business_name = business_name.strip()
+    stripped_first_name = first_name.strip()
+    stripped_first_last_name = first_last_name.strip()
+    if (
+        not stripped_business_name
+        or not stripped_first_name
+        or not stripped_first_last_name
+    ):
         raise ClientNameRequiredError()
 
     if price_list is None:
         price_list = get_default_pricelist()
 
     client = Client(
-        name=stripped_name,
+        business_name=stripped_business_name,
+        first_name=stripped_first_name,
+        second_name=second_name.strip(),
+        first_last_name=stripped_first_last_name,
+        second_last_name=second_last_name.strip(),
         code=code.strip(),
         phone=phone.strip(),
         address=address.strip(),
@@ -146,7 +166,11 @@ def activate_client(client: Client) -> Client:
 def update_client(
     client: Client,
     *,
-    name: str,
+    business_name: str,
+    first_name: str,
+    first_last_name: str,
+    second_name: str = "",
+    second_last_name: str = "",
     code: str = "",
     phone: str = "",
     address: str = "",
@@ -166,7 +190,11 @@ def update_client(
 
     Args:
         client: The Client instance to update (already persisted).
-        name: The new display name.
+        business_name: The new commercial name.
+        first_name: The new first name.
+        first_last_name: The new first last name.
+        second_name: The new second name.
+        second_last_name: The new second last name.
         code: The new free-form code.
         phone: The new phone number.
         address: The new address.
@@ -179,14 +207,24 @@ def update_client(
         The updated, already-persisted Client.
 
     Raises:
-        ClientNameRequiredError: If ``name`` is blank after stripping
-            surrounding whitespace.
+        ClientNameRequiredError: If any required name field is blank after
+            stripping surrounding whitespace.
     """
-    stripped_name = name.strip()
-    if not stripped_name:
+    stripped_business_name = business_name.strip()
+    stripped_first_name = first_name.strip()
+    stripped_first_last_name = first_last_name.strip()
+    if (
+        not stripped_business_name
+        or not stripped_first_name
+        or not stripped_first_last_name
+    ):
         raise ClientNameRequiredError()
 
-    client.name = stripped_name
+    client.business_name = stripped_business_name
+    client.first_name = stripped_first_name
+    client.second_name = second_name.strip()
+    client.first_last_name = stripped_first_last_name
+    client.second_last_name = second_last_name.strip()
     client.code = code.strip()
     client.phone = phone.strip()
     client.address = address.strip()
@@ -196,7 +234,11 @@ def update_client(
     client.nit = nit.strip()
     client.save(
         update_fields=[
-            "name",
+            "business_name",
+            "first_name",
+            "second_name",
+            "first_last_name",
+            "second_last_name",
             "code",
             "phone",
             "address",
@@ -206,4 +248,30 @@ def update_client(
             "nit",
         ]
     )
+    return client
+
+
+def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
+    """Reassign a Client to a different PriceList.
+
+    This is an explicit commercial operation. The default PriceList is a
+    valid target. Reassigning an inactive Client is allowed. The operation
+    is idempotent if the Client already has the target PriceList.
+
+    Args:
+        client: The Client to reassign (active or inactive).
+        price_list: The target PriceList (must be active).
+
+    Returns:
+        The Client with the updated PriceList (persisted).
+
+    Raises:
+        InactivePriceListError: If the target PriceList is inactive.
+    """
+    if not price_list.is_active:
+        raise InactivePriceListError(price_list.name)
+    if client.price_list == price_list:
+        return client
+    client.price_list = price_list
+    client.save(update_fields=["price_list"])
     return client
