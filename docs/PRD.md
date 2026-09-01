@@ -134,7 +134,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 
 ### Cliente (tienda / puesto de comida)
 
-**Descripción:** No es un usuario del sistema (no inicia sesión). Es la entidad a la que se le vende: una tienda de barrio o puesto de comida gestionado por el Administrador.
+**Descripción:** No es un usuario del sistema (no inicia sesión). Es la entidad a la que se le vende: una tienda de barrio o puesto de comida gestionado por el Administrador. Cada cliente tiene un **nombre comercial** (nombre del establecimiento) y los datos del **propietario o persona de contacto** (nombres y apellidos).
 
 **Responsabilidades:** N/A (entidad pasiva del dominio, no actor con acceso al sistema).
 
@@ -185,13 +185,15 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Actor:** Administrador
 - **Precondiciones:** El administrador tiene sesión iniciada.
 - **Flujo principal:**
-  1. El administrador crea un nuevo cliente ingresando nombre, dirección, municipio, departamento, información de contacto y, opcionalmente, NIT.
+  1. El administrador crea un nuevo cliente ingresando:
+     - **Datos del establecimiento:** nombre comercial, dirección, municipio, departamento, información de contacto y, opcionalmente, NIT.
+     - **Datos del propietario/contacto:** primer nombre (obligatorio), segundo nombre (opcional), primer apellido (obligatorio), segundo apellido (opcional).
   2. El sistema asigna la lista de precios predeterminada si no se especifica otra.
   3. El administrador guarda el cliente.
 - **Flujos alternativos:**
-  - El administrador edita un cliente existente, incluyendo su lista de precios asignada.
+  - El administrador edita un cliente existente, incluyendo su lista de precios asignada y sus datos de nombre.
   - El administrador desactiva un cliente sin eliminarlo.
-- **Errores:** Datos obligatorios faltantes (nombre, dirección, municipio, departamento, contacto) → el sistema impide guardar.
+- **Errores:** Datos obligatorios faltantes (nombre comercial, primer nombre, primer apellido, dirección, municipio, departamento, contacto) → el sistema impide guardar.
 - **Postcondiciones:** El cliente queda creado/actualizado y disponible (si está activo) para ser seleccionado en una venta.
 
 ### UC-004 — Gestionar productos
@@ -275,7 +277,7 @@ FR-004  El Administrador puede activar o desactivar la cuenta de un Usuario gene
 FR-005  El sistema debe permitir asignar y modificar permisos individuales por usuario, además de un conjunto base por rol.
 FR-006  El sistema debe permitir añadir nuevos tipos de permisos sin requerir cambios estructurales mayores.
 FR-007  El Administrador puede crear, editar y desactivar clientes.
-FR-008  Un cliente debe registrar como mínimo: nombre, dirección, municipio, departamento e información de contacto. El NIT es opcional.
+FR-008  Un cliente debe registrar como mínimo: **nombre comercial del establecimiento**, **primer nombre y primer apellido del propietario/contacto**, dirección, municipio, departamento e información de contacto. El segundo nombre, segundo apellido y el NIT son opcionales.
 FR-009  Todo cliente debe tener asignada una lista de precios; si no se especifica una al crearlo, se asigna la lista predeterminada.
 FR-010  El Administrador puede crear, editar y desactivar productos.
 FR-011  Un producto debe registrar como mínimo: nombre y estado. Descripción y foto son opcionales.
@@ -349,7 +351,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 
 - **Usuario**: persona con acceso al sistema (Administrador o Usuario general). Atributos: id, correo, contraseña (hash), rol, estado (activo/inactivo), permisos individuales.
 - **Permiso**: acción concreta que puede activarse o desactivarse por usuario (ej. "crear cliente", "anular venta propia"). Relación muchos-a-muchos con Usuario.
-- **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), nombre, dirección, municipio, departamento, contacto, NIT (opcional), estado (activo/inactivo), lista de precios asignada.
+- **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), **nombre comercial**, **primer nombre**, **segundo nombre** (opcional), **primer apellido**, **segundo apellido** (opcional), dirección, municipio, departamento, contacto, NIT (opcional), estado (activo/inactivo), lista de precios asignada.
 - **Producto**: snack vendible. Atributos: id (UUID7), código (opcional), nombre, descripción (opcional), foto (opcional), estado (activo/inactivo).
 - **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano), estado (activo/inactivo).
 - **Precio de lista**: relación entre Lista de precios y Producto, con el valor del precio. No todo producto tiene precio en toda lista.
@@ -401,7 +403,7 @@ Administrador crea usuario (correo, rol) → sistema asigna permisos base del ro
 Administrador accede al detalle de un usuario → visualiza sus permisos actuales (heredados del rol + ajustes individuales) → activa o desactiva permisos puntuales → sistema registra el cambio en auditoría.
 
 ### Gestión de clientes
-Administrador crea cliente con datos básicos → asigna lista de precios (o se asigna la predeterminada automáticamente) → cliente queda disponible para ser seleccionado en ventas → Administrador puede editarlo o desactivarlo posteriormente.
+Administrador crea cliente con datos básicos → **datos del establecimiento (nombre comercial, dirección, municipio, departamento, contacto, NIT opcional) + datos del propietario/contacto (primer nombre, segundo nombre opcional, primer apellido, segundo apellido opcional)** → asigna lista de precios (o se asigna la predeterminada automáticamente) → cliente queda disponible para ser seleccionado en ventas → Administrador puede editarlo o desactivarlo posteriormente.
 
 ### Gestión de productos
 Administrador crea producto (nombre, descripción opcional, foto opcional) → producto queda activo por defecto → Administrador lo agrega con precio a una o más listas de precios → Administrador puede desactivarlo cuando ya no se venda.
@@ -423,7 +425,7 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 
 - Prioridad: velocidad y mínima cantidad de pasos, ya que el vendedor interactúa con el cliente presente físicamente.
 - Flujo optimizado para uso con una mano cuando sea posible.
-- Búsqueda rápida de clientes (por nombre) y de productos (por nombre; no hay categorías para filtrar, por lo que la búsqueda textual y visual —foto opcional— cobra importancia).
+- Búsqueda rápida de clientes (por **nombre comercial**, mostrando nombre comercial, dirección, municipio, y contacto) y de productos (por nombre; no hay categorías para filtrar, por lo que la búsqueda textual y visual —foto opcional— cobra importancia).
 - Confirmación clara antes de registrar la venta (evitar errores costosos de corregir en campo).
 - Tras confirmar, mostrar el comprobante generado de forma inmediata y accesible (sin necesidad de imprimir).
 - Pantalla de "mis ventas" simple, donde el vendedor pueda ver, editar o anular únicamente lo que él registró.
@@ -515,7 +517,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 ## 19. Supuestos
 
 - Se asume que el vendedor siempre cuenta con conexión a internet en el momento de la venta (confirmado por el negocio, aunque es un supuesto operativo, no una garantía técnica).
-- Se asume que el nombre de cliente es suficientemente distintivo para la búsqueda en campo (no se definieron reglas de unicidad de nombre).
+- Se asume que el **nombre comercial** del cliente es suficientemente distintivo para la búsqueda en campo (no se definieron reglas de unicidad de nombre).
 - Se asume que "código" en clientes/productos/listas no necesita ser único ni validado en el MVP, al no existir aún un formato definido.
 - Se asume que un único negocio operará el sistema durante el MVP y el mediano plazo (sin multi-tenancy).
 - Se asume que el negocio dispone de presupuesto limitado, por lo que las recomendaciones técnicas priorizarán bajo coste operativo.
@@ -580,6 +582,40 @@ Then la lista vuelve a estar activa y puede asignarse a clientes nuevamente
 Given que ya existen 5 listas de precios activas
 When el administrador crea o reactiva una lista adicional
 Then el sistema rechaza la operación e informa que se alcanzó el cupo máximo de listas activas
+
+# Nombre del cliente (estructura Opción C)
+Given un administrador creando un cliente nuevo
+When ingresa nombre comercial, primer nombre y primer apellido obligatorios (segundo nombre y segundo apellido opcionales)
+Then el sistema crea el cliente y permite guardarlo
+
+Given un administrador creando un cliente sin nombre comercial
+When intenta guardar
+Then el sistema rechaza la operación indicando que el nombre comercial es obligatorio
+
+Given un administrador creando un cliente sin primer nombre
+When intenta guardar
+Then el sistema rechaza la operación indicando que el primer nombre es obligatorio
+
+Given un administrador creando un cliente sin primer apellido
+When intenta guardar
+Then el sistema rechaza la operación indicando que el primer apellido es obligatorio
+
+Given un administrador editando un cliente
+When modifica cualquiera de los cinco campos de nombre
+Then el sistema persiste los cambios y elimina espacios en blanco alrededor
+
+# Reasignación explícita de PriceList
+Given un administrador que quiere cambiar la PriceList de un cliente
+When selecciona una PriceList activa diferente y guarda
+Then el sistema reasigna al cliente a la nueva PriceList y la operación queda disponible para auditoría futura
+
+Given un administrador intenta reasignar un cliente a una PriceList inactiva
+When confirma la operación
+Then el sistema rechaza la operación indicando que la PriceList está inactiva
+
+Given un cliente ya tiene asignada la PriceList X
+When el administrador intenta reasignar a la misma PriceList X
+Then la operación es idempotente (no ejecuta UPDATE innecesario)
 ```
 
 ---

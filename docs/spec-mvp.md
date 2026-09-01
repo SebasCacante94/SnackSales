@@ -23,12 +23,13 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 
 ### Gestión de clientes
 
-9. As an Administrator, I want to create a Client with name, address, municipality, department, contact info, and optional NIT, so that I can register the businesses we sell to
+9. As an Administrator, I want to create a Client with **business name (nombre comercial)**, **owner/contact first name (primer nombre)**, **owner/contact first last name (primer apellido)**, address, municipality, department, contact info, and optional NIT, plus optional second name (segundo nombre) and second last name (segundo apellido), so that I can register the businesses we sell to and identify their owners
 10. As an Administrator, I want to assign a PriceList to each Client (defaulting to the predetermined list), so that the correct prices are applied during sales
-11. As an Administrator, I want to edit an existing Client's details including their assigned PriceList, so that I can keep information current
+11. As an Administrator, I want to edit an existing Client's details including their assigned PriceList and all name fields, so that I can keep information current
 12. As an Administrator, I want to deactivate a Client without deleting it, so that historical sales remain intact while preventing new sales to that Client
 13. As an Administrator, I want the system to enforce that every Client always has exactly one PriceList assigned, so that price resolution never fails
 14. As an Administrator, I want to see a list of all Clients with search and filters, so that I can find and manage them efficiently
+15. As an Administrator, I want to explicitly reassign a Client to a different active PriceList through a dedicated operation, so that price list changes are deliberate and auditable
 
 ### Gestión de productos
 
@@ -50,7 +51,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 
 ### Registro de ventas (vendedor en campo)
 
-27. As a Vendor, I want to search and select a Client by name (showing name, address, municipality, and contact), so that I can quickly identify the customer I am visiting
+27. As a Vendor, I want to search and select a Client by **business name (nombre comercial)** (showing business name, address, municipality, and contact), so that I can quickly identify the customer I am visiting
 28. As a Vendor, I want to see only active Clients in the search results, so that I cannot accidentally sell to a deactivated Client
 29. As a Vendor, I want to see available Products with name, photo (if exists), and resolved price for the selected Client, so that I know what I can sell and at what price
 30. As a Vendor, I want Products without a resolvable price (neither in the Client's list nor the default list) to be excluded from the available list, so that I cannot add them to a sale
@@ -82,7 +83,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 50. As any authorized User, I want to access a Receipt via a URL, so that I can view it in a browser
 51. As any authorized User, I want the Receipt to display correctly on both desktop and mobile screens, so that it is readable in any context
 52. As any authorized User, I want the Receipt to have a clean print layout using `@media print`, so that Ctrl+P produces a usable paper copy
-53. As any authorized User, I want the Receipt to show: receipt number, date/time, Client info (name, address, municipality, contact), Vendor name, line items (product name, quantity, unit price, subtotal), and total, so that all relevant sale information is captured
+53. As any authorized User, I want the Receipt to show: receipt number, date/time, **Client info (business name, owner full name, address, municipality, contact)**, Vendor name, line items (product name, quantity, unit price, subtotal), and total, so that all relevant sale information is captured
 54. As any authorized User, I want the Receipt to NOT contain fiscal data (NIT del negocio, resolución DIAN, etc.), so that it is clearly an internal document
 
 ### Consulta de ventas (administrador)
@@ -161,7 +162,7 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - All entities use UUID7 as primary key (confirmed in FR-026)
 - Optional `code` field on Client, Product, PriceList — free text, no validation in MVP
-- Client: always has exactly one PriceList (never null); deactivation preserves history
+- **Client: always has exactly one PriceList (never null); deactivation preserves history. Name structure (Opción C): `business_name` (nombre comercial, obligatorio), `first_name` (primer nombre, obligatorio), `second_name` (segundo nombre, opcional), `first_last_name` (primer apellido, obligatorio), `second_last_name` (segundo apellido, opcional). Properties: `full_name` (concatenación de los 4 componentes), `display_name` (business_name o fallback a full_name).**
 - Product: active/inactive, optional photo via `ImageField` + `default_storage`; deactivation preserves history
 - PriceList: one marked as default (fallback); assigned to one or more Clients; active/inactive via logical deactivation
 - PriceList lifecycle: the default PriceList is untouchable (never deactivated or deleted; only explicit promotion through `set_default_pricelist` replaces it); a PriceList assigned to Clients cannot be deactivated (no automatic reassignment, the operator reassigns explicitly); there is no hard delete - deactivation preserves the row, UUID, items, and history
@@ -228,10 +229,12 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
   - **Price resolution service**: given a Client with PriceList and a Product, verify correct price is returned (Client list → default list → unavailable)
   - **Sale creation service**: given Vendor, Client, and SaleItems, verify atomic creation with Receipt generation and ReceiptSequence increment
   - **Sale modification service**: given an existing Sale, verify only active Products can be added, inactive Products in history remain, status transitions correctly
-  - **Permission enforcement**: verify Vendor cannot access admin-only views, cannot modify other Vendors' Sales
-  - **AuditLog generation**: verify correct records are created for each auditable operation
-  - **Receipt number concurrency**: verify concurrent sale creation produces unique, sequential receipt numbers
-  - **PriceList lifecycle service**: default untouchable, client-assigned block, idempotent deactivate/activate, and the 5-active quota on create/reactivate (including a concurrent-creation race that must allow exactly one winner)
+- **Permission enforcement**: verify Vendor cannot access admin-only views, cannot modify other Vendors' Sales
+- **AuditLog generation**: verify correct records are created for each auditable operation
+- **Receipt number concurrency**: verify concurrent sale creation produces unique, sequential receipt numbers
+- **PriceList lifecycle service**: default untouchable, client-assigned block, idempotent deactivate/activate, and the 5-active quota on create/reactivate (including a concurrent-creation race that must allow exactly one winner)
+- **Client PriceList reassignment service (`assign_client_pricelist`)**: valid reassignment to active list, rejects inactive target, idempotent on same list, allows inactive client, allows default as target, does not affect historical sales
+- **Client name structure (Opción C)**: create with all 5 name fields, validation of required fields (business_name, first_name, first_last_name), whitespace stripping, display_name and full_name properties
 - Prior art: project already configured with pytest markers (`unit`, `integration`, `e2e`) and factory-boy dependency
 
 ## Out of Scope
