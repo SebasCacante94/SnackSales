@@ -327,8 +327,18 @@ def test_mark_as_default_on_current_default_should_be_idempotent() -> None:
 def test_assigned_clients_should_count_clients_on_list() -> None:
     """assigned_clients should return the number of Clients on each list."""
     price_list = create_pricelist(name="Lista A")
-    Client.objects.create(name="Tienda 1", price_list=price_list)
-    Client.objects.create(name="Tienda 2", price_list=price_list)
+    Client.objects.create(
+        business_name="Tienda 1",
+        first_name="Propietario",
+        first_last_name="Uno",
+        price_list=price_list,
+    )
+    Client.objects.create(
+        business_name="Tienda 2",
+        first_name="Propietario",
+        first_last_name="Dos",
+        price_list=price_list,
+    )
     admin_instance = _make_admin()
     assert admin_instance.assigned_clients(price_list) == 2
 
@@ -633,7 +643,12 @@ class TestPriceListLifecycleAdmin:
     def test_deactivate_selected_on_list_with_clients_should_message(self) -> None:
         """Deactivating a Client-assigned list is rejected; Clients untouched."""
         price_list = self._deactivated_capable_list()
-        client = Client.objects.create(name="Tienda 1", price_list=price_list)
+        client = Client.objects.create(
+            business_name="Tienda 1",
+            first_name="Propietario",
+            first_last_name="Uno",
+            price_list=price_list,
+        )
         request = _make_request()
         deactivate_selected(
             _make_admin(), request, PriceList.objects.filter(pk=price_list.pk)

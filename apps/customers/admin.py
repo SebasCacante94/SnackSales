@@ -30,6 +30,7 @@ from django.urls import reverse
 from apps.customers.models import Client
 from apps.customers.services import (
     activate_client,
+    assign_client_pricelist,
     create_client,
     deactivate_client,
     update_client,
@@ -82,7 +83,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
 
     model = Client
     list_display = (
-        "name",
+        "display_name",
         "code",
         "municipality",
         "department",
@@ -91,15 +92,24 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         "created_at",
     )
     list_filter = ("is_active", "price_list", "department", "municipality")
-    search_fields = ("name", "code", "nit", "phone")
+    search_fields = (
+        "business_name",
+        "first_name",
+        "second_name",
+        "first_last_name",
+        "second_last_name",
+        "code",
+        "nit",
+        "phone",
+    )
     readonly_fields = ("created_at", "is_active")
     actions = (deactivate_selected, activate_selected)
     fieldsets = (
         (
-            None,
+            "Datos del establecimiento",
             {
                 "fields": (
-                    "name",
+                    "business_name",
                     "code",
                     "phone",
                     "address",
@@ -107,6 +117,24 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
                     "department",
                     "contact_info",
                     "nit",
+                )
+            },
+        ),
+        (
+            "Datos del propietario / contacto",
+            {
+                "fields": (
+                    "first_name",
+                    "second_name",
+                    "first_last_name",
+                    "second_last_name",
+                )
+            },
+        ),
+        (
+            "Configuración",
+            {
+                "fields": (
                     "price_list",
                     "is_active",
                 )
@@ -142,7 +170,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         obj: Client | None = None,
         change: bool = False,
         **kwargs: Any,
-    ) -> type[forms.ModelForm]:
+    ) -> type["forms.ModelForm[Client]"]:
         """Pre-select the default PriceList for new clients."""
         form = super().get_form(request, obj, change, **kwargs)
         if obj is None:
@@ -163,11 +191,21 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         Routes writes through ``create_client`` / ``update_client`` so
         business rules (non-blank name, default PriceList assignment) and
         future audit wiring live in the service layer.
+
+        Price list reassignment is an explicit commercial operation handled
+        by ``assign_client_pricelist``.
         """
         if change:
+            # Handle price list reassignment explicitly if it changed
+            if "price_list" in _form.changed_data:
+                assign_client_pricelist(obj, obj.price_list)
             update_client(
                 obj,
-                name=obj.name,
+                business_name=obj.business_name,
+                first_name=obj.first_name,
+                second_name=obj.second_name,
+                first_last_name=obj.first_last_name,
+                second_last_name=obj.second_last_name,
                 code=obj.code,
                 phone=obj.phone,
                 address=obj.address,
@@ -179,7 +217,11 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         else:
             # For new clients, use the service with all fields
             created = create_client(
-                name=obj.name,
+                business_name=obj.business_name,
+                first_name=obj.first_name,
+                second_name=obj.second_name,
+                first_last_name=obj.first_last_name,
+                second_last_name=obj.second_last_name,
                 code=obj.code,
                 phone=obj.phone,
                 address=obj.address,

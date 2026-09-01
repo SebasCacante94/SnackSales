@@ -145,7 +145,12 @@ class TestPriceListClientsRule:
 
     def _client(self, price_list: PriceList, name: str = "Tienda Uno") -> Client:
         """Create and return a Client assigned to the given list."""
-        return Client.objects.create(name=name, price_list=price_list)
+        return Client.objects.create(
+            business_name=name,
+            first_name="Propietario",
+            first_last_name="Apellido",
+            price_list=price_list,
+        )
 
     @pytest.mark.django_db
     def test_deactivate_list_without_clients_should_succeed(self) -> None:
