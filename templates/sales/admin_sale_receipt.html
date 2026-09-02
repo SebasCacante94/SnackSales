@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recibo {{ sale.receipt.number }} - SnackSales</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @media print {
+      body { background: white !important; }
+      .no-print { display: none !important; }
+      .print-area {
+        box-shadow: none !important;
+        border: none !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <nav class="bg-white shadow-sm no-print">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center">
+      <h1 class="text-xl font-bold">SnackSales</h1>
+      <div class="flex items-center gap-4">
+        <span class="text-sm text-gray-600">{{ user.email }}</span>
+        <form method="post" action="{% url 'accounts:logout' %}">
+          {% csrf_token %}
+          <button type="submit" class="text-sm text-red-600 hover:underline">Cerrar sesi&oacute;n</button>
+        </form>
+      </div>
+    </div>
+  </nav>
+  <main class="max-w-lg mx-auto px-4 py-8">
+    <div class="flex items-center gap-4 mb-6 no-print">
+      <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+      <button onclick="window.print()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm no-print">Imprimir</button>
+    </div>
+
+    <div class="print-area bg-white rounded-lg shadow p-6">
+      <div class="text-center mb-6">
+        <h2 class="text-xl font-bold">SnackSales</h2>
+        <p class="text-gray-500 text-sm">Comprobante de venta</p>
+      </div>
+
+      <div class="border-b pb-4 mb-4 text-sm">
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">N&uacute;mero:</span>
+          <span class="text-gray-900">{{ sale.receipt.number }}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Fecha:</span>
+          <span class="text-gray-900">{{ sale.receipt.generated_at|date:"d/m/Y H:i" }}</span>
+        </div>
+      </div>
+
+      <div class="border-b pb-4 mb-4 text-sm">
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Cliente:</span>
+          <span class="text-gray-900">{{ sale.client.display_name }}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Vendedor:</span>
+          <span class="text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</span>
+        </div>
+      </div>
+
+      <table class="w-full text-sm mb-4">
+        <thead>
+          <tr class="border-b">
+            <th class="text-left py-2">Producto</th>
+            <th class="text-right py-2">Cant.</th>
+            <th class="text-right py-2">P. Unit.</th>
+            <th class="text-right py-2">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in sale.items.all %}
+          <tr class="border-b">
+            <td class="py-2">{{ item.product.name }}</td>
+            <td class="text-right py-2">{{ item.quantity }}</td>
+            <td class="text-right py-2">${{ item.unit_price|floatformat:0 }}</td>
+            <td class="text-right py-2">${{ item.subtotal|floatformat:0 }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <div class="flex justify-between font-bold text-lg border-t pt-4">
+        <span>Total</span>
+        <span>${{ sale.total|floatformat:0 }}</span>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
