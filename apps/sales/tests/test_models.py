@@ -29,8 +29,8 @@ class TestReceiptModel:
 
     def test_str_should_return_receipt_number(self) -> None:
         """Receipt.__str__ should return the receipt display."""
-        receipt = Receipt(number=42)
-        assert str(receipt) == "Recibo #42"
+        receipt = Receipt(number="2026-00042")
+        assert str(receipt) == "Recibo #2026-00042"
 
 
 class TestReceiptSequenceModel:

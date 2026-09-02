@@ -119,10 +119,26 @@ class SaleItem(UUIDModel):
     )
 
     class Meta:
-        """Metadata for the SaleItem model."""
+        """Metadata for the SaleItem model.
+
+        A Product may appear at most once per Sale (a vendor adds a line per
+        product, never two). The unique ``(sale, product)`` constraint is the
+        database-level guard for that invariant. The quantity check keeps a
+        line item meaningful: a sale line always has at least one unit.
+        """
 
         verbose_name = "ítem de venta"
         verbose_name_plural = "ítems de venta"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["sale", "product"],
+                name="unique_sale_product",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name="sale_item_quantity_positive",
+            ),
+        ]
 
     def __str__(self) -> str:
         """Return a readable representation of the sale item."""
@@ -133,12 +149,19 @@ class Receipt(UUIDModel):
     """An internally-generated receipt for a completed Sale.
 
     Generated atomically in the same transaction that confirms the Sale.
-    The receipt number is sequential per calendar year (FR-026).
+    The receipt number carries the ``YYYY-NNNNN`` format (FR-026/US 36):
+    the four-digit year followed by a zero-padded, per-year sequential
+    number that is never reused, even if the Sale is later cancelled.
 
     Attributes:
         sale: The sale this receipt documents (one-to-one).
-        number: Sequential receipt number within the year.
-        issued_at: Timestamp of receipt generation.
+        number: Sequential receipt number in ``YYYY-NNNNN`` format.
+        html_content: The rendered HTML snapshot of the receipt. Kept as
+            data so the document stays immutable and independent of later
+            template or model changes; rendering is a Presentation-layer
+            concern (AGENTS.md, services never render templates) and the
+            content is supplied to ``register_sale`` by the caller.
+        generated_at: Timestamp of receipt generation.
     """
 
     sale = models.OneToOneField(
@@ -147,11 +170,19 @@ class Receipt(UUIDModel):
         related_name="receipt",
         verbose_name="venta",
     )
-    number = models.PositiveIntegerField(
+    number = models.CharField(
         "número",
+        max_length=10,
+        help_text="Formato AAAA-NNNNN (año - secuencial del año).",
     )
-    issued_at = models.DateTimeField(
-        "fecha de emisión",
+    html_content = models.TextField(
+        "contenido HTML",
+        blank=True,
+        default="",
+        help_text="Instantánea HTML del comprobante.",
+    )
+    generated_at = models.DateTimeField(
+        "fecha de generación",
         auto_now_add=True,
     )
 
@@ -160,7 +191,13 @@ class Receipt(UUIDModel):
 
         verbose_name = "recibo"
         verbose_name_plural = "recibos"
-        ordering = ["-issued_at"]
+        ordering = ["-generated_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["number"],
+                name="unique_receipt_number",
+            )
+        ]
 
     def __str__(self) -> str:
         """Return a human-readable receipt identifier."""
@@ -170,12 +207,14 @@ class Receipt(UUIDModel):
 class ReceiptSequence(UUIDModel):
     """Tracks the last issued receipt number per calendar year.
 
+    One row per year; ``last_number`` is the most recently consumed
+    sequence value, formatted into the ``YYYY-NNNNN`` receipt number.
     Uses SELECT ... FOR UPDATE to guarantee sequential, gap-free numbering
     when concurrent sales are confirmed (ADR 0003).
 
     Attributes:
         year: The calendar year.
-        last_number: The most recently issued receipt number.
+        last_number: The most recently issued receipt sequence value.
     """
 
     year = models.PositiveIntegerField(
