@@ -9,8 +9,10 @@ race, and the rejection paths (inactive client, unresolvable price,
 invalid item input).
 """
 
+import datetime
 import threading
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.db import IntegrityError, connections
@@ -221,6 +223,37 @@ class TestRegisterSale:
         assert second.receipt.number == f"{year}-00002"
         assert ReceiptSequence.objects.get(year=year).last_number == 2
 
+    def test_register_when_year_differs_should_generate_independent_sequences(
+        self,
+    ) -> None:
+        """Sales in different years produce independent receipt sequences."""
+        vendor = _make_vendor()
+        client = _make_client()
+        product = _make_product()
+        add_pricelist_item(client.price_list, product, 1500)
+        current_year = _current_year()
+
+        sale_2026 = register_sale(
+            vendor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        fake_2027 = datetime.datetime(
+            2027, 6, 15, 10, 0, 0, tzinfo=timezone.get_current_timezone()
+        )
+        with patch("apps.sales.services.timezone.localtime", return_value=fake_2027):
+            sale_2027 = register_sale(
+                vendor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 1}],
+            )
+
+        assert sale_2026.receipt.number == f"{current_year}-00001"
+        assert sale_2027.receipt.number == "2027-00001"
+        assert ReceiptSequence.objects.get(year=current_year).last_number == 1
+        assert ReceiptSequence.objects.get(year=2027).last_number == 1
+
     def test_register_when_client_inactive_should_raise_and_persist_nothing(
         self,
     ) -> None:
@@ -275,6 +308,23 @@ class TestRegisterSale:
                 vendor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 0}],
+            )
+
+        assert not Sale.objects.exists()
+        assert not ReceiptSequence.objects.exists()
+
+    def test_register_when_quantity_is_boolean_should_raise(self) -> None:
+        """A boolean quantity (True/False) is rejected despite being an int subclass."""
+        vendor = _make_vendor()
+        client = _make_client()
+        product = _make_product()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with pytest.raises(InvalidQuantityError):
+            register_sale(
+                vendor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": True}],
             )
 
         assert not Sale.objects.exists()

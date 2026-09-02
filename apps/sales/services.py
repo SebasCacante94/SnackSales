@@ -98,7 +98,7 @@ def register_sale(
         raise EmptySaleItemsError()
     for entry in items:
         quantity = entry["quantity"]
-        if not isinstance(quantity, int) or quantity < 1:
+        if type(quantity) is not int or quantity < 1:
             raise InvalidQuantityError(quantity)
 
     with transaction.atomic():
