@@ -423,6 +423,38 @@ For the custom (non-Admin) views, keep them disciplined:
 - Use `factory-boy` factories for domain objects (`ClientFactory`,
   `ProductFactory`, `PriceListFactory`, `SaleFactory`) - never hand-built
   dicts duplicated across test files.
+
+**Factory conventions (mandatory, not aspirational):**
+- One `factories.py` per app, at `apps/<app>/tests/factories.py`, owning
+  the factories for **that app's own models only** - `ClientFactory` lives
+  in `apps/customers/tests/factories.py`, not in a shared root-level
+  `tests/factories.py`. A shared factories module becomes the same kind of
+  merge-conflict magnet and cross-app coupling we already reject for
+  `core/exceptions.py` (Section 7) - do not reintroduce it here.
+- A factory for a model with required relations uses `factory.SubFactory`
+  to build them, mirroring the same cross-app dependency direction the
+  services already have (e.g. `apps/sales/tests/factories.py` imports
+  `ClientFactory` from `customers` and `ProductFactory` from `products`,
+  the same way `sales/services.py` depends on those apps).
+- **Name collision to actively avoid:** `pytest-django` ships a built-in
+  `client` fixture (the HTTP test client). Because our ubiquitous language
+  also uses `Client` for the store entity, never define a pytest fixture
+  named `client` for `ClientFactory` output - it will silently shadow
+  Django's test client and produce confusing failures in any test that
+  also makes HTTP requests. Prefer instantiating factories directly in the
+  test body (`ClientFactory()`) over wrapping every factory in a fixture;
+  reserve `conftest.py` fixtures for a genuinely shared, unmodified object
+  reused verbatim across many tests in the same file (e.g. one
+  `active_price_list` fixture used read-only by ten `pricing` tests) -
+  not as a default wrapper for every factory.
+- **Known anti-pattern to never reintroduce:** duplicated hand-rolled
+  helpers like `_make_client()`, `_make_product()`, `_make_sale()` copied
+  across test classes. This was found and remediated in this codebase once
+  already (~15 duplicated 4-line setup helpers in `sales/tests/test_views.py`
+  and elsewhere) - if you encounter this pattern again (in new code or
+  code you're touching), replace it with the matching app's factory in the
+  same commit that touches that test file, do not leave the old helper
+  "just in case."
 - Naming convention: `test_<behavior>_when_<condition>_should_<outcome>`,
   e.g. `test_resolve_price_when_missing_in_client_list_should_use_default`.
 - Price resolution (`pricing`) and the sale lifecycle (`sales`) are the
@@ -623,6 +655,9 @@ A task is not done until, as applicable:
 - [ ] Code implements the behavior described in `docs/PRD.md` (referencing the
       `FR-00x`/`BR-00x` IDs it satisfies, where relevant).
 - [ ] Tests written and passing (unit and/or integration per Section 12).
+- [ ] New or touched tests use the app's `factories.py` for domain object
+      setup (Section 11) - no new hand-rolled `_make_x()`-style helpers,
+      and no copy-pasted setup across test classes.
 - [ ] `ruff check .` and `ruff format --check .` pass.
 - [ ] `mypy .` passes with no new suppressions.
 - [ ] Migrations included, reviewed, and applied cleanly on a fresh DB.
