@@ -77,17 +77,17 @@ def _apply_filters(queryset: QuerySet[Sale], form: SalesFilterForm) -> QuerySet[
     return queryset
 
 
-def _compute_totals(queryset: QuerySet[Sale]) -> dict[str, int | Decimal]:
+def _compute_totals(queryset: QuerySet[Sale]) -> dict[str, int]:
     """Compute aggregate count and total amount for a filtered queryset.
 
-    Returns a dict with ``count`` (int) and ``total`` (Decimal).
+    Returns a dict with ``count`` (int) and ``total`` (int, whole COP pesos).
     """
     agg = queryset.aggregate(
         count=Count("id"),
         total=Sum("total", default=Decimal("0"), output_field=DecimalField()),
     )
     count = int(agg["count"] or 0)
-    total = agg["total"] or Decimal("0")
+    total = int(agg["total"] or 0)
     return {"count": count, "total": total}
 
 

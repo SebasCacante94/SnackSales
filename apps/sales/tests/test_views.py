@@ -264,6 +264,38 @@ class TestAdminSalesListFilters:
         content = response.content.decode()
         assert str(sale.pk) not in content
 
+    def test_status_filter_renders_spanish_labels(self) -> None:
+        """The status filter displays Spanish labels, not English enum values."""
+        client = _login_admin()
+        response = client.get(reverse("sales:admin_sales_list"))
+        content = response.content.decode()
+        # Spanish labels must appear in the rendered form
+        assert "Activo" in content
+        assert "Modificado" in content
+        assert "Cancelado" in content
+        # English enum values must NOT appear as visible option text
+        # (they may appear as <option value=""> but not as label text)
+        assert ">active<" not in content
+        assert ">modified<" not in content
+        assert ">cancelled<" not in content
+
+    def test_status_filter_submits_internal_enum_values(self) -> None:
+        """Submitting Spanish labels filters by internal enum values."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(vendor, client_obj, product)
+
+        client = _login_admin()
+        # Submit the internal enum value (not the Spanish label)
+        response = client.get(
+            reverse("sales:admin_sales_list"),
+            {"status": "active"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) in content
+
 
 @pytest.mark.django_db
 class TestAdminSalesAggregatedTotals:
@@ -284,6 +316,7 @@ class TestAdminSalesAggregatedTotals:
         totals = response.context["totals"]
         assert totals["count"] == 2
         assert totals["total"] == 7500
+        assert isinstance(totals["total"], int)
 
     def test_totals_exclude_filtered_out_sales(self) -> None:
         """Totals only count sales matching the active vendor filter."""
@@ -305,6 +338,27 @@ class TestAdminSalesAggregatedTotals:
         totals = response.context["totals"]
         assert totals["count"] == 2
         assert totals["total"] == 4500
+        assert isinstance(totals["total"], int)
+
+    def test_totals_zero_when_no_sales_match(self) -> None:
+        """Zero matching sales produce integer 0 for total."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        _make_sale(vendor, client_obj, product, quantity=2)
+
+        client = _login_admin()
+        # Filter by cancelled status when only active sales exist
+        response = client.get(
+            reverse("sales:admin_sales_list"),
+            {"status": Sale.Status.CANCELLED},
+        )
+
+        totals = response.context["totals"]
+        assert totals["count"] == 0
+        assert totals["total"] == 0
+        assert isinstance(totals["total"], int)
 
 
 @pytest.mark.django_db

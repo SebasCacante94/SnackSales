@@ -4,6 +4,10 @@ Presentation-layer forms that validate input shape only. Business rules
 are enforced in services.py.
 """
 
+from __future__ import annotations
+
+from typing import ClassVar
+
 from django import forms
 
 from apps.accounts.models import User
@@ -18,6 +22,13 @@ class SalesFilterForm(forms.Form):
     business rules. Empty fields are treated as "no filter" and skipped
     in the view queryset.
     """
+
+    STATUS_CHOICES: ClassVar[list[tuple[str, str]]] = [
+        ("", "Todos"),
+        (Sale.Status.ACTIVE, "Activo"),
+        (Sale.Status.MODIFIED, "Modificado"),
+        (Sale.Status.CANCELLED, "Cancelado"),
+    ]
 
     date_from = forms.DateField(
         required=False,
@@ -46,5 +57,5 @@ class SalesFilterForm(forms.Form):
     status = forms.ChoiceField(
         required=False,
         label="Estado",
-        choices=[("", "Todos"), *list(Sale.Status.choices)],
+        choices=STATUS_CHOICES,
     )
