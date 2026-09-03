@@ -94,7 +94,8 @@ HTTP Request
       │
       ▼
 Presentation Layer (Views, Forms, Templates, HTMX fragments)
-      │  plain Python calls, no ORM queries here
+      │  simple read-only ORM queries allowed here; writes and
+      │  business-rule reads (e.g. price resolution) go through Services
       ▼
 Application Layer (Services - use cases, business rules)
       │  ORM calls only
@@ -115,8 +116,21 @@ Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
 - Parse the request, validate form input via Django Forms (or `ModelAdmin`
   forms), call a service, render a template, HTMX fragment, or the Admin's
   own change form.
-- Must not: contain business rules, perform multi-step ORM writes, resolve
-  prices, or decide sale state transitions directly.
+- **Simple read-only ORM queries are allowed directly in views** - a list
+  or detail view doing `Sale.objects.filter(...).select_related("client",
+  "vendor")` is idiomatic Django, not a layering violation. Requiring a
+  service wrapper around a plain filtered `SELECT` is boilerplate with no
+  benefit. Use `select_related`/`prefetch_related` in the view itself to
+  avoid N+1 queries.
+- **The line is business rules, not reads vs. writes.** A query counts as
+  "simple" only if it does not encode a business rule - `resolve_price`
+  (client list → default list → unavailable) is business logic even
+  though it only reads, and must stay in `apps/pricing/services.py`.
+  If you find yourself writing `if`/`else` business logic around a
+  queryset in a view to decide what's shown or allowed, that decision
+  belongs in a service, not the view.
+- Must not: perform multi-step ORM **writes**, resolve prices, or decide
+  sale state transitions directly.
 - **Critical:** `ModelAdmin.save_model`/`delete_model` must call the
   corresponding `services.py` function for any entity with business rules
   or audit requirements (`Client`, `Product`, `PriceList`, `PriceListItem`,
@@ -146,7 +160,7 @@ Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
 
 | Layer | May import | Must not import |
 |---|---|---|
-| Views | Application Services, Forms | ORM writes spanning multiple models, HTMX-unaware logic duplication |
+| Views | Application Services, Forms, simple read-only ORM queries (`filter`, `get`, `select_related`, `prefetch_related`) | ORM **writes**, business-rule reads (e.g. price resolution), HTMX-unaware logic duplication |
 | Forms | Django forms, Python stdlib | Application Services (Forms validate shape, not business rules) |
 | Services | Models, other Services, domain exceptions | `django.http`, `django_htmx`, templates |
 | Models | Django ORM, Python stdlib | Services, Views |
@@ -169,9 +183,22 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
-| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence` | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
-| `reports` | Read-only queries over `sales`; Administrator dashboard metrics | Filtering and aggregation only - no writes; dashboard loads once per page view, no auto-refresh |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
+| `reports` | **Only** the Administrator dashboard - metrics that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh |
 | `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
+
+**Why `reports` shrank:** the original scope ("all read-only sale queries")
+put a single-domain concern (filtering `Sale`s) in a separate app purely in
+anticipation of future reporting growth - which directly contradicts the
+"no speculative abstractions for later" principle in Section 5. The
+Administrator's sale list/filter/detail views are just `Sale` reads and
+belong in `sales`, next to the model and services they query. `reports`
+now exists only for the one view that genuinely cannot belong to a single
+app: the dashboard, which aggregates across `sales`, `customers`, and
+`products` at once. If `reports` ever needs to hold a second cross-domain
+view, that's fine; if it only ever holds the dashboard, that's fine too -
+what it must not become again is a dumping ground for single-domain reads
+that belong elsewhere.
 
 Naming inside code (models, services, variables, templates, commit messages)
 follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
@@ -304,8 +331,9 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   reactivate, so the ceiling holds even concurrently (BR-015). This is the
   single allowed raw-SQL advisory-lock call alongside the `ReceiptSequence`
   row lock.
-- Index fields used in `reports` filters (`Sale.created_at`, `Sale.client`,
-  `Sale.vendor`) since Section 16 of `docs/PRD.md` requires filtering by all three.
+- Index fields used in the Administrator's `sales` filter views
+  (`Sale.created_at`, `Sale.client`, `Sale.vendor`) since Section 16 of
+  `docs/PRD.md` requires filtering by all three.
 - `AuditLog` rows are write-once from the application layer: no update/delete
   code path may ever target this model (ADR 0002).
 
@@ -316,8 +344,9 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
 project are either **Django Admin** (Administrator CRUD - `customers`,
 `products`, `pricing`, `accounts`, read-only `audit`) or **custom Django
-views** returning full-page HTML or HTMX fragments (the `sales` flow and
-the `reports` dashboard). Do not build a parallel custom CRUD UI for
+views** returning full-page HTML or HTMX fragments (the `sales` flow,
+including its Administrator list/filter/detail views, and the `reports`
+dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin already covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit.
 
@@ -370,7 +399,7 @@ For the custom (non-Admin) views, keep them disciplined:
   model - adding a permission means adding a codename here, not migrating
   a custom schema.
 - Password recovery uses Django's built-in token-based reset flow over
-  email (`EMAIL_BACKEND` is pending a provider decision - see Section 22).
+  email (`EMAIL_BACKEND` is pending a provider decision - see Section 21).
 - **Deactivating a `User` does not invalidate already-issued sessions.**
   This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
   of Scope: "Session invalidation on user deactivation"), not an oversight
@@ -555,8 +584,18 @@ introduces them.
 - **Django Templates** for structure, **HTMX** for interactivity (partial
   page updates without a JS framework), **Alpine.js** for small client-side
   behavior (toggles, simple validation feedback), **Tailwind CSS** for
-  styling, compiled via the Tailwind standalone CLI (no Node.js dependency
-  in the base image).
+  styling.
+- **Tailwind toolchain (deliberate dev/prod split):** in development, use
+  the **Tailwind Play CDN** (`cdn.tailwindcss.com`) - no build step, no
+  Node.js, instant iteration, appropriate while the product hasn't
+  shipped. **This must not reach production.** The CDN build ships the
+  full JIT engine to the browser and does not purge unused CSS - Tailwind
+  itself documents it as unsuitable for production. Production must use
+  the **Tailwind standalone CLI** to produce a purged, minified stylesheet
+  built into the `runtime` Docker stage (no Node.js dependency needed
+  either way - the standalone CLI is a self-contained binary). Track
+  switching this before the first real deploy as a checklist item, not
+  something that resolves itself - see Section 21.
 - **Mobile-first for Vendor-facing screens** (sale registration, "my
   sales"): large touch targets, minimal steps, usable one-handed where
   reasonable (`docs/PRD.md` Section 12). These, plus the Administrator
@@ -670,6 +709,15 @@ new instruction from the business owner; treat that list as authoritative.
   `sales` as needing effectively full branch coverage regardless of the
   global number - adjust the global threshold once the initial test suite
   for those two apps is in place.
+
+**Tailwind CDN -> CLI switch before production.**
+- *Problem:* development intentionally uses the Tailwind Play CDN (Section 18)
+  for speed of iteration pre-launch; this is not production-safe.
+- *Action required before the first production deploy:* replace the CDN
+  `<script>` tag with the Tailwind standalone CLI build wired into the
+  `runtime` Docker stage (purged, minified CSS as a static asset served by
+  WhiteNoise). This is not optional and not automatic - it must be an
+  explicit task on the pre-launch checklist.
 
 **Git branching/PR policy.**
 - *Problem:* no explicit team agreement yet, only the default trunk-based
