@@ -57,9 +57,31 @@
 
       <div class="border-b pb-4 mb-4 text-sm">
         <div class="flex justify-between">
-          <span class="font-semibold text-gray-500">Cliente:</span>
-          <span class="text-gray-900">{{ sale.client.display_name }}</span>
+          <span class="font-semibold text-gray-500">Negocio:</span>
+          <span class="text-gray-900">{{ sale.client.business_name }}</span>
         </div>
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Contacto:</span>
+          <span class="text-gray-900">{{ sale.client.full_name }}</span>
+        </div>
+        {% if sale.client.address %}
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Direcci&oacute;n:</span>
+          <span class="text-gray-900">{{ sale.client.address }}</span>
+        </div>
+        {% endif %}
+        {% if sale.client.municipality %}
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Municipio:</span>
+          <span class="text-gray-900">{{ sale.client.municipality }}</span>
+        </div>
+        {% endif %}
+        {% if sale.client.contact_info %}
+        <div class="flex justify-between">
+          <span class="font-semibold text-gray-500">Info de contacto:</span>
+          <span class="text-gray-900">{{ sale.client.contact_info }}</span>
+        </div>
+        {% endif %}
         <div class="flex justify-between">
           <span class="font-semibold text-gray-500">Vendedor:</span>
           <span class="text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</span>

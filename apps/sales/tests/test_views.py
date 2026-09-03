@@ -394,7 +394,37 @@ class TestAdminSaleReceipt:
         content = response.content.decode()
         assert sale.receipt.number in content
         assert client_obj.business_name in content
+        assert client_obj.full_name in content
         assert "Ana Vega" in content
+
+    def test_receipt_shows_full_client_details(self) -> None:
+        """Receipt shows business name, full name, address, municipality, contact."""
+        vendor = _make_vendor()
+        client_obj = create_client(
+            business_name="Tienda Completa",
+            first_name="María",
+            second_name="Elena",
+            first_last_name="García",
+            second_last_name="López",
+            address="Calle 45 #12-34",
+            municipality="Bogotá",
+            contact_info="310-1234567",
+            price_list=_default_pricelist(),
+        )
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 2000)
+        sale = _make_sale(vendor, client_obj, product, quantity=1)
+
+        client = _login_admin()
+        response = client.get(
+            reverse("sales:admin_sale_receipt", args=[sale.pk]),
+        )
+        content = response.content.decode()
+        assert "Tienda Completa" in content
+        assert "María Elena García López" in content
+        assert "Calle 45 #12-34" in content
+        assert "Bogotá" in content
+        assert "310-1234567" in content
 
     def test_receipt_shows_line_items(self) -> None:
         """Receipt displays product name, quantity, unit price, subtotal."""
