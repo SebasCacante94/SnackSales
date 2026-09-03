@@ -71,6 +71,7 @@ class Sale(UUIDModel):
         verbose_name_plural = "ventas"
         ordering = ["-created_at"]
         indexes = [
+            models.Index(fields=["created_at"]),
             models.Index(fields=["vendor", "created_at"]),
             models.Index(fields=["client", "created_at"]),
         ]

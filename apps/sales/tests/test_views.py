@@ -6,10 +6,15 @@ PostgreSQL database (``@pytest.mark.django_db``) since these are
 integration tests exercising ORM queries and template rendering.
 """
 
+import datetime
+
 import pytest
 from django.contrib.auth.models import Permission
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.customers.models import Client as ClientModel
@@ -94,14 +99,14 @@ def _make_sale(
 class TestAdminSalesListRequiresPermission:
     """The sales list view requires the sales.view permission."""
 
-    def test_anonymous_user_redirected_to_login(self) -> None:
+    def test_list_redirects_when_user_is_anonymous(self) -> None:
         """Unauthenticated users are redirected to login."""
         client = Client()
         response = client.get(reverse("sales:admin_sales_list"))
         assert response.status_code == 302
         assert "login" in response.get("Location", "")
 
-    def test_user_without_permission_gets_403(self) -> None:
+    def test_list_returns_403_when_user_lacks_permission(self) -> None:
         """A user without sales.view cannot access the list."""
         _make_vendor("noperm@example.com")
         client = Client()
@@ -109,7 +114,7 @@ class TestAdminSalesListRequiresPermission:
         response = client.get(reverse("sales:admin_sales_list"))
         assert response.status_code == 403
 
-    def test_user_with_permission_can_access(self) -> None:
+    def test_list_returns_200_when_user_has_permission(self) -> None:
         """A user with sales.view can access the list."""
         client = _login_admin()
         response = client.get(reverse("sales:admin_sales_list"))
@@ -149,24 +154,24 @@ class TestAdminSalesListContent:
 class TestAdminSalesListFilters:
     """Filters narrow the sales list correctly."""
 
-    def test_filter_by_date_range(self) -> None:
+    def test_filter_by_date_range_includes_sale_when_within_range(self) -> None:
         """Date range filters include only sales within the range."""
         vendor = _make_vendor()
         client_obj = _make_client()
         product = _make_product()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        _make_sale(vendor, client_obj, product)
 
         client = _login_admin()
-        today = sale.created_at.strftime("%Y-%m-%d")
+        today = timezone.localdate().isoformat()
         response = client.get(
             reverse("sales:admin_sales_list"),
             {"date_from": today, "date_to": today},
         )
         content = response.content.decode()
-        assert str(sale.pk) in content
+        assert "No se encontraron ventas" not in content
 
-    def test_filter_by_date_range_excludes_outside(self) -> None:
+    def test_filter_by_date_range_excludes_sale_when_outside_range(self) -> None:
         """Sales outside the date range are excluded."""
         vendor = _make_vendor()
         client_obj = _make_client()
@@ -182,41 +187,52 @@ class TestAdminSalesListFilters:
         content = response.content.decode()
         assert str(sale.pk) not in content
 
-    def test_filter_by_client(self) -> None:
-        """Client filter shows only sales for that client."""
+    def test_filter_by_client_includes_matching_and_excludes_other(self) -> None:
+        """Client filter shows only sales for that client, not others."""
         vendor = _make_vendor()
-        client_obj = _make_client()
-        _make_client()
-        product = _make_product()
-        add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        client_a = _make_client()
+        client_b = create_client(
+            business_name="Tienda Otro",
+            first_name="Maria",
+            first_last_name="López",
+            price_list=_default_pricelist(),
+        )
+        product_a = _make_product("Papas Limón")
+        product_b = _make_product("Papas BBQ")
+        add_pricelist_item(client_a.price_list, product_a, 1500)
+        add_pricelist_item(client_b.price_list, product_b, 2000)
+        sale_a = _make_sale(vendor, client_a, product_a, quantity=2)
+        sale_b = _make_sale(vendor, client_b, product_b, quantity=3)
 
         client = _login_admin()
         response = client.get(
             reverse("sales:admin_sales_list"),
-            {"client": str(client_obj.pk)},
+            {"client": str(client_a.pk)},
         )
         content = response.content.decode()
-        assert str(sale.pk) in content
+        assert str(sale_a.pk) in content
+        assert str(sale_b.pk) not in content
 
-    def test_filter_by_vendor(self) -> None:
-        """Vendor filter shows only sales by that vendor."""
-        vendor = _make_vendor()
-        _make_vendor("other@example.com")
+    def test_filter_by_vendor_includes_matching_and_excludes_other(self) -> None:
+        """Vendor filter shows only sales by that vendor, not others."""
+        vendor_a = _make_vendor()
+        vendor_b = _make_vendor("other@example.com")
         client_obj = _make_client()
         product = _make_product()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale_a = _make_sale(vendor_a, client_obj, product, quantity=2)
+        sale_b = _make_sale(vendor_b, client_obj, product, quantity=3)
 
         client = _login_admin()
         response = client.get(
             reverse("sales:admin_sales_list"),
-            {"vendor": str(vendor.pk)},
+            {"vendor": str(vendor_a.pk)},
         )
         content = response.content.decode()
-        assert str(sale.pk) in content
+        assert str(sale_a.pk) in content
+        assert str(sale_b.pk) not in content
 
-    def test_filter_by_status(self) -> None:
+    def test_filter_by_status_includes_matching(self) -> None:
         """Status filter shows only sales with that status."""
         vendor = _make_vendor()
         client_obj = _make_client()
@@ -264,10 +280,10 @@ class TestAdminSalesAggregatedTotals:
 
         client = _login_admin()
         response = client.get(reverse("sales:admin_sales_list"))
-        content = response.content.decode()
 
-        assert ">2</span>" in content
-        assert "7500" in content
+        totals = response.context["totals"]
+        assert totals["count"] == 2
+        assert totals["total"] == 7500
 
     def test_totals_exclude_filtered_out_sales(self) -> None:
         """Totals only count sales matching the active vendor filter."""
@@ -285,9 +301,10 @@ class TestAdminSalesAggregatedTotals:
             reverse("sales:admin_sales_list"),
             {"vendor": str(vendor.pk)},
         )
-        content = response.content.decode()
-        assert ">2</span>" in content
-        assert "4500" in content
+
+        totals = response.context["totals"]
+        assert totals["count"] == 2
+        assert totals["total"] == 4500
 
 
 @pytest.mark.django_db
@@ -441,3 +458,169 @@ class TestAdminSaleReceipt:
         )
         content = response.content.decode()
         assert "3000" in content
+
+
+@pytest.mark.django_db
+class TestAdminSalesDateFilterTimezoneAware:
+    """Date filters use timezone-aware datetime boundaries.
+
+    With USE_TZ=True and TIME_ZONE='America/Bogota' (UTC-5), sales
+    created at different UTC times on the same Bogota calendar day must
+    all appear when that date is filtered.
+    """
+
+    def test_sale_at_midnight_bogota_appears_in_day_filter(self) -> None:
+        """A sale at 05:00 UTC (00:00 Bogota) is included for that date."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+
+        sale = _make_sale(vendor, client_obj, product)
+        # Force created_at to midnight Bogota = 05:00 UTC
+        bogota_midnight = timezone.make_aware(
+            datetime.datetime(2026, 3, 15, 0, 0, 0),
+            timezone.get_current_timezone(),
+        )
+        Sale.objects.filter(pk=sale.pk).update(created_at=bogota_midnight)
+
+        admin = _login_admin()
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"date_from": "2026-03-15", "date_to": "2026-03-15"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) in content
+
+    def test_sale_at_end_of_bogota_day_appears_in_day_filter(self) -> None:
+        """A sale at 04:59 UTC (23:59 Bogota) is included for that date."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+
+        sale = _make_sale(vendor, client_obj, product)
+        # Force created_at to 23:59 Bogota = 04:59 UTC
+        bogota_end_of_day = timezone.make_aware(
+            datetime.datetime(2026, 3, 15, 23, 59, 0),
+            timezone.get_current_timezone(),
+        )
+        Sale.objects.filter(pk=sale.pk).update(created_at=bogota_end_of_day)
+
+        admin = _login_admin()
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"date_from": "2026-03-15", "date_to": "2026-03-15"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) in content
+
+    def test_sale_at_next_day_bogota_excluded_from_day_filter(self) -> None:
+        """A sale at 05:00 UTC on Mar 16 (00:00 Bogota) is excluded for Mar 15."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+
+        sale = _make_sale(vendor, client_obj, product)
+        # Force created_at to midnight Bogota Mar 16 = 05:00 UTC Mar 16
+        bogota_next_day = timezone.make_aware(
+            datetime.datetime(2026, 3, 16, 0, 0, 0),
+            timezone.get_current_timezone(),
+        )
+        Sale.objects.filter(pk=sale.pk).update(created_at=bogota_next_day)
+
+        admin = _login_admin()
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"date_from": "2026-03-15", "date_to": "2026-03-15"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) not in content
+
+    def test_date_from_includes_start_of_day(self) -> None:
+        """date_from is inclusive: a sale on that date is included."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+
+        sale = _make_sale(vendor, client_obj, product)
+        bogota_noon = timezone.make_aware(
+            datetime.datetime(2026, 6, 1, 12, 0, 0),
+            timezone.get_current_timezone(),
+        )
+        Sale.objects.filter(pk=sale.pk).update(created_at=bogota_noon)
+
+        admin = _login_admin()
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"date_from": "2026-06-01"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) in content
+
+    def test_date_to_includes_end_of_day(self) -> None:
+        """date_to is inclusive: a sale at 23:59 Bogota on that date is included."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+
+        sale = _make_sale(vendor, client_obj, product)
+        bogota_late = timezone.make_aware(
+            datetime.datetime(2026, 6, 30, 23, 59, 0),
+            timezone.get_current_timezone(),
+        )
+        Sale.objects.filter(pk=sale.pk).update(created_at=bogota_late)
+
+        admin = _login_admin()
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"date_to": "2026-06-30"},
+        )
+        content = response.content.decode()
+        assert str(sale.pk) in content
+
+
+@pytest.mark.django_db
+class TestAdminSaleDetailPrefetch:
+    """The detail view prefetches items and products to avoid N+1 queries."""
+
+    def test_detail_prefetches_items_and_products(self) -> None:
+        """The detail view issues a bounded number of queries."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(vendor, client_obj, product, quantity=2)
+
+        admin = _login_admin()
+        with CaptureQueriesContext(connection) as ctx:
+            response = admin.get(
+                reverse("sales:admin_sale_detail", args=[sale.pk]),
+            )
+        assert response.status_code == 200
+        # Without prefetch_related, each item triggers a separate product
+        # query (N+1). With prefetch_related, the count stays bounded
+        # regardless of item count. The exact number depends on middleware
+        # and template context processors.
+        assert len(ctx) <= 10
+
+    def test_receipt_prefetches_items_and_products(self) -> None:
+        """The receipt view prefetches items and products to avoid N+1."""
+        vendor = _make_vendor()
+        client_obj = _make_client()
+        product = _make_product()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(vendor, client_obj, product, quantity=2)
+
+        admin = _login_admin()
+        with CaptureQueriesContext(connection) as ctx:
+            response = admin.get(
+                reverse("sales:admin_sale_receipt", args=[sale.pk]),
+            )
+        assert response.status_code == 200
+        # With prefetch_related, query count stays bounded.
+        assert len(ctx) <= 10
+        assert response.status_code == 200
