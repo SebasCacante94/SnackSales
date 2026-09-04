@@ -9,22 +9,503 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from typing import Any, TypedDict, cast
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.db.models import Count, DecimalField, QuerySet, Sum
-from django.http import HttpRequest, HttpResponse
-from django.shortcuts import get_object_or_404, render
+from django.http import Http404, HttpRequest, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
 
-from apps.sales.forms import SalesFilterForm
-from apps.sales.models import Sale
+from apps.accounts.models import User
+from apps.customers.models import Client
+from apps.pricing.services import (
+    is_product_available_for_client,
+    listing_for_client,
+)
+from apps.products.models import Product
+from apps.sales.exceptions import InactiveClientError
+from apps.sales.forms import (
+    ClientSearchForm,
+    ProductSearchForm,
+    SaleLineForm,
+    SalesFilterForm,
+)
+from apps.sales.models import Receipt, Sale
+from apps.sales.services import SaleItemInput, register_sale
 
 SALES_VIEW_PERMISSION = [
     login_required(login_url="accounts:login"),
     permission_required("sales.view_sale", raise_exception=True),
 ]
+
+SALES_CREATE_PERMISSION = [
+    login_required(login_url="accounts:login"),
+    permission_required("sales.add_sale", raise_exception=True),
+]
+
+SESSION_CART_KEY = "sale_cart"
+
+
+def _is_htmx(request: HttpRequest) -> bool:
+    """Return whether the request is an HTMX (partial-page) request.
+
+    Django-htmx sets ``request.htmx`` but django-stubs does not type the
+    attribute on ``HttpRequest``; reading the ``HX-Request`` header directly
+    is both mypy-clean and the middleware's own source of truth.
+    """
+    return request.headers.get("HX-Request") == "true"
+
+
+class _CartLineView(TypedDict):
+    """A cart line used for display: product, quantity, prices, and subtotal."""
+
+    product: Product
+    quantity: int
+    unit_price: int
+    subtotal: int
+
+
+class _CartSummaryView(TypedDict):
+    """A display-ready summary of the in-progress sale cart."""
+
+    client: Client
+    lines: list[_CartLineView]
+    total: int
+    unavailable: list[Product]
+
+
+def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
+    """Return the in-progress sale cart from the session, or None.
+
+    Every agent-facing view reads/writes the cart through this accessor so
+    the shape is defined in one place. The cart is ``{"client_id": str,
+    "items": {product_id_str: quantity_int}}``. Returns None when no cart
+    exists yet in the session.
+    """
+    cart = request.session.get(SESSION_CART_KEY)
+    if not isinstance(cart, dict) or not cart:
+        return None
+    return cart
+
+
+def _set_cart(request: HttpRequest, cart: dict[str, Any]) -> None:
+    """Persist the in-progress sale cart into the session."""
+    request.session[SESSION_CART_KEY] = cart
+    request.session.modified = True
+
+
+def _clear_cart(request: HttpRequest) -> None:
+    """Remove the in-progress sale cart from the session."""
+    request.session.pop(SESSION_CART_KEY, None)
+    request.session.modified = True
+
+
+def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
+    """Build a display-ready summary of the session cart.
+
+    Resolves each carted Product's current price for the selected Client
+    through the pricing service (``listing_for_client``) and computes
+    subtotals and the running total for the Vendor screen. This is a thin
+    presentation read over already-resolved prices; the authoritative price
+    is frozen by ``register_sale`` at confirmation time.
+
+    Returns:
+        A summary dict or None when there is no cart or no selected Client.
+    """
+    cart = _get_cart(request)
+    if not cart or not cart.get("client_id"):
+        return None
+    try:
+        client = Client.objects.get(pk=cart["client_id"])
+    except (Client.DoesNotExist, ValueError):
+        _clear_cart(request)
+        return None
+    price_by_id = {str(c[0].pk): c[1] for c in listing_for_client(client)}
+
+    lines: list[_CartLineView] = []
+    unavailable: list[Product] = []
+    total = 0
+    for product_id, quantity in cart.get("items", {}).items():
+        try:
+            product = Product.objects.get(pk=product_id)
+        except (Product.DoesNotExist, ValueError):
+            continue
+        unit_price = price_by_id.get(str(product_id))
+        if unit_price is None:
+            # Product is no longer sellable for this client (price removed or
+            # product deactivated). It is not shown in the running total, but
+            # it is tracked as unavailable so confirmation can be blocked with
+            # a clear message rather than silently dropping the line from the
+            # registered Sale (BR-006 / US 40).
+            unavailable.append(product)
+            continue
+        subtotal = unit_price * quantity
+        total += subtotal
+        lines.append(
+            {
+                "product": product,
+                "quantity": quantity,
+                "unit_price": unit_price,
+                "subtotal": subtotal,
+            }
+        )
+    return {
+        "client": client,
+        "lines": lines,
+        "total": total,
+        "unavailable": unavailable,
+    }
+
+
+class _ProductRowView(TypedDict):
+    """A sellable Product with its resolved price and current cart state."""
+
+    product: Product
+    price: int
+    in_cart: int | None
+
+
+def _product_rows(
+    client: Client,
+    in_cart: dict[str, int] | None = None,
+    search: str = "",
+) -> list[_ProductRowView]:
+    """Build display rows (product, resolved price, carted quantity) for a Client.
+
+    Delegates availability and price resolution to the pricing service
+    (``listing_for_client``) and joins the session cart's quantities so the
+    template renders each row's state without template-side lookups.
+    """
+    cart = in_cart or {}
+    return [
+        {
+            "product": product,
+            "price": price,
+            "in_cart": cart.get(str(product.pk)),
+        }
+        for product, price in listing_for_client(client, search=search)
+    ]
+
+
+def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
+    """Record ``client`` as the selected client of the in-progress sale.
+
+    Prices are per-Client, so choosing a different Client discards any
+    previously carted items (they belong to the previous Client's price
+    resolution and are meaningless for the new one).
+    """
+    cart = _get_cart(request) or {"client_id": "", "items": {}}
+    previous_client = cart.get("client_id")
+    cart["client_id"] = str(client.pk)
+    if previous_client != str(client.pk):
+        cart["items"] = {}
+    _set_cart(request, cart)
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorSaleCreateView(View):
+    """Main mobile screen for the Vendor to register a Sale.
+
+    The single entry point of the primary value-creation flow (US 27-33).
+    When no Client is selected yet it shows the client search; once a Client
+    is selected (held in the session cart) it shows the Client's sellable
+    Products with resolved prices, the running cart, and the confirm action.
+    All in-page updates are driven by HTMX fragments; this view renders the
+    full page on a plain request and returns a fragment on an HTMX request.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the vendor sale registration screen."""
+        summary = _cart_summary(request)
+        template = (
+            "sales/partials/sale_workspace.html"
+            if summary is not None
+            else "sales/partials/client_search.html"
+        )
+        if _is_htmx(request):
+            return render(request, template, self._context(request, summary))
+        return render(
+            request,
+            "sales/create.html",
+            self._context(request, summary),
+        )
+
+    def _context(
+        self,
+        request: HttpRequest,
+        summary: _CartSummaryView | None,
+    ) -> dict[str, Any]:
+        """Build the shared context for the create page and its fragments."""
+        if summary is None:
+            return {"client_search_form": ClientSearchForm()}
+        cart = _get_cart(request) or {}
+        items = cart.get("items", {})
+        return {
+            "summary": summary,
+            "product_form": ProductSearchForm(),
+            "products": _product_rows(summary["client"], items),
+        }
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorClientSearchView(View):
+    """HTMX fragment returning active Clients matching a search term.
+
+    Per US 27-28 the Vendor searches by business name and only active
+    Clients are returned. On a plain (non-HTMX) request it renders the
+    fragment inline on the create page.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the client search results fragment."""
+        form = ClientSearchForm(request.GET)
+        query = ""
+        if form.is_valid():
+            query = form.cleaned_data["search"]
+        clients = Client.objects.filter(is_active=True)
+        if query:
+            clients = clients.filter(business_name__icontains=query)
+        clients = clients.order_by("business_name")
+        return render(
+            request,
+            "sales/partials/client_results.html",
+            {"clients": clients, "query": query},
+        )
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorSelectClientView(View):
+    """Record the selected Client against the in-progress cart.
+
+    Only active Clients may be selected (BR-002 / US 28). Selecting a
+    Client resets any previously carted items, since prices are per-Client.
+    Redirects to the create screen (or returns the workspace fragment on an
+    HTMX request).
+    """
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Process the client selection."""
+        client = get_object_or_404(Client, pk=pk)
+        if not client.is_active:
+            messages.error(
+                request,
+                "Este cliente está desactivado y no puede recibir ventas.",
+            )
+            return redirect("sales:create")
+        _select_client_in_cart(request, client)
+        if _is_htmx(request):
+            summary = _cart_summary(request)
+            return render(
+                request,
+                "sales/partials/sale_workspace.html",
+                self._context(summary),
+            )
+        return redirect("sales:create")
+
+    def _context(self, summary: _CartSummaryView | None) -> dict[str, Any]:
+        """Build the shared workspace context."""
+        assert summary is not None
+        return {
+            "summary": summary,
+            "product_form": ProductSearchForm(),
+            "products": _product_rows(summary["client"]),
+        }
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorProductListView(View):
+    """HTMX fragment listing a Client's sellable Products.
+
+    Adds the carted quantities so the Vendor sees what is already in the
+    order. Only products with a resolvable price for the selected Client
+    appear (BR-006 / US 29-30).
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the product list fragment for the selected Client."""
+        summary = _cart_summary(request)
+        if summary is None:
+            raise Http404("No hay cliente seleccionado para la venta.")
+        form = ProductSearchForm(request.GET)
+        query = ""
+        if form.is_valid():
+            query = form.cleaned_data["search"]
+        cart = _get_cart(request) or {}
+        items = cart.get("items", {})
+        return render(
+            request,
+            "sales/partials/product_list.html",
+            {
+                "summary": summary,
+                "products": _product_rows(summary["client"], items, search=query),
+            },
+        )
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorAddItemView(View):
+    """Add a Product (with quantity) to the in-progress cart.
+
+    Validates the submitted line is a Product that is active and has a
+    resolvable price for the selected Client; only then is it carted. The
+    cart is ephemeral session state - the authoritative write happens at
+    confirmation via ``register_sale``.
+    """
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Process adding/updating a cart line."""
+        summary = _cart_summary(request)
+        if summary is None:
+            raise Http404("No hay cliente seleccionado para la venta.")
+        form = SaleLineForm(request.POST)
+        if not form.is_valid():
+            return render(
+                request,
+                "sales/partials/cart.html",
+                {"summary": summary},
+            )
+        product = get_object_or_404(Product, pk=form.cleaned_data["product"])
+        if not is_product_available_for_client(summary["client"], product):
+            messages.error(
+                request,
+                "Este producto no está disponible para el cliente seleccionado.",
+            )
+            return render(
+                request,
+                "sales/partials/cart.html",
+                {"summary": summary},
+            )
+        quantity = int(form.cleaned_data["quantity"])
+        cart = _get_cart(request) or {}
+        items = dict(cart.get("items", {}))
+        items[str(product.pk)] = quantity
+        cart["items"] = items
+        _set_cart(request, cart)
+        summary = _cart_summary(request)
+        assert summary is not None
+        return render(request, "sales/partials/cart.html", {"summary": summary})
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorRemoveItemView(View):
+    """Remove a Product from the in-progress cart (no business rule)."""
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Process removing a cart line."""
+        summary = _cart_summary(request)
+        if summary is None:
+            raise Http404("No hay cliente seleccionado para la venta.")
+        cart = _get_cart(request) or {}
+        items = dict(cart.get("items", {}))
+        items.pop(str(pk), None)
+        cart["items"] = items
+        _set_cart(request, cart)
+        summary = _cart_summary(request)
+        assert summary is not None
+        return render(request, "sales/partials/cart.html", {"summary": summary})
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorChangeClientView(View):
+    """Reset the in-progress cart so the Vendor can pick another Client."""
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Clear the cart and return to the client search step."""
+        _clear_cart(request)
+        return redirect("sales:create")
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorConfirmSaleView(View):
+    """Confirm the in-progress sale, calling ``register_sale`` atomically.
+
+    Re-validates the Client as active at confirmation time (US 37-38): if
+    the Client was deactivated after being selected, ``InactiveClientError``
+    is surfaced as a clear message and the sale is blocked - it is never
+    silently created with stale data. On success the cart is cleared and the
+    generated Receipt is displayed immediately.
+    """
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Process the sale confirmation."""
+        summary = _cart_summary(request)
+        if summary is None:
+            return redirect("sales:create")
+        if summary["unavailable"]:
+            names = ", ".join(p.name for p in summary["unavailable"])
+            messages.error(
+                request,
+                "Estos productos ya no tienen precio para el cliente y deben "
+                f"quitarse de la venta: {names}.",
+            )
+            return redirect("sales:create")
+        if not summary["lines"]:
+            messages.error(request, "Agrega al menos un producto a la venta.")
+            return redirect("sales:create")
+        items: list[SaleItemInput] = [
+            {"product": line["product"], "quantity": line["quantity"]}
+            for line in summary["lines"]
+        ]
+        try:
+            sale = register_sale(
+                vendor=cast(User, request.user),
+                client=summary["client"],
+                items=items,
+                html_content="",
+            )
+        except InactiveClientError as exc:
+            messages.error(
+                request,
+                f"El cliente {exc.client_name} fue desactivado y no puede recibir "
+                "la venta. Selecciona otro cliente.",
+            )
+            _clear_cart(request)
+            return redirect("sales:create")
+        self._store_receipt_html(request, sale)
+        _clear_cart(request)
+        return redirect("sales:created", pk=sale.pk)
+
+    def _store_receipt_html(self, request: HttpRequest, sale: Sale) -> None:
+        """Render the receipt to HTML and persist it as the immutable snapshot.
+
+        The Receipt number is assigned atomically inside ``register_sale``;
+        here we only render the Presentation-layer HTML snapshot of that
+        already-persisted Receipt and store it in ``html_content`` for
+        offline/document use.
+        """
+        html = render_to_string(
+            "sales/admin_sale_receipt.html",
+            {"sale": sale},
+            request=request,
+        )
+        Receipt.objects.filter(pk=sale.receipt.pk).update(html_content=html)
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorSaleCreatedView(View):
+    """Show the Receipt immediately after a Sale is confirmed (US 33/35/50)."""
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the newly generated receipt."""
+        sale = get_object_or_404(
+            Sale.objects.select_related(
+                "client",
+                "vendor",
+                "receipt",
+            ).prefetch_related("items__product"),
+            pk=pk,
+            vendor=request.user,
+        )
+        return render(
+            request,
+            "sales/created.html",
+            {"sale": sale},
+        )
 
 
 def _date_to_datetime_lower(d: date) -> datetime:

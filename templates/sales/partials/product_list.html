@@ -1,0 +1,44 @@
+<h3 class="text-sm font-semibold text-gray-700 mb-2">Productos disponibles</h3>
+<div class="grid grid-cols-1 gap-3 mb-6">
+  {% for row in products %}
+  <div class="flex items-center gap-3 bg-white rounded-lg shadow-sm border border-gray-200 p-3"
+       id="product-{{ row.product.pk }}"
+       hx-target="#cart"
+       hx-swap="innerHTML">
+    {% if row.product.photo %}
+    <img src="{{ row.product.photo.url }}" alt="{{ row.product.name }}" class="w-16 h-16 object-cover rounded">
+    {% else %}
+    <div class="w-16 h-16 bg-gray-100 rounded flex items-center justify-center text-gray-400 text-xs">
+      sin foto
+    </div>
+    {% endif %}
+    <div class="flex-1 min-w-0">
+      <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
+      <p class="text-sm text-gray-500">${{ row.price }}</p>
+    </div>
+    {% if row.in_cart %}
+    <form hx-post="{% url 'sales:add_item' %}"
+          hx-target="#cart"
+          hx-swap="innerHTML"
+          class="flex flex-col items-end gap-1">
+      {% csrf_token %}
+      <input type="hidden" name="product" value="{{ row.product.pk }}">
+      <input type="number" name="quantity" value="{{ row.in_cart }}"
+             min="1" class="w-16 px-2 py-3 text-center border border-gray-300 rounded text-base">
+      <button type="submit" class="w-full bg-blue-600 text-white px-3 py-3 rounded-lg active:bg-blue-700 text-sm">Actualizar</button>
+    </form>
+    {% else %}
+    <form hx-post="{% url 'sales:add_item' %}"
+          hx-target="#cart"
+          hx-swap="innerHTML">
+      {% csrf_token %}
+      <input type="hidden" name="product" value="{{ row.product.pk }}">
+      <input type="hidden" name="quantity" value="1">
+      <button type="submit" class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700">+ Agregar</button>
+    </form>
+    {% endif %}
+  </div>
+  {% empty %}
+  <p class="text-sm text-gray-500">No hay productos con precio disponible para este cliente.</p>
+  {% endfor %}
+</div>

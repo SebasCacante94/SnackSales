@@ -1,0 +1,58 @@
+<div class="mb-24">
+  {% if messages %}
+  <div class="mb-4">
+    {% for message in messages %}
+      <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700">{{ message }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
+    <div class="px-4 py-3">
+      <h3 class="text-sm font-semibold text-gray-700">Venta actual</h3>
+    </div>
+    {% for line in summary.lines %}
+    <div class="flex items-center gap-2 px-4 py-3">
+      <div class="flex-1 min-w-0">
+        <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
+        <p class="text-sm text-gray-500">
+          {{ line.quantity }} x ${{ line.unit_price }}
+        </p>
+        <p class="text-sm text-gray-500">= ${{ line.subtotal }}</p>
+      </div>
+      <form hx-post="{% url 'sales:add_item' %}"
+            hx-target="#cart"
+            hx-swap="innerHTML">
+        {% csrf_token %}
+        <input type="hidden" name="product" value="{{ line.product.pk }}">
+        <input type="number" name="quantity" value="{{ line.quantity }}"
+               min="1" class="w-14 px-2 py-2 text-center border border-gray-300 rounded text-base">
+        <button type="submit" class="text-sm text-blue-600 hover:underline py-2">Actualizar</button>
+      </form>
+      <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
+            hx-target="#cart"
+            hx-swap="innerHTML">
+        {% csrf_token %}
+        <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-2">Quitar</button>
+      </form>
+    </div>
+    {% empty %}
+    <p class="px-4 py-6 text-center text-sm text-gray-500">Agrega productos a la venta.</p>
+    {% endfor %}
+  </div>
+
+  <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4">
+    <div class="max-w-md mx-auto flex items-center justify-between gap-4">
+      <div>
+        <span class="block text-xs uppercase text-gray-500">Total</span>
+        <span class="block text-2xl font-bold text-gray-900">${{ summary.total }}</span>
+      </div>
+      <form method="post" action="{% url 'sales:confirm' %}">
+        {% csrf_token %}
+        <button type="submit" {% if not summary.lines %}disabled{% endif %}
+                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
+          Confirmar venta
+        </button>
+      </form>
+    </div>
+  </div>
+</div>

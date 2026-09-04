@@ -1,0 +1,367 @@
+"""Tests for the Vendor mobile sale-registration flow (ticket 08).
+
+Covers the full sale-registration journey through the real views and the
+session cart: client search, client selection, adding products with
+quantities, the running total, and atomic confirmation that shows the
+Receipt. Also covers client re-validation at confirmation time (US 37-38)
+and permission enforcement (only users with ``sales.create`` reach the
+flow). Uses the real PostgreSQL database via ``@pytest.mark.django_db``.
+"""
+
+import pytest
+from django.contrib.auth.models import Permission
+from django.test import Client as HttpClient
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.accounts.tests.factories import VendorFactory
+from apps.customers.models import Client
+from apps.customers.tests.factories import ClientFactory
+from apps.pricing.models import PriceList
+from apps.pricing.services import add_pricelist_item
+from apps.products.tests.factories import ProductFactory
+from apps.sales.models import Sale
+
+pytestmark = pytest.mark.django_db
+
+VENDOR_EMAIL = "vendor-sale@example.com"
+VENDOR_PASSWORD = "password123"
+
+
+def _default_pricelist() -> PriceList:
+    """Return the default PriceList seeded by the bootstrap migration."""
+    return PriceList.objects.get(is_default=True)
+
+
+def _vendor_with_create_permission() -> User:
+    """Create a persisted Vendor granted the sales.create permission."""
+    vendor = VendorFactory(email=VENDOR_EMAIL)
+    vendor.user_permissions.add(*Permission.objects.filter(codename="add_sale"))
+    return vendor  # type: ignore[return-value]
+
+
+def _login_vendor() -> HttpClient:
+    """Return an authenticated test client for a sale-capable vendor."""
+    _vendor_with_create_permission()
+    client = HttpClient()
+    client.login(email=VENDOR_EMAIL, password=VENDOR_PASSWORD)
+    return client
+
+
+class TestSaleCreateRequiresPermission:
+    """The vendor sale flow requires the sales.create permission."""
+
+    def test_anonymous_user_is_redirected_to_login(self) -> None:
+        """Unauthenticated users are redirected to login."""
+        client = HttpClient()
+        response = client.get(reverse("sales:create"))
+        assert response.status_code == 302
+        assert "login" in response.get("Location", "")
+
+    def test_vendor_without_permission_gets_403(self) -> None:
+        """A user without sales.create cannot access the sale flow."""
+        VendorFactory(email="noperm@example.com")
+        client = HttpClient()
+        client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
+        response = client.get(reverse("sales:create"))
+        assert response.status_code == 403
+
+    def test_vendor_with_permission_can_access(self) -> None:
+        """A user with sales.create can access the sale flow."""
+        client = _login_vendor()
+        response = client.get(reverse("sales:create"))
+        assert response.status_code == 200
+        assert "Selecciona un cliente" in response.content.decode()
+
+
+class TestClientSearch:
+    """Client search shows only active Clients with relevant details."""
+
+    def test_search_returns_matching_active_client(self) -> None:
+        """Searching by business name returns the matching active client."""
+        ClientFactory(business_name="Tienda Don Juan", municipality="Bogotá")
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Don Juan"})
+        content = response.content.decode()
+        assert "Tienda Don Juan" in content
+        assert "Bogotá" in content
+
+    def test_search_excludes_inactive_clients(self) -> None:
+        """Deactivated clients never appear in the search results (US 28)."""
+        inactive = ClientFactory(business_name="Tienda Cerrada", is_active=False)
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Cerrada"})
+        content = response.content.decode()
+        assert "Tienda Cerrada" not in content
+        assert "No se encontraron clientes" in content
+        assert str(inactive.pk) not in content
+
+
+class TestClientSelection:
+    """Selecting a Client sets up the in-progress sale for that Client."""
+
+    def test_select_client_sets_the_cart_client(self) -> None:
+        """Selecting a client starts a sale workspace for that client."""
+        client_obj = ClientFactory(business_name="Tienda Grande")
+        client = _login_vendor()
+
+        response = client.post(
+            reverse("sales:select_client", args=[client_obj.pk]),
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Tienda Grande" in content
+        assert "Productos disponibles" in content
+
+    def test_select_only_active_client(self) -> None:
+        """A deactivated client cannot be selected (BR-002)."""
+        inactive = ClientFactory(business_name="Tienda Cerrada", is_active=False)
+        client = _login_vendor()
+
+        response = client.post(reverse("sales:select_client", args=[inactive.pk]))
+
+        assert response.status_code == 302
+        assert "Este cliente está desactivado" in " ".join(
+            m.message for m in client.get(reverse("sales:create")).context["messages"]
+        )
+
+
+class TestProductList:
+    """Product list shows only sellable Products with resolved prices."""
+
+    def _selected_client_cart(self, client: HttpClient, client_obj: Client) -> None:
+        """Select ``client_obj`` through the real view to set up the cart."""
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+    def test_product_list_shows_resolved_price(self) -> None:
+        """Each product shows its resolved COP price for the client."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._selected_client_cart(client, client_obj)
+
+        response = client.get(reverse("sales:products"))
+
+        content = response.content.decode()
+        assert "Papas Limón" in content
+        assert "1500" in content
+
+    def test_product_list_excludes_products_without_price(self) -> None:
+        """A product without a resolvable price is not offered (BR-006)."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        priced = ProductFactory(name="Papas Limón")
+        ProductFactory(name="Papas Sin Precio")
+        add_pricelist_item(client_obj.price_list, priced, 1500)
+        client = _login_vendor()
+        self._selected_client_cart(client, client_obj)
+
+        response = client.get(reverse("sales:products"))
+
+        content = response.content.decode()
+        assert "Papas Limón" in content
+        assert "Papas Sin Precio" not in content
+
+    def test_product_list_excludes_inactive_products(self) -> None:
+        """A deactivated product is never offered even if it has a price."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        inactive = ProductFactory(name="Papas Retiradas", is_active=False)
+        add_pricelist_item(client_obj.price_list, inactive, 1500)
+        client = _login_vendor()
+        self._selected_client_cart(client, client_obj)
+
+        response = client.get(reverse("sales:products"))
+
+        assert "Papas Retiradas" not in response.content.decode()
+
+
+class TestAddItemAndCart:
+    """Adding items builds the running total via the session cart."""
+
+    def _select_client(self, client: HttpClient, client_obj: Client) -> None:
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+    def test_add_item_shows_running_total(self) -> None:
+        """Adding a quantity updates the cart's running total."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "3"},
+        )
+
+        content = response.content.decode()
+        assert "Papas Limón" in content
+        assert "3 x $1500" in content
+        assert "4500" in content
+        assert "Confirmar venta" in content
+
+    def test_total_accumulates_across_multiple_lines(self) -> None:
+        """Purchase of multiple products sums the running total correctly."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        p1 = ProductFactory(name="Papas Limón")
+        p2 = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, p1, 1500)
+        add_pricelist_item(client_obj.price_list, p2, 2000)
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        client.post(reverse("sales:add_item"), {"product": str(p1.pk), "quantity": "2"})
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(p2.pk), "quantity": "1"},
+        )
+
+        content = response.content.decode()
+        assert "5000" in content
+
+    def test_remove_item_recomputes_total(self) -> None:
+        """Removing a product line recomputes the running total."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        p1 = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, p1, 1500)
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+        client.post(reverse("sales:add_item"), {"product": str(p1.pk), "quantity": "2"})
+
+        response = client.post(reverse("sales:remove_item", args=[p1.pk]))
+
+        content = response.content.decode()
+        assert "Agrega productos a la venta." in content
+        assert "$0" in content
+
+
+class TestConfirmSale:
+    """Confirming registers the sale atomically and shows the receipt."""
+
+    def test_confirm_creates_sale_and_receipt(self) -> None:
+        """A complete flow creates a Sale, items, and a numbered Receipt."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+
+        response = client.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        sale = Sale.objects.get(vendor__email=VENDOR_EMAIL)
+        assert sale.client == client_obj
+        assert sale.total == 3000
+        assert sale.items.count() == 1
+        assert sale.receipt is not None
+        assert sale.receipt.number.startswith(f"{sale.created_at.year}-")
+
+        created_page = client.get(response["Location"])
+        content = created_page.content.decode()
+        assert sale.receipt.number in content
+        assert "Venta registrada" in content
+
+    def test_confirm_shows_empty_cart_error_without_items(self) -> None:
+        """Confirming with an empty cart is rejected with a clear message."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        assert Sale.objects.filter(vendor__email=VENDOR_EMAIL).count() == 0
+
+    def test_confirm_without_client_redirects(self) -> None:
+        """Confirming before selecting a client redirects to the start."""
+        client = _login_vendor()
+        response = client.post(reverse("sales:confirm"))
+        assert response.status_code == 302
+        assert Sale.objects.count() == 0
+
+
+class TestClientDeactivationAtConfirmation:
+    """Client is re-validated as active at confirmation time (US 37-38)."""
+
+    def test_deactivated_client_blocks_the_sale_with_error(self) -> None:
+        """A client deactivated after selection blocks the sale with an error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1"},
+        )
+
+        # Deactivate between selection and confirmation
+        client_obj.is_active = False
+        client_obj.save(update_fields=["is_active"])
+
+        response = client.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        assert Sale.objects.count() == 0
+        create_page = client.get(response["Location"])
+        content = " ".join(m.message for m in create_page.context["messages"])
+        assert client_obj.business_name in content
+        assert "desactivado" in content
+
+
+class TestUnavailableProductAtConfirm:
+    """A Product that loses its price before confirmation blocks the sale."""
+
+    def test_unavailable_carted_product_blocks_confirm_with_error(self) -> None:
+        """A carted Product deactivated before confirm blocks, not silences."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+
+        # Deactivate the product (loses its resolvable price) before confirm
+        product.is_active = False
+        product.save(update_fields=["is_active"])
+
+        response = client.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        assert Sale.objects.count() == 0
+        create_page = client.get(response["Location"])
+        content = create_page.content.decode()
+        assert "Papas Limón" in content
+        assert "quitarse de la venta" in content
+
+
+class TestChangeClient:
+    """Changing the client resets the in-progress sale to pick another."""
+
+    def test_change_client_clears_cart_and_starts_search(self) -> None:
+        """Changing the client clears the cart and shows the search step."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1"},
+        )
+
+        response = client.post(reverse("sales:change_client"))
+
+        assert response.status_code == 302
+        create_page = client.get(response["Location"])
+        content = create_page.content.decode()
+        assert "Selecciona un cliente" in content

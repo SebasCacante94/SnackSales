@@ -15,6 +15,69 @@ from apps.customers.models import Client
 from apps.sales.models import Sale
 
 
+class ClientSearchForm(forms.Form):
+    """Form for the Vendor flow's client search box.
+
+    Validates the search term shape only (optional, free text); the
+    business rule "only active Clients are shown" is applied as a queryset
+    filter in the view, not here.
+    """
+
+    search = forms.CharField(
+        required=False,
+        label="Buscar cliente",
+        strip=True,
+        max_length=200,
+        widget=forms.TextInput(
+            attrs={
+                "type": "search",
+                "placeholder": "Nombre comercial del cliente...",
+                "autocomplete": "off",
+            }
+        ),
+    )
+
+
+class ProductSearchForm(forms.Form):
+    """Form for the Vendor flow's product filter box.
+
+    Filters the available Products by name substring (US 29); availability
+    and price resolution are a pricing-service concern.
+    """
+
+    search = forms.CharField(
+        required=False,
+        label="Buscar producto",
+        strip=True,
+        max_length=200,
+        widget=forms.TextInput(
+            attrs={
+                "type": "search",
+                "placeholder": "Buscar producto...",
+                "autocomplete": "off",
+            }
+        ),
+    )
+
+
+class SaleLineForm(forms.Form):
+    """Form validating a single cart line submission shape.
+
+    Validates that ``product`` is a valid UUID and ``quantity`` is a
+    positive integer. It does not enforce business rules: whether the
+    Product is active or has a resolvable price for the selected Client is
+    decided in the view via the pricing service, and the final write is
+    delegated to ``register_sale``.
+    """
+
+    product = forms.UUIDField()
+    quantity = forms.IntegerField(
+        min_value=1,
+        initial=1,
+        widget=forms.NumberInput(attrs={"min": "1"}),
+    )
+
+
 class SalesFilterForm(forms.Form):
     """Filter form for the Administrator's sales list.
 

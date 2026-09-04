@@ -1,0 +1,22 @@
+{% if clients %}
+  {% for client in clients %}
+  <button type="button"
+          hx-post="{% url 'sales:select_client' client.pk %}"
+          hx-target="#sale-workspace"
+          hx-swap="innerHTML"
+          class="w-full text-left bg-white rounded-lg shadow-sm border border-gray-200 p-4 active:bg-blue-50">
+    <span class="block font-semibold text-gray-900">{{ client.business_name }}</span>
+    {% if client.full_name %}<span class="block text-sm text-gray-600">{{ client.full_name }}</span>{% endif %}
+    {% if client.address or client.municipality %}
+    <span class="block text-sm text-gray-500">
+      {% if client.address %}{{ client.address }}{% endif %}{% if client.address and client.municipality %}, {% endif %}{% if client.municipality %}{{ client.municipality }}{% endif %}
+    </span>
+    {% endif %}
+    {% if client.contact_info %}<span class="block text-sm text-gray-500">{{ client.contact_info }}</span>{% endif %}
+  </button>
+  {% endfor %}
+{% else %}
+  <p class="text-sm text-gray-500">
+    {% if query %}No se encontraron clientes para "{{ query }}".{% else %}Escribe para buscar clientes.{% endif %}
+  </p>
+{% endif %}

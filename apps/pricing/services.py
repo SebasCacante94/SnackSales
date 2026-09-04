@@ -21,6 +21,7 @@ services (see ``PriceListAdmin.save_formset``).
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, connection, transaction
@@ -488,6 +489,104 @@ def resolve_price(client: Client, product: Product) -> int:
     if item is None:
         raise UnresolvablePriceError(product.name, client.display_name)
     return item.price
+
+
+def listing_for_client(
+    client: Client,
+    *,
+    search: str = "",
+) -> list[tuple[Product, int]]:
+    """Return the sellable Products for a Client with their resolved prices.
+
+    This is the single authority for the availability list shown in the
+    Vendor sale flow (BR-006 / US 29-30): it returns every **active**
+    Product that has a resolvable price for the Client (either in the
+    Client's assigned PriceList or, as fallback, in the default list) paired
+    with the price it carries. Products without a resolvable price are
+    excluded, so the UI can never offer a Product the sale service would
+    reject.
+
+    Because both lists are loaded and merged here in a couple of queries,
+    the caller gets a complete mapping without an N+1 ``resolve_price`` per
+    Product.
+
+    Args:
+        client: The Client whose available Products are being listed. It
+            must be active to be sellable (verified at confirmation time by
+            ``register_sale``), but this function does not itself check
+            ``is_active`` - that is the sale service's job.
+        search: Optional case-insensitive substring to filter Product names
+            by (the Vendor flow supports typing to find a Product).
+
+    Returns:
+        A list of ``(Product, price)`` pairs for every active, sellable
+        Product, ordered by the Product's default ordering (name).
+    """
+    price_by_id = _resolved_prices_for_client(client)
+    if not price_by_id:
+        return []
+    queryset = Product.objects.filter(id__in=price_by_id.keys(), is_active=True)
+    if search.strip():
+        queryset = queryset.filter(name__icontains=search.strip())
+    return [(product, price_by_id[product.pk]) for product in queryset]
+
+
+def is_product_available_for_client(
+    client: Client,
+    product: Product,
+) -> bool:
+    """Return whether ``product`` can be sold to ``client`` at a known price.
+
+    Centralises the availability check the Vendor sale flow needs when a
+    Vendor submits a Product to add to a sale (BR-006 / US 30): the Product
+    must be active and have a resolvable price for the Client (either in the
+    Client's assigned PriceList or, as fallback, in the default list). It
+    lives in the pricing service so the view does not rebuild the price
+    map or reason about the resolution rule itself.
+
+    Args:
+        client: The Client the Product would be sold to.
+        product: The Product being vetted.
+
+    Returns:
+        True if active and price-resolvable; False otherwise.
+    """
+    if not product.is_active:
+        return False
+    return product.pk in _resolved_prices_for_client(client)
+
+
+def _resolved_prices_for_client(client: Client) -> dict[uuid.UUID, int]:
+    """Build a product-id to price map for a Client using list + fallback.
+
+    Implemented as the FR-015 resolution rule over the whole catalog at once
+    instead of one ``resolve_price`` call per Product, so the Vendor's
+    screen can show availability and prices in a bounded number of queries.
+    The Client's assigned list wins; the default list is the fallback;
+    Products in neither list get no entry (unavailable).
+
+    Args:
+        client: The Client whose resolvable prices are being collected.
+
+    Returns:
+        A dict mapping product id (uuid.UUID) to resolved price (int, COP).
+    """
+    from apps.pricing.models import PriceList
+
+    mapping: dict[uuid.UUID, int] = {}
+    client_items = PriceListItem.objects.filter(
+        price_list_id=client.price_list_id
+    ).only("product_id", "price")
+    for item in client_items:
+        mapping[item.product_id] = item.price
+    default_list = PriceList.objects.filter(is_default=True).first()
+    if default_list is not None and default_list.pk != client.price_list_id:
+        fallback_items = PriceListItem.objects.filter(
+            price_list_id=default_list.pk
+        ).only("product_id", "price")
+        for item in fallback_items:
+            mapping.setdefault(item.product_id, item.price)
+    return mapping
 
 
 def normalize_price(price: Price) -> int:
