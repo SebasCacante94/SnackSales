@@ -604,7 +604,7 @@ class TestUpdatePriceListItem:
         # they are rejected; ``Any`` silences the intentional type mismatch.
         for price in (1250.0, cast(Any, Decimal("1250.00"))):
             with pytest.raises(NonIntegerPriceError):
-                update_pricelist_item(item, product=item.product, price=price)  # type: ignore[arg-type]
+                update_pricelist_item(item, product=item.product, price=price)
         assert PriceListItem.objects.get(pk=item.pk).price == 1500
 
     @pytest.mark.django_db

@@ -9,7 +9,7 @@ field while staying fully reversible.
 
 import pytest
 
-from apps.customers.models import Client
+from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import (
     CannotDeactivateDefaultPriceListError,
     CannotPromoteInactivePriceListError,
@@ -26,7 +26,7 @@ from apps.pricing.services import (
     create_pricelist,
     deactivate_pricelist,
 )
-from apps.products.models import Product
+from apps.products.tests.factories import ProductFactory
 
 
 class TestPriceListDefaultGuarantees:
@@ -69,7 +69,7 @@ class TestDeactivatePriceList:
 
     def _with_item(self, price_list: PriceList) -> PriceListItem:
         """Return a PriceListItem attached to the given list and a product."""
-        product = Product.objects.create(name="Papas Limón")
+        product = ProductFactory(name="Papas Limón")
         return add_pricelist_item(price_list, product, 1500)
 
     @pytest.mark.django_db
@@ -143,9 +143,9 @@ class TestDeactivatePriceList:
 class TestPriceListClientsRule:
     """Tests for the cannot-deactivate-a-list-with-Clients rule."""
 
-    def _client(self, price_list: PriceList, name: str = "Tienda Uno") -> Client:
+    def _client(self, price_list: PriceList, name: str = "Tienda Uno") -> ClientFactory:
         """Create and return a Client assigned to the given list."""
-        return Client.objects.create(
+        return ClientFactory(
             business_name=name,
             first_name="Propietario",
             first_last_name="Apellido",
@@ -204,7 +204,8 @@ class TestPriceListClientsRule:
             deactivate_pricelist(price_list)
         client.refresh_from_db()
         assert client.price_list_id == price_list.pk
-        assert Client.objects.filter(price_list=price_list).count() == 1
+        client_model = ClientFactory._meta.model
+        assert client_model.objects.filter(price_list=price_list).count() == 1
 
 
 class TestActivatePriceList:
@@ -257,7 +258,7 @@ class TestActivatePriceList:
     def test_activate_should_preserve_items(self) -> None:
         """Reactivation must not touch the list's PriceListItems."""
         price_list = create_pricelist(name="Historica")
-        product = Product.objects.create(name="Papas Limón")
+        product = ProductFactory(name="Papas Limón")
         item = add_pricelist_item(price_list, product, 1500)
         deactivate_pricelist(price_list)
         activate_pricelist(price_list)

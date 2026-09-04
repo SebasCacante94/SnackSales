@@ -97,11 +97,11 @@ def _make_request() -> HttpRequest:
     """Return a GET request with a fallback messages storage attached."""
     request = RequestFactory().get(reverse("admin:pricing_pricelist_changelist"))
     request.session = "session"  # type: ignore[assignment]  # test-only fake
-    request._messages = FallbackStorage(request)  # type: ignore[attr-defined]
+    request._messages = FallbackStorage(request)
     return request
 
 
-def _inline_formset_class(**kwargs: Any) -> type[BaseInlineFormSet]:  # type: ignore[type-arg]
+def _inline_formset_class(**kwargs: Any) -> type[BaseInlineFormSet]:
     """Build an inline formset class matching the PriceListItemInline config."""
     defaults: dict[str, Any] = {
         "form": PriceListItemInlineForm,
