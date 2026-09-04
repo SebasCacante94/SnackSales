@@ -425,6 +425,7 @@ For the custom (non-Admin) views, keep them disciplined:
   dicts duplicated across test files.
 
 **Factory conventions (mandatory, not aspirational):**
+
 - One `factories.py` per app, at `apps/<app>/tests/factories.py`, owning
   the factories for **that app's own models only** - `ClientFactory` lives
   in `apps/customers/tests/factories.py`, not in a shared root-level
@@ -432,10 +433,13 @@ For the custom (non-Admin) views, keep them disciplined:
   merge-conflict magnet and cross-app coupling we already reject for
   `core/exceptions.py` (Section 7) - do not reintroduce it here.
 - A factory for a model with required relations uses `factory.SubFactory`
-  to build them, mirroring the same cross-app dependency direction the
+  to build them, following the same cross-app dependency direction the
   services already have (e.g. `apps/sales/tests/factories.py` imports
   `ClientFactory` from `customers` and `ProductFactory` from `products`,
-  the same way `sales/services.py` depends on those apps).
+  the same way `sales/services.py` depends on those apps). Do not create
+  unrelated dependent objects automatically merely because a relationship
+  exists - `SubFactory` should provide the required relationship while
+  keeping factory defaults predictable and composable.
 - **Name collision to actively avoid:** `pytest-django` ships a built-in
   `client` fixture (the HTTP test client). Because our ubiquitous language
   also uses `Client` for the store entity, never define a pytest fixture
@@ -455,6 +459,25 @@ For the custom (non-Admin) views, keep them disciplined:
   code you're touching), replace it with the matching app's factory in the
   same commit that touches that test file, do not leave the old helper
   "just in case."
+- **Factory scope and defaults:** factories provide valid, predictable
+  domain-object defaults and should not encode test-specific scenarios or
+  business workflows. Use `factory.Sequence` for fields requiring
+  uniqueness and `factory.Faker` only where realistic generated values
+  improve test readability. Test-specific state should remain explicit at
+  the call site (for example, create an active object by default and explicitly
+  override `is_active=False` in a test that needs an inactive object).
+- **Factory coverage:** create factories for domain models that are
+  actually exercised by tests and benefit from reusable setup. Do not create
+  factories mechanically for every model merely because a model exists.
+  Each factory must live in the `factories.py` of the app that owns its
+  model. If a model is intentionally left without a factory, document the
+  reason rather than introducing an unnecessary abstraction.
+- **Factory migration rule:** when replacing existing hand-rolled
+  setup, preserve the test's existing semantic state and assertions. Do not
+  change production code, business logic, or the behavior being tested merely
+  to make a factory easier to use. If a test-specific setup cannot be
+  represented cleanly by the factory defaults, keep that state explicit in
+  the test rather than distorting the factory's normal defaults.
 - Naming convention: `test_<behavior>_when_<condition>_should_<outcome>`,
   e.g. `test_resolve_price_when_missing_in_client_list_should_use_default`.
 - Price resolution (`pricing`) and the sale lifecycle (`sales`) are the
