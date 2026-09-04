@@ -71,8 +71,9 @@ convention = "google"
 known-first-party = ["apps", "config", "core"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D"]
-"*/tests/*" = ["D"]
+# Ignore docstrings and unused arguments (**kwargs) in test files for factory-boy compatibility
+"tests/*" = ["D", "ARG002"]
+"*/tests/*" = ["D", "ARG002"]
 "*/migrations/*" = ["D", "E402", "E501", "RUF012"]
 "*/models.py" = ["RUF012"]
 "config/settings/*" = ["D", "E501", "F403", "F405"]
@@ -90,6 +91,23 @@ ignore_missing_imports = true
 module = ["uuid_utils._uuid_utils"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = [
+    "apps.accounts.tests.*",
+    "apps.customers.tests.*",
+    "apps.pricing.tests.*",
+    "apps.products.tests.*",
+    "apps.sales.tests.*",
+    "apps.audit.tests.*",
+    "apps.reports.tests.*",
+]
+ignore_missing_imports = true
+disable_error_code = ["attr-defined", "no-untyped-call", "type-arg", "no-untyped-def", "arg-type", "comparison-overlap", "misc", "operator", "typeddict-item"]
+
+[[tool.mypy.overrides]]
+module = ["factory"]
+ignore_missing_imports = true
+
 [tool.django-stubs]
 django_settings_module = "config.settings.dev"
 
@@ -105,6 +123,9 @@ reportIncompatibleMethodOverride = "none"
 reportGeneralTypeIssues = "none"
 reportAttributeAccessIssue = "none"
 reportOptionalMemberAccess = "none"
+
+# Suppress false positives for libraries without explicit __all__ exports (e.g., factory-boy)
+reportPrivateImportUsage = "none"
 
 # Reports actual code errors (undefined variables or broken imports)
 reportMissingImports = "warning"
