@@ -18,9 +18,9 @@ import pytest
 from django.db import IntegrityError, connections
 from django.utils import timezone
 
-from apps.accounts.models import User
-from apps.customers.models import Client
-from apps.customers.services import create_client, deactivate_client
+from apps.accounts.tests.factories import VendorFactory
+from apps.customers.services import deactivate_client
+from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.models import DEFAULT_PRICELIST_NAME, PriceList
 from apps.pricing.services import (
@@ -28,7 +28,7 @@ from apps.pricing.services import (
     create_pricelist,
     update_pricelist_item,
 )
-from apps.products.models import Product
+from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
     EmptySaleItemsError,
     InactiveClientError,
@@ -64,33 +64,6 @@ def _ensure_default_pricelist() -> PriceList:
     return default
 
 
-def _make_vendor(email: str = "vendedora@example.com") -> User:
-    """Create and return a persisted vendor."""
-    return User.objects.create_user(
-        email=email,
-        password="password123",
-        first_name="Ana",
-        last_name="Vega",
-    )
-
-
-def _make_product(name: str = "Papas Limón") -> Product:
-    """Create and return a persisted product."""
-    return Product.objects.create(name=name)
-
-
-def _make_client(price_list: PriceList | None = None) -> Client:
-    """Create and return a persisted active client."""
-    if price_list is None:
-        price_list = _default_pricelist()
-    return create_client(
-        business_name="Tienda Test",
-        first_name="Juan",
-        first_last_name="Pérez",
-        price_list=price_list,
-    )
-
-
 def _current_year() -> int:
     """Return the current calendar year in the configured timezone."""
     return timezone.localtime(timezone.now()).year
@@ -104,10 +77,10 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A confirmed sale creates Sale + SaleItems + Receipt in one go."""
-        vendor = _make_vendor()
-        client = _make_client()
-        chip1 = _make_product("Papas Limón")
-        chip2 = _make_product("Papas BBQ")
+        vendor = VendorFactory()
+        client = ClientFactory()
+        chip1 = ProductFactory(name="Papas Limón")
+        chip2 = ProductFactory(name="Papas BBQ")
         add_pricelist_item(client.price_list, chip1, 1500)
         add_pricelist_item(client.price_list, chip2, 2000)
         year = _current_year()
@@ -145,12 +118,12 @@ class TestRegisterSale:
 
     def test_register_should_use_client_pricelist_over_default(self) -> None:
         """The Client's assigned list price wins over the default's."""
-        vendor = _make_vendor()
-        product = _make_product()
+        vendor = VendorFactory()
+        product = ProductFactory()
         client_list = create_pricelist(name="Lista del Cliente")
         add_pricelist_item(client_list, product, 1500)
         add_pricelist_item(_default_pricelist(), product, 2000)
-        client = _make_client(client_list)
+        client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
             vendor=vendor,
@@ -163,11 +136,11 @@ class TestRegisterSale:
 
     def test_register_should_fallback_to_default_pricelist_price(self) -> None:
         """A product missing from the Client's list prices from the default."""
-        vendor = _make_vendor()
-        product = _make_product()
+        vendor = VendorFactory()
+        product = ProductFactory()
         client_list = create_pricelist(name="Lista del Cliente")
         add_pricelist_item(_default_pricelist(), product, 2000)
-        client = _make_client(client_list)
+        client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
             vendor=vendor,
@@ -182,9 +155,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """SaleItem unit_price never recalculates from later price changes."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         item_row = add_pricelist_item(client.price_list, product, 1500)
 
         sale = register_sale(
@@ -202,9 +175,9 @@ class TestRegisterSale:
 
     def test_register_should_generate_sequential_receipt_numbers(self) -> None:
         """Each registration consumes the next number for the current year."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         year = _current_year()
 
@@ -227,9 +200,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """Sales in different years produce independent receipt sequences."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         current_year = _current_year()
 
@@ -258,9 +231,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A client deactivated between selection and confirmation blocks."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         deactivate_client(client)
 
@@ -279,9 +252,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A product without resolvable price fails atomically (BR-006)."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
 
         with pytest.raises(UnresolvablePriceError):
             register_sale(
@@ -298,9 +271,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A non-positive quantity is rejected before any write."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
 
         with pytest.raises(InvalidQuantityError):
@@ -315,9 +288,9 @@ class TestRegisterSale:
 
     def test_register_when_quantity_is_boolean_should_raise(self) -> None:
         """A boolean quantity (True/False) is rejected despite being an int subclass."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
 
         with pytest.raises(InvalidQuantityError):
@@ -334,8 +307,8 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A sale without products has no meaning and is rejected."""
-        vendor = _make_vendor()
-        client = _make_client()
+        vendor = VendorFactory()
+        client = ClientFactory()
 
         with pytest.raises(EmptySaleItemsError):
             register_sale(vendor=vendor, client=client, items=[])
@@ -347,9 +320,9 @@ class TestRegisterSale:
         self,
     ) -> None:
         """A Product may appear only once per Sale (unique sale+product)."""
-        vendor = _make_vendor()
-        client = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
 
         with pytest.raises(IntegrityError):
@@ -385,9 +358,9 @@ class TestReceiptNumberConcurrency:
         Sale.objects.all().delete()
         ReceiptSequence.objects.all().delete()
         default = _ensure_default_pricelist()
-        vendor = _make_vendor()
-        clients = [_make_client(price_list=default) for _ in range(4)]
-        product = _make_product()
+        vendor = VendorFactory()
+        clients = [ClientFactory(price_list=default) for _ in range(4)]
+        product = ProductFactory()
         add_pricelist_item(default, product, 1500)
 
         count = len(clients)

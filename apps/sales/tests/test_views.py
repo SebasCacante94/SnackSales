@@ -17,11 +17,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.customers.models import Client as ClientModel
 from apps.customers.services import create_client
+from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList
 from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
+from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
 
@@ -34,25 +37,11 @@ def _default_pricelist() -> PriceList:
     return PriceList.objects.get(is_default=True)
 
 
-def _make_vendor(email: str = "vendedora@example.com") -> User:
-    """Create and return a persisted vendor user."""
-    return User.objects.create_user(
-        email=email,
-        password=ADMIN_PASSWORD,
-        first_name="Ana",
-        last_name="Vega",
-    )
-
-
-def _make_admin() -> None:
+def _make_admin() -> User:
     """Create a persisted admin user granted the sales.view permission."""
-    User.objects.create_user(
-        email=ADMIN_EMAIL,
-        password=ADMIN_PASSWORD,
-        first_name="Admin",
-        last_name="User",
-        is_staff=True,
-    ).user_permissions.add(*Permission.objects.filter(codename="view_sale"))
+    admin = AdminFactory(email=ADMIN_EMAIL)
+    admin.user_permissions.add(*Permission.objects.filter(codename="view_sale"))
+    return admin  # type: ignore[return-value]
 
 
 def _login_admin() -> Client:
@@ -61,23 +50,6 @@ def _login_admin() -> Client:
     client = Client()
     client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
     return client
-
-
-def _make_product(name: str = "Papas Limón") -> Product:
-    """Create and return a persisted product."""
-    return Product.objects.create(name=name)
-
-
-def _make_client(price_list: PriceList | None = None) -> ClientModel:
-    """Create and return a persisted active client."""
-    if price_list is None:
-        price_list = _default_pricelist()
-    return create_client(
-        business_name="Tienda Test",
-        first_name="Juan",
-        first_last_name="Pérez",
-        price_list=price_list,
-    )
 
 
 def _make_sale(
@@ -108,7 +80,7 @@ class TestAdminSalesListRequiresPermission:
 
     def test_list_returns_403_when_user_lacks_permission(self) -> None:
         """A user without sales.view cannot access the list."""
-        _make_vendor("noperm@example.com")
+        VendorFactory(email="noperm@example.com")
         client = Client()
         client.login(email="noperm@example.com", password=ADMIN_PASSWORD)
         response = client.get(reverse("sales:admin_sales_list"))
@@ -127,9 +99,9 @@ class TestAdminSalesListContent:
 
     def test_list_displays_sale_summary(self) -> None:
         """Each sale row shows date, client, vendor, status, and total."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product, quantity=3)
 
@@ -139,7 +111,7 @@ class TestAdminSalesListContent:
 
         assert str(sale.pk) in content
         assert client_obj.business_name in content
-        assert "Ana Vega" in content
+        assert f"{vendor.first_name} {vendor.last_name}" in content
         assert "Activa" in content
         assert "4500" in content
 
@@ -156,9 +128,9 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_date_range_includes_sale_when_within_range(self) -> None:
         """Date range filters include only sales within the range."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         _make_sale(vendor, client_obj, product)
 
@@ -173,9 +145,9 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_date_range_excludes_sale_when_outside_range(self) -> None:
         """Sales outside the date range are excluded."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -189,16 +161,16 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_client_includes_matching_and_excludes_other(self) -> None:
         """Client filter shows only sales for that client, not others."""
-        vendor = _make_vendor()
-        client_a = _make_client()
+        vendor = VendorFactory()
+        client_a = ClientFactory()
         client_b = create_client(
             business_name="Tienda Otro",
             first_name="Maria",
             first_last_name="López",
             price_list=_default_pricelist(),
         )
-        product_a = _make_product("Papas Limón")
-        product_b = _make_product("Papas BBQ")
+        product_a = ProductFactory(name="Papas Limón")
+        product_b = ProductFactory(name="Papas BBQ")
         add_pricelist_item(client_a.price_list, product_a, 1500)
         add_pricelist_item(client_b.price_list, product_b, 2000)
         sale_a = _make_sale(vendor, client_a, product_a, quantity=2)
@@ -215,10 +187,10 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_vendor_includes_matching_and_excludes_other(self) -> None:
         """Vendor filter shows only sales by that vendor, not others."""
-        vendor_a = _make_vendor()
-        vendor_b = _make_vendor("other@example.com")
-        client_obj = _make_client()
-        product = _make_product()
+        vendor_a = VendorFactory()
+        vendor_b = VendorFactory(email="other@example.com")
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale_a = _make_sale(vendor_a, client_obj, product, quantity=2)
         sale_b = _make_sale(vendor_b, client_obj, product, quantity=3)
@@ -234,9 +206,9 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_status_includes_matching(self) -> None:
         """Status filter shows only sales with that status."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -250,9 +222,9 @@ class TestAdminSalesListFilters:
 
     def test_filter_by_status_excludes_non_matching(self) -> None:
         """Status filter excludes sales that don't match."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -281,9 +253,9 @@ class TestAdminSalesListFilters:
 
     def test_status_filter_submits_internal_enum_values(self) -> None:
         """Submitting Spanish labels filters by internal enum values."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -303,9 +275,9 @@ class TestAdminSalesAggregatedTotals:
 
     def test_totals_show_count_and_amount(self) -> None:
         """The summary shows the total sale count and total COP amount."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         _make_sale(vendor, client_obj, product, quantity=2)
         _make_sale(vendor, client_obj, product, quantity=3)
@@ -320,10 +292,10 @@ class TestAdminSalesAggregatedTotals:
 
     def test_totals_exclude_filtered_out_sales(self) -> None:
         """Totals only count sales matching the active vendor filter."""
-        vendor = _make_vendor()
-        other_vendor = _make_vendor("other@example.com")
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        other_vendor = VendorFactory(email="other@example.com")
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         _make_sale(vendor, client_obj, product, quantity=2)
         _make_sale(vendor, client_obj, product, quantity=1)
@@ -342,9 +314,9 @@ class TestAdminSalesAggregatedTotals:
 
     def test_totals_zero_when_no_sales_match(self) -> None:
         """Zero matching sales produce integer 0 for total."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         _make_sale(vendor, client_obj, product, quantity=2)
 
@@ -367,10 +339,10 @@ class TestAdminSaleDetail:
 
     def test_detail_shows_items_and_totals(self) -> None:
         """The detail page shows product names, quantities, unit prices, subtotals."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        chip1 = _make_product("Papas Limón")
-        chip2 = _make_product("Papas BBQ")
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        chip1 = ProductFactory(name="Papas Limón")
+        chip2 = ProductFactory(name="Papas BBQ")
         add_pricelist_item(client_obj.price_list, chip1, 1500)
         add_pricelist_item(client_obj.price_list, chip2, 2000)
         sale = _make_sale(vendor, client_obj, chip1, quantity=2)
@@ -387,10 +359,10 @@ class TestAdminSaleDetail:
 
     def test_detail_requires_permission(self) -> None:
         """A user without sales.view gets 403."""
-        _make_vendor("noperm@example.com")
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        VendorFactory(email="noperm@example.com")
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -414,9 +386,9 @@ class TestAdminSaleDetail:
 
     def test_detail_links_to_receipt(self) -> None:
         """The detail view provides a link to the receipt page."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -435,9 +407,9 @@ class TestAdminSaleReceipt:
 
     def test_receipt_shows_number_and_client_info(self) -> None:
         """Receipt displays receipt number, date, client name, vendor name."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -449,11 +421,11 @@ class TestAdminSaleReceipt:
         assert sale.receipt.number in content
         assert client_obj.business_name in content
         assert client_obj.full_name in content
-        assert "Ana Vega" in content
+        assert f"{vendor.first_name} {vendor.last_name}" in content
 
     def test_receipt_shows_full_client_details(self) -> None:
         """Receipt shows business name, full name, address, municipality, contact."""
-        vendor = _make_vendor()
+        vendor = VendorFactory()
         client_obj = create_client(
             business_name="Tienda Completa",
             first_name="María",
@@ -465,7 +437,7 @@ class TestAdminSaleReceipt:
             contact_info="310-1234567",
             price_list=_default_pricelist(),
         )
-        product = _make_product()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 2000)
         sale = _make_sale(vendor, client_obj, product, quantity=1)
 
@@ -482,9 +454,9 @@ class TestAdminSaleReceipt:
 
     def test_receipt_shows_line_items(self) -> None:
         """Receipt displays product name, quantity, unit price, subtotal."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product, quantity=3)
 
@@ -493,15 +465,15 @@ class TestAdminSaleReceipt:
             reverse("sales:admin_sale_receipt", args=[sale.pk]),
         )
         content = response.content.decode()
-        assert "Papas Limón" in content
+        assert product.name in content
         assert "1500" in content
         assert "4500" in content
 
     def test_receipt_has_print_media_style(self) -> None:
         """Receipt template includes @media print styles."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -514,10 +486,10 @@ class TestAdminSaleReceipt:
 
     def test_receipt_requires_permission(self) -> None:
         """A user without sales.view gets 403."""
-        _make_vendor("noperm@example.com")
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        VendorFactory(email="noperm@example.com")
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product)
 
@@ -530,9 +502,9 @@ class TestAdminSaleReceipt:
 
     def test_receipt_shows_total(self) -> None:
         """Receipt displays the sale total."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product, quantity=2)
 
@@ -555,9 +527,9 @@ class TestAdminSalesDateFilterTimezoneAware:
 
     def test_sale_at_midnight_bogota_appears_in_day_filter(self) -> None:
         """A sale at 05:00 UTC (00:00 Bogota) is included for that date."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
         sale = _make_sale(vendor, client_obj, product)
@@ -578,9 +550,9 @@ class TestAdminSalesDateFilterTimezoneAware:
 
     def test_sale_at_end_of_bogota_day_appears_in_day_filter(self) -> None:
         """A sale at 04:59 UTC (23:59 Bogota) is included for that date."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
         sale = _make_sale(vendor, client_obj, product)
@@ -601,9 +573,9 @@ class TestAdminSalesDateFilterTimezoneAware:
 
     def test_sale_at_next_day_bogota_excluded_from_day_filter(self) -> None:
         """A sale at 05:00 UTC on Mar 16 (00:00 Bogota) is excluded for Mar 15."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
         sale = _make_sale(vendor, client_obj, product)
@@ -624,9 +596,9 @@ class TestAdminSalesDateFilterTimezoneAware:
 
     def test_date_from_includes_start_of_day(self) -> None:
         """date_from is inclusive: a sale on that date is included."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
         sale = _make_sale(vendor, client_obj, product)
@@ -646,9 +618,9 @@ class TestAdminSalesDateFilterTimezoneAware:
 
     def test_date_to_includes_end_of_day(self) -> None:
         """date_to is inclusive: a sale at 23:59 Bogota on that date is included."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
         sale = _make_sale(vendor, client_obj, product)
@@ -673,9 +645,9 @@ class TestAdminSaleDetailPrefetch:
 
     def test_detail_prefetches_items_and_products(self) -> None:
         """The detail view issues a bounded number of queries."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product, quantity=2)
 
@@ -693,9 +665,9 @@ class TestAdminSaleDetailPrefetch:
 
     def test_receipt_prefetches_items_and_products(self) -> None:
         """The receipt view prefetches items and products to avoid N+1."""
-        vendor = _make_vendor()
-        client_obj = _make_client()
-        product = _make_product()
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _make_sale(vendor, client_obj, product, quantity=2)
 
