@@ -14,24 +14,11 @@ from django.http import HttpRequest
 from django.test import Client as AdminClient
 from django.urls import reverse
 
-from apps.accounts.models import User
+from apps.accounts.tests.factories import AdminFactory
 from apps.customers.admin import ClientAdmin
 from apps.customers.models import Client
 from apps.customers.services import create_client
 from apps.pricing.models import PriceList
-
-
-def _make_superuser() -> User:
-    """Return a staff superuser able to reach admin views."""
-    user = User.objects.create_superuser(
-        email="admin@snacksales.com",
-        password="s3cret-password",
-        first_name="Admin",
-        last_name="Dueño",
-    )
-    user.is_staff = True
-    user.save()
-    return user
 
 
 def _make_admin() -> ClientAdmin:
@@ -219,7 +206,7 @@ class TestClientAdminHttp:
 
     def _login(self) -> AdminClient:
         client = AdminClient()
-        client.force_login(_make_superuser())
+        client.force_login(AdminFactory())
         return client
 
     def test_change_price_list_a_to_b_persists_b(
