@@ -50,7 +50,8 @@ uv.lock.bak
 # =========================
 # Django
 # =========================
-staticfiles/
+staticfiles/*
+!staticfiles/.gitkeep
 media/
 
 # =========================
