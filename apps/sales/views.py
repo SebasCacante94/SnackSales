@@ -13,7 +13,6 @@ from typing import Any, TypedDict, cast
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
-from django.db import transaction
 from django.db.models import Count, DecimalField, QuerySet, Sum
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -38,7 +37,7 @@ from apps.sales.forms import (
     SaleLineForm,
     SalesFilterForm,
 )
-from apps.sales.models import Receipt, Sale
+from apps.sales.models import Sale
 from apps.sales.services import SaleItemInput, register_sale
 
 SALES_VIEW_PERMISSION = [
@@ -474,7 +473,11 @@ class VendorConfirmSaleView(View):
                 vendor=cast(User, request.user),
                 client=summary["client"],
                 items=items,
-                html_content="",
+                render_snapshot=lambda s: render_to_string(
+                    "sales/admin_sale_receipt.html",
+                    {"sale": s},
+                    request=request,
+                ),
             )
         except InactiveClientError as exc:
             messages.error(
@@ -490,13 +493,6 @@ class VendorConfirmSaleView(View):
                 f"{exc} Revise los precios de los productos en el carrito.",
             )
             return redirect("sales:create")
-        html = render_to_string(
-            "sales/admin_sale_receipt.html",
-            {"sale": sale},
-            request=request,
-        )
-        with transaction.atomic():
-            Receipt.objects.filter(pk=sale.receipt.pk).update(html_content=html)
         _clear_cart(request)
         return redirect("sales:created", pk=sale.pk)
 

@@ -63,7 +63,7 @@ def _make_sale(
         vendor=vendor,
         client=client,
         items=[{"product": product, "quantity": quantity}],
-        html_content="<p>comprobante</p>",
+        render_snapshot=lambda _s: "<p>comprobante</p>",
     )
 
 

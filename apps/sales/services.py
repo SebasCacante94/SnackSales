@@ -19,6 +19,7 @@ deliberately not implemented here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal
 from typing import TypedDict
 
@@ -54,7 +55,7 @@ def register_sale(
     vendor: User,
     client: Client,
     items: list[SaleItemInput],
-    html_content: str = "",
+    render_snapshot: Callable[..., str] | None = None,
 ) -> Sale:
     """Register a confirmed Sale with its items and Receipt atomically.
 
@@ -71,8 +72,11 @@ def register_sale(
     deactivation cannot slip between the check and the sale commit.
 
     The rendered receipt HTML is a Presentation-layer concern (services
-    never render templates), so the caller supplies ``html_content`` and it
-    is persisted as the document's immutable snapshot.
+    never render templates), so the caller supplies ``render_snapshot``: a
+    callable that receives the persisted ``Sale`` instance and returns the
+    rendered HTML string.  The callable is invoked inside the same
+    transaction; if it raises, the entire operation rolls back - Sale,
+    SaleItems, Receipt, and receipt sequence number.
 
     Args:
         vendor: The User registering the sale.
@@ -80,7 +84,10 @@ def register_sale(
         items: The requested product lines. A Product may appear at most
             once per Sale (DB ``unique_sale_product``); a duplicate raises
             ``IntegrityError``.
-        html_content: The rendered HTML snapshot to store on the Receipt.
+        render_snapshot: A callable ``(sale: Sale) -> str`` that renders
+            the Receipt HTML snapshot.  Called inside the atomic block after
+            the Receipt is created.  If ``None``, the Receipt is created
+            with an empty ``html_content`` (legacy fallback).
 
     Returns:
         The newly created, already-persisted Sale (with items and receipt).
@@ -126,11 +133,14 @@ def register_sale(
 
         year = timezone.localtime(sale.created_at).year
         number = _next_receipt_number(year)
-        Receipt.objects.create(
+        receipt = Receipt.objects.create(
             sale=sale,
             number=number,
-            html_content=html_content,
+            html_content="",
         )
+        if render_snapshot is not None:
+            receipt.html_content = render_snapshot(sale)
+            receipt.save(update_fields=["html_content"])
     return sale
 
 

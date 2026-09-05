@@ -92,7 +92,7 @@ class TestRegisterSale:
                 {"product": chip1, "quantity": 2},
                 {"product": chip2, "quantity": 1},
             ],
-            html_content="<p>comprobante</p>",
+            render_snapshot=lambda _s: "<p>comprobante</p>",
         )
 
         assert Sale.objects.count() == 1
@@ -336,6 +336,62 @@ class TestRegisterSale:
             )
 
         assert not Sale.objects.exists()
+
+
+@pytest.mark.django_db
+class TestRegisterSaleAtomicity:
+    """Atomicity guarantees: if anything fails mid-operation, nothing persists."""
+
+    def test_snapshot_failure_rolls_back_everything(self) -> None:
+        """A render_snapshot failure rolls back Sale, SaleItems, Receipt, and
+        receipt sequence number — nothing is left in the database.
+        """
+
+        def _explode(_sale: Sale) -> str:
+            raise RuntimeError("rendering boom")
+
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with pytest.raises(RuntimeError, match="rendering boom"):
+            register_sale(
+                vendor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 2}],
+                render_snapshot=_explode,
+            )
+
+        assert not Sale.objects.exists()
+        assert not SaleItem.objects.exists()
+        assert not Receipt.objects.exists()
+        assert not ReceiptSequence.objects.exists()
+
+    def test_callable_receives_the_persisted_sale(self) -> None:
+        """The render_snapshot callable receives the persisted Sale and is
+        called inside the atomic block."""
+        captured_sales: list[Sale] = []
+
+        def _capture(sale: Sale) -> str:
+            captured_sales.append(sale)
+            return "<p>ok</p>"
+
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        sale = register_sale(
+            vendor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 1}],
+            render_snapshot=_capture,
+        )
+
+        assert len(captured_sales) == 1
+        assert captured_sales[0].pk == sale.pk
+        assert sale.receipt.html_content == "<p>ok</p>"
 
 
 class TestReceiptNumberConcurrency:
