@@ -17,10 +17,10 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
-from apps.pricing.models import PriceList
+from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import add_pricelist_item
 from apps.products.tests.factories import ProductFactory
-from apps.sales.models import Sale
+from apps.sales.models import Receipt, Sale
 
 pytestmark = pytest.mark.django_db
 
@@ -237,6 +237,58 @@ class TestAddItemAndCart:
         assert "$0" in content
 
 
+class TestAddItemValidation:
+    """Invalid add-item submissions return 400 with visible form errors."""
+
+    def _select_client(self, client: HttpClient, client_obj: Client) -> None:
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+    def test_add_item_with_invalid_uuid_returns_400(self) -> None:
+        """A non-UUID product value is rejected with a form error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": "not-a-uuid", "quantity": "1"},
+        )
+
+        assert response.status_code == 400
+        content = response.content.decode()
+        assert "Ingrese un UUID válido." in content
+
+    def test_add_item_with_zero_quantity_returns_400(self) -> None:
+        """A quantity below the minimum is rejected with a form error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "0"},
+        )
+
+        assert response.status_code == 400
+        content = response.content.decode()
+        assert "Asegúrese de que este valor sea mayor o igual a 1." in content
+
+    def test_add_item_with_missing_product_returns_400(self) -> None:
+        """A missing product field is rejected with a form error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"quantity": "1"},
+        )
+
+        assert response.status_code == 400
+
+
 class TestConfirmSale:
     """Confirming registers the sale atomically and shows the receipt."""
 
@@ -261,6 +313,7 @@ class TestConfirmSale:
         assert sale.items.count() == 1
         assert sale.receipt is not None
         assert sale.receipt.number.startswith(f"{sale.created_at.year}-")
+        assert sale.receipt.html_content != ""
 
         created_page = client.get(response["Location"])
         content = created_page.content.decode()
@@ -342,6 +395,65 @@ class TestUnavailableProductAtConfirm:
         content = create_page.content.decode()
         assert "Papas Limón" in content
         assert "quitarse de la venta" in content
+
+
+class TestUnresolvablePriceErrorAtConfirm:
+    """UnresolvablePriceError during register_sale is surfaced gracefully."""
+
+    def test_price_removed_after_cart_blocks_confirm_with_error(self) -> None:
+        """A product whose price is removed from the pricelist blocks confirm.
+
+        Unlike the unavailable-product test (which deactivates the product),
+        this scenario has an active product whose price simply disappears
+        from both the client's list and the default list between cart
+        construction and register_sale(). register_sale() re-resolves the
+        price and raises UnresolvablePriceError; the view must catch it,
+        show a clear message, and create no Sale/SaleItem/Receipt.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+
+        # Remove the price from the client's list (product stays active)
+        PriceListItem.objects.filter(
+            price_list=client_obj.price_list, product=product
+        ).delete()
+
+        response = client.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        assert Sale.objects.count() == 0
+        assert Receipt.objects.count() == 0
+        create_page = client.get(response["Location"])
+        content = create_page.content.decode()
+        assert "Papas Limón" in content
+        assert "precio" in content.lower()
+
+    def test_receipt_has_html_content_after_confirmation(self) -> None:
+        """After confirmation the Receipt has a non-empty html_content snapshot."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+
+        client.post(reverse("sales:confirm"))
+
+        sale = Sale.objects.get(vendor__email=VENDOR_EMAIL)
+        receipt = sale.receipt
+        assert receipt.html_content != ""
+        assert receipt.number in receipt.html_content
+        assert "Papas Limón" in receipt.html_content
 
 
 class TestChangeClient:

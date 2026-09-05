@@ -13,6 +13,7 @@ from typing import Any, TypedDict, cast
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
+from django.db import transaction
 from django.db.models import Count, DecimalField, QuerySet, Sum
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -23,9 +24,11 @@ from django.views import View
 
 from apps.accounts.models import User
 from apps.customers.models import Client
+from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
     is_product_available_for_client,
     listing_for_client,
+    resolve_price,
 )
 from apps.products.models import Product
 from apps.sales.exceptions import InactiveClientError
@@ -109,8 +112,8 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     """Build a display-ready summary of the session cart.
 
     Resolves each carted Product's current price for the selected Client
-    through the pricing service (``listing_for_client``) and computes
-    subtotals and the running total for the Vendor screen. This is a thin
+    through the pricing service (``resolve_price``) and computes subtotals
+    and the running total for the Vendor screen. This is a thin
     presentation read over already-resolved prices; the authoritative price
     is frozen by ``register_sale`` at confirmation time.
 
@@ -125,23 +128,37 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     except (Client.DoesNotExist, ValueError):
         _clear_cart(request)
         return None
-    price_by_id = {str(c[0].pk): c[1] for c in listing_for_client(client)}
+
+    cart_item_ids = [pid for pid in cart.get("items", {}) if pid is not None]
+    products_by_id: dict[str, Product] = {}
+    if cart_item_ids:
+        try:
+            valid_ids = [uuid.UUID(pid) for pid in cart_item_ids]
+        except ValueError:
+            valid_ids = []
+        if valid_ids:
+            products_by_id = {
+                str(p.pk): p for p in Product.objects.filter(pk__in=valid_ids)
+            }
 
     lines: list[_CartLineView] = []
     unavailable: list[Product] = []
     total = 0
     for product_id, quantity in cart.get("items", {}).items():
-        try:
-            product = Product.objects.get(pk=product_id)
-        except (Product.DoesNotExist, ValueError):
+        product = products_by_id.get(product_id)
+        if product is None:
             continue
-        unit_price = price_by_id.get(str(product_id))
-        if unit_price is None:
-            # Product is no longer sellable for this client (price removed or
-            # product deactivated). It is not shown in the running total, but
-            # it is tracked as unavailable so confirmation can be blocked with
-            # a clear message rather than silently dropping the line from the
-            # registered Sale (BR-006 / US 40).
+        if not product.is_active:
+            unavailable.append(product)
+            continue
+        try:
+            unit_price = resolve_price(client, product)
+        except UnresolvablePriceError:
+            # Product is no longer sellable for this client (price removed).
+            # It is not shown in the running total, but it is tracked as
+            # unavailable so confirmation can be blocked with a clear message
+            # rather than silently dropping the line from the registered Sale
+            # (BR-006 / US 40).
             unavailable.append(product)
             continue
         subtotal = unit_price * quantity
@@ -367,7 +384,8 @@ class VendorAddItemView(View):
             return render(
                 request,
                 "sales/partials/cart.html",
-                {"summary": summary},
+                {"summary": summary, "form": form},
+                status=400,
             )
         product = get_object_or_404(Product, pk=form.cleaned_data["product"])
         if not is_product_available_for_client(summary["client"], product):
@@ -466,24 +484,21 @@ class VendorConfirmSaleView(View):
             )
             _clear_cart(request)
             return redirect("sales:create")
-        self._store_receipt_html(request, sale)
-        _clear_cart(request)
-        return redirect("sales:created", pk=sale.pk)
-
-    def _store_receipt_html(self, request: HttpRequest, sale: Sale) -> None:
-        """Render the receipt to HTML and persist it as the immutable snapshot.
-
-        The Receipt number is assigned atomically inside ``register_sale``;
-        here we only render the Presentation-layer HTML snapshot of that
-        already-persisted Receipt and store it in ``html_content`` for
-        offline/document use.
-        """
+        except UnresolvablePriceError as exc:
+            messages.error(
+                request,
+                f"{exc} Revise los precios de los productos en el carrito.",
+            )
+            return redirect("sales:create")
         html = render_to_string(
             "sales/admin_sale_receipt.html",
             {"sale": sale},
             request=request,
         )
-        Receipt.objects.filter(pk=sale.receipt.pk).update(html_content=html)
+        with transaction.atomic():
+            Receipt.objects.filter(pk=sale.receipt.pk).update(html_content=html)
+        _clear_cart(request)
+        return redirect("sales:created", pk=sale.pk)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")

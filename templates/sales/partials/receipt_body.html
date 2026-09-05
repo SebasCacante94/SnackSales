@@ -1,0 +1,77 @@
+    <div class="text-center mb-6">
+      <h2 class="text-xl font-bold">SnackSales</h2>
+      <p class="text-gray-500 text-sm">Comprobante de venta</p>
+      {% if show_bad %}
+      <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
+      {% endif %}
+    </div>
+
+    <div class="border-b pb-4 mb-4 text-sm">
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">N&uacute;mero:</span>
+        <span class="text-gray-900">{{ sale.receipt.number }}</span>
+      </div>
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Fecha:</span>
+        <span class="text-gray-900">{{ sale.receipt.generated_at|date:"d/m/Y H:i" }}</span>
+      </div>
+    </div>
+
+    <div class="border-b pb-4 mb-4 text-sm">
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Negocio:</span>
+        <span class="text-gray-900">{{ sale.client.business_name }}</span>
+      </div>
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Contacto:</span>
+        <span class="text-gray-900">{{ sale.client.full_name }}</span>
+      </div>
+      {% if sale.client.address %}
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Direcci&oacute;n:</span>
+        <span class="text-gray-900">{{ sale.client.address }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client.municipality %}
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Municipio:</span>
+        <span class="text-gray-900">{{ sale.client.municipality }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client.contact_info %}
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Info de contacto:</span>
+        <span class="text-gray-900">{{ sale.client.contact_info }}</span>
+      </div>
+      {% endif %}
+      <div class="flex justify-between">
+        <span class="font-semibold text-gray-500">Vendedor:</span>
+        <span class="text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</span>
+      </div>
+    </div>
+
+    <table class="w-full text-sm mb-4">
+      <thead>
+        <tr class="border-b">
+          <th class="text-left py-2">Producto</th>
+          <th class="text-right py-2">Cant.</th>
+          <th class="text-right py-2">P. Unit.</th>
+          <th class="text-right py-2">Subtotal</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in sale.items.all %}
+        <tr class="border-b">
+          <td class="py-2">{{ item.product.name }}</td>
+          <td class="text-right py-2">{{ item.quantity }}</td>
+          <td class="text-right py-2">${{ item.unit_price|floatformat:0 }}</td>
+          <td class="text-right py-2">${{ item.subtotal|floatformat:0 }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="flex justify-between font-bold text-lg border-t pt-4">
+      <span>Total</span>
+      <span>${{ sale.total|floatformat:0 }}</span>
+    </div>
