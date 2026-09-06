@@ -22,8 +22,12 @@ from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
-from apps.pricing.models import PriceList
-from apps.pricing.services import add_pricelist_item, create_pricelist
+from apps.pricing.models import PriceList, PriceListItem
+from apps.pricing.services import (
+    add_pricelist_item,
+    create_pricelist,
+    update_pricelist_item,
+)
 from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
@@ -206,6 +210,28 @@ class TestCancelSale:
         assert item.quantity == 2
         assert item.unit_price == Decimal("1500")
         assert Receipt.objects.filter(sale=sale).exists()
+
+    def test_cancel_should_set_status_to_cancelled_for_modified_sale(self) -> None:
+        """A modified Sale can be cancelled and becomes read-only."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 3}],
+        )
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+
+        cancel_sale(sale=sale, actor=vendor)
+
+        assert sale.status == Sale.Status.CANCELLED
+        assert SaleItem.objects.filter(sale=sale).count() == 1
 
 
 @pytest.mark.django_db
@@ -534,6 +560,43 @@ class TestModifySaleAtomicity:
         assert refreshed.total == computed
         assert refreshed.total == Decimal("8500")
 
+    def test_modify_should_rollback_on_failure_mid_modification(self) -> None:
+        """A failure after partial writes rolls back everything inside the atomic block.
+
+        Scenario: modify Product A's quantity (saved), then add Product C
+        (inactive) which raises InactiveProductForSaleError. The atomic block
+        must roll back Product A's quantity change too — no partial state.
+        """
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product_a = ProductFactory()
+        product_c = ProductFactory(is_active=False)
+        sale = _register_active_sale(
+            vendor=vendor,
+            client=client,
+            lines=[(product_a, 2, 1500)],
+        )
+        item_a = SaleItem.objects.get(sale=sale, product=product_a)
+        add_pricelist_item(client.price_list, product_c, 500)
+
+        with pytest.raises(InactiveProductForSaleError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[
+                    {"item": item_a, "product": None, "quantity": 5},
+                    {"item": None, "product": product_c, "quantity": 1},
+                ],
+            )
+
+        item_a.refresh_from_db()
+        assert item_a.quantity == 2
+        assert item_a.subtotal == Decimal("3000")
+        sale.refresh_from_db()
+        assert sale.total == Decimal("3000")
+        assert sale.status == Sale.Status.ACTIVE
+        assert not SaleItem.objects.filter(sale=sale, product=product_c).exists()
+
 
 @pytest.mark.django_db
 class TestModifySalePriceResolution:
@@ -590,3 +653,55 @@ class TestModifySalePriceResolution:
             )
 
         assert not SaleItem.objects.filter(sale=sale, product=product3).exists()
+
+    def test_modify_should_freeze_original_price_when_current_price_differs(
+        self,
+    ) -> None:
+        """BR-005 explicit: existing line keeps registration price even if
+        the Product's current price changed; a newly added line uses the
+        current price via resolve_price().
+
+        Scenario:
+        - Product A registered at 1000, then its current price rises to 1500.
+        - Product B has a current price of 2000.
+        - Modify the sale: increase Product A's quantity, add Product B.
+        - Product A's unit_price must stay 1000; Product B must use 2000.
+        """
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product_a = ProductFactory(name="Papas Clásicas")
+        product_b = ProductFactory(name="Papas BBQ")
+
+        sale = _register_active_sale(
+            vendor=vendor,
+            client=client,
+            lines=[(product_a, 2, 1000)],
+        )
+        item_a = SaleItem.objects.get(sale=sale, product=product_a)
+
+        # Product A's price rises AFTER the sale was registered.
+        existing_price_item = PriceListItem.objects.get(
+            price_list=client.price_list, product=product_a
+        )
+        update_pricelist_item(existing_price_item, product=product_a, price=1500)
+        add_pricelist_item(client.price_list, product_b, 2000)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[
+                {"item": item_a, "product": None, "quantity": 4},
+                {"item": None, "product": product_b, "quantity": 1},
+            ],
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+        updated_a = SaleItem.objects.get(sale=sale, product=product_a)
+        new_b = SaleItem.objects.get(sale=sale, product=product_b)
+        assert updated_a.unit_price == Decimal("1000"), "Existing line frozen"
+        assert updated_a.quantity == 4
+        assert updated_a.subtotal == Decimal("4000")
+        assert new_b.unit_price == Decimal("2000"), "New line uses current price"
+        assert new_b.quantity == 1
+        assert new_b.subtotal == Decimal("2000")
+        assert sale.total == Decimal("6000")

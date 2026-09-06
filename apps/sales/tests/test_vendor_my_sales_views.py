@@ -563,6 +563,38 @@ class TestVendorModifyPost:
         assert updated_item.quantity == 4
         assert updated_item.unit_price == 1500
 
+    def test_post_rejects_product_already_in_sale_as_new_line(self) -> None:
+        """A crafted POST with a product already on the sale as a new item.
+
+        Django's QueryDict merges duplicate ``new_qty_<uuid>`` keys, so the
+        same UUID cannot appear twice as a new addition. The real risk is
+        submitting a ``new_qty_<uuid>`` for a Product already present as an
+        existing item. The service catches this as ProductAlreadyInSaleError
+        and the view re-renders with a user-facing message — no
+        IntegrityError, no 500.
+        """
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+        item = sale.items.get(product=product)
+
+        client = _login_http_client()
+        response = client.post(
+            reverse("sales:modify", args=[sale.pk]),
+            {
+                f"item_qty_{item.pk}": "2",
+                f"new_qty_{product.pk}": "1",
+            },
+        )
+
+        assert response.status_code == 400
+        assert "ya está en la venta" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.items.count() == 1
+
 
 class TestModifyProductListRequiresPermission:
     """The addable-products fragment requires authentication."""
