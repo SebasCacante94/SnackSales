@@ -6,13 +6,14 @@ are enforced in services.py.
 
 from __future__ import annotations
 
-from typing import ClassVar
+import uuid
+from typing import Any, ClassVar
 
 from django import forms
 
 from apps.accounts.models import User
 from apps.customers.models import Client
-from apps.sales.models import Sale
+from apps.sales.models import Sale, SaleItem
 
 
 class ClientSearchForm(forms.Form):
@@ -76,6 +77,82 @@ class SaleLineForm(forms.Form):
         initial=1,
         widget=forms.NumberInput(attrs={"min": "1"}),
     )
+
+
+class ModifySaleForm(forms.Form):
+    """Form validating the target state of a Sale being modified.
+
+    Lays out one quantity field per existing (original) SaleItem so the
+    Vendor can edit how many units each keeps, with the unit_price frozen
+    at registration value (BR-005). New lines are submitted as
+    ``new_qty_<product_pk>`` inputs built client-side and associated with
+    the form via the HTML ``form`` attribute; their prices are resolved at
+    modification time by the service. Only input shape is validated here
+    (positive ints, well-formed product UUIDs); whether a Product may be
+    added and the resulting Sale state are decisions left to
+    ``modify_sale``.
+    """
+
+    def __init__(self, sale: Sale, *args: Any, **kwargs: Any) -> None:
+        """Declare one quantity field per existing SaleItem."""
+        super().__init__(*args, **kwargs)
+        self.sale = sale
+        self.existing_items = list(sale.items.select_related("product").all())
+        for item in self.existing_items:
+            self.fields[self._item_field_name(item)] = forms.IntegerField(
+                min_value=1,
+                label=f"{item.product.name} (cantidad)",
+                initial=item.quantity,
+                widget=forms.NumberInput(
+                    attrs={
+                        "min": "1",
+                        "inputmode": "numeric",
+                        "data-line-qty": "",
+                    }
+                ),
+            )
+
+    @staticmethod
+    def _item_field_name(item: SaleItem) -> str:
+        """Return the field name for an existing SaleItem's quantity."""
+        return f"item_qty_{item.pk}"
+
+    def clean(self) -> dict[str, Any]:
+        """Validate submitted quantities and harvest the added product lines."""
+        cleaned = super().clean() or {}
+
+        added: list[dict[str, Any]] = []
+        for key, raw in self.data.items():
+            if not key.startswith("new_qty_"):
+                continue
+            product_str = key.removeprefix("new_qty_")
+            try:
+                product_pk = uuid.UUID(product_str)
+            except ValueError:
+                self.add_error(
+                    None,
+                    "Uno de los productos agregados no es válido.",
+                )
+                continue
+            try:
+                quantity = int(raw)
+            except (TypeError, ValueError):
+                self.add_error(
+                    None,
+                    "La cantidad de cada producto agregado debe ser un entero "
+                    "positivo.",
+                )
+                continue
+            if quantity < 1:
+                self.add_error(
+                    None,
+                    "La cantidad de cada producto agregado debe ser al menos 1.",
+                )
+                continue
+            added.append({"product_pk": product_pk, "quantity": quantity})
+
+        cleaned["added_products"] = added
+        return cleaned
 
 
 class SalesFilterForm(forms.Form):

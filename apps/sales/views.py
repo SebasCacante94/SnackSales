@@ -30,15 +30,30 @@ from apps.pricing.services import (
     resolve_price,
 )
 from apps.products.models import Product
-from apps.sales.exceptions import InactiveClientError
+from apps.sales.exceptions import (
+    CannotModifyCancelledSaleError,
+    CannotRemoveExistingSaleItemError,
+    InactiveClientError,
+    InactiveProductForSaleError,
+    ProductAlreadyInSaleError,
+    SaleNotOwnedByVendorError,
+)
 from apps.sales.forms import (
     ClientSearchForm,
+    ModifySaleForm,
     ProductSearchForm,
     SaleLineForm,
     SalesFilterForm,
 )
 from apps.sales.models import Sale
-from apps.sales.services import SaleItemInput, register_sale
+from apps.sales.services import (
+    SaleItemInput,
+    SaleItemUpdate,
+    cancel_sale,
+    is_administrator,
+    modify_sale,
+    register_sale,
+)
 
 SALES_VIEW_PERMISSION = [
     login_required(login_url="accounts:login"),
@@ -517,6 +532,348 @@ class VendorSaleCreatedView(View):
             "sales/created.html",
             {"sale": sale},
         )
+
+
+def _load_sale_for_actor(request: HttpRequest, pk: uuid.UUID) -> Sale:
+    """Load a Sale the current user may see, else raise ``Http404``.
+
+    A Vendor may only access (view, modify, cancel) Sales they registered
+    (BR-007); an Administrator may access any Sale (FR-021). A 404 rather
+    than a 403 is intentional: it avoids leaking which sale UUIDs exist to a
+    Vendor who is not the registered one. The row is preloaded with the
+    relations the vendor pages render.
+    """
+    user = cast(User, request.user)
+    queryset = Sale.objects.select_related("client", "vendor").prefetch_related(
+        "items__product",
+    )
+    try:
+        sale = queryset.get(pk=pk)
+    except Sale.DoesNotExist:
+        raise Http404("No se encontró la venta.") from None
+    if sale.vendor_id != user.pk and not is_administrator(user):
+        raise Http404("No se encontró la venta.")
+    return sale
+
+
+def _addable_products(
+    sale: Sale,
+    *,
+    search: str = "",
+    exclude: set[uuid.UUID] | None = None,
+) -> list[tuple[Product, int]]:
+    """Return the Products that may be added to a Sale being modified.
+
+    Only currently active Products with a resolvable price for the Sale's
+    Client that are not already on the Sale may be newly added (ticket 09
+    US 43-44); the pricing service already filters inactive and unpriced
+    Products, so this only removes the ones already present. ``exclude``
+    further drops products the Vendor has already added in this editing
+    session so they are not offered twice.
+
+    Args:
+        sale: The Sale being modified (its original lines are preserved).
+        search: Optional Product name substring filter.
+        exclude: Optional set of Product UUIDs already added in this edit.
+
+    Returns:
+        A list of ``(Product, price)`` pairs, ordered by Product name.
+    """
+    in_sale = set(sale.items.values_list("product_id", flat=True))
+    withheld = exclude or set()
+    return [
+        (product, price)
+        for product, price in listing_for_client(sale.client, search=search)
+        if product.pk not in in_sale and product.pk not in withheld
+    ]
+
+
+def _added_product_rows(
+    sale: Sale,
+    added: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Resolve submitted ``new_qty_<pk>`` additions into display rows.
+
+    Turns the form's ``added_products`` shape (list of ``{"product_pk":
+    uuid.UUID, "quantity": int}``) into rows carrying the persisted Product
+    instance and its current price, so the modify page can re-render the
+    Vendor's selections (with running total intact) after a failed
+    submission; the added lines are otherwise client-side only.
+
+    Args:
+        sale: The Sale being modified (its Client prices the additions).
+        added: The validated added-product entries from ``ModifySaleForm``.
+
+    Returns:
+        A list of ``{"product", "quantity", "price"}`` rows for the products
+        that still exist (price 0 if it can no longer be resolved).
+    """
+    if not added:
+        return []
+    products = {
+        str(p.pk): p
+        for p in Product.objects.filter(pk__in=[entry["product_pk"] for entry in added])
+    }
+    rows: list[dict[str, Any]] = []
+    for entry in added:
+        product = products.get(str(entry["product_pk"]))
+        if product is None:
+            continue
+        try:
+            price = resolve_price(sale.client, product)
+        except UnresolvablePriceError:
+            price = 0
+        rows.append({"product": product, "quantity": entry["quantity"], "price": price})
+    return rows
+
+
+def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
+    """Build the service-level target lines from a validated modify form.
+
+    Every original SaleItem contributes a line (its frozen ``unit_price`` is
+    edited in place by the service) and each validated added product
+    contributes a new line. The service is the authority on availability and
+    prices; this only assembles the input it expects.
+
+    Args:
+        form: The validated ``ModifySaleForm`` for this Sale.
+
+    Returns:
+        The ``SaleItemUpdate`` list for ``modify_sale``.
+    """
+    items: list[SaleItemUpdate] = []
+    for item in form.existing_items:
+        items.append(
+            {
+                "item": item,
+                "product": None,
+                "quantity": form.cleaned_data[f"item_qty_{item.pk}"],
+            }
+        )
+    added = form.cleaned_data["added_products"]
+    products = {
+        p.pk: p
+        for p in Product.objects.filter(pk__in=[entry["product_pk"] for entry in added])
+    }
+    for entry in added:
+        product = products.get(entry["product_pk"])
+        if product is None:
+            continue
+        items.append({"item": None, "product": product, "quantity": entry["quantity"]})
+    return items
+
+
+@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+class VendorMySalesListView(View):
+    """List of the current Vendor's own Sales ("Mis ventas", US 41).
+
+    Scoped to the logged-in Vendor: a Vendor only ever sees the Sales they
+    registered, with status, date, client, and total. An Administrator
+    reaching this page sees their own registered Sales too; their full
+    system-wide view is ``AdminSalesListView``.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the Vendor's own sales list."""
+        sales = (
+            Sale.objects.select_related("client", "vendor")
+            .filter(vendor=cast(User, request.user))
+            .order_by("-created_at")
+        )
+        return render(request, "sales/my_sales.html", {"sales": sales})
+
+
+@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+class VendorSaleDetailView(View):
+    """Detail of one of the current Vendor's Sales (US 42).
+
+    Shows the line items with product, quantity, frozen unit_price, and
+    subtotal. Modification and cancellation actions are offered only while
+    the Sale is not cancelled (cancelled sales are read-only everywhere).
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render one of the current Vendor's sales in detail."""
+        sale = _load_sale_for_actor(request, pk)
+        return render(request, "sales/detail.html", {"sale": sale})
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorModifySaleView(View):
+    """Edit an existing Sale's quantities and add new Product lines (US 43-46).
+
+    The target state is submitted as one form: each original SaleItem has a
+    quantity field (its ``unit_price`` stays frozen), and newly added
+    Products are submitted as ``new_qty_<product_pk>`` inputs built
+    client-side. The whole target is validated by ``ModifySaleForm`` and
+    applied atomically by ``modify_sale``; a failed submission re-renders
+    the page with the submitted values preserved. Cancelled sales are
+    read-only and redirect to the detail page.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the modification form for a sale."""
+        sale = _load_sale_for_actor(request, pk)
+        if sale.status == Sale.Status.CANCELLED:
+            return redirect("sales:detail", pk=sale.pk)
+        form = ModifySaleForm(sale)
+        return render(
+            request,
+            "sales/modify.html",
+            self._context(
+                sale,
+                form,
+                [],
+                _addable_products(sale),
+                search="",
+            ),
+        )
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Apply the submitted target state via ``modify_sale``."""
+        sale = _load_sale_for_actor(request, pk)
+        if sale.status == Sale.Status.CANCELLED:
+            messages.error(
+                request,
+                "Una venta cancelada es de solo lectura y no puede modificarse.",
+            )
+            return redirect("sales:detail", pk=sale.pk)
+        form = ModifySaleForm(sale, request.POST)
+        if not form.is_valid():
+            return self._render_invalid(request, sale, form)
+        try:
+            modified = modify_sale(
+                sale=sale,
+                actor=cast(User, request.user),
+                items=_target_items(form),
+            )
+        except SaleNotOwnedByVendorError:
+            raise Http404("No se encontró la venta.") from None
+        except CannotModifyCancelledSaleError as exc:
+            messages.error(request, str(exc))
+            return redirect("sales:detail", pk=sale.pk)
+        except (
+            CannotRemoveExistingSaleItemError,
+            InactiveProductForSaleError,
+            ProductAlreadyInSaleError,
+        ) as exc:
+            messages.error(request, str(exc))
+            return self._render_invalid(request, sale, form)
+        except UnresolvablePriceError as exc:
+            messages.error(
+                request,
+                f"{exc} Revisa los precios antes de modificar la venta.",
+            )
+            return self._render_invalid(request, sale, form)
+        messages.success(request, "La venta fue modificada.")
+        return redirect("sales:detail", pk=modified.pk)
+
+    def _render_invalid(
+        self,
+        request: HttpRequest,
+        sale: Sale,
+        form: ModifySaleForm,
+    ) -> HttpResponse:
+        """Re-render the modify page, preserving the submitted additions.
+
+        After a failed submission the page is re-rendered with form errors
+        (inline) and the client-side ``new_qty_<pk>`` lines reconstructed
+        server-side, so the Vendor does not lose their edits.
+        """
+        added = form.cleaned_data["added_products"]
+        exclude: set[uuid.UUID] | None = (
+            {entry["product_pk"] for entry in added} if added else None
+        )
+        return render(
+            request,
+            "sales/modify.html",
+            self._context(
+                sale,
+                form,
+                _added_product_rows(sale, added),
+                _addable_products(sale, exclude=exclude),
+                search="",
+            ),
+            status=400,
+        )
+
+    def _context(
+        self,
+        sale: Sale,
+        form: ModifySaleForm,
+        added_rows: list[dict[str, Any]],
+        available_products: list[tuple[Product, int]],
+        *,
+        search: str,
+    ) -> dict[str, Any]:
+        """Build the shared context for the modify page renders."""
+        return {
+            "sale": sale,
+            "form": form,
+            "existing_rows": [
+                {
+                    "item": item,
+                    "field": form[f"item_qty_{item.pk}"],
+                    "field_name": f"item_qty_{item.pk}",
+                }
+                for item in form.existing_items
+            ],
+            "added_rows": added_rows,
+            "available_products": available_products,
+            "search": search,
+        }
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class ModifyProductListView(View):
+    """HTMX fragment listing the Products addable to a Sale being modified.
+
+    Only active Products with a resolvable price for the Sale's Client that
+    are not already on the Sale may be added (ticket 09 US 43-44); existing
+    historical lines, even deactivated ones, are never offered. Re-rendered
+    as the Vendor types in the search box.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the addable-products fragment for the modify page."""
+        sale = _load_sale_for_actor(request, pk)
+        form = ProductSearchForm(request.GET)
+        query = ""
+        if form.is_valid():
+            query = form.cleaned_data["search"]
+        return render(
+            request,
+            "sales/partials/modify_products.html",
+            {
+                "sale": sale,
+                "products": _addable_products(sale, search=query),
+            },
+        )
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorCancelSaleView(View):
+    """Cancel one of the current Vendor's Sales (US 48).
+
+    A cancellation is a status change only; the Sale, its items, and its
+    Receipt remain in history. Cancelling an already-cancelled Sale is a
+    no-op that just redirects to the detail page.
+    """
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Process the sale cancellation."""
+        sale = _load_sale_for_actor(request, pk)
+        if sale.status == Sale.Status.CANCELLED:
+            return redirect("sales:detail", pk=sale.pk)
+        try:
+            cancel_sale(
+                sale=sale,
+                actor=cast(User, request.user),
+            )
+        except SaleNotOwnedByVendorError:
+            raise Http404("No se encontró la venta.") from None
+        messages.success(request, "La venta fue cancelada.")
+        return redirect("sales:detail", pk=sale.pk)
 
 
 def _date_to_datetime_lower(d: date) -> datetime:

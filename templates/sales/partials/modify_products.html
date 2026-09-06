@@ -1,0 +1,18 @@
+<div class="grid grid-cols-1 gap-3 mb-6">
+  {% for product, price in products %}
+  <div class="flex items-center gap-3 bg-white rounded-lg shadow-sm border border-gray-200 p-3"
+       id="modify-product-{{ product.pk }}">
+    <div class="flex-1 min-w-0">
+      <p class="font-semibold text-gray-900 truncate">{{ product.name }}</p>
+      <p class="text-sm text-gray-500">${{ price }}</p>
+    </div>
+    <button type="button"
+            onclick="addModifyLine('{{ product.pk }}', '{{ product.name|escapejs }}', '{{ price }}')"
+            class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700 text-sm whitespace-nowrap">
+      + Agregar
+    </button>
+  </div>
+  {% empty %}
+  <p class="text-sm text-gray-500">No hay productos con precio disponible para agregar.</p>
+  {% endfor %}
+</div>

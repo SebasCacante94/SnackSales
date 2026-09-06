@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modificar venta - SnackSales</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <script>
+    function recalcModifyTotal() {
+      var total = 0;
+      var rows = document.querySelectorAll('.js-sale-line');
+      for (var i = 0; i < rows.length; i++) {
+        var price = parseFloat(rows[i].getAttribute('data-price')) || 0;
+        var input = rows[i].querySelector('[data-line-qty]');
+        var qty = input ? parseInt(input.value, 10) : 0;
+        if (!(qty > 0)) qty = 0;
+        total += price * qty;
+      }
+      var el = document.getElementById('modify-total');
+      if (el) el.textContent = '$' + total;
+    }
+
+    function addModifyLine(pk, name, price) {
+      var container = document.getElementById('added-lines');
+      if (!container) return;
+      if (document.getElementById('added-line-' + pk)) return;
+      var div = document.createElement('div');
+      div.id = 'added-line-' + pk;
+      div.className = 'js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50';
+      div.setAttribute('data-price', price);
+      div.innerHTML =
+        '<div class="flex-1 min-w-0">' +
+          '<p class="font-semibold text-gray-900 truncate">' + name + '</p>' +
+          '<p class="text-sm text-gray-500">$' + price + ' c/u &middot; nuevo</p>' +
+        '</div>' +
+        '<label class="text-sm text-gray-500">Cant.</label>' +
+        '<input type="number" name="new_qty_' + pk + '" value="1" min="1"' +
+          ' form="modify-form" data-line-qty' +
+          ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
+        '<button type="button" onclick="removeModifyLine(this)"' +
+          ' class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>';
+      container.appendChild(div);
+      recalcModifyTotal();
+    }
+
+    function removeModifyLine(btn) {
+      var row = btn.closest('.js-sale-line');
+      if (row) row.remove();
+      recalcModifyTotal();
+    }
+
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.matches('[data-line-qty]')) recalcModifyTotal();
+    });
+    window.addModifyLine = addModifyLine;
+    window.removeModifyLine = removeModifyLine;
+    window.recalcModifyTotal = recalcModifyTotal;
+  </script>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <nav class="bg-white shadow-sm sticky top-0 z-10">
+    <div class="max-w-md mx-auto px-4 py-3 flex justify-between items-center">
+      <h1 class="text-xl font-bold">Modificar venta</h1>
+      <form method="post" action="{% url 'accounts:logout' %}">
+        {% csrf_token %}
+        <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesi&oacute;n</button>
+      </form>
+    </div>
+  </nav>
+
+  {% if messages %}
+  <div class="max-w-md mx-auto px-4 mt-4">
+    {% for message in messages %}
+      <div class="px-4 py-3 rounded text-sm {% if message.tags == 'error' %}bg-red-50 border border-red-300 text-red-700{% else %}bg-green-50 border border-green-300 text-green-700{% endif %}">
+        {{ message }}
+      </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <main class="max-w-md mx-auto px-4 py-4 pb-32">
+    <div class="flex items-center justify-between mb-4">
+      <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+      <div>
+        {% include "components/sale_status_badge.html" %}
+      </div>
+    </div>
+
+    <form id="modify-form" method="post" action="{% url 'sales:modify' sale.pk %}" class="mb-4">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+      <div class="mb-4">
+        {% for error in form.non_field_errors %}
+          <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700 mb-2">{{ error }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
+        <div class="px-4 py-3">
+          <h3 class="text-sm font-semibold text-gray-700">Productos de la venta</h3>
+          <p class="text-xs text-gray-500">El precio unitario queda congelado; solo cambia la cantidad.</p>
+        </div>
+        {% for row in existing_rows %}
+        <div class="js-sale-line flex items-center gap-3 px-4 py-3" data-price="{{ row.item.unit_price }}">
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
+            <p class="text-sm text-gray-500">${{ row.item.unit_price|floatformat:0 }} c/u</p>
+            {% if row.field.errors %}
+            <p class="text-xs text-red-600 mt-1">{{ row.field.errors|join:", " }}</p>
+            {% endif %}
+          </div>
+          <label for="{{ row.field.id_for_label }}" class="text-sm text-gray-500">Cant.</label>
+          {{ row.field }}
+        </div>
+        {% endfor %}
+
+        {% for row in added_rows %}
+        <div class="js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50" data-price="{{ row.price }}">
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
+            <p class="text-sm text-gray-500">${{ row.price }} c/u &middot; nuevo</p>
+          </div>
+          <label class="text-sm text-gray-500">Cant.</label>
+          <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
+                 min="1" form="modify-form" data-line-qty
+                 class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">
+          <button type="button" onclick="removeModifyLine(this)"
+                  class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>
+        </div>
+        {% endfor %}
+      </div>
+    </form>
+
+    <h3 class="text-sm font-semibold text-gray-700 mb-2">Agregar productos</h3>
+    <form hx-get="{% url 'sales:modify_products' sale.pk %}"
+          hx-target="#available-products"
+          hx-trigger="input changed delay:300ms, search"
+          hx-swap="innerHTML"
+          class="mb-3">
+      <input type="search" name="search" value="{{ search }}"
+             placeholder="Buscar producto..."
+             autocomplete="off"
+             class="w-full px-4 py-3 text-base border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+    </form>
+    <div id="available-products">
+      {% include "sales/partials/modify_products.html" %}
+    </div>
+
+    <div id="added-lines"></div>
+
+    <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4">
+      <div class="max-w-md mx-auto flex items-center justify-between gap-4">
+        <div>
+          <span class="block text-xs uppercase text-gray-500">Total</span>
+          <span class="block text-2xl font-bold text-gray-900" id="modify-total">${{ sale.total|floatformat:0 }}</span>
+        </div>
+        <button type="submit" form="modify-form"
+                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700">
+          Guardar cambios
+        </button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -83,6 +83,18 @@
         </tfoot>
       </table>
     </div>
+
+    {% if sale.status != 'cancelled' %}
+    <div class="flex gap-2 mb-6">
+      <a href="{% url 'sales:modify' sale.pk %}"
+         class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm">Modificar</a>
+      <form method="post" action="{% url 'sales:cancel' sale.pk %}"
+            onsubmit="return confirm('&iquest;Seguro que deseas cancelar esta venta?')">
+        {% csrf_token %}
+        <button type="submit" class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 text-sm">Cancelar</button>
+      </form>
+    </div>
+    {% endif %}
   </main>
 </body>
 </html>

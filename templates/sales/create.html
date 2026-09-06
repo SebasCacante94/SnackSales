@@ -11,10 +11,13 @@
   <nav class="bg-white shadow-sm sticky top-0 z-10">
     <div class="max-w-md mx-auto px-4 py-3 flex justify-between items-center">
       <h1 class="text-xl font-bold">Registrar venta</h1>
-      <form method="post" action="{% url 'accounts:logout' %}">
-        {% csrf_token %}
-        <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesión</button>
-      </form>
+      <div class="flex items-center gap-3">
+        <a href="{% url 'sales:my_sales' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Mis ventas</a>
+        <form method="post" action="{% url 'accounts:logout' %}">
+          {% csrf_token %}
+          <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesión</button>
+        </form>
+      </div>
     </div>
   </nav>
 

@@ -1,9 +1,10 @@
 """URL configuration for the sales application.
 
 Routes for the Administrator's sales query views (list with filters, sale
-detail, and receipt display) and the Vendor's mobile sale-registration flow
+detail, and receipt display), the Vendor's mobile sale-registration flow
 (create, client search/selection, product list, cart, confirm, and the
-post-confirmation receipt).
+post-confirmation receipt), and the Vendor's own-sales management ("Mis
+ventas" list, detail, modify, addable-product fragment, and cancel).
 """
 
 from django.urls import path
@@ -73,5 +74,31 @@ urlpatterns = [
         "registrar/<uuid:pk>/creada/",
         views.VendorSaleCreatedView.as_view(),
         name="created",
+    ),
+    # Vendor's own sales management
+    path(
+        "mis-ventas/",
+        views.VendorMySalesListView.as_view(),
+        name="my_sales",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/",
+        views.VendorSaleDetailView.as_view(),
+        name="detail",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/modificar/",
+        views.VendorModifySaleView.as_view(),
+        name="modify",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/productos/",
+        views.ModifyProductListView.as_view(),
+        name="modify_products",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/cancelar/",
+        views.VendorCancelSaleView.as_view(),
+        name="cancel",
     ),
 ]
