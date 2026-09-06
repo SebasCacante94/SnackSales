@@ -281,6 +281,133 @@ class TestVendorSaleDetailAdminAccess:
         assert "Papas Limón" in _content(response)
 
 
+class TestAdminModifyAnotherVendorSale:
+    """An Administrator can modify another Vendor's Sale through the routes (FR-021)."""
+
+    def test_admin_get_modify_form_when_viewing_another_vendors_sale(self) -> None:
+        """An Administrator can open the modify form for another Vendor's Sale."""
+        vendor = VendorFactory(email=OTHER_EMAIL)
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+        item = sale.items.get(product=product)
+
+        AdminFactory(email=ADMIN_EMAIL)
+        client = HttpClient()
+        client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
+        response = client.get(reverse("sales:modify", args=[sale.pk]))
+        content = _content(response)
+
+        assert response.status_code == 200
+        assert "Guardar cambios" in content
+        assert f"item_qty_{item.pk}" in content
+
+    def test_admin_post_modifies_quantity_on_another_vendors_sale(self) -> None:
+        """An Administrator can change quantities on another Vendor's Sale."""
+        vendor = VendorFactory(email=OTHER_EMAIL)
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+        item = sale.items.get(product=product)
+
+        AdminFactory(email=ADMIN_EMAIL)
+        client = HttpClient()
+        client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
+        response = client.post(
+            reverse("sales:modify", args=[sale.pk]),
+            {f"item_qty_{item.pk}": "5"},
+        )
+
+        assert response.status_code == 302
+        assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 7500
+        assert sale.items.get(product=product).quantity == 5
+
+    def test_admin_post_adds_new_product_on_another_vendors_sale(self) -> None:
+        """An Administrator can add new Products to another Vendor's Sale."""
+        vendor = VendorFactory(email=OTHER_EMAIL)
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        original = ProductFactory(name="Papas Limón")
+        new_product = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, original, 1500)
+        add_pricelist_item(client_obj.price_list, new_product, 2000)
+        sale = _registered_sale(vendor, client_obj, original, quantity=2)
+        item = sale.items.get(product=original)
+
+        AdminFactory(email=ADMIN_EMAIL)
+        client = HttpClient()
+        client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
+        response = client.post(
+            reverse("sales:modify", args=[sale.pk]),
+            {
+                f"item_qty_{item.pk}": "2",
+                f"new_qty_{new_product.pk}": "3",
+            },
+        )
+
+        assert response.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 9000
+        added_item = sale.items.get(product=new_product)
+        assert added_item.quantity == 3
+        assert added_item.unit_price == 2000
+
+
+class TestAdminCancelAnotherVendorSale:
+    """An Administrator can cancel another Vendor's Sale through the routes (FR-021)."""
+
+    def test_admin_post_cancels_another_vendors_active_sale(self) -> None:
+        """An Administrator can cancel an active Sale registered by another Vendor."""
+        vendor = VendorFactory(email=OTHER_EMAIL)
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+
+        AdminFactory(email=ADMIN_EMAIL)
+        client = HttpClient()
+        client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
+        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+
+        assert response.status_code == 302
+        assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.CANCELLED
+
+    def test_admin_post_cancels_another_vendors_modified_sale(self) -> None:
+        """An Administrator can cancel a Modified Sale registered by another Vendor."""
+        vendor = VendorFactory(email=OTHER_EMAIL)
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+        item = sale.items.get(product=product)
+        from apps.sales.services import modify_sale
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 3}],
+        )
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+
+        AdminFactory(email=ADMIN_EMAIL)
+        client = HttpClient()
+        client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
+        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+
+        assert response.status_code == 302
+        assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.CANCELLED
+
+
 class TestVendorModifyRequiresPermission:
     """Modifying a Sale requires the sales.add_sale permission."""
 
