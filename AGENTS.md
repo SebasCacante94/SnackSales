@@ -87,6 +87,30 @@ REST API in the MVP. This is a deliberate simplicity choice appropriate to
 the team size (single junior backend developer) and the business scale
 (low hundreds of clients, under 30 users) - not a limitation to work around.
 
+Architectural rules in this document are interpreted by responsibility,
+not by mechanical call-site matching - but "responsibility" is not a
+license to override the concrete test already given in Section 3
+("does this encode a business rule?"). When a case is genuinely
+ambiguous, ask which layer owns the *decision*, not just which layer
+happens to run the code, and prefer the more conservative answer over
+one that conveniently avoids writing a service.
+
+Views may call Application Services and consume their results directly
+in a template - that is the whole point of the layer. The restriction
+has never been "views can't call services," it's "views can't
+reimplement what a service already decides."
+
+Services must remain unaware of HTTP, templates, and rendering. Nothing
+in this codebase currently requires a service to trigger a presentation
+concern mid-transaction (Receipt generation, ADR 0003, only persists a
+row atomically - the HTML itself renders later, at read time, via a
+normal view). If a future requirement genuinely needs a service to
+invoke a presentation-layer concern to preserve a transaction boundary,
+inject a narrowly-typed callable at the call site rather than importing
+Django's template engine or HttpResponse into the service module - but
+treat that as a decision to make when the need actually appears, not a
+pattern to build in preemptively.
+
 ### Layer Model
 
 ```
