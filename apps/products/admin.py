@@ -9,54 +9,73 @@ delete route (``delete_model``) and the bulk delete route
 and "Reactivar" (reactivate) actions so the UI does not communicate a
 physical deletion that does not occur.
 
+Per AGENTS.md section 3, admin writes for ``Product`` route through the
+``products`` services so business rules and audit records stay in the
+service layer: ``ProductAdmin.save_model`` delegates creation to
+``create_product`` and edits to ``update_product``, and the activation
+actions delegate to ``deactivate_product`` / ``activate_product``.
+
 The active/inactive state is not edited directly from the form
 (``is_active`` is read-only); it changes only through the explicit
-actions, which delegate to the ``products`` services so future audit
-wiring stays in the service layer.
+actions, which delegate to the ``products`` services so business rules
+and audit records stay in the service layer.
 """
 
+from __future__ import annotations
+
+from typing import cast
+
+from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.options import Action, ActionLocation
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import reverse
 
+from apps.accounts.models import User
 from apps.products.models import Product
-from apps.products.services import activate_product, deactivate_product
+from apps.products.services import (
+    activate_product,
+    create_product,
+    deactivate_product,
+    update_product,
+)
 
 
 @admin.action(description="Desactivar productos seleccionados")
 def deactivate_selected(
-    _modeladmin: "ProductAdmin",
-    _request: HttpRequest,
+    _modeladmin: ProductAdmin,
+    request: HttpRequest,
     queryset: QuerySet[Product],
 ) -> None:
     """Soft-deactivate the selected Products (BR-009).
 
     Iterates the selection and delegates to the ``deactivate_product``
-    service so business rules and future audit wiring live in the service
-    layer, not in the admin. Deactivation is reversible, so no confirmation
-    page is needed.
+    service so business rules and audit records (PRODUCT_DEACTIVATED)
+    live in the service layer, not in the admin. Deactivation is
+    reversible, so no confirmation page is needed.
     """
+    actor = cast(User, request.user)
     for product in queryset:
-        deactivate_product(product)
+        deactivate_product(product, actor=actor)
 
 
 @admin.action(description="Reactivar productos seleccionados")
 def activate_selected(
-    _modeladmin: "ProductAdmin",
-    _request: HttpRequest,
+    _modeladmin: ProductAdmin,
+    request: HttpRequest,
     queryset: QuerySet[Product],
 ) -> None:
     """Re-activate the selected Products.
 
     Iterates the selection and delegates to the ``activate_product``
-    service so business rules and future audit wiring live in the service
-    layer, not in the admin. Reactivation is explicit and reversible, so no
-    confirmation page is needed.
+    service so business rules and audit records (PRODUCT_ACTIVATED)
+    live in the service layer, not in the admin. Reactivation is explicit
+    and reversible, so no confirmation page is needed.
     """
+    actor = cast(User, request.user)
     for product in queryset:
-        activate_product(product)
+        activate_product(product, actor=actor)
 
 
 @admin.register(Product)
@@ -103,31 +122,71 @@ class ProductAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         actions.pop("delete_selected", None)
         return actions
 
-    def delete_model(self, _request: HttpRequest, obj: Product) -> None:
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: Product,
+        _form: forms.ModelForm,  # type: ignore[type-arg]
+        change: bool,
+    ) -> None:
+        """Route Product creation and edits through the services.
+
+        New products go through ``create_product``; edits go through
+        ``update_product``, which records one PRODUCT_UPDATED row per
+        changed field. On add, the form's own ``obj`` is reused as the
+        instance so the persisted row and the form instance share the same
+        UUIDv7 ``pk``. ``obj.photo`` may be an empty ``FieldFile``; only a
+        real uploaded file is passed on to the service.
+        """
+        photo = obj.photo.file if obj.photo else None
+        if change:
+            # ``obj`` holds the NEW form-bound values, so the persisted row
+            # must be re-fetched - otherwise update_product diffs each field
+            # against the same NEW value and emits zero PRODUCT_UPDATED rows.
+            persisted = Product.objects.get(pk=obj.pk)
+            update_product(
+                persisted,
+                name=obj.name,
+                code=obj.code,
+                description=obj.description,
+                photo=photo,
+                actor=cast(User, request.user),
+            )
+            return
+        created = create_product(
+            name=obj.name,
+            code=obj.code,
+            description=obj.description,
+            photo=photo,
+            actor=cast(User, request.user),
+        )
+        obj.pk = created.pk
+        obj.created_at = created.created_at
+        obj.is_active = created.is_active
+
+    def delete_model(self, request: HttpRequest, obj: Product) -> None:
         """Deactivate a single Product instead of deleting it (BR-009).
 
-        Django enforces this signature; the request is unused because
-        deactivation needs no actor context yet (audit wiring is a later
-        ticket). It is underscore-prefixed to reflect the intentional
-        disuse.
+        Routed through ``deactivate_product`` so the semantic
+        PRODUCT_DEACTIVATED audit record is emitted with the acting
+        Administrator.
         """
-        deactivate_product(obj)
+        deactivate_product(obj, actor=cast(User, request.user))
 
     def delete_queryset(
         self,
-        _request: HttpRequest,
+        request: HttpRequest,
         queryset: QuerySet[Product],
     ) -> None:
         """Deactivate multiple Products instead of deleting them (BR-009).
 
-        Django enforces this signature; the request is unused because
-        deactivation needs no actor context yet (audit wiring is a later
-        ticket). It is underscore-prefixed to reflect the intentional
-        disuse. Kept as a safety net even though ``delete_selected`` is
-        hidden, so no code path physically deletes.
+        Kept as a safety net even though ``delete_selected`` is hidden, so
+        no code path physically deletes. Each deactivation emits its own
+        PRODUCT_DEACTIVATED record with the acting Administrator.
         """
+        actor = cast(User, request.user)
         for product in queryset:
-            deactivate_product(product)
+            deactivate_product(product, actor=actor)
 
     def response_delete(
         self,

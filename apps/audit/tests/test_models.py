@@ -1,4 +1,4 @@
-"""Tests for the audit domain models and services."""
+"""Tests for the audit domain models."""
 
 from uuid import UUID
 
@@ -30,13 +30,17 @@ class TestAuditLogModel:
         log = AuditLog.objects.create(
             action=AuditLog.Action.PRICE_CHANGED,
             entity_type="products.product",
-            metadata={"field": "price", "old": "10.00", "new": "12.50"},
+            field="price",
+            old_value="1000",
+            new_value="1500",
         )
         assert log.action == AuditLog.Action.PRICE_CHANGED
         assert log.entity_type == "products.product"
         assert log.user is None
         assert log.entity_id is None
-        assert log.metadata["field"] == "price"
+        assert log.field == "price"
+        assert log.old_value == "1000"
+        assert log.new_value == "1500"
 
     @pytest.mark.django_db
     def test_save_when_updating_existing_should_raise(self) -> None:
@@ -77,3 +81,112 @@ class TestAuditLogModel:
             entity_id=FIXED_AUDIT_ENTITY_ID,
         )
         assert log.entity_id == FIXED_AUDIT_ENTITY_ID
+
+
+@pytest.mark.django_db
+class TestAuditLogBulkGuards:
+    """The manager rejects every bulk mutation path (not just Admin)."""
+
+    def test_queryset_update_should_raise(self) -> None:
+        """A bulk ``.update()`` must be rejected, not silently applied."""
+        AuditLog.objects.create(
+            action=AuditLog.Action.CLIENT_CREATED,
+            entity_type="customers.client",
+        )
+        with pytest.raises(AuditLogWriteError, match="immutable"):
+            AuditLog.objects.update(field="hacked")
+
+    def test_queryset_delete_should_raise(self) -> None:
+        """A bulk ``.delete()`` must be rejected, not silently applied."""
+        AuditLog.objects.create(
+            action=AuditLog.Action.CLIENT_CREATED,
+            entity_type="customers.client",
+        )
+        with pytest.raises(AuditLogWriteError, match="immutable"):
+            AuditLog.objects.all().delete()
+
+    def test_bulk_create_should_raise(self) -> None:
+        """``bulk_create`` must be rejected so log_action stays the gate."""
+        with pytest.raises(AuditLogWriteError, match="log_action"):
+            AuditLog.objects.bulk_create(
+                [
+                    AuditLog(
+                        action=AuditLog.Action.CLIENT_CREATED,
+                        entity_type="customers.client",
+                    )
+                ]
+            )
+
+    def test_bulk_update_should_raise(self) -> None:
+        """``bulk_update`` must be rejected."""
+        log = AuditLog.objects.create(
+            action=AuditLog.Action.CLIENT_CREATED,
+            entity_type="customers.client",
+        )
+        with pytest.raises(AuditLogWriteError, match="immutable"):
+            AuditLog.objects.bulk_update([log], ["field"])
+
+
+@pytest.mark.django_db
+class TestAuditLogActionsCatalog:
+    """The Action enum is the canonical catalog and never drifts.
+
+    The catalog is asserted against the explicit spec list so a new
+    semantic action cannot be added to the enum without also updating the
+    drift test and the spec (docs/spec-mvp.md "Audit system").
+    """
+
+    def test_catalog_should_equal_canonical_spec_set(self) -> None:
+        """AuditLog.Action must exactly match the canonical catalog."""
+        canonical = {
+            "SALE_REGISTERED",
+            "SALE_MODIFIED",
+            "SALE_CANCELLED",
+            "PRICE_CHANGED",
+            "PRICE_LIST_CREATED",
+            "PRICE_LIST_UPDATED",
+            "PRICE_LIST_DEFAULT_CHANGED",
+            "PRICE_LIST_DEACTIVATED",
+            "PRICE_LIST_ACTIVATED",
+            "USER_CREATED",
+            "USER_UPDATED",
+            "USER_DEACTIVATED",
+            "USER_ACTIVATED",
+            "PERMISSION_CHANGED",
+            "CLIENT_CREATED",
+            "CLIENT_UPDATED",
+            "CLIENT_DEACTIVATED",
+            "CLIENT_ACTIVATED",
+            "CLIENT_PRICELIST_CHANGED",
+            "PRODUCT_CREATED",
+            "PRODUCT_UPDATED",
+            "PRODUCT_DEACTIVATED",
+            "PRODUCT_ACTIVATED",
+        }
+        assert {action.value for action in AuditLog.Action} == canonical
+
+
+@pytest.mark.django_db
+def test_indexes_should_cover_history_and_timespan_queries() -> None:
+    """The configured indexes match the entity-history and date queries."""
+    indexes = {tuple(index.fields) for index in AuditLog._meta.indexes}
+    assert ("entity_type", "entity_id") in indexes
+    assert ("created_at",) in indexes
+
+
+@pytest.mark.django_db
+def test_field_columns_are_plain_text_with_uuid_entity_within_varchar() -> None:
+    """old_value/new_value hold text; entity_id is stored as a UUID."""
+    log = AuditLog.objects.create(
+        action=AuditLog.Action.SALE_REGISTERED,
+        entity_type="sales.sale",
+        entity_id=FIXED_AUDIT_ENTITY_ID,
+        field="status",
+        old_value="active",
+        new_value="cancelled",
+    )
+    refreshed = AuditLog.objects.get(pk=log.pk)
+    assert refreshed.old_value == "active"
+    assert refreshed.new_value == "cancelled"
+    assert refreshed.entity_id == FIXED_AUDIT_ENTITY_ID
+    assert refreshed.entity_type == "sales.sale"

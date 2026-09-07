@@ -8,25 +8,24 @@ Entity types use stable domain identifiers (e.g. ``accounts.user``,
 ``customers.client``) rather than Python class names, so the audit
 trail remains readable even if the underlying model is renamed.
 
-Each AuditLog represents a single field change. If an operation
-modifies multiple fields, multiple AuditLog rows are created (one
-per field), sharing the same action, entity, and user.
+Each AuditLog represents a single field change: a semantic ``action``
+(such as ``PRICE_CHANGED`` or ``USER_DEACTIVATED``) plus optional
+``field``/``old_value``/``new_value`` columns describing one
+field-level change. If an operation modifies multiple fields, multiple
+AuditLog rows are created (one per field), sharing the same action,
+entity, and user (BR-011 / US 67).
 
-Metadata structure for a single field change::
-
-    {
-        "field": "price",
-        "old": "10.00",
-        "new": "12.50"
-    }
-
-The audit service filters out sensitive data (passwords, tokens,
-secrets) before persisting.
+Values in ``old_value``/``new_value`` are deterministic string
+serializations produced by ``apps.audit.services.serialize_value``;
+raw Python objects are never stored. The audit service is the single
+gate for creating rows; the manager here additionally rejects any bulk
+UPDATE/DELETE/Bulk-create code path so immutability does not depend on
+Django Admin alone.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.db import models
 
@@ -37,8 +36,82 @@ if TYPE_CHECKING:
     from apps.accounts.models import User
 
 
+class AuditLogQuerySet(models.QuerySet["AuditLog"]):
+    """QuerySet that rejects every bulk mutation of AuditLog rows.
+
+    ``QuerySet.update`` and ``QuerySet.delete`` issue raw SQL and would
+    otherwise bypass the instance-level ``save``/``delete`` guards; the
+    bulk create/update paths are rejected too so ``log_action`` remains
+    the sole writing seam (ADR 0002).
+    """
+
+    def update(self, **kwargs: Any) -> int:
+        """Always raise: AuditLog rows are immutable.
+
+        Args:
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            AuditLogWriteError: Always.
+        """
+        del kwargs
+        raise AuditLogWriteError("AuditLog rows are immutable and cannot be updated.")
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        """Always raise: AuditLog rows are immutable.
+
+        Raises:
+            AuditLogWriteError: Always.
+        """
+        raise AuditLogWriteError("AuditLog rows are immutable and cannot be deleted.")
+
+    # These always-raise stubs intentionally narrow the signature (Any params
+    # and extra kwargs) to block every bulk-mutation entry point; the
+    # callers never vary the accepted types, only their refusal.
+    def bulk_create(self, objs: Any, **kwargs: Any) -> list[AuditLog]:  # type: ignore[override]
+        """Always raise: AuditLog rows are only created via ``log_action``.
+
+        Args:
+            objs: Ignored; the call is rejected unconditionally.
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            AuditLogWriteError: Always.
+        """
+        del objs, kwargs
+        raise AuditLogWriteError(
+            "AuditLog rows must be created individually via log_action."
+        )
+
+    def bulk_update(self, objs: Any, fields: list[str], **kwargs: Any) -> int:  # type: ignore[override]
+        """Always raise: AuditLog rows are immutable.
+
+        Args:
+            objs: Ignored; the call is rejected unconditionally.
+            fields: Ignored; the call is rejected unconditionally.
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            AuditLogWriteError: Always.
+        """
+        del objs, fields, kwargs
+        raise AuditLogWriteError("AuditLog rows are immutable and cannot be updated.")
+
+
+class AuditLogManager(models.Manager["AuditLog"]):
+    """Manager returning the mutation-guarding query set (ADR 0002)."""
+
+    def get_queryset(self) -> AuditLogQuerySet:
+        """Return the query set that guards every bulk mutation path."""
+        return AuditLogQuerySet(self.model, using=self._db)
+
+
 class AuditLog(UUIDModel):
     """Immutable record of a sensitive operation.
+
+    Field-level changes are one rule per row; semantic events (sale
+    cancelled, price changed, ...) are carried by the ``action`` column
+    and may coexist with a ``field`` describing the specific change.
 
     Attributes:
         user: The user who performed the action (nullable for system-initiated).
@@ -47,39 +120,63 @@ class AuditLog(UUIDModel):
         entity_type: Stable domain identifier (e.g. ``accounts.user``,
             ``customers.client``). Not a Python class name.
         entity_id: UUID of the affected entity (nullable for global actions).
-        metadata: JSON payload representing a single field change
-            (``{"field": ..., "old": ..., "new": ...}``).
+        field: Name of the modified field, or a dotted path (e.g.
+            ``item.<product_id>.quantity``) when the granular entity is a
+            child row. Null for entity-level CREATE/DELETE records.
+        old_value: Deterministic serialization of the previous value.
+        new_value: Deterministic serialization of the new value.
         created_at: Timestamp of the action.
 
     Notes:
         AuditLog rows are immutable at the application level. The
-        ``save()`` method blocks updates on existing instances, and
-        ``delete()`` always raises. All writes must go through the
-        audit service (``apps.audit.services``).
+        ``save()`` method blocks updates on existing instances, ``delete()``
+        always raises, and the custom manager rejects bulk UPDATE/DELETE
+        and bulk-create paths. All writes must go through the audit service
+        (``apps.audit.services.log_action``).
     """
 
     class Action(models.TextChoices):
-        """Semantic action identifiers for audit events.
+        """The canonical catalog of semantic audit actions.
 
-        This catalog is the explicit domain contract. New actions
-        must be added here and reflected in the spec before use.
+        This enumeration is the single authoritative source of the
+        catalog and must not be extended without also updating the
+        catalog-drift test (``apps.audit.tests.test_models``) and the
+        spec list. Values are English (ubiquitous language, CONTEXT.md);
+        labels are Spanish (user-facing).
         """
 
+        SALE_REGISTERED = "SALE_REGISTERED", "Venta registrada"
+        SALE_MODIFIED = "SALE_MODIFIED", "Venta modificada"
+        SALE_CANCELLED = "SALE_CANCELLED", "Venta cancelada"
         PRICE_CHANGED = "PRICE_CHANGED", "Precio cambiado"
+        PRICE_LIST_CREATED = "PRICE_LIST_CREATED", "Lista de precios creada"
+        PRICE_LIST_UPDATED = "PRICE_LIST_UPDATED", "Lista de precios actualizada"
+        PRICE_LIST_DEFAULT_CHANGED = (
+            "PRICE_LIST_DEFAULT_CHANGED",
+            "Lista predeterminada cambiada",
+        )
+        PRICE_LIST_DEACTIVATED = (
+            "PRICE_LIST_DEACTIVATED",
+            "Lista de precios desactivada",
+        )
+        PRICE_LIST_ACTIVATED = "PRICE_LIST_ACTIVATED", "Lista de precios reactivada"
+        USER_CREATED = "USER_CREATED", "Usuario creado"
+        USER_UPDATED = "USER_UPDATED", "Usuario actualizado"
         USER_DEACTIVATED = "USER_DEACTIVATED", "Usuario desactivado"
+        USER_ACTIVATED = "USER_ACTIVATED", "Usuario reactivado"
         PERMISSION_CHANGED = "PERMISSION_CHANGED", "Permiso cambiado"
         CLIENT_CREATED = "CLIENT_CREATED", "Cliente creado"
         CLIENT_UPDATED = "CLIENT_UPDATED", "Cliente actualizado"
         CLIENT_DEACTIVATED = "CLIENT_DEACTIVATED", "Cliente desactivado"
+        CLIENT_ACTIVATED = "CLIENT_ACTIVATED", "Cliente reactivado"
+        CLIENT_PRICELIST_CHANGED = (
+            "CLIENT_PRICELIST_CHANGED",
+            "Lista de precios del cliente cambiada",
+        )
         PRODUCT_CREATED = "PRODUCT_CREATED", "Producto creado"
         PRODUCT_UPDATED = "PRODUCT_UPDATED", "Producto actualizado"
         PRODUCT_DEACTIVATED = "PRODUCT_DEACTIVATED", "Producto desactivado"
         PRODUCT_ACTIVATED = "PRODUCT_ACTIVATED", "Producto reactivado"
-        PRICE_LIST_CREATED = "PRICE_LIST_CREATED", "Lista de precios creada"
-        PRICE_LIST_UPDATED = "PRICE_LIST_UPDATED", "Lista de precios actualizada"
-        SALE_REGISTERED = "SALE_REGISTERED", "Venta registrada"
-        SALE_MODIFIED = "SALE_MODIFIED", "Venta modificada"
-        SALE_CANCELLED = "SALE_CANCELLED", "Venta cancelada"
 
     user: models.ForeignKey[User | None] = models.ForeignKey(
         "accounts.User",
@@ -104,16 +201,29 @@ class AuditLog(UUIDModel):
         blank=True,
         verbose_name="ID de entidad",
     )
-    metadata = models.JSONField(
-        default=dict,
+    field = models.CharField(  # noqa: DJ001 - null means "entity-level event", distinct from "" and literal "false".
+        max_length=200,
+        null=True,
         blank=True,
-        verbose_name="metadatos",
-        help_text=("Single field change: {'field': ..., 'old': ..., 'new': ...}."),
+        verbose_name="campo",
+        help_text="Modified field name or dotted path; null for entity-level events.",
+    )
+    old_value = models.TextField(  # noqa: DJ001 - null means "no previous value", distinct from "" and literal "false".
+        null=True,
+        blank=True,
+        verbose_name="valor anterior",
+    )
+    new_value = models.TextField(  # noqa: DJ001 - null means "no new value", distinct from "" and literal "false".
+        null=True,
+        blank=True,
+        verbose_name="valor nuevo",
     )
     created_at = models.DateTimeField(
         auto_now_add=True,
         verbose_name="fecha de creación",
     )
+
+    objects: ClassVar[AuditLogManager] = AuditLogManager()
 
     class Meta:
         """Immutable audit log - no updates or deletes allowed."""
@@ -121,7 +231,10 @@ class AuditLog(UUIDModel):
         verbose_name = "registro de auditoría"
         verbose_name_plural = "registros de auditoría"
         ordering = ["-created_at"]
-        indexes = [models.Index(fields=["entity_type", "entity_id"])]
+        indexes = [
+            models.Index(fields=["entity_type", "entity_id"]),
+            models.Index(fields=["created_at"]),
+        ]
 
     def save(self, *args: object, **kwargs: object) -> None:
         """Prevent updates and enforce entity_type on creation.

@@ -2,18 +2,20 @@
 
 Services in this module handle client lifecycle operations such as
 creation, deactivation, and price list assignment. They enforce the
-business rules defined in docs/PRD.md Section 8.
-
-Audit integration (CLIENT_CREATED, CLIENT_UPDATED, CLIENT_DEACTIVATED)
-is a deliberate later ticket (11). The event catalog already defines
-these values on AuditLog.Action but emitting records from this module
-is not wired yet.
+business rules defined in docs/PRD.md Section 8 and emit the audit trail
+for every sensitive operation: CLIENT_CREATED, CLIENT_UPDATED,
+CLIENT_DEACTIVATED, CLIENT_ACTIVATED, and CLIENT_PRICELIST_CHANGED
+(``docs/spec-mvp.md`` user story 69). Each audited write happens in the
+same transaction as its AuditLog row.
 """
 
 from __future__ import annotations
 
 from django.db import transaction
 
+from apps.accounts.models import User
+from apps.audit.models import AuditLog
+from apps.audit.services import log_action
 from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
@@ -21,6 +23,8 @@ from apps.customers.exceptions import (
 )
 from apps.customers.models import Client
 from apps.pricing.models import PriceList
+
+CLIENT_ENTITY_TYPE = "customers.client"
 
 
 def get_default_pricelist() -> PriceList:
@@ -57,6 +61,7 @@ def create_client(
     contact_info: str = "",
     nit: str = "",
     price_list: PriceList | None = None,
+    actor: User | None = None,
 ) -> Client:
     """Create and persist a new active Client.
 
@@ -80,6 +85,7 @@ def create_client(
         nit: Optional NIT (tax ID).
         price_list: Optional PriceList to assign. If not provided, the
             default PriceList is used.
+        actor: The User performing the creation (audit).
 
     Returns:
         The newly created, already-persisted Client.
@@ -119,49 +125,80 @@ def create_client(
         is_active=True,
         price_list=price_list,
     )
-    client.save()
+    with transaction.atomic():
+        client.save()
+        log_action(
+            user=actor,
+            action=AuditLog.Action.CLIENT_CREATED,
+            entity_type=CLIENT_ENTITY_TYPE,
+            entity_id=client.pk,
+        )
     return client
 
 
-def deactivate_client(client: Client) -> Client:
+def deactivate_client(client: Client, *, actor: User | None = None) -> Client:
     """Soft-deactivate a Client so it cannot have new sales registered.
 
     Deactivation never touches historical Sale data (BR-009). The
     operation is logically idempotent: deactivating an already-inactive
     Client returns immediately without issuing another UPDATE or firing
-    post_save signals, so repeated calls are no-ops.
+    post_save signals, so repeated calls are no-ops (and, on the audit
+    side, emit no CLIENT_DEACTIVATED record).
 
     Args:
         client: The Client instance to deactivate.
+        actor: The User performing the deactivation (audit).
 
     Returns:
         The deactivated Client (persisted as is_active=False).
     """
     if not client.is_active:
         return client
-    client.is_active = False
-    client.save(update_fields=["is_active"])
+    with transaction.atomic():
+        client.is_active = False
+        client.save(update_fields=["is_active"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.CLIENT_DEACTIVATED,
+            entity_type=CLIENT_ENTITY_TYPE,
+            entity_id=client.pk,
+            field="is_active",
+            old_value=True,
+            new_value=False,
+        )
     return client
 
 
-def activate_client(client: Client) -> Client:
+def activate_client(client: Client, *, actor: User | None = None) -> Client:
     """Re-activate a previously deactivated Client.
 
     Deactivation is reversible, so this returns a Client to an active
     state so it can receive new sales again. The operation is logically
     idempotent: activating an already-active Client returns immediately
-    without issuing another UPDATE or firing post_save signals.
+    without issuing another UPDATE or firing post_save signals (and, on the
+    audit side, emits no CLIENT_ACTIVATED record).
 
     Args:
         client: The Client instance to activate.
+        actor: The User performing the reactivation (audit).
 
     Returns:
         The activated Client (persisted as is_active=True).
     """
     if client.is_active:
         return client
-    client.is_active = True
-    client.save(update_fields=["is_active"])
+    with transaction.atomic():
+        client.is_active = True
+        client.save(update_fields=["is_active"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.CLIENT_ACTIVATED,
+            entity_type=CLIENT_ENTITY_TYPE,
+            entity_id=client.pk,
+            field="is_active",
+            old_value=False,
+            new_value=True,
+        )
     return client
 
 
@@ -180,12 +217,14 @@ def update_client(
     department: str = "",
     contact_info: str = "",
     nit: str = "",
+    actor: User | None = None,
 ) -> Client:
     """Update a Client's display fields through the service.
 
     Editing a Client has no business rules beyond the non-blank name
     invariant shared with creation. This function is the service seam for
-    admin writes so future audit wiring lives here, not in the admin.
+    admin writes so audit wiring lives here, not in the admin: each field
+    that actually changed is recorded as a separate CLIENT_UPDATED row.
 
     The price_list is intentionally not changed here; price list
     reassignment is a separate operation if needed.
@@ -204,6 +243,7 @@ def update_client(
         department: The new department.
         contact_info: The new contact info.
         nit: The new NIT.
+        actor: The User performing the update (audit).
 
     Returns:
         The updated, already-persisted Client.
@@ -222,43 +262,68 @@ def update_client(
     ):
         raise ClientNameRequiredError()
 
-    client.business_name = stripped_business_name
-    client.first_name = stripped_first_name
-    client.second_name = second_name.strip()
-    client.first_last_name = stripped_first_last_name
-    client.second_last_name = second_last_name.strip()
-    client.code = code.strip()
-    client.phone = phone.strip()
-    client.address = address.strip()
-    client.municipality = municipality.strip()
-    client.department = department.strip()
-    client.contact_info = contact_info.strip()
-    client.nit = nit.strip()
-    client.save(
-        update_fields=[
-            "business_name",
-            "first_name",
-            "second_name",
-            "first_last_name",
-            "second_last_name",
-            "code",
-            "phone",
-            "address",
-            "municipality",
-            "department",
-            "contact_info",
-            "nit",
-        ]
-    )
+    updated_fields = [
+        "business_name",
+        "first_name",
+        "second_name",
+        "first_last_name",
+        "second_last_name",
+        "code",
+        "phone",
+        "address",
+        "municipality",
+        "department",
+        "contact_info",
+        "nit",
+    ]
+    new_values = {
+        "business_name": stripped_business_name,
+        "first_name": stripped_first_name,
+        "second_name": second_name.strip(),
+        "first_last_name": stripped_first_last_name,
+        "second_last_name": second_last_name.strip(),
+        "code": code.strip(),
+        "phone": phone.strip(),
+        "address": address.strip(),
+        "municipality": municipality.strip(),
+        "department": department.strip(),
+        "contact_info": contact_info.strip(),
+        "nit": nit.strip(),
+    }
+    changed_fields = [
+        field for field in updated_fields if getattr(client, field) != new_values[field]
+    ]
+    old_values = {field: getattr(client, field) for field in changed_fields}
+    for field in updated_fields:
+        setattr(client, field, new_values[field])
+
+    with transaction.atomic():
+        client.save(update_fields=updated_fields)
+        for field in changed_fields:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.CLIENT_UPDATED,
+                entity_type=CLIENT_ENTITY_TYPE,
+                entity_id=client.pk,
+                field=field,
+                old_value=old_values[field],
+                new_value=new_values[field],
+            )
     return client
 
 
-def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
+def assign_client_pricelist(
+    client: Client,
+    price_list: PriceList,
+    *,
+    actor: User | None = None,
+) -> Client:
     """Reassign a Client to a different PriceList.
 
     This is an explicit commercial operation. The default PriceList is a
     valid target. Reassigning an inactive Client is allowed. The operation
-    is idempotent if the Client already has the target PriceList.
+    is idempotent if the Client already has the target PriceList (and then
+    emits no CLIENT_PRICELIST_CHANGED record).
 
     The active-target check and the write run under ``SELECT ... FOR UPDATE``
     on the target PriceList row, the same lock ``deactivate_pricelist`` takes.
@@ -272,6 +337,7 @@ def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
     Args:
         client: The Client to reassign (active or inactive).
         price_list: The target PriceList (must be active).
+        actor: The User performing the reassignment (audit).
 
     Returns:
         The Client with the updated PriceList (persisted).
@@ -285,6 +351,16 @@ def assign_client_pricelist(client: Client, price_list: PriceList) -> Client:
             raise InactivePriceListError(price_list.name)
         if client.price_list == price_list:
             return client
+        previous_list = client.price_list
         client.price_list = price_list
         client.save(update_fields=["price_list"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.CLIENT_PRICELIST_CHANGED,
+            entity_type=CLIENT_ENTITY_TYPE,
+            entity_id=client.pk,
+            field="price_list",
+            old_value=previous_list,
+            new_value=price_list,
+        )
     return client

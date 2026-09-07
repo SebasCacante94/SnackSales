@@ -1,6 +1,7 @@
 """Tests for the pricing Django Admin configuration."""
 
 import re
+from itertools import count
 from typing import Any
 from unittest import mock
 
@@ -19,6 +20,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 
 from apps.accounts.models import User
+from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.pricing.admin import (
     PriceListAdmin,
@@ -50,11 +52,18 @@ from apps.pricing.services import (
 )
 from apps.products.models import Product
 
+_SUPERUSER_SERIAL = count()
+
 
 def _make_superuser() -> User:
-    """Return a staff superuser able to reach admin views."""
+    """Return a staff superuser able to reach admin views.
+
+    Each call returns a distinct user (a unique email) so tests exercising
+    several requests in one transaction do not collide on the username
+    unique constraint.
+    """
     user = User.objects.create_superuser(
-        email="admin@snacksales.com",
+        email=f"admin{next(_SUPERUSER_SERIAL)}@snacksales.com",
         password="s3cret-password",
         first_name="Admin",
         last_name="Dueño",
@@ -98,6 +107,14 @@ def _make_request() -> HttpRequest:
     request = RequestFactory().get(reverse("admin:pricing_pricelist_changelist"))
     request.session = "session"  # type: ignore[assignment]  # test-only fake
     request._messages = FallbackStorage(request)
+    request.user = _make_superuser()
+    return request
+
+
+def _admin_request() -> HttpRequest:
+    """Return a bare HttpRequest bound to a fresh superuser (the audit actor)."""
+    request = HttpRequest()
+    request.user = _make_superuser()
     return request
 
 
@@ -249,10 +266,10 @@ def test_admin_add_view_when_service_rejects_after_form_validation_should_rollba
     data[f"{inline_prefix}-0-price"] = "1500"
 
     def reject_after_validation(
-        *, name: str, code: str, instance: PriceList
+        *, name: str, code: str, instance: PriceList, actor: object
     ) -> PriceList:
         """Simulate the last quota slot being taken after the form validated."""
-        del name, code, instance
+        del name, code, instance, actor
         raise PriceListMaxActiveError(MAX_ACTIVE_PRICELISTS, MAX_ACTIVE_PRICELISTS)
 
     monkeypatch.setattr(
@@ -349,7 +366,7 @@ def test_save_model_when_adding_should_route_through_create_pricelist() -> None:
     admin_instance = _make_admin()
     obj = PriceList(name="Lista Nueva")
     form = PriceListForm(data={"name": "Lista Nueva", "code": ""})
-    admin_instance.save_model(HttpRequest(), obj, form, change=False)
+    admin_instance.save_model(_admin_request(), obj, form, change=False)
     assert obj.pk is not None
     persisted = PriceList.objects.get(pk=obj.pk)
     assert persisted.name == "Lista Nueva"
@@ -359,7 +376,14 @@ def test_save_model_when_adding_should_route_through_create_pricelist() -> None:
 
 @pytest.mark.django_db
 def test_save_model_when_editing_should_route_through_update_pricelist() -> None:
-    """Editing via admin save_model should update name/code through the service."""
+    """Editing via admin save_model should update name/code through the service.
+
+    The audit assertion is the regression for the form-bound-instance bug:
+    the submitted ``obj`` already carried the new values, so passing it
+    straight to ``update_pricelist`` diffed each field against itself and
+    emitted zero ``PRICE_LIST_UPDATED`` rows. The admin must re-fetch the
+    persisted row so the service sees the change.
+    """
     admin_instance = _make_admin()
     price_list = create_pricelist(name="Lista Vieja", code="OLD")
     obj = PriceList.objects.get(pk=price_list.pk)
@@ -369,10 +393,17 @@ def test_save_model_when_editing_should_route_through_update_pricelist() -> None
         instance=obj,
         data={"name": "Lista Nueva", "code": "NEW"},
     )
-    admin_instance.save_model(HttpRequest(), obj, form, change=True)
+    admin_instance.save_model(_admin_request(), obj, form, change=True)
     refreshed = PriceList.objects.get(pk=obj.pk)
     assert refreshed.name == "Lista Nueva"
     assert refreshed.code == "NEW"
+    rows = AuditLog.objects.filter(
+        action=AuditLog.Action.PRICE_LIST_UPDATED, entity_id=price_list.pk
+    )
+    by_field = {row.field: row for row in rows}
+    assert set(by_field) == {"name", "code"}
+    assert by_field["name"].old_value == "Lista Vieja"
+    assert by_field["name"].new_value == "Lista Nueva"
 
 
 @pytest.mark.django_db
@@ -716,7 +747,7 @@ class TestPriceListLifecycleAdmin:
         """Any stray delete_model call routes to guarded deactivation."""
         price_list = self._deactivated_capable_list()
         original_id = price_list.pk
-        _make_admin().delete_model(HttpRequest(), price_list)
+        _make_admin().delete_model(_admin_request(), price_list)
         assert PriceList.objects.filter(pk=original_id).exists()
         assert PriceList.objects.get(pk=original_id).is_active is False
 
@@ -725,7 +756,7 @@ class TestPriceListLifecycleAdmin:
         """delete_model proxies the domain rule: the default cannot be deleted."""
         default = PriceList.objects.get(is_default=True)
         with pytest.raises(CannotDeactivateDefaultPriceListError):
-            _make_admin().delete_model(HttpRequest(), default)
+            _make_admin().delete_model(_admin_request(), default)
         default.refresh_from_db()
         assert default.is_active is True
 
@@ -735,7 +766,7 @@ class TestPriceListLifecycleAdmin:
         first = self._deactivated_capable_list()
         second = create_pricelist(name="Lista C")
         _make_admin().delete_queryset(
-            HttpRequest(), PriceList.objects.filter(pk__in=[first.pk, second.pk])
+            _admin_request(), PriceList.objects.filter(pk__in=[first.pk, second.pk])
         )
         first.refresh_from_db()
         second.refresh_from_db()

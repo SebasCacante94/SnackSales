@@ -11,14 +11,16 @@ physical deletion that does not occur.
 
 The active/inactive state is not edited directly from the form
 (``is_active`` is read-only); it changes only through the explicit
-actions, which delegate to the ``customers`` services so future audit
-wiring stays in the service layer.
+actions, which delegate to the ``customers`` services so business rules
+and audit records stay in the service layer.
 
 Price list assignment is done via the FK field in the form - the default
 list is pre-selected for new clients via the form's initial data.
 """
 
-from typing import Any
+from __future__ import annotations
+
+from typing import Any, cast
 from urllib.parse import unquote
 
 from django import forms
@@ -41,6 +43,7 @@ from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from apps.accounts.models import User
 from apps.customers.models import Client
 from apps.customers.services import (
     activate_client,
@@ -55,36 +58,38 @@ from core.exceptions import SnackSalesError
 
 @admin.action(description="Desactivar clientes seleccionados")
 def deactivate_selected(
-    _modeladmin: "ClientAdmin",
-    _request: HttpRequest,
+    _modeladmin: ClientAdmin,
+    request: HttpRequest,
     queryset: QuerySet[Client],
 ) -> None:
     """Soft-deactivate the selected Clients.
 
     Iterates the selection and delegates to the ``deactivate_client``
-    service so business rules and future audit wiring live in the service
-    layer, not in the admin. Deactivation is reversible, so no confirmation
-    page is needed.
+    service so business rules and audit records (CLIENT_DEACTIVATED)
+    live in the service layer, not in the admin. Deactivation is
+    reversible, so no confirmation page is needed.
     """
+    actor = cast(User, request.user)
     for client in queryset:
-        deactivate_client(client)
+        deactivate_client(client, actor=actor)
 
 
 @admin.action(description="Reactivar clientes seleccionados")
 def activate_selected(
-    _modeladmin: "ClientAdmin",
-    _request: HttpRequest,
+    _modeladmin: ClientAdmin,
+    request: HttpRequest,
     queryset: QuerySet[Client],
 ) -> None:
     """Re-activate the selected Clients.
 
     Iterates the selection and delegates to the ``activate_client``
-    service so business rules and future audit wiring live in the service
-    layer, not in the admin. Reactivation is explicit and reversible, so no
-    confirmation page is needed.
+    service so business rules and audit records (CLIENT_ACTIVATED)
+    live in the service layer, not in the admin. Reactivation is explicit
+    and reversible, so no confirmation page is needed.
     """
+    actor = cast(User, request.user)
     for client in queryset:
-        activate_client(client)
+        activate_client(client, actor=actor)
 
 
 @admin.register(Client)
@@ -185,7 +190,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         obj: Client | None = None,
         change: bool = False,
         **kwargs: Any,
-    ) -> type["forms.ModelForm[Client]"]:
+    ) -> type[forms.ModelForm[Client]]:
         """Pre-select the default PriceList for new clients."""
         form = super().get_form(request, obj, change, **kwargs)
         if obj is None:
@@ -196,7 +201,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
 
     def save_model(
         self,
-        _request: HttpRequest,
+        request: HttpRequest,
         obj: Client,
         form: forms.ModelForm,  # type: ignore[type-arg]
         change: bool,
@@ -205,15 +210,18 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
 
         Routes writes through ``create_client`` / ``update_client`` /
         ``assign_client_pricelist`` so business rules (non-blank name,
-        default PriceList assignment, active-target PriceList) and future
-        audit wiring live in the service layer, never in the admin.
+        default PriceList assignment, active-target PriceList) and audit
+        records (CLIENT_CREATED / CLIENT_UPDATED / CLIENT_PRICELIST_CHANGED)
+        live in the service layer, never in the admin.
 
-        On an edit, ``obj`` is the form-bound instance whose ``price_list``
-        already holds the NEW value (``ModelForm.save(commit=False)``
-        mutates the loaded row's attributes before ``save_model`` runs).
-        When the PriceList changed we re-fetch the persisted row and pass it
-        to ``assign_client_pricelist`` together with the new target - so the
-        service compares against the real database state, making both the
+        On an edit, ``obj`` is the form-bound instance whose attributes
+        already hold the NEW values (``ModelForm.save(commit=False)``
+        mutates the loaded row before ``save_model`` runs), so the persisted
+        row is re-fetched and passed to the services. Without that, the
+        scalar differ in ``update_client`` would compare each field against
+        the same NEW value and emit zero ``CLIENT_UPDATED`` rows. The
+        re-fetched row also lets ``assign_client_pricelist`` compare the
+        price_list against the real database state, making both the
         idempotency short-circuit and a genuine reassignment correct, and
         actually persists a real switch.
 
@@ -222,16 +230,17 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         re-rendered with a friendly message instead of an HTTP 500, while
         unexpected exceptions keep propagating (see ``_changeform_view``).
         """
+        actor = cast(User, request.user)
         try:
             if change:
+                persisted = Client.objects.get(pk=obj.pk)
                 # Price list reassignment is an explicit commercial operation
                 # handled by assign_client_pricelist, and update_client must
                 # never touch price_list (its update_fields exclude it).
                 if "price_list" in form.changed_data:
-                    persisted = Client.objects.get(pk=obj.pk)
-                    assign_client_pricelist(persisted, obj.price_list)
+                    assign_client_pricelist(persisted, obj.price_list, actor=actor)
                 update_client(
-                    obj,
+                    persisted,
                     business_name=obj.business_name,
                     first_name=obj.first_name,
                     second_name=obj.second_name,
@@ -244,6 +253,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
                     department=obj.department,
                     contact_info=obj.contact_info,
                     nit=obj.nit,
+                    actor=actor,
                 )
             else:
                 # For new clients, use the service with all fields.
@@ -261,6 +271,7 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
                     contact_info=obj.contact_info,
                     nit=obj.nit,
                     price_list=obj.price_list,
+                    actor=actor,
                 )
                 # Sync obj to the persisted, service-normalised instance so
                 # the admin continues with the correct authoritative state
@@ -487,31 +498,29 @@ class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
             request, context, add=add, change=not add, obj=obj, form_url=form_url
         )
 
-    def delete_model(self, _request: HttpRequest, obj: Client) -> None:
+    def delete_model(self, request: HttpRequest, obj: Client) -> None:
         """Deactivate a single Client instead of deleting it.
 
-        Django enforces this signature; the request is unused because
-        deactivation needs no actor context yet (audit wiring is a later
-        ticket). It is underscore-prefixed to reflect the intentional
-        disuse.
+        Routed through ``deactivate_client`` so the semantic
+        CLIENT_DEACTIVATED audit record is emitted with the acting
+        Administrator.
         """
-        deactivate_client(obj)
+        deactivate_client(obj, actor=cast(User, request.user))
 
     def delete_queryset(
         self,
-        _request: HttpRequest,
+        request: HttpRequest,
         queryset: QuerySet[Client],
     ) -> None:
         """Deactivate multiple Clients instead of deleting them.
 
-        Django enforces this signature; the request is unused because
-        deactivation needs no actor context yet (audit wiring is a later
-        ticket). It is underscore-prefixed to reflect the intentional
-        disuse. Kept as a safety net even though ``delete_selected`` is
-        hidden, so no code path physically deletes.
+        Kept as a safety net even though ``delete_selected`` is hidden, so
+        no code path physically deletes. Each deactivation emits its own
+        CLIENT_DEACTIVATED record with the acting Administrator.
         """
+        actor = cast(User, request.user)
         for client in queryset:
-            deactivate_client(client)
+            deactivate_client(client, actor=actor)
 
     def response_delete(
         self,

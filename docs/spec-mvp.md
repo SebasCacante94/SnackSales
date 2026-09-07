@@ -204,9 +204,11 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - `AuditLog` model: user, timestamp, action, entity_type, entity_id (UUID), field (nullable), old_value (nullable), new_value (nullable)
 - One record per modified field on UPDATE; CREATE and DELETE generate single records with appropriate nulls
-- Semantic actions supported: `SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, `USER_DEACTIVATED`, `PRODUCT_DEACTIVATED`, `PRODUCT_ACTIVATED`, `PRICE_LIST_DEACTIVATED`, `PRICE_LIST_ACTIVATED`, etc.
-- Implementation: explicit service for business-critical events + Django signals as auxiliary for generic CRUD
-- Immutable from application layer: no user-facing edit or delete
+- Semantic actions supported: `SALE_REGISTERED`, `SALE_MODIFIED`, `SALE_CANCELLED`, `PRICE_CHANGED`, `PRICE_LIST_CREATED`, `PRICE_LIST_UPDATED`, `PRICE_LIST_DEFAULT_CHANGED`, `PRICE_LIST_DEACTIVATED`, `PRICE_LIST_ACTIVATED`, `USER_CREATED`, `USER_UPDATED`, `USER_DEACTIVATED`, `USER_ACTIVATED`, `PERMISSION_CHANGED`, `CLIENT_CREATED`, `CLIENT_UPDATED`, `CLIENT_DEACTIVATED`, `CLIENT_ACTIVATED`, `CLIENT_PRICELIST_CHANGED`, `PRODUCT_CREATED`, `PRODUCT_UPDATED`, `PRODUCT_DEACTIVATED`, `PRODUCT_ACTIVATED` (the complete catalog lives in `apps/audit/models.py` and is pinned by the `test_catalog_should_equal_canonical_spec_set` test in `apps/audit/tests/test_models.py`)
+- Implementation: emission lives exclusively in the domain `services.py` functions, always inside the same `transaction.atomic()` block as the business write (a failed audit write rolls back the operation). No Django signals are used anywhere - do not introduce them
+- Domain services take an `actor: User | None = None` keyword argument; the acting user is recorded in `AuditLog.user`, and the affected object (client, product, user, sale, price list/item) is the `entity`
+- Value serialization is deterministic: booleans as `"true"`/`"false"`, UUIDs lowercase, `Decimal` as two decimals, datetimes/`date`/`time` ISO 8601, model instances as their string pk, `None` as null. Null on `old_value`/`new_value` means "no such value" (e.g. a newly-set field), distinct from `""` and the literal strings `"false"`/`"active"` etc.
+- Immutable from application layer: no user-facing edit or delete; the model, its default manager/queryset, and the read-only Django Admin enforce write-once (ADR 0002)
 
 ### Price resolution
 

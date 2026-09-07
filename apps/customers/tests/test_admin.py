@@ -6,6 +6,7 @@ through the real ``_changeform_view`` to prove that domain errors rejected
 by the services render as friendly form errors (HTTP 200) rather than 500.
 """
 
+from typing import cast
 from unittest import mock
 
 import pytest
@@ -14,7 +15,9 @@ from django.http import HttpRequest
 from django.test import Client as AdminClient
 from django.urls import reverse
 
+from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
+from apps.audit.models import AuditLog
 from apps.customers.admin import ClientAdmin
 from apps.customers.models import Client
 from apps.customers.services import create_client
@@ -24,6 +27,13 @@ from apps.pricing.models import PriceList
 def _make_admin() -> ClientAdmin:
     """Return a ClientAdmin instance for exercising admin methods."""
     return ClientAdmin(model=Client, admin_site=site)
+
+
+def _admin_http_request() -> HttpRequest:
+    """Return an HttpRequest bound to a fresh admin user (the audit actor)."""
+    request = HttpRequest()
+    request.user = cast(User, AdminFactory())
+    return request
 
 
 def _client_form_data(
@@ -79,7 +89,7 @@ class TestClientAdminSaveModel:
         )
         admin_instance = _make_admin()
         admin_instance.save_model(
-            HttpRequest(),
+            _admin_http_request(),
             obj,
             mock.MagicMock(changed_data=[]),
             change=False,
@@ -103,7 +113,7 @@ class TestClientAdminSaveModel:
         )
         admin_instance = _make_admin()
         admin_instance.save_model(
-            HttpRequest(),
+            _admin_http_request(),
             obj,
             mock.MagicMock(changed_data=[]),
             change=False,
@@ -139,11 +149,47 @@ class TestClientAdminSaveModel:
         obj.price_list = other_list
 
         form = mock.MagicMock(changed_data=["price_list"])
-        admin_instance.save_model(HttpRequest(), obj, form, change=True)
+        admin_instance.save_model(_admin_http_request(), obj, form, change=True)
 
         client.refresh_from_db()
         assert client.price_list == other_list
         assert client.business_name == "Tienda Editada"
+
+    def test_save_model_when_scalar_edit_should_emit_one_row_per_changed_field(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """A scalar edit through the admin emits a CLIENT_UPDATED row per field.
+
+        Regression: the form-bound ``obj`` already carries the NEW values,
+        so passing it straight to ``update_client`` diffed each field
+        against itself and emitted zero rows. The admin must re-fetch the
+        persisted row so the service can see what actually changed.
+        """
+        client = create_client(
+            business_name="Tienda A",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        admin_instance = _make_admin()
+        obj = Client.objects.get(pk=client.pk)  # form-bound instance
+        obj.business_name = "Tienda El Sol Renovada"
+        obj.phone = "3001234567"
+
+        admin_instance.save_model(
+            _admin_http_request(), obj, mock.MagicMock(), change=True
+        )
+
+        client.refresh_from_db()
+        assert client.business_name == "Tienda El Sol Renovada"
+        assert client.phone == "3001234567"
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+        )
+        by_field = {row.field: row for row in rows}
+        assert set(by_field) == {"business_name", "phone"}
+        assert by_field["business_name"].old_value == "Tienda A"
+        assert by_field["business_name"].new_value == "Tienda El Sol Renovada"
 
     def test_save_model_when_reassigning_to_same_list_is_idempotent(
         self, default_pricelist: PriceList
@@ -163,7 +209,7 @@ class TestClientAdminSaveModel:
         from django.test.utils import CaptureQueriesContext
 
         with CaptureQueriesContext(connection) as ctx:
-            admin_instance.save_model(HttpRequest(), obj, form, change=True)
+            admin_instance.save_model(_admin_http_request(), obj, form, change=True)
 
         client.refresh_from_db()
         assert client.price_list == default_pricelist
@@ -194,7 +240,7 @@ class TestClientAdminSaveModel:
         from django.core.exceptions import ValidationError
 
         with pytest.raises(ValidationError):
-            admin_instance.save_model(HttpRequest(), obj, form, change=True)
+            admin_instance.save_model(_admin_http_request(), obj, form, change=True)
 
         client.refresh_from_db()
         assert client.price_list == default_pricelist

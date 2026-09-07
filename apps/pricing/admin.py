@@ -50,7 +50,7 @@ must be routed through the ``pricing`` services. Here:
   only reports them up front.
 """
 
-from typing import Any
+from typing import Any, cast
 from urllib.parse import unquote
 
 from django.contrib import admin, messages
@@ -72,6 +72,7 @@ from django.forms.formsets import all_valid
 from django.http import HttpRequest, HttpResponseRedirect
 from django.utils.translation import gettext as _
 
+from apps.accounts.models import User
 from apps.pricing.exceptions import (
     PriceListMaxActiveError,
     PriceListNameRequiredError,
@@ -289,7 +290,7 @@ def mark_as_default(
         return
     price_list = queryset.get()
     try:
-        set_default_pricelist(price_list)
+        set_default_pricelist(price_list, actor=cast(User, request.user))
     except SnackSalesError as exc:
         modeladmin.message_user(request, str(exc), level=messages.ERROR)
 
@@ -308,11 +309,12 @@ def deactivate_selected(
     are never reassigned automatically when a deactivation is rejected.
     Deactivation is reversible, so no confirmation page is needed.
     """
+    actor = cast(User, request.user)
     processed = 0
     rejected: list[str] = []
     for price_list in queryset:
         try:
-            deactivate_pricelist(price_list)
+            deactivate_pricelist(price_list, actor=actor)
             processed += 1
         except SnackSalesError as exc:
             rejected.append(str(exc))
@@ -338,13 +340,15 @@ def activate_selected(
     Delegates to ``activate_pricelist``, which never turns a list into the
     default implicitly and rejects the operation (with the quota message)
     if ``MAX_ACTIVE_PRICELISTS`` active lists already exist. Each rejection
-    is surfaced as an error message.
+    is surfaced as an error message. Successful reactivations emit
+    ``PRICE_LIST_ACTIVATED`` audit rows carrying the acting Administrator.
     """
+    actor = cast(User, request.user)
     processed = 0
     rejected: list[str] = []
     for price_list in queryset:
         try:
-            activate_pricelist(price_list)
+            activate_pricelist(price_list, actor=actor)
             processed += 1
         except SnackSalesError as exc:
             rejected.append(str(exc))
@@ -426,21 +430,20 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         actions.pop("delete_selected", None)
         return actions
 
-    def delete_model(self, _request: HttpRequest, obj: PriceList) -> None:
+    def delete_model(self, request: HttpRequest, obj: PriceList) -> None:
         """Route any stray delete call to guarded soft deactivation.
 
         ``has_delete_permission`` returns False so this is unreachable from
         the admin UI; it exists as a safety net for other code paths. It
         never hard-deletes: it delegates to ``deactivate_pricelist``, which
         either soft-deactivates (if allowed) or raises the domain error for
-        the default list / client-assigned lists. The request is unused and
-        underscore-prefixed to reflect the intentional disuse.
+        the default list / client-assigned lists.
         """
-        deactivate_pricelist(obj)
+        deactivate_pricelist(obj, actor=cast(User, request.user))
 
     def delete_queryset(
         self,
-        _request: HttpRequest,
+        request: HttpRequest,
         queryset: QuerySet[PriceList],
     ) -> None:
         """Route any stray bulk delete call to guarded soft deactivation.
@@ -449,8 +452,9 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         row is soft-deactivated or raises the domain error that blocks it.
         Kept so no code path physically deletes PriceList rows.
         """
+        actor = cast(User, request.user)
         for price_list in queryset:
-            deactivate_pricelist(price_list)
+            deactivate_pricelist(price_list, actor=actor)
 
     def _changeform_view(
         self,
@@ -660,7 +664,7 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
 
     def save_model(
         self,
-        _request: HttpRequest,
+        request: HttpRequest,
         obj: PriceList,
         form: PriceListForm,
         change: bool,
@@ -668,8 +672,8 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         """Route PriceList creation and editing through the services.
 
         Per AGENTS.md section 3, admin writes for PriceList must call the
-        corresponding service so business rules and future audit wiring live
-        in the service layer, not the admin. New lists go through
+        corresponding service so business rules and audit wiring live in
+        the service layer, not the admin. New lists go through
         ``create_pricelist``; edits go through ``update_pricelist`` (which
         never touches ``is_default``). On add, the form's own ``obj`` is
         passed as ``instance`` so the persisted row and the form instance
@@ -687,11 +691,17 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         whatever ``create_pricelist`` may have touched, so no partial parent
         or orphans persist - the form data is preserved for re-submission.
         """
+        actor = cast(User, request.user)
         if change:
-            update_pricelist(obj, name=obj.name, code=obj.code)
+            # ``obj`` holds the NEW form-bound values, so the persisted row
+            # must be re-fetched - otherwise update_pricelist diffs each
+            # field against the same NEW value and emits zero
+            # PRICE_LIST_UPDATED rows.
+            persisted = PriceList.objects.get(pk=obj.pk)
+            update_pricelist(persisted, name=obj.name, code=obj.code, actor=actor)
             return
         try:
-            create_pricelist(instance=obj, name=obj.name, code=obj.code)
+            create_pricelist(instance=obj, name=obj.name, code=obj.code, actor=actor)
         except SnackSalesError as exc:
             form.add_error(None, str(exc))
             raise ValidationError(str(exc)) from exc
@@ -731,8 +741,11 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         After processing, ``new_objects``, ``changed_objects``, and
         ``deleted_objects`` are populated on the formset so that Django's
         ``construct_change_message`` can build the audit change message
-        without raising ``AttributeError``.
+        without raising ``AttributeError``. Every service call receives the
+        acting ``request.user`` so the resulting audit rows (``PRICE_CHANGED``)
+        record the Administrator who made the edit.
         """
+        actor = cast(User, request.user)
         formset.new_objects = []
         formset.changed_objects = []
         formset.deleted_objects = []
@@ -742,7 +755,7 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         new_objects: list[PriceListItem] = []
         changed_objects: list[tuple[PriceListItem, list[str]]] = []
         for deleted_form in formset.deleted_forms:
-            remove_pricelist_item(deleted_form.instance)
+            remove_pricelist_item(deleted_form.instance, actor=actor)
         formset.deleted_objects = [f.instance for f in formset.deleted_forms]
         for form in formset.forms:
             if form in formset.deleted_forms:
@@ -766,7 +779,10 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
                 # product change and performs the delete-and-recreate swap.
                 persisted_item = PriceListItem.objects.get(pk=form.instance.pk)
                 updated_item = update_pricelist_item(
-                    persisted_item, product=product, price=price
+                    persisted_item,
+                    product=product,
+                    price=price,
+                    actor=actor,
                 )
                 changed_objects.append((updated_item, list(form.changed_data)))
             else:
@@ -774,6 +790,7 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
                     form.instance.price_list,
                     product=product,
                     price=price,
+                    actor=actor,
                 )
                 new_objects.append(form.instance)
         formset.new_objects = new_objects

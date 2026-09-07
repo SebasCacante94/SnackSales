@@ -270,6 +270,12 @@ class TestSetDefaultPriceList:
         promoted = create_pricelist(name="Lista Concurrente")
         with mock.patch.object(PriceList, "objects") as patched_manager:
             patched_filter = patched_manager.filter.return_value
+            # The real previous default keeps its flag: the patched ``update``
+            # no-op simulates a promotion that lost the race, so saving the
+            # promoted list as default trips the partial unique index. The
+            # ``first()`` bookkeeping (used only to read the old default's pk
+            # for the audit row) still resolves against the real row.
+            patched_filter.first.return_value = default_before
             patched_filter.exclude.return_value.update.return_value = None
             with pytest.raises(DuplicateDefaultPriceListError):
                 set_default_pricelist(promoted)

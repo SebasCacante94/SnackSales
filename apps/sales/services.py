@@ -33,6 +33,8 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.audit.models import AuditLog
+from apps.audit.services import log_action
 from apps.customers.models import Client
 from apps.pricing.services import resolve_price
 from apps.products.models import Product
@@ -49,6 +51,7 @@ from apps.sales.exceptions import (
 from apps.sales.models import Receipt, ReceiptSequence, Sale, SaleItem
 
 ADMINISTRATOR_GROUP_NAME = "Administrador"
+SALE_ENTITY_TYPE = "sales.sale"
 
 
 class SaleItemInput(TypedDict):
@@ -211,6 +214,12 @@ def register_sale(
         if render_snapshot is not None:
             receipt.html_content = render_snapshot(sale)
             receipt.save(update_fields=["html_content"])
+        log_action(
+            user=vendor,
+            action=AuditLog.Action.SALE_REGISTERED,
+            entity_type=SALE_ENTITY_TYPE,
+            entity_id=sale.pk,
+        )
     return sale
 
 
@@ -366,10 +375,20 @@ def modify_sale(
                 item = existing_items[entry["item"].pk]
                 quantity = entry["quantity"]
                 if item.quantity != quantity:
+                    old_quantity = item.quantity
                     item.quantity = quantity
                     item.subtotal = item.unit_price * quantity
                     item.save(update_fields=["quantity", "subtotal"])
                     changed = True
+                    log_action(
+                        user=actor,
+                        action=AuditLog.Action.SALE_MODIFIED,
+                        entity_type=SALE_ENTITY_TYPE,
+                        entity_id=sale.pk,
+                        field=f"item.{item.product_id}.quantity",
+                        old_value=old_quantity,
+                        new_value=quantity,
+                    )
                 new_total += item.subtotal
             else:
                 product = entry["product"]
@@ -382,7 +401,7 @@ def modify_sale(
                 unit_price = resolve_price(locked.client, product)
                 subtotal = Decimal(unit_price) * quantity
                 new_total += subtotal
-                SaleItem.objects.create(
+                new_item = SaleItem.objects.create(
                     sale=locked,
                     product=product,
                     quantity=quantity,
@@ -390,6 +409,24 @@ def modify_sale(
                     subtotal=subtotal,
                 )
                 changed = True
+                log_action(
+                    user=actor,
+                    action=AuditLog.Action.SALE_MODIFIED,
+                    entity_type=SALE_ENTITY_TYPE,
+                    entity_id=sale.pk,
+                    field=f"item.{new_item.pk}.quantity",
+                    old_value=None,
+                    new_value=quantity,
+                )
+                log_action(
+                    user=actor,
+                    action=AuditLog.Action.SALE_MODIFIED,
+                    entity_type=SALE_ENTITY_TYPE,
+                    entity_id=sale.pk,
+                    field=f"item.{new_item.pk}.unit_price",
+                    old_value=None,
+                    new_value=unit_price,
+                )
 
         if not changed:
             return locked
@@ -431,7 +468,17 @@ def cancel_sale(*, sale: Sale, actor: User) -> Sale:
     with transaction.atomic():
         locked: Sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if locked.status != Sale.Status.CANCELLED:
+            previous_status = locked.status
             locked.status = Sale.Status.CANCELLED
             locked.save(update_fields=["status"])
+            log_action(
+                user=actor,
+                action=AuditLog.Action.SALE_CANCELLED,
+                entity_type=SALE_ENTITY_TYPE,
+                entity_id=sale.pk,
+                field="status",
+                old_value=previous_status,
+                new_value=Sale.Status.CANCELLED,
+            )
     sale.status = Sale.Status.CANCELLED
     return sale

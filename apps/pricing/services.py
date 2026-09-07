@@ -8,10 +8,12 @@ Section 8.
 This module exposes the list/item lifecycle services, the PriceList
 activation lifecycle (``deactivate_pricelist``, ``activate_pricelist``,
 and the active quota), and the price-resolution rule (``resolve_price``).
-Audit integration (``PRICE_LIST_CREATED``, ``PRICE_CHANGED``,
-``PRICE_LIST_UPDATED``) is a deliberate later ticket (11); the event
-catalog already defines these values on ``AuditLog.Action`` but emitting
-records from this module is not wired yet.
+Every lifecycle service records its operation on the immutable
+``AuditLog`` (``PRICE_LIST_CREATED``, ``PRICE_LIST_UPDATED``,
+``PRICE_LIST_DEFAULT_CHANGED``, ``PRICE_LIST_DEACTIVATED``,
+``PRICE_LIST_ACTIVATED``, and ``PRICE_CHANGED`` for item edits) inside
+the same transaction as the write, passing the acting ``User`` as the
+audit actor.
 
 Item lifecycle: ``add_pricelist_item``, ``update_pricelist_item``, and
 ``remove_pricelist_item`` are the single authority for PriceListItem
@@ -26,6 +28,9 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, connection, transaction
 
+from apps.accounts.models import User
+from apps.audit.models import AuditLog
+from apps.audit.services import log_action
 from apps.customers.models import Client
 from apps.pricing.exceptions import (
     CannotDeactivateDefaultPriceListError,
@@ -53,6 +58,9 @@ from apps.products.models import Product
 # while the default list changes between transactions.
 _ACTIVE_QUOTA_LOCK_KEY = 0x534E41434B53414C
 
+PRICE_LIST_ENTITY_TYPE = "pricing.pricelist"
+PRICE_LIST_ITEM_ENTITY_TYPE = "pricing.pricelistitem"
+
 type Price = int | str
 
 
@@ -61,6 +69,7 @@ def create_pricelist(
     name: str,
     code: str = "",
     instance: PriceList | None = None,
+    actor: User | None = None,
 ) -> PriceList:
     """Create and persist a new active, non-default PriceList.
 
@@ -69,6 +78,10 @@ def create_pricelist(
     by the bootstrap migration, and changing WHICH list is default is done
     exclusively via ``set_default_pricelist``. A newly created list is
     therefore always active and never the default.
+
+    The creation is recorded as a ``PRICE_LIST_CREATED`` audit row inside
+    the same transaction as the insert, so a list never exists without its
+    audit record (or vice versa).
 
     Args:
         name: Display name of the price list (required).
@@ -79,6 +92,7 @@ def create_pricelist(
             object - the form's pre-generated UUIDv7 ``pk`` stays the
             row's ``pk`` and inline PriceListItems attach to the real row,
             avoiding a manual ``obj.pk = created.pk`` copy.
+        actor: The User performing the creation (audit).
 
     Returns:
         The newly created, already-persisted PriceList.
@@ -103,6 +117,12 @@ def create_pricelist(
         if active_count >= MAX_ACTIVE_PRICELISTS:
             raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
         price_list.save()
+        log_action(
+            user=actor,
+            action=AuditLog.Action.PRICE_LIST_CREATED,
+            entity_type=PRICE_LIST_ENTITY_TYPE,
+            entity_id=price_list.pk,
+        )
     return price_list
 
 
@@ -111,15 +131,17 @@ def update_pricelist(
     *,
     name: str,
     code: str,
+    actor: User | None = None,
 ) -> PriceList:
     """Update a PriceList's display fields through the service.
 
     Editing a PriceList has no business rules beyond the non-blank name
     invariant shared with creation. Nevertheless, AGENTS.md section 3
     requires admin writes for ``PriceList`` to route through a service
-    (future audit wiring such as ``PRICE_LIST_UPDATED`` lives here, not in
-    the admin), and this function is that seam; it is not a bare wrapper
-    around ``save()`` because it also enforces the name rule.
+    (audit wiring such as ``PRICE_LIST_UPDATED`` lives here, not in the
+    admin), and this function is that seam; it is not a bare wrapper
+    around ``save()`` because it also enforces the name rule. Changed
+    display fields are recorded as field-level ``PRICE_LIST_UPDATED`` rows.
 
     The default flag is intentionally never changed here: switching WHICH
     list is default is exclusive to ``set_default_pricelist``, so this
@@ -129,6 +151,7 @@ def update_pricelist(
         price_list: The PriceList instance to update (already persisted).
         name: The new display name.
         code: The new free-form code.
+        actor: The User performing the update (audit).
 
     Returns:
         The updated, already-persisted PriceList.
@@ -140,13 +163,33 @@ def update_pricelist(
     stripped_name = name.strip()
     if not stripped_name:
         raise PriceListNameRequiredError()
-    price_list.name = stripped_name
-    price_list.code = code.strip()
-    price_list.save(update_fields=["name", "code"])
+    changed: list[tuple[str, object, object]] = []
+    if price_list.name != stripped_name:
+        changed.append(("name", price_list.name, stripped_name))
+    if price_list.code != code.strip():
+        changed.append(("code", price_list.code, code.strip()))
+    with transaction.atomic():
+        price_list.name = stripped_name
+        price_list.code = code.strip()
+        price_list.save(update_fields=["name", "code"])
+        for field, old_value, new_value in changed:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_LIST_UPDATED,
+                entity_type=PRICE_LIST_ENTITY_TYPE,
+                entity_id=price_list.pk,
+                field=field,
+                old_value=old_value,
+                new_value=new_value,
+            )
     return price_list
 
 
-def set_default_pricelist(price_list: PriceList) -> PriceList:
+def set_default_pricelist(
+    price_list: PriceList,
+    *,
+    actor: User | None = None,
+) -> PriceList:
     """Promote a PriceList to the default (fallback) list.
 
     There is exactly one default list at any time once the system is
@@ -159,6 +202,12 @@ def set_default_pricelist(price_list: PriceList) -> PriceList:
     would create a second default trips the index and is surfaced as a
     domain error.
 
+    The promotion is recorded as one ``PRICE_LIST_DEFAULT_CHANGED`` audit
+    row per affected list (the old default loses the flag, the promoted
+    list gains it), all inside the same transaction as the update. If
+    ``price_list`` is already default, promotion is a no-op and nothing is
+    recorded.
+
     Promotion does not consume the active quota: it does not create a list,
     so the max-``MAX_ACTIVE_PRICELISTS`` rule is untouched by it. However,
     the default must always be active (the fallback must be usable for price
@@ -167,6 +216,7 @@ def set_default_pricelist(price_list: PriceList) -> PriceList:
 
     Args:
         price_list: The list to promote to default.
+        actor: The User performing the promotion (audit).
 
     Returns:
         The promoted PriceList (persisted as ``is_default=True``).
@@ -180,17 +230,45 @@ def set_default_pricelist(price_list: PriceList) -> PriceList:
         raise CannotPromoteInactivePriceListError()
     try:
         with transaction.atomic():
-            PriceList.objects.filter(is_default=True).exclude(pk=price_list.pk).update(
-                is_default=False
-            )
+            # Capture the previous default's pk BEFORE un-setting it, so the
+            # audit row below records the real pks even if a concurrent
+            # promotion is in flight (the ORM ``update`` returns a count, not
+            # the affected rows).
+            old_default = PriceList.objects.filter(is_default=True).first()
+            if old_default is not None and old_default.pk != price_list.pk:
+                PriceList.objects.filter(is_default=True).exclude(
+                    pk=price_list.pk
+                ).update(is_default=False)
+                log_action(
+                    user=actor,
+                    action=AuditLog.Action.PRICE_LIST_DEFAULT_CHANGED,
+                    entity_type=PRICE_LIST_ENTITY_TYPE,
+                    entity_id=old_default.pk,
+                    field="is_default",
+                    old_value=True,
+                    new_value=False,
+                )
             price_list.is_default = True
             price_list.save(update_fields=["is_default"])
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_LIST_DEFAULT_CHANGED,
+                entity_type=PRICE_LIST_ENTITY_TYPE,
+                entity_id=price_list.pk,
+                field="is_default",
+                old_value=False,
+                new_value=True,
+            )
     except IntegrityError:
         raise DuplicateDefaultPriceListError() from None
     return price_list
 
 
-def deactivate_pricelist(price_list: PriceList) -> PriceList:
+def deactivate_pricelist(
+    price_list: PriceList,
+    *,
+    actor: User | None = None,
+) -> PriceList:
     """Soft-deactivate a PriceList (its logical delete mechanism).
 
     Deactivation is the only supported way to "remove" a list: the row, its
@@ -207,10 +285,13 @@ def deactivate_pricelist(price_list: PriceList) -> PriceList:
 
     Deactivating an already-inactive list is a no-op (the operation is
     idempotent), which also means a call on a default that somehow ended up
-    inactive does not raise: it does not create any new violation.
+    inactive does not raise: it does not create any new violation. A real
+    deactivation is recorded as a ``PRICE_LIST_DEACTIVATED`` audit row
+    inside the same transaction.
 
     Args:
         price_list: The PriceList instance to deactivate.
+        actor: The User performing the deactivation (audit).
 
     Returns:
         The deactivated PriceList (persisted as ``is_active=False``) or the
@@ -243,6 +324,15 @@ def deactivate_pricelist(price_list: PriceList) -> PriceList:
             raise PriceListAssignedToClientsError(locked.name, client_count)
         locked.is_active = False
         locked.save(update_fields=["is_active"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.PRICE_LIST_DEACTIVATED,
+            entity_type=PRICE_LIST_ENTITY_TYPE,
+            entity_id=price_list.pk,
+            field="is_active",
+            old_value=True,
+            new_value=False,
+        )
     # Mutate the caller's object in place, the service's original contract:
     # a later call on the same object (e.g. activate_pricelist) must see the
     # persisted inactive state rather than a stale active flag.
@@ -250,7 +340,11 @@ def deactivate_pricelist(price_list: PriceList) -> PriceList:
     return price_list
 
 
-def activate_pricelist(price_list: PriceList) -> PriceList:
+def activate_pricelist(
+    price_list: PriceList,
+    *,
+    actor: User | None = None,
+) -> PriceList:
     """Re-activate a previously deactivated PriceList.
 
     Deactivation is reversible so an Administrator can bring a list back.
@@ -263,10 +357,13 @@ def activate_pricelist(price_list: PriceList) -> PriceList:
     create + reactivate pair cannot both pass the count check.
 
     Activating an already-active list is a no-op (the operation is
-    idempotent).
+    idempotent), so no audit row is emitted in that case. A real
+    reactivation is recorded as a ``PRICE_LIST_ACTIVATED`` row inside the
+    same transaction.
 
     Args:
         price_list: The PriceList instance to activate.
+        actor: The User performing the reactivation (audit).
 
     Returns:
         The activated PriceList (persisted as ``is_active=True``) or the
@@ -285,6 +382,15 @@ def activate_pricelist(price_list: PriceList) -> PriceList:
             raise PriceListMaxActiveError(active_count, MAX_ACTIVE_PRICELISTS)
         price_list.is_active = True
         price_list.save(update_fields=["is_active"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.PRICE_LIST_ACTIVATED,
+            entity_type=PRICE_LIST_ENTITY_TYPE,
+            entity_id=price_list.pk,
+            field="is_active",
+            old_value=False,
+            new_value=True,
+        )
     return price_list
 
 
@@ -318,6 +424,7 @@ def add_pricelist_item(
     price_list: PriceList,
     product: Product,
     price: Price,
+    actor: User | None = None,
 ) -> PriceListItem:
     """Add a price entry for a Product within a PriceList.
 
@@ -334,6 +441,9 @@ def add_pricelist_item(
     the final guard. The COP domain uses integer pesos only; fractional
     values are rejected rather than silently rounded or truncated.
 
+    The new entry is recorded as a ``PRICE_CHANGED`` audit row inside the
+    same transaction as the insert.
+
     Args:
         price_list: The list the entry belongs to.
         product: The product whose price is being set.
@@ -344,6 +454,7 @@ def add_pricelist_item(
             intentionally not accepted - they could carry fractional values
             that would have to be rounded or truncated, which must never
             happen silently.
+        actor: The User performing the edit (audit).
 
     Returns:
         The newly created, already-persisted PriceListItem.
@@ -368,6 +479,15 @@ def add_pricelist_item(
     try:
         with transaction.atomic():
             item.save()
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_CHANGED,
+                entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
+                entity_id=item.pk,
+                field="price",
+                old_value=None,
+                new_value=item.price,
+            )
     except IntegrityError:
         error = DuplicatePriceListItemError(product.name, price_list.name)
         raise error from None
@@ -379,6 +499,7 @@ def update_pricelist_item(
     *,
     product: Product,
     price: Price,
+    actor: User | None = None,
 ) -> PriceListItem:
     """Update a PriceListItem's product and/or price.
 
@@ -388,12 +509,17 @@ def update_pricelist_item(
     price is a simple in-place update.
 
     All business rules from ``add_pricelist_item`` apply: integer COP
-    prices only, minimum ``MIN_PRICE``, and unique product per list.
+    prices only, minimum ``MIN_PRICE``, and unique product per list. Every
+    change is recorded as a ``PRICE_CHANGED`` audit row inside the same
+    transaction: a price-only edit logs ``field="price"`` old->new; a
+    product switch additionally logs ``field="product"`` (old product -> new
+    product) against the surviving item.
 
     Args:
         item: The existing PriceListItem to update (already persisted).
         product: The new product (may be the same as the current one).
         price: The new price as a whole number of COP.
+        actor: The User performing the edit (audit).
 
     Returns:
         The updated (or re-created) PriceListItem, already persisted.
@@ -408,8 +534,21 @@ def update_pricelist_item(
     if normalized < MIN_PRICE:
         raise PriceBelowMinimumError(normalized, MIN_PRICE)
     if item.product_id == product.pk:
-        item.price = normalized
-        item.save(update_fields=["price"])
+        if item.price == normalized:
+            return item
+        old_price = item.price
+        with transaction.atomic():
+            item.price = normalized
+            item.save(update_fields=["price"])
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_CHANGED,
+                entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
+                entity_id=item.pk,
+                field="price",
+                old_value=old_price,
+                new_value=normalized,
+            )
         return item
     if (
         PriceListItem.objects.filter(price_list=item.price_list, product=product)
@@ -417,7 +556,8 @@ def update_pricelist_item(
         .exists()
     ):
         raise DuplicatePriceListItemError(product.name, item.price_list.name)
-    item.delete()
+    old_product_id = item.product_id
+    old_price = item.price
     new_item = PriceListItem(
         price_list=item.price_list,
         product=product,
@@ -425,24 +565,58 @@ def update_pricelist_item(
     )
     try:
         with transaction.atomic():
+            item.delete()
             new_item.save()
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_CHANGED,
+                entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
+                entity_id=new_item.pk,
+                field="product",
+                old_value=old_product_id,
+                new_value=product.pk,
+            )
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRICE_CHANGED,
+                entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
+                entity_id=new_item.pk,
+                field="price",
+                old_value=old_price,
+                new_value=normalized,
+            )
     except IntegrityError:
         raise DuplicatePriceListItemError(product.name, item.price_list.name) from None
     return new_item
 
 
-def remove_pricelist_item(item: PriceListItem) -> None:
+def remove_pricelist_item(
+    item: PriceListItem,
+    *,
+    actor: User | None = None,
+) -> None:
     """Remove a PriceListItem from its PriceList.
 
     This is a straightforward deletion of a single price entry. The
-    caller is responsible for ensuring the item exists and is the correct
-    one to remove; this function does not enforce additional business
-    rules beyond the deletion itself.
+    removal is recorded as a ``PRICE_CHANGED`` audit row (old price
+    -> removed) inside the same transaction as the delete, so the record
+    is never lost even though the row being audited is gone.
 
     Args:
         item: The PriceListItem to remove (already persisted).
+        actor: The User performing the removal (audit).
     """
-    item.delete()
+    with transaction.atomic():
+        item.delete()
+        log_action(
+            user=actor,
+            action=AuditLog.Action.PRICE_CHANGED,
+            entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
+            entity_id=item.pk,
+            field="price",
+            old_value=item.price,
+            new_value=None,
+        )
 
 
 def resolve_price(client: Client, product: Product) -> int:
