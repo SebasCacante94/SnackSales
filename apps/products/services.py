@@ -15,7 +15,7 @@ transaction as the domain write (``docs/spec-mvp.md`` user story 69).
 
 from __future__ import annotations
 
-from typing import Any, BinaryIO
+from typing import Any
 
 from django.core.files import File
 from django.db import transaction
@@ -34,7 +34,7 @@ def create_product(
     name: str,
     code: str = "",
     description: str = "",
-    photo: File[Any] | BinaryIO | None = None,
+    photo: File[Any] | None = None,
     actor: User | None = None,
 ) -> Product:
     """Create and persist a new active Product.
@@ -81,7 +81,7 @@ def update_product(
     name: str,
     code: str,
     description: str,
-    photo: File[Any] | BinaryIO | None = None,
+    photo: File[Any] | None = None,
     actor: User | None = None,
 ) -> Product:
     """Update a Product's display fields through the service.
