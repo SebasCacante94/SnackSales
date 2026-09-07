@@ -208,7 +208,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride` | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes) |
 | `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
@@ -409,7 +409,9 @@ For the custom (non-Admin) views, keep them disciplined:
   system already provides exactly the base-permissions-plus-individual-
   overrides behavior the PRD requires (FR-005, FR-006, BR-010): a
   `User`'s effective permissions are the union of their `Group`s'
-  permissions and their direct `user_permissions`.
+  permissions and their direct `user_permissions`. **Two seed Groups exist
+  from migration time**: `Administrador` (every catalog permission) and
+  `Usuario general` (the base vendor set).
 - The **permission catalog is defined in code** (`accounts` app), as Django
   `Permission` entries with explicit codenames, per `docs/spec-mvp.md`:
 
@@ -427,6 +429,37 @@ For the custom (non-Admin) views, keep them disciplined:
   keeps the catalog extensible (NFR-005) without a bespoke permissions
   model - adding a permission means adding a codename here, not migrating
   a custom schema.
+- **Ownership and runtime resolution live in `apps/accounts/permissions.py`,**
+  not in `services.py` or scattered views. It holds the catalog constants,
+  `sync_permission_catalog()` (idempotent seed called by data migration
+  `accounts.0003`; it never deletes permissions or manual memberships),
+  the state model, and the services: `has_permission(user, codename)`,
+  `get_effective_permissions(user)`, `permission_states(user)`,
+  `set_user_permission`, `clear_user_permission`, `restore_user_permission`.
+  Effective permissions are `(Group union direct grants) minus explicit
+  revokes` - a revoke always wins, even over a direct grant (BR-010); a
+  superuser bypasses to the full catalog. Explicit revokes are stored as
+  `UserPermissionOverride` rows (`accounts` model, unique per
+  `(user, permission)`); an explicit grant clears the standing override,
+  and `restore` removes both the direct grant and the override.
+  `has_permission` returns `False` for any codename outside the catalog and
+  for inactive Users; enforce with it (not Django's auto-perms, which carry
+  `codename`s like `sales.view_sale`) in Admin/`ModelAdmin` hooks and custom
+  views that gate catalog permissions.
+- **Permission management is a custom screen, not a Django Admin form:**
+  `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
+  full catalog with each permission's source (Group/direct/sin asignar) and
+  effective state, per-row grant/revoke/restore buttons (PRG, no JS), a
+  superuser banner, and count summary. It is entered from a `UserAdmin`
+  action ("Ver y gestionar permisos del usuario") and gated at the view by
+  `users.permissions` (`dispatch` -> `403`), mirroring the service-layer
+  guard - an actor who does not effectively hold `users.permissions` (or is
+  `None`) raises `PermissionManagementNotAllowedError`, and a non-superuser
+  Administrator cannot revoke their own `users.permissions` (raises
+  `CannotRevokeOwnAdminPermissionError`). Every real grant/revoke/restore
+  is audited atomically as one `PERMISSION_CHANGED` row with the before/after
+  state in `AuditLog` (`entity_type="accounts.user"`,
+  `field="permission.<codename>"`).
 - Password recovery uses Django's built-in token-based reset flow over
   email (`EMAIL_BACKEND` is pending a provider decision - see Section 21).
 - **Deactivating a `User` does not invalidate already-issued sessions.**

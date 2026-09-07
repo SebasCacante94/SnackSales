@@ -7,15 +7,21 @@ entity_type, user, and date range; ``entity_id`` is searchable so an
 Administrator can query the history of a single entity efficiently,
 matching the composite ``(entity_type, entity_id)`` index.
 
-Permission model: the standard ``audit.view_auditlog`` permission
-(behind the ``audit.view`` catalog entry) gates the read-only views.
+Permission model: the catalog ``audit.view`` permission (checked through
+``apps.accounts.permissions.has_permission``, which honors effective groups,
+direct grants, revoke overrides, and the superuser bypass) gates the
+read-only views.
 """
 
 from __future__ import annotations
 
+from typing import cast
+
 from django.contrib import admin
 from django.http import HttpRequest
 
+from apps.accounts.models import User
+from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 
 
@@ -88,10 +94,13 @@ class AuditLogAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         request: HttpRequest,
         obj: AuditLog | None = None,
     ) -> bool:
-        """Allow viewing only with the ``audit.view_auditlog`` permission.
+        """Allow viewing only with the catalog ``audit.view`` permission.
 
-        Superusers always pass; other users need the explicit permission
-        so Vendors without it can never browse the audit trail.
+        The effective-value check goes through the accounts permission
+        service so it honors Groups, direct grants, revoke overrides, and
+        the superuser bypass; the standard model permission
+        (``audit.view_auditlog``) cannot express those three-way states.
+        Vendors without ``audit.view`` can never browse the audit trail.
 
         Args:
             request: The request being authorized.
@@ -101,4 +110,4 @@ class AuditLogAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
             True if the user may browse the audit log.
         """
         del obj
-        return request.user.is_superuser or request.user.has_perm("audit.view_auditlog")
+        return has_permission(cast(User, request.user), "audit.view")

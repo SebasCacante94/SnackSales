@@ -72,3 +72,27 @@ class LoginForm(AuthenticationForm):
     @property
     def inactive_user(self) -> User | None:  # noqa: D102
         return self._inactive_user
+
+
+class PermissionActionForm(forms.Form):
+    """Validate one permission-management action from the per-row mini-forms.
+
+    The permission screen posts one small form per catalog row carrying the
+    affected codename and the clicked action; this form rejects anything
+    that is not a well-formed grant/revoke/restore before the service is
+    reached. It validates shape only - permission semantics stay in the
+    accounts permission services (AGENTS.md dependency rules).
+    """
+
+    permission = forms.CharField(
+        max_length=100,
+        widget=forms.HiddenInput,
+    )
+    action = forms.ChoiceField(
+        choices=(
+            ("grant", "grant"),
+            ("revoke", "revoke"),
+            ("restore", "restore"),
+        ),
+        widget=forms.HiddenInput,
+    )

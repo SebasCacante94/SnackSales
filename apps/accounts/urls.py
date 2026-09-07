@@ -1,6 +1,7 @@
 """URL configuration for the accounts application.
 
-Handles login, logout, password reset, and the vendor dashboard.
+Handles login, logout, password reset, the vendor dashboard, and the
+permission-management screen for a single User.
 """
 
 from django.contrib.auth import views as auth_views
@@ -14,6 +15,11 @@ urlpatterns = [
     path("login/", views.LoginView.as_view(), name="login"),
     path("cerrar-sesion/", views.LogoutView.as_view(), name="logout"),
     path("panel/", views.DashboardView.as_view(), name="dashboard"),
+    path(
+        "usuarios/<uuid:pk>/permisos/",
+        views.UserPermissionsView.as_view(),
+        name="user_permissions",
+    ),
     # Password reset
     path(
         "restablecer-contrasena/",

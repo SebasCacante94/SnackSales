@@ -1,17 +1,71 @@
 """Presentation layer views for the accounts domain.
 
-Login, logout, password reset, and the vendor dashboard.
+Login, logout, password reset, the vendor dashboard, and the
+permission-management screen.
 """
 
+from collections.abc import Sequence
+from typing import Any, cast
+from uuid import UUID
+
+from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBase,
+    HttpResponseForbidden,
+)
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.views import View
 
-from apps.accounts.forms import LoginForm
+from apps.accounts.exceptions import (
+    CannotRevokeOwnAdminPermissionError,
+    PermissionManagementNotAllowedError,
+    PermissionNotInCatalogError,
+)
+from apps.accounts.forms import LoginForm, PermissionActionForm
+from apps.accounts.models import User
+from apps.accounts.permissions import (
+    PERMISSIONS_MANAGEMENT_CODENAME,
+    PermissionState,
+    clear_user_permission,
+    has_permission,
+    permission_states,
+    restore_user_permission,
+    set_user_permission,
+)
+
+SECTION_TITLES = {
+    "sales": "Ventas",
+    "customers": "Clientes",
+    "products": "Productos",
+    "price_lists": "Listas de precios",
+    "users": "Usuarios",
+    "audit": "Auditoría",
+}
+
+
+def _group_states_by_section(
+    states: Sequence[PermissionState],
+) -> list[tuple[str, str, list[PermissionState]]]:
+    """Group catalog states into display sections (label, Spanish title, rows).
+
+    The catalog is declared in domain order (all sales entries first, then
+    customers, ...), so a linear scan yields stable, consecutive sections.
+    """
+    sections: list[tuple[str, str, list[PermissionState]]] = []
+    for state in states:
+        prefix = state.codename.split(".", 1)[0]
+        title = SECTION_TITLES.get(prefix, prefix)
+        if sections and sections[-1][0] == prefix:
+            sections[-1][2].append(state)
+        else:
+            sections.append((prefix, title, [state]))
+    return sections
 
 
 class LoginView(auth_views.LoginView):
@@ -77,3 +131,73 @@ class DashboardView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the dashboard page."""
         return render(request, "accounts/dashboard.html")
+
+
+class UserPermissionsView(LoginRequiredMixin, View):
+    """Management screen for one User's effective permissions.
+
+    Only Administrators who effectively hold the ``users.permissions``
+    catalog permission may open it; the check runs in ``dispatch`` so it
+    gates both GET and POST (AGENTS.md section 15: services and views both
+    enforce, not just UI hiding). GET renders the catalog table with each
+    permission's source and effective state; POST applies one per-row
+    action (grant/revoke/restore) through the permission services - which
+    own the transition, audit, and self-protection rules - then redirects
+    back to the same screen (PRG).
+    """
+
+    login_url = "accounts:login"
+
+    def dispatch(
+        self, request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponseBase:
+        """Deny the screen to anyone without the management permission."""
+        if not request.user.is_authenticated:
+            return super().dispatch(request, *args, **kwargs)
+        if not has_permission(request.user, PERMISSIONS_MANAGEMENT_CODENAME):
+            return HttpResponseForbidden(
+                "No tiene permiso para gestionar permisos de usuarios."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the catalog table for the target User."""
+        target = get_object_or_404(User, pk=pk)
+        states = permission_states(target)
+        effective_count = sum(1 for state in states if state.effective)
+        return render(
+            request,
+            "accounts/user_permissions.html",
+            {
+                "target_user": target,
+                "sections": _group_states_by_section(states),
+                "effective_count": effective_count,
+                "total_count": len(states),
+            },
+        )
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Apply one permission action and PRG back to the management screen."""
+        target = get_object_or_404(User, pk=pk)
+        form = PermissionActionForm(request.POST)
+        actor = cast(User, request.user)
+        if form.is_valid():
+            codename = form.cleaned_data["permission"]
+            action = form.cleaned_data["action"]
+            try:
+                if action == "grant":
+                    set_user_permission(target, codename, grant=True, actor=actor)
+                elif action == "revoke":
+                    clear_user_permission(target, codename, actor=actor)
+                elif action == "restore":
+                    restore_user_permission(target, codename, actor=actor)
+                messages.success(request, f"Permiso actualizado: {codename}")
+            except (
+                PermissionNotInCatalogError,
+                PermissionManagementNotAllowedError,
+                CannotRevokeOwnAdminPermissionError,
+            ) as exc:
+                messages.error(request, str(exc))
+        else:
+            messages.error(request, "Solicitud de acción de permiso inválida.")
+        return redirect("accounts:user_permissions", pk=pk)

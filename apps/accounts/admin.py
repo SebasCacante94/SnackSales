@@ -72,6 +72,30 @@ def activate_selected(
         activate_user(user, actor=cast(User, request.user))
 
 
+@admin.action(description="Ver y gestionar permisos del usuario")
+def manage_user_permissions(
+    _modeladmin: "UserAdmin",
+    request: HttpRequest,
+    queryset: QuerySet[User],
+) -> HttpResponseRedirect | None:
+    """Redirect to the permission-management screen for exactly one User.
+
+    An admin action may return an HttpResponse, which Django uses directly
+    as the response. A single selected User is sent to the custom
+    ``accounts:user_permissions`` screen; any other selection size is
+    rejected with an error message rather than guessing at intent.
+    """
+    if queryset.count() != 1:
+        messages.error(
+            request,
+            "Seleccione exactamente un usuario para gestionar sus permisos.",
+        )
+        return None
+    return HttpResponseRedirect(
+        reverse("accounts:user_permissions", args=[str(queryset.get().pk)])
+    )
+
+
 @admin.register(User)
 class UserAdmin(DjangoUserAdmin):  # type: ignore[type-arg]
     """Admin for the custom User model with email as the primary field.
@@ -93,7 +117,7 @@ class UserAdmin(DjangoUserAdmin):  # type: ignore[type-arg]
     list_filter = ("is_active", "is_staff", "groups")
     search_fields = ("email", "first_name", "last_name")
     ordering = ("email",)
-    actions = (deactivate_selected, activate_selected)
+    actions = (deactivate_selected, activate_selected, manage_user_permissions)
     readonly_fields = ("last_login", "date_joined")
 
     fieldsets = (

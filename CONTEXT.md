@@ -19,12 +19,16 @@ User con control total del sistema: gestiona usuarios, clientes, productos, list
 _Avoid_: admin, administrador (en código usar `admin`)
 
 **Group**:
-Conjunto de permisos asignado a un User. Representa el rol del usuario. Los permisos efectivos de un User son la unión de los permisos de sus Groups y sus permisos directos.
+Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos Groups semilla son `Administrador` (todos los permisos del catálogo) y `Usuario general` (conjunto base). Los permisos efectivos de un User son la unión de los permisos de sus Groups y sus concesiones directas, menos las revocaciones explícitas.
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`, `customers.edit`). El catálogo se define en código y es extensible.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permissions.py`, 21 codenames) y se siembra en la base por la migración `accounts.0003` (idempotente, nunca borra asignaciones existentes). Es extensible.
 _Avoid_: permiso, derecho
+
+**PermissionOverride**:
+Marcador que revoca un Permission concreto para un User, de forma que permanece revocado aunque un Group lo conceda. Una revocación explícita siempre vence a una concesión (incluso directa); el código de resolución estatal es `PermissionState` (`effective` + `source`) en `apps/accounts/permissions.py`.
+_Avoid_: override (en español), excepción de permiso
 
 ### Business Entities
 
@@ -85,3 +89,6 @@ _Avoid_: resolución de precio, lookup de precio
 - At most 5 PriceLists can be active at once (the default counts toward the cap); reactivating a deactivated PriceList requires an available slot.
 - Deactivating a User does not invalidate existing sessions.
 - A Sale always generates a Receipt atomically in the same transaction; a Sale without a Receipt cannot exist.
+- The effective permissions of a User are (Group permissions union direct grants) minus explicit revokes; a revoke always wins, even over a direct grant.
+- Explicitly granting a permission clears any standing revoke; restoring removes both the direct grant and the revoke.
+- A non-superuser Administrator can never revoke their own `users.permissions` (management would strand the account).

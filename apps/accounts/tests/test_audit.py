@@ -321,17 +321,17 @@ class TestApplyUserPermissionsAudit:
             first_name="Ana",
             last_name="Gómez",
         )
-        Group.objects.create(name="Administrador")
+        Group.objects.create(name="Vendedores")
         apply_user_permissions(
             target,
-            target_group_names={"Administrador"},
+            target_group_names={"Vendedores"},
             target_permission_codenames=set(),
             actor=administrator,
         )
         rows = AuditLog.objects.filter(
             action=AuditLog.Action.PERMISSION_CHANGED,
             entity_id=target.pk,
-            field="group.Administrador",
+            field="group.Vendedores",
         )
         assert rows.count() == 1
         row = rows.get()
@@ -347,7 +347,7 @@ class TestApplyUserPermissionsAudit:
             first_name="Ana",
             last_name="Gómez",
         )
-        group = Group.objects.create(name="Administrador")
+        group = Group.objects.create(name="Vendedores")
         target.groups.add(group)
         apply_user_permissions(
             target,
@@ -358,7 +358,7 @@ class TestApplyUserPermissionsAudit:
         rows = AuditLog.objects.filter(
             action=AuditLog.Action.PERMISSION_CHANGED,
             entity_id=target.pk,
-            field="group.Administrador",
+            field="group.Vendedores",
         )
         assert rows.count() == 1
         row = rows.get()
@@ -480,10 +480,10 @@ class TestApplyUserPermissionsAudit:
             first_name="Ana",
             last_name="Gómez",
         )
-        Group.objects.create(name="Administrador")
+        Group.objects.create(name="Vendedores")
         apply_user_permissions(
             target,
-            target_group_names={"Administrador"},
+            target_group_names={"Vendedores"},
             target_permission_codenames=set(),
             actor=administrator,
         )

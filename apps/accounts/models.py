@@ -53,3 +53,55 @@ class User(UUIDModel, AbstractUser):
                 name="user_first_and_last_name_not_empty",
             ),
         ]
+
+
+class UserPermissionOverride(UUIDModel):
+    """Explicit revoke override for a permission a User would otherwise hold.
+
+    Django's built-in permission storage only models positive grants
+    (Group memberships and ``user.user_permissions``); the effective vector
+    is a plain union. This row models the complementary, explicitly negative
+    override that revokes a permission the target would otherwise inherit
+    from one of their Groups (BR-010). Presence of a row means ``revoke``
+    and always wins on read: effective = (group OR direct) AND NOT revoked.
+
+    Attributes:
+        user: The User whose effective permission is overridden.
+        permission: The catalog Permission being revoked (FK to
+            ``auth.Permission``, not a new permission entity - per spec-mvp,
+            Django's native Permission model is the storage).
+        created_at: When the override was recorded.
+    """
+
+    user = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.CASCADE,
+        related_name="permission_overrides",
+        verbose_name="usuario",
+    )
+    permission = models.ForeignKey(
+        "auth.Permission",
+        on_delete=models.CASCADE,
+        related_name="user_overrides",
+        verbose_name="permiso",
+    )
+    created_at = models.DateTimeField(
+        "fecha de creación",
+        auto_now_add=True,
+    )
+
+    class Meta:
+        """Metadata for the override model."""
+
+        verbose_name = "anulación de permiso"
+        verbose_name_plural = "anulaciones de permiso"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "permission"],
+                name="unique_user_permission_override",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Describe the override in user-facing terms."""
+        return f"{self.user} - revoca {self.permission.codename}"

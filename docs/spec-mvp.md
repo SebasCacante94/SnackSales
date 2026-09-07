@@ -140,8 +140,12 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - `first_name` and `last_name` are mandatory for Users who can register sales (Vendors)
 - Django Groups represent roles: "Administrador" and "Usuario general"
 - Django's native Permission model with custom codenames defined declaratively in code
-- Effective permissions = union of Group permissions + direct User permissions
+- Effective permissions = (Group permissions union direct grants) minus explicit revokes; a revoke always beats a grant, even a direct one
 - Individual permissions can both grant and revoke inherited permissions
+- The declarative catalog (21 codenames) lives in `apps/accounts/permissions.py` and is seeded into Django Permissions plus the two role Groups by migration `accounts.0003` through `sync_permission_catalog()` (idempotent; never deletes existing assignments)
+- `UserPermissionOverride` rows record explicit revokes; an explicit grant clears the standing override; `restore` removes both
+- Effective resolution at runtime lives in `apps/accounts/permissions.py`: `has_permission(user, codename)` and `get_effective_permissions(user)` (superusers always hold the full catalog)
+- Permission management is a custom screen (`accounts:user_permissions` at `usuarios/<uuid:pk>/permisos/`, per-row grant/revoke/restore buttons) reachable from a `UserAdmin` action and gated by the `users.permissions` catalog permission; each real change emits one `PERMISSION_CHANGED` AuditLog row with the before/after state
 - `is_active` controls access; deactivation does not invalidate existing sessions
 - No UserProfile model unless a future requirement justifies it
 
