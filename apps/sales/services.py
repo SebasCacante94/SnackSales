@@ -406,7 +406,7 @@ def modify_sale(
                 unit_price = resolve_price(locked.client, product)
                 subtotal = Decimal(unit_price) * quantity
                 new_total += subtotal
-                _new_item = SaleItem.objects.create(
+                _new_item: SaleItem = SaleItem.objects.create(
                     sale=locked,
                     product=product,
                     quantity=quantity,
