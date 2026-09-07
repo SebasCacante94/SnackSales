@@ -69,14 +69,14 @@ def _login_http_client() -> HttpClient:
 
 
 def _registered_sale(
-    vendor: User,
+    actor: User,
     client_obj: Client,
     product: Product,
     quantity: int = 2,
 ) -> Sale:
     """Register a Sale through the service and return it."""
     return register_sale(
-        vendor=vendor,
+        actor=actor,
         client=client_obj,
         items=[{"product": product, "quantity": quantity}],
         render_snapshot=lambda _s: "<p>comprobante</p>",
@@ -617,7 +617,7 @@ class TestVendorModifyPost:
         add_pricelist_item(client_obj.price_list, p1, 1500)
         add_pricelist_item(client_obj.price_list, p2, 2000)
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client_obj,
             items=[
                 {"product": p1, "quantity": 2},

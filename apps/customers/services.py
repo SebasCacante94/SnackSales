@@ -298,17 +298,18 @@ def update_client(
         setattr(client, field, new_values[field])
 
     with transaction.atomic():
-        client.save(update_fields=updated_fields)
-        for field in changed_fields:
-            log_action(
-                user=actor,
-                action=AuditLog.Action.CLIENT_UPDATED,
-                entity_type=CLIENT_ENTITY_TYPE,
-                entity_id=client.pk,
-                field=field,
-                old_value=old_values[field],
-                new_value=new_values[field],
-            )
+        if changed_fields:
+            client.save(update_fields=changed_fields)
+            for field in changed_fields:
+                log_action(
+                    user=actor,
+                    action=AuditLog.Action.CLIENT_UPDATED,
+                    entity_type=CLIENT_ENTITY_TYPE,
+                    entity_id=client.pk,
+                    field=field,
+                    old_value=old_values[field],
+                    new_value=new_values[field],
+                )
     return client
 
 

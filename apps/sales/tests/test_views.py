@@ -53,14 +53,14 @@ def _login_admin() -> Client:
 
 
 def _make_sale(
-    vendor: User,
+    actor: User,
     client: ClientModel,
     product: Product,
     quantity: int = 2,
 ) -> Sale:
     """Register a sale and return it."""
     return register_sale(
-        vendor=vendor,
+        actor=actor,
         client=client,
         items=[{"product": product, "quantity": quantity}],
         render_snapshot=lambda _s: "<p>comprobante</p>",
@@ -103,7 +103,7 @@ class TestAdminSalesListContent:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product, quantity=3)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=3)
 
         client = _login_admin()
         response = client.get(reverse("sales:admin_sales_list"))
@@ -132,7 +132,7 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        _make_sale(vendor, client_obj, product)
+        _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         today = timezone.localdate().isoformat()
@@ -149,7 +149,7 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -192,8 +192,12 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale_a = _make_sale(vendor_a, client_obj, product, quantity=2)
-        sale_b = _make_sale(vendor_b, client_obj, product, quantity=3)
+        sale_a = _make_sale(
+            actor=vendor_a, client=client_obj, product=product, quantity=2
+        )
+        sale_b = _make_sale(
+            actor=vendor_b, client=client_obj, product=product, quantity=3
+        )
 
         client = _login_admin()
         response = client.get(
@@ -210,7 +214,7 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -226,7 +230,7 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -257,7 +261,7 @@ class TestAdminSalesListFilters:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         # Submit the internal enum value (not the Spanish label)
@@ -279,8 +283,8 @@ class TestAdminSalesAggregatedTotals:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        _make_sale(vendor, client_obj, product, quantity=2)
-        _make_sale(vendor, client_obj, product, quantity=3)
+        _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
+        _make_sale(actor=vendor, client=client_obj, product=product, quantity=3)
 
         client = _login_admin()
         response = client.get(reverse("sales:admin_sales_list"))
@@ -297,9 +301,9 @@ class TestAdminSalesAggregatedTotals:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        _make_sale(vendor, client_obj, product, quantity=2)
-        _make_sale(vendor, client_obj, product, quantity=1)
-        _make_sale(other_vendor, client_obj, product, quantity=5)
+        _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
+        _make_sale(actor=vendor, client=client_obj, product=product, quantity=1)
+        _make_sale(actor=other_vendor, client=client_obj, product=product, quantity=5)
 
         client = _login_admin()
         response = client.get(
@@ -318,7 +322,7 @@ class TestAdminSalesAggregatedTotals:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        _make_sale(vendor, client_obj, product, quantity=2)
+        _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
 
         client = _login_admin()
         # Filter by cancelled status when only active sales exist
@@ -364,7 +368,7 @@ class TestAdminSaleDetail:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = Client()
         client.login(email="noperm@example.com", password=ADMIN_PASSWORD)
@@ -390,7 +394,7 @@ class TestAdminSaleDetail:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -411,7 +415,7 @@ class TestAdminSaleReceipt:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -439,7 +443,7 @@ class TestAdminSaleReceipt:
         )
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 2000)
-        sale = _make_sale(vendor, client_obj, product, quantity=1)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=1)
 
         client = _login_admin()
         response = client.get(
@@ -458,7 +462,7 @@ class TestAdminSaleReceipt:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product, quantity=3)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=3)
 
         client = _login_admin()
         response = client.get(
@@ -475,7 +479,7 @@ class TestAdminSaleReceipt:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = _login_admin()
         response = client.get(
@@ -491,7 +495,7 @@ class TestAdminSaleReceipt:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
 
         client = Client()
         client.login(email="noperm@example.com", password=ADMIN_PASSWORD)
@@ -506,7 +510,7 @@ class TestAdminSaleReceipt:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product, quantity=2)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
 
         client = _login_admin()
         response = client.get(
@@ -532,7 +536,7 @@ class TestAdminSalesDateFilterTimezoneAware:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
         # Force created_at to midnight Bogota = 05:00 UTC
         bogota_midnight = timezone.make_aware(
             datetime.datetime(2026, 3, 15, 0, 0, 0),
@@ -555,7 +559,7 @@ class TestAdminSalesDateFilterTimezoneAware:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
         # Force created_at to 23:59 Bogota = 04:59 UTC
         bogota_end_of_day = timezone.make_aware(
             datetime.datetime(2026, 3, 15, 23, 59, 0),
@@ -578,7 +582,7 @@ class TestAdminSalesDateFilterTimezoneAware:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
         # Force created_at to midnight Bogota Mar 16 = 05:00 UTC Mar 16
         bogota_next_day = timezone.make_aware(
             datetime.datetime(2026, 3, 16, 0, 0, 0),
@@ -601,7 +605,7 @@ class TestAdminSalesDateFilterTimezoneAware:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
         bogota_noon = timezone.make_aware(
             datetime.datetime(2026, 6, 1, 12, 0, 0),
             timezone.get_current_timezone(),
@@ -623,7 +627,7 @@ class TestAdminSalesDateFilterTimezoneAware:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
 
-        sale = _make_sale(vendor, client_obj, product)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
         bogota_late = timezone.make_aware(
             datetime.datetime(2026, 6, 30, 23, 59, 0),
             timezone.get_current_timezone(),
@@ -649,7 +653,7 @@ class TestAdminSaleDetailPrefetch:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product, quantity=2)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
 
         admin = _login_admin()
         with CaptureQueriesContext(connection) as ctx:
@@ -669,7 +673,7 @@ class TestAdminSaleDetailPrefetch:
         client_obj = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(vendor, client_obj, product, quantity=2)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
 
         admin = _login_admin()
         with CaptureQueriesContext(connection) as ctx:

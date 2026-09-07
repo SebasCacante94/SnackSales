@@ -129,22 +129,21 @@ def update_product(
             changed.append(("photo", old_photo_name or "", new_photo_name or ""))
 
     with transaction.atomic():
-        product.name = stripped_name
-        product.code = code.strip()
-        product.description = description.strip()
-        if photo is not None:
-            product.photo = photo
-        product.save()
-        for field, old_value, new_value in changed:
-            log_action(
-                user=actor,
-                action=AuditLog.Action.PRODUCT_UPDATED,
-                entity_type=PRODUCT_ENTITY_TYPE,
-                entity_id=product.pk,
-                field=field,
-                old_value=old_value,
-                new_value=new_value,
-            )
+        if changed:
+            for field, _, new_value in changed:
+                setattr(product, field, new_value)
+            update_fields = [field for field, _, _ in changed]
+            product.save(update_fields=update_fields)
+            for field, old_value, new_value in changed:
+                log_action(
+                    user=actor,
+                    action=AuditLog.Action.PRODUCT_UPDATED,
+                    entity_type=PRODUCT_ENTITY_TYPE,
+                    entity_id=product.pk,
+                    field=field,
+                    old_value=old_value,
+                    new_value=new_value,
+                )
     return product
 
 

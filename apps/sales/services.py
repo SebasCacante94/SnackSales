@@ -130,7 +130,7 @@ def _validate_quantities(
 
 def register_sale(
     *,
-    vendor: User,
+    actor: User,
     client: Client,
     items: list[SaleItemInput],
     render_snapshot: Callable[..., str] | None = None,
@@ -156,8 +156,13 @@ def register_sale(
     transaction; if it raises, the entire operation rolls back - Sale,
     SaleItems, Receipt, and receipt sequence number.
 
+    The ``actor`` parameter follows the service-layer convention for audit
+    attribution: the acting Vendor is recorded as the AuditLog ``user`` and
+    also becomes the ``vendor`` on the Sale (since a Sale must have a
+    registering Vendor, BR-007).
+
     Args:
-        vendor: The User registering the sale.
+        actor: The Vendor registering the sale (also recorded as the Sale's vendor).
         client: The Client receiving the sale (must be active).
         items: The requested product lines. A Product may appear at most
             once per Sale (DB ``unique_sale_product``); a duplicate raises
@@ -186,7 +191,7 @@ def register_sale(
         if not current_client.is_active:
             raise InactiveClientError(current_client.display_name)
 
-        sale = Sale.objects.create(client=current_client, vendor=vendor)
+        sale = Sale.objects.create(client=current_client, vendor=actor)
         total = Decimal("0")
         for entry in items:
             product = entry["product"]
@@ -215,7 +220,7 @@ def register_sale(
             receipt.html_content = render_snapshot(sale)
             receipt.save(update_fields=["html_content"])
         log_action(
-            user=vendor,
+            user=actor,
             action=AuditLog.Action.SALE_REGISTERED,
             entity_type=SALE_ENTITY_TYPE,
             entity_id=sale.pk,
@@ -401,7 +406,7 @@ def modify_sale(
                 unit_price = resolve_price(locked.client, product)
                 subtotal = Decimal(unit_price) * quantity
                 new_total += subtotal
-                new_item = SaleItem.objects.create(
+                _new_item = SaleItem.objects.create(
                     sale=locked,
                     product=product,
                     quantity=quantity,
@@ -414,7 +419,7 @@ def modify_sale(
                     action=AuditLog.Action.SALE_MODIFIED,
                     entity_type=SALE_ENTITY_TYPE,
                     entity_id=sale.pk,
-                    field=f"item.{new_item.pk}.quantity",
+                    field=f"item.{product.pk}.quantity",
                     old_value=None,
                     new_value=quantity,
                 )
@@ -423,7 +428,7 @@ def modify_sale(
                     action=AuditLog.Action.SALE_MODIFIED,
                     entity_type=SALE_ENTITY_TYPE,
                     entity_id=sale.pk,
-                    field=f"item.{new_item.pk}.unit_price",
+                    field=f"item.{product.pk}.unit_price",
                     old_value=None,
                     new_value=unit_price,
                 )

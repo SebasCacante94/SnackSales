@@ -13,6 +13,10 @@ function inside the same transaction that performs the audited write:
 a rollback of the business operation rolls the AuditLog row back too,
 and a failure to record the audit row aborts the operation, so a
 sensitive operation can never commit without its audit trail.
+
+Serialization is strict: only the types listed in ``serialize_value``
+are accepted. An unknown type raises ``TypeError`` so the transaction
+rolls back rather than recording an ambiguous value.
 """
 
 from __future__ import annotations
@@ -25,6 +29,12 @@ from apps.accounts.models import User
 from apps.audit.models import AuditLog
 
 
+class AuditSerializationError(TypeError):
+    """Raised when a value cannot be deterministically serialized for AuditLog."""
+
+    pass
+
+
 def serialize_value(value: object | None) -> str | None:
     """Serialize a value to a deterministic, stable audit string.
 
@@ -34,11 +44,18 @@ def serialize_value(value: object | None) -> str | None:
     primary key, which keeps ForeignKey changes explicit and stable even
     if the referenced row is later renamed.
 
+    Unsupported types raise ``AuditSerializationError`` so the calling
+    transaction rolls back instead of persisting a potentially ambiguous
+    string representation.
+
     Args:
         value: The raw Python value captured before/after a change.
 
     Returns:
         The canonical text form, or ``None`` for the null value.
+
+    Raises:
+        AuditSerializationError: If ``value`` is not a supported type.
     """
     if value is None:
         return None
@@ -57,7 +74,11 @@ def serialize_value(value: object | None) -> str | None:
     pk = getattr(value, "pk", None)
     if pk is not None:
         return str(pk)
-    return str(value)
+    raise AuditSerializationError(
+        f"Unsupported type for audit serialization: {type(value).__name__}. "
+        "Only None, bool, UUID, Decimal, int, date, datetime, time, str, "
+        "and model instances (with a pk) are supported."
+    )
 
 
 def log_action(

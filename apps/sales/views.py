@@ -485,7 +485,7 @@ class VendorConfirmSaleView(View):
         ]
         try:
             sale = register_sale(
-                vendor=cast(User, request.user),
+                actor=cast(User, request.user),
                 client=summary["client"],
                 items=items,
                 render_snapshot=lambda s: render_to_string(

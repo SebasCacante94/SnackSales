@@ -86,7 +86,7 @@ class TestRegisterSale:
         year = _current_year()
 
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[
                 {"product": chip1, "quantity": 2},
@@ -126,7 +126,7 @@ class TestRegisterSale:
         client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
@@ -143,7 +143,7 @@ class TestRegisterSale:
         client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
@@ -161,7 +161,7 @@ class TestRegisterSale:
         item_row = add_pricelist_item(client.price_list, product, 1500)
 
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 2}],
         )
@@ -182,12 +182,12 @@ class TestRegisterSale:
         year = _current_year()
 
         first = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
         second = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 2}],
         )
@@ -207,7 +207,7 @@ class TestRegisterSale:
         current_year = _current_year()
 
         sale_2026 = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
@@ -217,7 +217,7 @@ class TestRegisterSale:
         )
         with patch("apps.sales.services.timezone.localtime", return_value=fake_2027):
             sale_2027 = register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 1}],
             )
@@ -239,7 +239,7 @@ class TestRegisterSale:
 
         with pytest.raises(InactiveClientError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 1}],
             )
@@ -258,7 +258,7 @@ class TestRegisterSale:
 
         with pytest.raises(UnresolvablePriceError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 1}],
             )
@@ -278,7 +278,7 @@ class TestRegisterSale:
 
         with pytest.raises(InvalidQuantityError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 0}],
             )
@@ -295,7 +295,7 @@ class TestRegisterSale:
 
         with pytest.raises(InvalidQuantityError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": True}],
             )
@@ -311,7 +311,7 @@ class TestRegisterSale:
         client = ClientFactory()
 
         with pytest.raises(EmptySaleItemsError):
-            register_sale(vendor=vendor, client=client, items=[])
+            register_sale(actor=vendor, client=client, items=[])
 
         assert not Sale.objects.exists()
         assert not ReceiptSequence.objects.exists()
@@ -327,7 +327,7 @@ class TestRegisterSale:
 
         with pytest.raises(IntegrityError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[
                     {"product": product, "quantity": 1},
@@ -357,7 +357,7 @@ class TestRegisterSaleAtomicity:
 
         with pytest.raises(RuntimeError, match="rendering boom"):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 2}],
                 render_snapshot=_explode,
@@ -383,7 +383,7 @@ class TestRegisterSaleAtomicity:
         add_pricelist_item(client.price_list, product, 1500)
 
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
             render_snapshot=_capture,
@@ -428,7 +428,7 @@ class TestReceiptNumberConcurrency:
             try:
                 barrier.wait()
                 register_sale(
-                    vendor=vendor,
+                    actor=vendor,
                     client=clients[index],
                     items=[{"product": product, "quantity": index + 1}],
                 )

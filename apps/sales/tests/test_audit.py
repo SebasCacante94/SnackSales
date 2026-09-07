@@ -35,7 +35,7 @@ class TestRegisterSaleAudit:
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 2}],
         )
@@ -70,7 +70,7 @@ class TestRegisterSaleAudit:
         )
         with pytest.raises(AuditLogWriteError):
             register_sale(
-                vendor=vendor,
+                actor=vendor,
                 client=client,
                 items=[{"product": product, "quantity": 1}],
             )
@@ -90,7 +90,7 @@ class TestModifySaleAudit:
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 2}],
         )
@@ -118,7 +118,7 @@ class TestModifySaleAudit:
         assert row.entity_type == "sales.sale"
 
     def test_new_line_should_record_quantity_and_unit_price(self) -> None:
-        """Adding a product records quantity and unit_price against the new item."""
+        """Adding a product records quantity and unit_price against the product_id."""
         sale, vendor, client, _product = self._active_sale()
         existing = SaleItem.objects.get(sale=sale)
         new_product = ProductFactory()
@@ -131,7 +131,6 @@ class TestModifySaleAudit:
                 {"item": None, "product": new_product, "quantity": 1},
             ],
         )
-        new_item = SaleItem.objects.get(sale=sale, product=new_product)
         rows = list(
             AuditLog.objects.filter(
                 action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
@@ -140,8 +139,8 @@ class TestModifySaleAudit:
         assert len(rows) == 2
         by_field = {row.field: row.new_value for row in rows}
         assert by_field == {
-            f"item.{new_item.pk}.quantity": "1",
-            f"item.{new_item.pk}.unit_price": "2000",
+            f"item.{new_product.pk}.quantity": "1",
+            f"item.{new_product.pk}.unit_price": "2000",
         }
         assert all(row.user_id == vendor.pk for row in rows)
         for row in rows:
@@ -177,7 +176,7 @@ class TestCancelSaleAudit:
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
@@ -200,7 +199,7 @@ class TestCancelSaleAudit:
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         sale = register_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             items=[{"product": product, "quantity": 1}],
         )

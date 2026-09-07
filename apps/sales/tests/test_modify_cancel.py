@@ -54,7 +54,7 @@ def _default_pricelist() -> PriceList:
 
 def _register_active_sale(
     *,
-    vendor: User,
+    actor: User,
     client: Client,
     lines: list[tuple[Any, int, int]],
 ) -> Sale:
@@ -71,7 +71,7 @@ def _register_active_sale(
     for product, _quantity, price in lines:
         add_pricelist_item(client.price_list, product, price)
     return register_sale(
-        vendor=vendor,
+        actor=actor,
         client=client,
         items=[
             {"product": product, "quantity": quantity}
@@ -124,7 +124,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 1, 1500)]
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         assert sale.status == Sale.Status.ACTIVE
 
@@ -138,7 +138,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 1, 1500)]
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         cancel_sale(sale=sale, actor=vendor)
 
@@ -153,7 +153,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 1, 1500)]
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
         with pytest.raises(SaleNotOwnedByVendorError):
@@ -168,7 +168,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 1, 1500)]
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
         cancel_sale(sale=sale, actor=admin)
@@ -185,7 +185,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 1, 1500)]
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
         cancel_sale(sale=sale, actor=group_admin)
@@ -198,7 +198,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
         receipt = Receipt.objects.get(sale=sale)
@@ -217,7 +217,7 @@ class TestCancelSale:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
         modify_sale(
@@ -245,7 +245,7 @@ class TestModifySaleOwnership:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
 
@@ -265,7 +265,7 @@ class TestModifySaleOwnership:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
 
@@ -292,7 +292,7 @@ class TestModifySaleLifecycle:
         product1 = ProductFactory()
         product2 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
         )
@@ -318,7 +318,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product1, 2, 1500)]
+            actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
 
@@ -337,7 +337,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
 
@@ -359,7 +359,7 @@ class TestModifySaleLifecycle:
         product1 = ProductFactory()
         product2 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product1, 2, 1500)]
+            actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
         add_pricelist_item(client.price_list, product2, 2000)
@@ -386,7 +386,7 @@ class TestModifySaleLifecycle:
         product1 = ProductFactory()
         product2 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product1, 2, 1500)]
+            actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
         add_pricelist_item(client.price_list, product2, 2000)
@@ -417,7 +417,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
         deactivate_product(product)
@@ -440,7 +440,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
 
@@ -463,7 +463,7 @@ class TestModifySaleLifecycle:
         product1 = ProductFactory()
         product2 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
         )
@@ -484,7 +484,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
         cancel_sale(sale=sale, actor=vendor)
@@ -509,7 +509,7 @@ class TestModifySaleNoOp:
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product, 2, 1500)]
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
 
@@ -535,7 +535,7 @@ class TestModifySaleAtomicity:
         product1 = ProductFactory()
         product2 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
         )
@@ -572,7 +572,7 @@ class TestModifySaleAtomicity:
         product_a = ProductFactory()
         product_c = ProductFactory(is_active=False)
         sale = _register_active_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             lines=[(product_a, 2, 1500)],
         )
@@ -614,7 +614,7 @@ class TestModifySalePriceResolution:
         add_pricelist_item(client_list, product2, 2000)
         add_pricelist_item(_default_pricelist(), product2, 2500)
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product1, 2, 1500)]
+            actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
 
@@ -638,7 +638,7 @@ class TestModifySalePriceResolution:
         product1 = ProductFactory()
         product3 = ProductFactory()
         sale = _register_active_sale(
-            vendor=vendor, client=client, lines=[(product1, 2, 1500)]
+            actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
 
@@ -673,7 +673,7 @@ class TestModifySalePriceResolution:
         product_b = ProductFactory(name="Papas BBQ")
 
         sale = _register_active_sale(
-            vendor=vendor,
+            actor=vendor,
             client=client,
             lines=[(product_a, 2, 1000)],
         )
