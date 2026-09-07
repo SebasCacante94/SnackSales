@@ -172,6 +172,11 @@ Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
   transaction, and raise domain exceptions.
 - Must not: import anything from `django.http` (`HttpRequest`, `HttpResponse`),
   know about HTMX headers, or render templates. Services never know HTTP exists.
+- Domain services that emit audit records accept an `actor: User | None = None`
+  keyword argument (per `docs/spec-mvp.md` Audit system); the actor is recorded
+  as `AuditLog.user`. For sales services, the actor is the registering Vendor
+  (e.g., `register_sale(actor: User, ...)`, `modify_sale(actor: User, ...)`,
+  `cancel_sale(actor: User, ...)`).
 
 **Persistence Layer** - Django Models.
 - Define fields, constraints, indexes, and `Meta` options (including custom
