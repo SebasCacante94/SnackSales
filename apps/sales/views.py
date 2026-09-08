@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, TypedDict, cast
 
 from django.contrib import messages
-from django.contrib.auth.decorators import login_required, permission_required
+from django.contrib.auth.decorators import login_required
 from django.db.models import Count, DecimalField, QuerySet, Sum
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -22,6 +22,10 @@ from django.utils.decorators import method_decorator
 from django.views import View
 
 from apps.accounts.models import User
+from apps.accounts.permissions import (
+    ViewDecorator,
+    require_catalog_permission,
+)
 from apps.customers.models import Client
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
@@ -55,14 +59,14 @@ from apps.sales.services import (
     register_sale,
 )
 
-SALES_VIEW_PERMISSION = [
+SALES_VIEW_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    permission_required("sales.view_sale", raise_exception=True),
+    require_catalog_permission("sales.view"),
 ]
 
-SALES_CREATE_PERMISSION = [
+SALES_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    permission_required("sales.add_sale", raise_exception=True),
+    require_catalog_permission("sales.create"),
 ]
 
 SESSION_CART_KEY = "sale_cart"

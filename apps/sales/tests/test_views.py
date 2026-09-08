@@ -38,9 +38,9 @@ def _default_pricelist() -> PriceList:
 
 
 def _make_admin() -> User:
-    """Create a persisted admin user granted the sales.view permission."""
+    """Create a persisted admin user granted the sales.view catalog perm."""
     admin = AdminFactory(email=ADMIN_EMAIL)
-    admin.user_permissions.add(*Permission.objects.filter(codename="view_sale"))
+    admin.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
     return admin  # type: ignore[return-value]
 
 

@@ -4,8 +4,8 @@ Covers the "Mis ventas" list, the sale detail page, modification (with the
 HTMX addable-products fragment), and cancellation through the real views
 and the real PostgreSQL database (``@pytest.mark.django_db``). Groups cover
 ownership enforcement (BR-007), the cancelled-sale read-only rule, price
-freezing on modify (BR-005), and permission enforcement (``sales.view_sale``
-for the read views, ``sales.add_sale`` for modify and cancel).
+freezing on modify (BR-005), and permission enforcement (``sales.view``
+for the read views, ``sales.create`` for modify and cancel).
 """
 
 import html
@@ -45,10 +45,10 @@ def _default_pricelist() -> PriceList:
 
 
 def _vendor_with_create_and_view_permission() -> User:
-    """Create a persisted Vendor with sales create/view permissions."""
+    """Create a persisted Vendor with the sales.create/sales.view catalog perms."""
     vendor = cast(User, VendorFactory(email=VENDOR_EMAIL))
     vendor.user_permissions.add(
-        *Permission.objects.filter(codename__in=["add_sale", "view_sale"])
+        *Permission.objects.filter(codename__in=["sales.create", "sales.view"])
     )
     return vendor
 
@@ -409,7 +409,7 @@ class TestAdminCancelAnotherVendorSale:
 
 
 class TestVendorModifyRequiresPermission:
-    """Modifying a Sale requires the sales.add_sale permission."""
+    """Modifying a Sale requires the sales.create permission."""
 
     def test_anonymous_redirects_to_login(self) -> None:
         """Unauthenticated users are redirected to login."""
@@ -419,7 +419,7 @@ class TestVendorModifyRequiresPermission:
         assert "login" in response.get("Location", "")
 
     def test_vendor_without_permission_gets_403(self) -> None:
-        """A user without sales.add_sale cannot access the modify form."""
+        """A user without sales.create cannot access the modify form."""
         VendorFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
@@ -805,7 +805,7 @@ class TestModifyProductListContent:
 
 
 class TestVendorCancelRequiresPermission:
-    """Cancelling a Sale requires the sales.add_sale permission."""
+    """Cancelling a Sale requires the sales.create permission."""
 
     def test_anonymous_redirects_to_login(self) -> None:
         """Unauthenticated users are redirected to login."""
@@ -815,7 +815,7 @@ class TestVendorCancelRequiresPermission:
         assert "login" in response.get("Location", "")
 
     def test_vendor_without_permission_gets_403(self) -> None:
-        """A user without sales.add_sale cannot cancel a Sale."""
+        """A user without sales.create cannot cancel a Sale."""
         VendorFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)

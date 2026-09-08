@@ -37,12 +37,15 @@ this use case.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import wraps
+from typing import Any, cast
 
 from django.apps import apps as django_apps
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from apps.accounts.exceptions import (
@@ -50,13 +53,10 @@ from apps.accounts.exceptions import (
     PermissionManagementNotAllowedError,
     PermissionNotInCatalogError,
 )
-from apps.accounts.models import UserPermissionOverride
+from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.services import USER_ENTITY_TYPE
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
-
-if TYPE_CHECKING:
-    from apps.accounts.models import User
 
 ADMINISTRATOR_GROUP_NAME = "Administrador"
 DEFAULT_GROUP_NAME = "Usuario general"
@@ -328,6 +328,43 @@ def has_permission(user: User, codename: str) -> bool:
     if user.is_superuser:
         return True
     return codename in get_effective_permissions(user)
+
+
+ViewDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
+"""Type of decorators that wrap a view callable, e.g. ``login_required``.
+
+Shared across the custom views (sales, customers, products) that gate
+catalog permissions with a list of decorators; ``require_catalog_permission``
+below is one such decorator. Kept here, next to the decorator it types,
+rather than duplicated per app.
+"""
+
+
+def require_catalog_permission(
+    codename: str,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Raise 403 unless ``request.user`` effectively holds a catalog codename.
+
+    This is the view-layer enforcement seam for custom (non-Admin) views
+    that gate a Ticket 12 catalog permission: it checks ``has_permission``
+    and raises ``PermissionDenied`` when the user does not hold the codename.
+    Django's auto-generated model permissions (e.g. ``add_sale``) are never
+    consulted - they are not part of the catalog and would deny a real
+    ``Usuario general`` User who only inherits catalog codenames (AGENTS.md
+    sections 3 and 10). Place it after ``login_required`` in a decorator
+    list; view functions receive ``request.user`` and are typed to ``User``.
+    """
+
+    def decorator(view_func: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(view_func)
+        def wrapper(request: Any, *args: Any, **kwargs: Any) -> Any:
+            if not has_permission(cast(User, request.user), codename):
+                raise PermissionDenied
+            return view_func(request, *args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 def _require_permission_manager(actor: User | None) -> None:

@@ -9,12 +9,13 @@ flow). Uses the real PostgreSQL database via ``@pytest.mark.django_db``.
 """
 
 import pytest
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
 from django.test import Client as HttpClient
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import VendorFactory
+from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList, PriceListItem
@@ -34,9 +35,9 @@ def _default_pricelist() -> PriceList:
 
 
 def _vendor_with_create_permission() -> User:
-    """Create a persisted Vendor granted the sales.create permission."""
+    """Create a persisted Vendor granted the sales.create catalog permission."""
     vendor = VendorFactory(email=VENDOR_EMAIL)
-    vendor.user_permissions.add(*Permission.objects.filter(codename="add_sale"))
+    vendor.user_permissions.add(*Permission.objects.filter(codename="sales.create"))
     return vendor  # type: ignore[return-value]
 
 
@@ -70,6 +71,41 @@ class TestSaleCreateRequiresPermission:
         """A user with sales.create can access the sale flow."""
         client = _login_vendor()
         response = client.get(reverse("sales:create"))
+        assert response.status_code == 200
+        assert "Selecciona un cliente" in response.content.decode()
+
+    def test_vendor_in_usuario_general_group_can_access(self) -> None:
+        """Membership in the seeded Usuario general group grants the flow.
+
+        The catalog permission ``sales.create`` is one of the base
+        permissions the group holds; the sale flow must honor the effective
+        permission, not Django's legacy auto permission ``add_sale``.
+        """
+        vendor = VendorFactory(email="group-vendor@example.com")
+        group = Group.objects.get(name=DEFAULT_GROUP_NAME)
+        vendor.groups.add(group)
+        client = HttpClient()
+        client.login(email="group-vendor@example.com", password=VENDOR_PASSWORD)
+
+        response = client.get(reverse("sales:create"))
+
+        assert response.status_code == 200
+        assert "Selecciona un cliente" in response.content.decode()
+
+    def test_administrator_can_access_based_on_catalog_permissions(self) -> None:
+        """An Administrator in the Administrador group reaches the flow.
+
+        The Administrador group holds every catalog permission (including
+        ``sales.create``); access must derive from those, not from Django
+        auto permissions the group never grants.
+        """
+        admin = AdminFactory(email="admin-flow@example.com", is_superuser=False)
+        admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+        client = HttpClient()
+        client.login(email="admin-flow@example.com", password=VENDOR_PASSWORD)
+
+        response = client.get(reverse("sales:create"))
+
         assert response.status_code == 200
         assert "Selecciona un cliente" in response.content.decode()
 
