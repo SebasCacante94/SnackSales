@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from apps.accounts.models import User
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
-    has_permission,
+    get_effective_permissions,
 )
 
 
@@ -56,11 +56,16 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
 def nav_items_for(user: User, catalog: Sequence[NavItem]) -> list[NavItem]:
     """Return the catalog items ``user`` is allowed to see, in catalog order.
 
-    Each item's codename is resolved with ``has_permission``, which already
-    returns ``False`` for inactive or anonymous users and validates every
-    codename against the catalog.
+    The effective permission set is computed exactly once per call (instead
+    of one ``has_permission`` query per item) and membership is then a
+    pure set lookup. ``get_effective_permissions`` already fold in the
+    superuser bypass and revoke-wins overrides; the explicit ``is_active``
+    gate keeps an inactive or anonymous User from seeing any item.
     """
-    return [item for item in catalog if has_permission(user, item.codename)]
+    if not user.is_active:
+        return []
+    effective = get_effective_permissions(user)
+    return [item for item in catalog if item.codename in effective]
 
 
 def can_access_admin_dashboard(user: User) -> bool:

@@ -454,6 +454,12 @@ For the custom (non-Admin) views, keep them disciplined:
   unless the catalog codename is effectively held, and it is the only
   permission decorator used by the custom sales/customers/products views;
   never substitute `permission_required`/`add_`/`view_` codenames.
+- **Django Admin modules gate on catalog codenames via `CatalogPermissionAdminMixin`** (`apps/accounts/permissions.py`). Each `ModelAdmin` that owns a catalog domain (Users, Clients, Products, PriceLists) inherits this mixin and declares four `catalog_*_codename` attributes mapping the standard Admin hooks (`has_view_permission`, `has_add_permission`, `has_change_permission`, `has_delete_permission`) to the corresponding catalog codenames. This re-roots Django Admin's permission checks onto the Ticket 12 catalog instead of Django's auto-generated model permissions, so a non-superuser `Administrador` (who holds only catalog codenames via the `Administrador` group) can actually reach the Admin modules. The mapping is:
+  - `users.view/create/update/deactivate` (no `users.delete`; delete maps to soft deactivation)
+  - `customers.view/create/update/delete`
+  - `products.view/create/update/delete`
+  - `price_lists.view/create/update/delete`
+  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`).
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
   full catalog with each permission's source (Group/direct/sin asignar) and

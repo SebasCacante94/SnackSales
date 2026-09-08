@@ -28,11 +28,14 @@ must be routed through the ``pricing`` services. Here:
   deactivated; a list assigned to Clients cannot be deactivated) and the
   active quota, and the actions surface each rejection as an error message
   naming the reason.
-- Physical deletion is not a supported operation here. ``has_delete_permission``
-  returns False so no delete button or bulk delete is ever offered, and
-  ``delete_model``/``delete_queryset`` remain as safety nets that delegate
-  to ``deactivate_pricelist``: any stray delete call only ever soft-deactivates
-  or raises a domain error - it never hard-deletes a row.
+- Physical deletion is not a supported operation here. The individual
+  delete flow is gated by the catalog codename ``price_lists.delete``
+  (``CatalogPermissionAdminMixin``) and every delete path delegates to
+  ``deactivate_pricelist``: holders who use it only ever soft-deactivate,
+  and the domain rejections (default list / lists with Clients) are
+  surfaced by ``delete_view`` as error messages instead of 500s. The bulk
+  ``delete_selected`` action is never offered; state changes must flow
+  through the explicit desactivate/reactivate actions.
 - Clients are never reassigned automatically: rejecting a deactivation of a
   list that has Clients does not touch their ``price_list`` assignment.
 - PriceListItem inline writes are routed through the service layer via
@@ -70,9 +73,11 @@ from django.db.models import QuerySet
 from django.forms import BaseInlineFormSet, IntegerField, ModelForm, ValidationError
 from django.forms.formsets import all_valid
 from django.http import HttpRequest, HttpResponseRedirect
+from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from apps.accounts.models import User
+from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.pricing.exceptions import (
     PriceListMaxActiveError,
     PriceListNameRequiredError,
@@ -364,8 +369,17 @@ def activate_selected(
 
 
 @admin.register(PriceList)
-class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
+class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignore[type-arg]
     """Admin for managing price lists and their per-product prices.
+
+    Admin access is gated on the ``price_lists.*`` catalog codenames via
+    ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
+    (not Django's auto model perms) decide who reaches the module. Delete is
+    never physical: ``has_delete_permission`` is gated on
+    ``price_lists.delete`` and every delete path delegates to
+    ``deactivate_pricelist``, which either soft-deactivates or rejects the
+    default/list-with-clients cases with a domain error that ``delete_view``
+    surfaces as a message instead of a 500.
 
     ``ModelAdmin`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
@@ -373,6 +387,10 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     """
 
     model = PriceList
+    catalog_view_codename = "price_lists.view"
+    catalog_add_codename = "price_lists.create"
+    catalog_change_codename = "price_lists.update"
+    catalog_delete_codename = "price_lists.delete"
     form = PriceListForm
     list_display = (
         "name",
@@ -398,22 +416,6 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
         ),
     )
 
-    def has_delete_permission(
-        self,
-        request: HttpRequest,
-        obj: PriceList | None = None,
-    ) -> bool:
-        """Disable physical deletion from the admin entirely.
-
-        Rules 1 and 3 make deletions a guarded, conditional, reversible
-        operation (only via ``deactivate_pricelist``). Offering a delete
-        button/action would invite a path that the domain forbids for the
-        default list and for lists with Clients. Activation state changes
-        through the explicit actions instead, so no delete UI exists.
-        """
-        del request, obj
-        return False
-
     def get_actions(
         self,
         request: HttpRequest,
@@ -421,23 +423,73 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     ) -> dict[str, Action | None]:
         """Expose the lifecycle actions and never offer bulk physical delete.
 
-        :class:`delete_selected` is removed as a belt-and-suspenders guard
-        even though ``has_delete_permission`` already returns False: state
-        changes must flow exclusively through the explicit
-        desactivate/reactivate actions.
+        :class:`delete_selected` is removed as a belt-and-suspenders guard:
+        the individual delete route goes through ``delete_view`` (guarded
+        below), but bulk state changes must flow exclusively through the
+        explicit desactivate/reactivate actions so each list gets an
+        individual confirmation-free message about why it was rejected.
         """
         actions = super().get_actions(request, action_location)
         actions.pop("delete_selected", None)
         return actions
 
-    def delete_model(self, request: HttpRequest, obj: PriceList) -> None:
-        """Route any stray delete call to guarded soft deactivation.
+    def delete_view(
+        self,
+        request: HttpRequest,
+        object_id: str,
+        extra_context: dict[str, Any] | None = None,
+    ) -> Any:
+        """Catch guarded-deactivation rejections so delete never 500s.
 
-        ``has_delete_permission`` returns False so this is unreachable from
-        the admin UI; it exists as a safety net for other code paths. It
-        never hard-deletes: it delegates to ``deactivate_pricelist``, which
-        either soft-deactivates (if allowed) or raises the domain error for
-        the default list / client-assigned lists.
+        ``has_delete_permission`` (the mixin, gated on ``price_lists.delete``)
+        makes the individual delete flow reachable. ``delete_model`` then
+        delegates to ``deactivate_pricelist``, which raises
+        ``CannotDeactivateDefaultPriceListError`` or
+        ``PriceListAssignedToClientsError`` for the default list and for any
+        list still assigned to Clients. Django Admin only catches
+        ``ProtectedError`` there, so without this override those domain
+        rejections would surface as HTTP 500; here they are surfaced as an
+        error message and the Administrator is returned to the changelist.
+        """
+        try:
+            return super().delete_view(request, object_id, extra_context)
+        except SnackSalesError as exc:
+            self.message_user(request, str(exc), level=messages.ERROR)
+            return HttpResponseRedirect(
+                reverse(
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist"
+                )
+            )
+
+    def response_delete(
+        self,
+        request: HttpRequest,
+        obj_display: str,
+        _obj_id: str,  # type: ignore[override]  # Django stubs assume int PKs; PriceList uses UUID7 (FR-026).
+    ) -> HttpResponseRedirect:
+        """Return an accurate success message after individual deactivation.
+
+        The default response says the object "was deleted successfully",
+        which is misleading because the row survives a soft deactivation.
+        """
+        self.message_user(
+            request,
+            f"La lista de precios '{obj_display}' fue desactivada (no eliminada).",
+            messages.SUCCESS,
+        )
+        return HttpResponseRedirect(
+            reverse(f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist")
+        )
+
+    def delete_model(self, request: HttpRequest, obj: PriceList) -> None:
+        """Route the individual delete flow to guarded soft deactivation.
+
+        ``delete_view`` calls this after the confirmation POST; visitors who
+        hold ``price_lists.delete`` soft-deactivate a list through
+        ``deactivate_pricelist``, which either deactivates (if allowed) or
+        raises the domain error for the default list / client-assigned lists
+        (surfaced by the ``delete_view`` guard). Physical deletion never
+        occurs.
         """
         deactivate_pricelist(obj, actor=cast(User, request.user))
 
@@ -448,9 +500,10 @@ class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     ) -> None:
         """Route any stray bulk delete call to guarded soft deactivation.
 
-        Same safety-net role as ``delete_model`` but for a queryset: each
-        row is soft-deactivated or raises the domain error that blocks it.
-        Kept so no code path physically deletes PriceList rows.
+        Same safety-net role as ``delete_model`` but for a queryset
+        (``delete_selected`` is hidden, so this is unreachable from the UI):
+        each row is soft-deactivated or raises the domain error that blocks
+        it. Kept so no code path physically deletes PriceList rows.
         """
         actor = cast(User, request.user)
         for price_list in queryset:

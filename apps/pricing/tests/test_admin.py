@@ -635,9 +635,97 @@ class TestPriceListLifecycleAdmin:
         assert "delete_selected" not in _make_admin().get_actions(request)
 
     @pytest.mark.django_db
-    def test_has_delete_permission_should_be_false(self) -> None:
-        """Physical deletion is disabled entirely from the admin."""
-        assert _make_admin().has_delete_permission(HttpRequest()) is False
+    def test_has_delete_permission_requires_price_lists_delete(self) -> None:
+        """Delete is gated on the catalog price_lists.delete codename.
+
+        A staff user without the grant is denied; once the codename is held
+        the hook passes - delete maps to the catalog instead of being
+        hard-disabled.
+        """
+        staff = User.objects.create_user(
+            email=f"staff{next(_SUPERUSER_SERIAL)}@snacksales.com",
+            password="s3cret-password",
+            first_name="Auxiliar",
+            last_name="Administrativo",
+            is_staff=True,
+        )
+        admin = _make_admin()
+        request = HttpRequest()
+        request.user = staff
+
+        assert admin.has_delete_permission(request) is False
+
+        staff.user_permissions.add(
+            *Permission.objects.filter(codename="price_lists.delete")
+        )
+        assert admin.has_delete_permission(request) is True
+
+    @pytest.mark.django_db
+    def test_delete_view_should_soft_deactivate_and_redirect(self) -> None:
+        """POSTing the delete view deactivates a valid list, not removes it."""
+        price_list = self._deactivated_capable_list()
+        client = AdminClient()
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_delete", args=[str(price_list.pk)])
+
+        response = client.post(url, {"post": "yes"}, follow=True)
+
+        assert response.status_code == 200
+        price_list.refresh_from_db()
+        assert price_list.is_active is False
+        assert PriceList.objects.filter(pk=price_list.pk).exists()
+        messages_seen = list(get_messages(response.wsgi_request))
+        assert any("fue desactivada" in str(m.message) for m in messages_seen)
+
+    @pytest.mark.django_db
+    def test_delete_view_on_default_should_redirect_with_error(self) -> None:
+        """Deleting the default list from the view is rejected, not a 500."""
+        default = PriceList.objects.get(is_default=True)
+        client = AdminClient(raise_request_exception=False)
+        client.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_delete", args=[str(default.pk)])
+
+        response = client.post(url, {"post": "yes"}, follow=True)
+
+        assert response.status_code == 200
+        default.refresh_from_db()
+        assert default.is_active is True
+        assert default.is_default is True
+        messages_seen = list(get_messages(response.wsgi_request))
+        assert any(m.level == messages.ERROR for m in messages_seen)
+
+    @pytest.mark.django_db
+    def test_delete_view_on_client_assigned_should_not_delete(self) -> None:
+        """Deleting a Client-assigned list is blocked by Django's PROTECT.
+
+        ``Client.price_list`` uses ``on_delete=PROTECT``, so Django Admin
+        classifies the PriceList as protected and renders the "Cannot
+        delete" page without ever reaching ``delete_model`` - the list and
+        its Clients survive untouched and no error message is needed (the
+        GUI already explains the protection via "protected").
+        """
+        price_list = self._deactivated_capable_list()
+        client = Client.objects.create(
+            business_name="Tienda 1",
+            first_name="Propietario",
+            first_last_name="Uno",
+            price_list=price_list,
+        )
+        client_http = AdminClient(raise_request_exception=False)
+        client_http.force_login(_make_superuser())
+        url = reverse("admin:pricing_pricelist_delete", args=[str(price_list.pk)])
+
+        response = client_http.post(url, {"post": "yes"}, follow=True)
+
+        assert response.status_code == 200
+        price_list.refresh_from_db()
+        assert price_list.is_active is True
+        client.refresh_from_db()
+        assert client.price_list_id == price_list.pk
+        assert (
+            "No se puede eliminar" in response.content.decode()
+            or "protected" in response.content.decode()
+        )
 
     @pytest.mark.django_db
     def test_deactivate_selected_should_soft_deactivate_list(self) -> None:

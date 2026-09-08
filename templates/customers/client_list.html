@@ -23,7 +23,7 @@
   <main class="max-w-md mx-auto px-4 py-4">
     <form method="get" action="{% url 'customers:list' %}" class="mb-4">
       <div class="flex gap-2">
-        <input type="search" name="q" value="{{ query }}" placeholder="Buscar por nombre o c&oacute;digo"
+        <input type="search" name="q" value="{{ query }}" placeholder="Buscar por nombre o código"
                class="flex-1 rounded border border-gray-300 px-3 py-2 text-sm">
         <button type="submit" class="bg-blue-600 text-white rounded px-4 py-2 text-sm font-semibold">Buscar</button>
       </div>
@@ -33,9 +33,22 @@
       {% for client in clients %}
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
         <div class="flex justify-between items-start">
-          <div>
+          <div class="min-w-0">
             <p class="font-semibold text-gray-900">{{ client.display_name }}</p>
-            <p class="text-sm text-gray-500">{{ client.municipality }}</p>
+            {% if client.code %}
+            <p class="text-xs text-gray-400">Código: {{ client.code }}</p>
+            {% endif %}
+            {% if client.address or client.municipality %}
+            <p class="text-sm text-gray-500 mt-1">
+              {% if client.address %}{{ client.address }}{% if client.municipality %}, {% endif %}{% endif %}{{ client.municipality }}
+            </p>
+            {% endif %}
+            {% if client.phone %}
+            <p class="text-sm text-gray-500">Teléfono: {{ client.phone }}</p>
+            {% endif %}
+            {% if client.contact_info %}
+            <p class="text-sm text-gray-500">Contacto: {{ client.contact_info }}</p>
+            {% endif %}
           </div>
           {% if can_create_sale %}
           <form method="post" action="{% url 'sales:select_client' client.pk %}">

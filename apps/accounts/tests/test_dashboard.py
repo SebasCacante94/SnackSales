@@ -7,7 +7,10 @@ workspace with permission-driven quick actions. Global aggregate metrics
 must never be exposed to a Vendor who merely holds an extra permission.
 """
 
+from unittest import mock
+
 import pytest
+from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
@@ -119,6 +122,26 @@ class TestVendorWorkspace:
         content = response.content.decode()
         assert "Nueva venta" not in content
         assert "Auditoría" not in content
+
+    @mock.patch("apps.accounts.views.dashboard_metrics")
+    def test_vendor_with_extra_permission_never_computes_metrics(
+        self, metrics: mock.Mock, usuario_general: User
+    ) -> None:
+        """An extra catalog permission never turns a Vendor into a metric view.
+
+        The role gate decides the page before any aggregation runs, so the
+        global metrics are not even computed on the Vendor branch.
+        """
+        usuario_general.user_permissions.add(
+            *Permission.objects.filter(codename="customers.create")
+        )
+        client = Client()
+        _login(client, usuario_general.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        metrics.assert_not_called()
+        assert "Total vendido del mes" not in response.content.decode()
 
 
 class TestHubAccessControl:

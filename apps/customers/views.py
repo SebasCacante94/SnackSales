@@ -47,7 +47,7 @@ class ClientListView(View):
         """Render the searchable, active-only client list."""
         user = cast(User, request.user)
         query = request.GET.get("q", "").strip()
-        clients = Client.objects.filter(is_active=True).select_related("price_list")
+        clients = Client.objects.filter(is_active=True)
         if query:
             clients = _filter_clients(clients, query)
         return render(
@@ -62,10 +62,23 @@ class ClientListView(View):
 
 
 def _filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
-    """Return Clients whose business name, owner name, or code matches ``query``."""
-    return clients.filter(
-        Q(business_name__icontains=query)
-        | Q(first_name__icontains=query)
-        | Q(first_last_name__icontains=query)
-        | Q(code__icontains=query)
-    )
+    """Return Clients matching every whitespace-separated token in ``query``.
+
+    Each token must appear in at least one of the searchable fields
+    (business name, owner's first/second name and first/second last name,
+    or code) and tokens combine with AND, so ``"Juan Carlos"`` finds the
+    owner ``Juan Carlos Pérez`` as well as a client whose business name
+    contains ``"Juan"`` and whose owner last name is ``Carlos``. Whole
+    tokens, not a single substring, are matched against each field - the
+    same token granularity Django Admin uses for ``search_fields``.
+    """
+    for token in query.split():
+        clients = clients.filter(
+            Q(business_name__icontains=token)
+            | Q(first_name__icontains=token)
+            | Q(second_name__icontains=token)
+            | Q(first_last_name__icontains=token)
+            | Q(second_last_name__icontains=token)
+            | Q(code__icontains=token)
+        )
+    return clients

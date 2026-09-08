@@ -119,3 +119,87 @@ class TestClientListView:
         content = response.content.decode()
         assert "Minimarket El Sol" in content
         assert "Tienda Luna" not in content
+
+    def test_search_matches_second_name_and_second_last_name(self) -> None:
+        ClientFactory(
+            business_name="Tienda La Familia",
+            first_name="Juan",
+            second_name="Carlos",
+            first_last_name="Pérez",
+            second_last_name="Gómez",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        for token in ("Carlos", "Gómez"):
+            response = http.get(reverse("customers:list"), {"q": token})
+            assert "Tienda La Familia" in response.content.decode(), token
+
+    def test_search_matches_full_owner_name_tokens(self) -> None:
+        """Several tokens must all match (AND), each in at least one name field."""
+        ClientFactory(
+            business_name="Tienda Del Don",
+            first_name="Juan",
+            second_name="Carlos",
+            first_last_name="Pérez",
+            second_last_name="Gómez",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        matching = http.get(reverse("customers:list"), {"q": "Juan Carlos"})
+        assert "Tienda Del Don" in matching.content.decode()
+
+        unrelated = http.get(reverse("customers:list"), {"q": "Juan García"})
+        assert "Tienda Del Don" not in unrelated.content.decode()
+
+    def test_search_requires_all_tokens_in_the_same_client(self) -> None:
+        """Tokens combine with AND: two partial matches must not pair up."""
+        ClientFactory(business_name="Tienda Uno", first_name="Juan")
+        ClientFactory(
+            business_name="Tienda Dos",
+            first_name="Ernesto",
+            first_last_name="Mora",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"), {"q": "Juan Carlos"})
+        content = response.content.decode()
+        assert "Tienda Uno" not in content
+        assert "Tienda Dos" not in content
+
+    def test_search_matches_code(self) -> None:
+        ClientFactory(business_name="Tienda Con Codigo", code="C-0001")
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"), {"q": "c-0001"})
+        assert "Tienda Con Codigo" in response.content.decode()
+
+    def test_list_shows_address_municipality_and_contact(self) -> None:
+        ClientFactory(
+            business_name="Tienda La Esquina",
+            address="Calle 10 # 5-30",
+            municipality="Centro",
+            phone="3101234567",
+            contact_info="Doña Ana",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        content = http.get(reverse("customers:list")).content.decode()
+        assert "Calle 10 # 5-30" in content
+        assert "Centro" in content
+        assert "3101234567" in content
+        assert "Doña Ana" in content
