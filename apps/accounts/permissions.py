@@ -23,6 +23,16 @@ rather than a true/false pair.
 ``0003`` data migration: it creates missing catalog Permissions and the two
 role Groups and adds missing grants. It is conservative - it never deletes
 and never rewrites memberships an operator assigned manually.
+
+Concurrency note: the permission management screen (``accounts:user_permissions``)
+is an admin-only, low-concurrency interface. The service functions read the
+current state outside the transaction (``_state_of``) then perform writes
+inside ``transaction.atomic()``. The ``UserPermissionOverride`` model has a
+unique constraint on ``(user, permission)`` and M2M operations on
+``user_permissions`` are atomic, so concurrent modifications cannot corrupt
+data - the final state is always valid (one of the eight ``PermissionState``
+combinations). A more strict ``select_for_update`` lock is not justified for
+this use case.
 """
 
 from __future__ import annotations
@@ -187,6 +197,18 @@ def sync_permission_catalog() -> None:
     and adds the permissions each role is defined to hold. It never deletes
     rows and never removes a membership, so an operator's manual edits to a
     group's permission set are preserved across a re-run.
+
+    Design note: this function lives in the runtime permission module (not a
+    separate migration-only module) because:
+    - The catalog definition (PERMISSION_CATALOG) is the single source of
+      truth; the seed must use exactly the same data.
+    - It uses the live app registry to resolve ContentTypes, which allows
+      the migration to run before every owned app's schema migrations without
+      importing domain models - a standard Django pattern for data migrations
+      that create Permission rows.
+    - It is conservative and idempotent, so calling it at runtime (e.g. for
+      self-healing in an environment where the seed migration hasn't run) is
+      safe and does not rewrite manual Group memberships.
     """
     for codename, name in PERMISSION_CATALOG:
         Permission.objects.get_or_create(

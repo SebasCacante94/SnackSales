@@ -15,12 +15,9 @@ read-only views.
 
 from __future__ import annotations
 
-from typing import cast
-
 from django.contrib import admin
 from django.http import HttpRequest
 
-from apps.accounts.models import User
 from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 
@@ -110,4 +107,7 @@ class AuditLogAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
             True if the user may browse the audit log.
         """
         del obj
-        return has_permission(cast(User, request.user), "audit.view")
+        user = request.user
+        if not user.is_authenticated:
+            return False
+        return has_permission(user, "audit.view")
