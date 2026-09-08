@@ -24,6 +24,7 @@
     <div class="max-w-lg mx-auto px-4 py-3 flex justify-between items-center">
       <h1 class="text-xl font-bold">Venta registrada</h1>
       <div class="flex items-center gap-3">
+        <a href="{% url 'accounts:dashboard' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Inicio</a>
         <a href="{% url 'sales:my_sales' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Mis ventas</a>
         <form method="post" action="{% url 'accounts:logout' %}">
           {% csrf_token %}

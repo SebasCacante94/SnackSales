@@ -76,6 +76,16 @@ _Avoid_: auditoría, log de auditoría
 Proceso de determinar el precio aplicable a un Product para un Client en el momento de una Sale. Busca en la PriceList del Client; si no existe, busca en la PriceList predeterminada; si tampoco, el producto no está disponible para ese Client.
 _Avoid_: resolución de precio, lookup de precio
 
+### Presentation
+
+**Dashboard**:
+Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users; el contenido divide en Dashboard (superusers o membresía del Group `Administrador`) y Workspace (el resto). El acceso al Dashboard es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
+_Avoid_: home, inicio, home del admin
+
+**Workspace**:
+Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos.
+_Avoid_: escritorio del vendedor, home del vendedor
+
 ## Rules
 
 - A Client always has exactly one PriceList assigned (never null).

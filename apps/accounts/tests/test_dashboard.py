@@ -1,0 +1,146 @@
+"""Tests for the post-login dashboard hub (accounts:dashboard).
+
+The hub is a single URL (``/panel/``) that renders either the
+Administrator dashboard (role: active superuser or Administrador group)
+with cross-domain metrics and the module grid, or the Vendor operational
+workspace with permission-driven quick actions. Global aggregate metrics
+must never be exposed to a Vendor who merely holds an extra permission.
+"""
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.accounts.navigation import can_access_admin_dashboard
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.sales.tests.factories import SaleFactory
+
+PASSWORD = "password123"
+
+pytestmark = pytest.mark.django_db
+
+
+def _login(django_client: Client, email: str) -> None:
+    assert django_client.login(email=email, password=PASSWORD)
+
+
+class TestAdminDashboard:
+    def test_superuser_sees_metrics(self) -> None:
+        SaleFactory()
+        SaleFactory()
+
+        admin = AdminFactory()
+        client = Client()
+        _login(client, admin.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Panel de administraci" in content
+        assert "Total vendido del mes" in content
+        assert "Ventas del mes" in content
+        assert "Clientes activos" in content
+        assert "Productos activos" in content
+
+    def test_superuser_sees_no_vendor_quick_actions(self) -> None:
+        admin = AdminFactory()
+        client = Client()
+        _login(client, admin.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        content = response.content.decode()
+        assert "Nueva venta" not in content
+        assert "Mis ventas" not in content
+
+    def test_administrador_group_sees_module_grid(self, administrador: User) -> None:
+        client = Client()
+        _login(client, administrador.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        content = response.content.decode()
+        assert "Usuarios" in content
+        assert "Listas de precios" in content
+        assert "Auditor" in content
+        assert reverse("sales:admin_sales_list") in content
+
+    def test_admin_dashboard_render_fails_silently_when_no_sales(self) -> None:
+        """An empty month renders zeroes instead of erroring."""
+        admin = AdminFactory()
+        client = Client()
+        _login(client, admin.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        assert response.status_code == 200
+        assert "Total vendido del mes" in response.content.decode()
+
+
+class TestVendorWorkspace:
+    def test_usuario_general_sees_operational_nav(self, usuario_general: User) -> None:
+        client = Client()
+        _login(client, usuario_general.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        content = response.content.decode()
+        assert "Nueva venta" in content
+        assert "Mis ventas" in content
+        assert "Cartera de clientes" in content
+        assert "Productos" in content
+
+    def test_usuario_general_does_not_see_aggregate_metrics(
+        self, usuario_general: User
+    ) -> None:
+        SaleFactory()
+        SaleFactory()
+        client = Client()
+        _login(client, usuario_general.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Total vendido del mes" not in content
+        assert "Clientes activos" not in content
+        assert "Panel de administraci" not in content
+
+    def test_vendor_without_group_sees_empty_workspace(self) -> None:
+        vendor = VendorFactory()
+        client = Client()
+        _login(client, vendor.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Nueva venta" not in content
+        assert "Auditoría" not in content
+
+
+class TestHubAccessControl:
+    def test_anonymous_redirects_to_login(self) -> None:
+        response = Client().get(reverse("accounts:dashboard"))
+
+        assert response.status_code == 302
+        assert "login" in response.url or "login" in response["Location"]
+
+    def test_inactive_user_is_blocked(self, usuario_general: User) -> None:
+        usuario_general.is_active = False
+        usuario_general.save()
+        client = Client()
+
+        assert client.login(email=usuario_general.email, password=PASSWORD) is False
+
+    def test_administrator_group_inactive_cannot_access_dashboard(
+        self, administrador: User
+    ) -> None:
+        """An inactive Administrador is blocked by the role gate itself; the
+        hub then renders the workspace, never the aggregate dashboard.
+        """
+        administrador.is_active = False
+
+        assert can_access_admin_dashboard(administrador) is False

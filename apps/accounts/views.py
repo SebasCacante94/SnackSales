@@ -29,6 +29,12 @@ from apps.accounts.exceptions import (
 )
 from apps.accounts.forms import LoginForm, PermissionActionForm
 from apps.accounts.models import User
+from apps.accounts.navigation import (
+    ADMIN_MODULE_NAV,
+    OPERATIONAL_NAV,
+    can_access_admin_dashboard,
+    nav_items_for,
+)
 from apps.accounts.permissions import (
     PERMISSIONS_MANAGEMENT_CODENAME,
     PermissionState,
@@ -38,6 +44,7 @@ from apps.accounts.permissions import (
     restore_user_permission,
     set_user_permission,
 )
+from apps.reports.services import dashboard_metrics
 
 SECTION_TITLES = {
     "sales": "Ventas",
@@ -124,13 +131,29 @@ class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
 
 
 class DashboardView(LoginRequiredMixin, View):
-    """Dashboard view requiring authentication."""
+    """Role-aware post-login hub (``/panel/``).
+
+    Every authenticated User lands here after login. Administrators (an
+    active superuser or a member of the Administrador group) get the
+    dashboard with cross-domain metrics and the module grid; everyone else
+    gets the Vendor operational workspace. Both pages are driven entirely
+    by the Ticket 12 permission state via ``nav_items_for`` - the global
+    aggregates are computed only for the administrator branch, so a Vendor
+    never receives metrics they are not allowed to see.
+    """
 
     login_url = "accounts:login"
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the dashboard page."""
-        return render(request, "accounts/dashboard.html")
+        """Render the appropriate hub page for the authenticated user."""
+        user = cast(User, request.user)
+        context: dict[str, Any] = {"user": user}
+        if can_access_admin_dashboard(user):
+            context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
+            context["metrics"] = dashboard_metrics()
+            return render(request, "reports/dashboard.html", context)
+        context["operational_nav"] = nav_items_for(user, OPERATIONAL_NAV)
+        return render(request, "accounts/workspace.html", context)
 
 
 class UserPermissionsView(LoginRequiredMixin, View):

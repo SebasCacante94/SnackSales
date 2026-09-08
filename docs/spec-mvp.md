@@ -222,8 +222,11 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 ### Dashboard
 
-- Static metrics on page load: sale count (current month), total sales amount (current month), active Client count, active Product count
-- Links to admin modules (users, clients, products, price lists, sales, audit)
+- One post-login URL for every User (`/panel/`, `accounts:dashboard`); the page is a role-aware hub: Administrator (active superuser or `Administrador` Group member) vs. Vendor Workspace (`accounts/workspace.html`)
+- Dashboard content: sale count (current month), total sales amount (current month), active Client count, active Product count, and links to the six admin modules
+- Metrics aggregate across `sales`/`customers`/`products` in `apps/reports/services.py` (`dashboard_metrics`), rendered by `accounts`' `DashboardView` into `reports/dashboard.html`
+- Module grid and workspace actions are permission-driven (`apps/accounts/navigation.py`: `OPERATIONAL_NAV` + `ADMIN_MODULE_NAV`, resolved via `nav_items_for`); the dashboard itself is role-gated so a Vendor with one extra permission never sees aggregate metrics
+- Current month is resolved in local time (`America/Bogota`), all Sale statuses included (matches the admin sale list default)
 - No auto-refresh via HTMX in MVP; designed for future metric additions
 
 ## Testing Decisions

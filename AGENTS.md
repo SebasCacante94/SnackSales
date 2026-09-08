@@ -41,10 +41,13 @@ explains how to build the system correctly.
   templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
   a shortcut - it avoids building and maintaining CRUD screens the
   framework already provides well.
-- **The Vendor sales flow (and the Administrator dashboard)** are the only
-  parts of the system with **custom Django Templates + HTMX**, because
-  they need an interaction model (mobile-first, price resolution, running
-  totals) Django Admin cannot express.
+- **The Vendor operational workspace, the sales flow, the Vendor read-only
+  surfaces (cartera de clientes, product catalog), and the Administrator
+  dashboard** are the parts of the system with **custom Django Templates +
+  HTMX**, because they need an interaction model (mobile-first, price
+  resolution, running totals, role-aware navigation) Django Admin cannot
+  express. Everything else the Administrator does (users, clients,
+  products, price lists, audit) stays in Django Admin.
 
 ---
 
@@ -208,12 +211,12 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride` | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes) |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), role-gated Dashboard-vs-Workspace navigation |
 | `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
-| `reports` | **Only** the Administrator dashboard - metrics that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh |
+| `reports` | **Only** the Administrator dashboard **metrics aggregation** - figures that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the role gate and navigation; `reports` owns only the numbers |
 | `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
@@ -445,7 +448,12 @@ For the custom (non-Admin) views, keep them disciplined:
   `has_permission` returns `False` for any codename outside the catalog and
   for inactive Users; enforce with it (not Django's auto-perms, which carry
   `codename`s like `sales.view_sale`) in Admin/`ModelAdmin` hooks and custom
-  views that gate catalog permissions.
+  views that gate catalog permissions. Custom (non-Admin) views use the
+  shared `require_catalog_permission(codename)` decorator
+  (`accounts/permissions.py`) after `login_required` - it raises `403`
+  unless the catalog codename is effectively held, and it is the only
+  permission decorator used by the custom sales/customers/products views;
+  never substitute `permission_required`/`add_`/`view_` codenames.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
   full catalog with each permission's source (Group/direct/sin asignar) and
@@ -713,13 +721,14 @@ introduces them.
   either way - the standalone CLI is a self-contained binary). Track
   switching this before the first real deploy as a checklist item, not
   something that resolves itself - see Section 21.
-- **Mobile-first for Vendor-facing screens** (sale registration, "my
-  sales"): large touch targets, minimal steps, usable one-handed where
-  reasonable (`docs/PRD.md` Section 12). These, plus the Administrator
-  dashboard, are the **only** screens with custom Templates/HTMX -
-  Administrator CRUD (clients, products, price lists, users, audit) is
-  Django Admin, customized with Tailwind-friendly styling where it helps
-  readability, not rebuilt from scratch.
+- **Mobile-first for Vendor-facing screens** (sale registration, workspace,
+  cartera de clientes, product catalog): large touch targets, minimal
+  steps, usable one-handed where reasonable (`docs/PRD.md` Section 12).
+  Besides the sale flow and the Administrator dashboard, the workspace
+  hub, the cartera, and the product catalog are the other screens with
+  custom Templates - Administrator CRUD (clients, products, price lists,
+  users, audit) is Django Admin, customized with Tailwind-friendly styling
+  where it helps readability, not rebuilt from scratch.
 - The `Receipt` template needs a `@media print` stylesheet in addition to
   its normal responsive layout, since it must render usably both on screen
   and via browser print (`docs/spec-mvp.md` user story 52).

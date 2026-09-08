@@ -1,0 +1,121 @@
+"""Tests for the Vendor Cartera de clientes view (customers:list).
+
+A read-only, active-only searchable list handed to any User who holds the
+``customers.view`` catalog permission. Reuses the existing quick-sale POST
+endpoint (``sales:select_client``) when the User also holds ``sales.create``,
+so the cartera never reimplements the sale flow's business rules.
+"""
+
+from typing import cast
+
+import pytest
+from django.contrib.auth.models import Group, Permission
+from django.test import Client
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.accounts.permissions import DEFAULT_GROUP_NAME
+from apps.accounts.tests.factories import VendorFactory
+from apps.customers.tests.factories import ClientFactory
+
+PASSWORD = "password123"
+
+pytestmark = pytest.mark.django_db
+
+
+def _vendor_with(codename: str) -> User:
+    vendor = cast(User, VendorFactory())
+    vendor.user_permissions.add(*Permission.objects.filter(codename=codename))
+    return vendor
+
+
+class TestClientListView:
+    def test_vendor_with_customers_view_can_list_active_clients(self) -> None:
+        ClientFactory(business_name="Tienda La Esquina")
+        ClientFactory(business_name="Tienda Inactiva", is_active=False)
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"))
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "La Esquina" in content
+        assert "Inactiva" not in content
+
+    def test_vendor_through_usuario_general_group_can_list(self) -> None:
+        ClientFactory(business_name="Tienda Del Grupo")
+        vendor = VendorFactory()
+        vendor.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"))
+
+        assert response.status_code == 200
+        assert "Tienda Del Grupo" in response.content.decode()
+
+    def test_vendor_without_customers_view_is_forbidden(self) -> None:
+        vendor = VendorFactory()
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"))
+
+        assert response.status_code == 403
+
+    def test_anonymous_redirects_to_login(self) -> None:
+        response = Client().get(reverse("customers:list"))
+
+        assert response.status_code == 302
+        assert "login" in response["Location"]
+
+    def test_quick_sale_button_shown_only_with_sales_create(self) -> None:
+        customer = ClientFactory(business_name="Tienda Mixta")
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"))
+        url = reverse("sales:select_client", kwargs={"pk": customer.pk})
+
+        assert url not in response.content.decode()
+
+        vendor.user_permissions.add(*Permission.objects.filter(codename="sales.create"))
+        response = http.get(reverse("customers:list"))
+
+        assert response.status_code == 200
+        assert url in response.content.decode()
+
+    def test_only_active_clients_are_searchable(self) -> None:
+        ClientFactory(business_name="Tienda Fiel")
+        ClientFactory(business_name="Tienda Ignorada", is_active=False)
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"), {"q": "Tienda"})
+
+        content = response.content.decode()
+        assert "Tienda Fiel" in content
+        assert "Ignorada" not in content
+
+    def test_search_filters_by_business_name(self) -> None:
+        ClientFactory(business_name="Minimarket El Sol")
+        ClientFactory(business_name="Tienda Luna")
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        response = http.get(reverse("customers:list"), {"q": "sol"})
+
+        content = response.content.decode()
+        assert "Minimarket El Sol" in content
+        assert "Tienda Luna" not in content

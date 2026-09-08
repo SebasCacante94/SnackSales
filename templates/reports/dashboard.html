@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panel de administraci&oacute;n - SnackSales</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 min-h-screen">
+  <nav class="bg-white shadow-sm sticky top-0 z-10">
+    <div class="max-w-4xl mx-auto px-4 py-3 flex justify-between items-center">
+      <h1 class="text-xl font-bold">Panel de administraci&oacute;n</h1>
+      <div class="flex items-center gap-4">
+        <form method="post" action="{% url 'accounts:logout' %}">
+          {% csrf_token %}
+          <span class="text-sm text-gray-600">{{ user.email }}</span>
+          <button type="submit" class="text-sm text-red-600 hover:underline ml-3">Cerrar sesi&oacute;n</button>
+        </form>
+      </div>
+    </div>
+  </nav>
+
+  <main class="max-w-4xl mx-auto px-4 py-6">
+    <div class="grid grid-cols-2 gap-4 mb-8">
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+        <p class="text-sm text-gray-500">Total vendido del mes</p>
+        <p class="text-2xl font-bold text-gray-900">${{ metrics.sales_total|floatformat:0 }}</p>
+      </div>
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+        <p class="text-sm text-gray-500">Ventas del mes</p>
+        <p class="text-2xl font-bold text-gray-900">{{ metrics.sales_count }}</p>
+      </div>
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+        <p class="text-sm text-gray-500">Clientes activos</p>
+        <p class="text-2xl font-bold text-gray-900">{{ metrics.active_clients }}</p>
+      </div>
+      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+        <p class="text-sm text-gray-500">Productos activos</p>
+        <p class="text-2xl font-bold text-gray-900">{{ metrics.active_products }}</p>
+      </div>
+    </div>
+
+    <h2 class="text-lg font-bold text-gray-900 mb-3">Administraci&oacute;n</h2>
+    <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+      {% for item in admin_nav %}
+      <a href="{% url item.url_name %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
+        <span class="font-semibold text-gray-900">{{ item.label }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </main>
+</body>
+</html>
