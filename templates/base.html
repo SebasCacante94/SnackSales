@@ -37,7 +37,7 @@
     },
     init() {
       window.addEventListener('resize', () => { this.windowWidth = window.innerWidth; });
-      document.body.addEventListener('htmx:afterSwap', (e) => {
+      document.body.addEventListener('htmx:afterSettle', (e) => {
         if (e.detail.target.id === 'main-content' || e.detail.target.querySelector('#main-content')) {
           const main = e.detail.target.id === 'main-content'
             ? e.detail.target
