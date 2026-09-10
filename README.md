@@ -1,0 +1,565 @@
+# SnackSales
+
+Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el proceso de venta en campo (vendedores en celular) y la gestión administrativa (clientes, productos, precios, usuarios), estableciendo el comprobante digital como fuente de verdad de las ventas.
+
+![Python](https://img.shields.io/badge/Python-3.13+-3776AB?logo=python&logoColor=white)
+![Django](https://img.shields.io/badge/Django-6.x-092E20?logo=django&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.x-06B6D4?logo=tailwindcss&logoColor=white)
+![HTMX](https://img.shields.io/badge/HTMX-1.19-36C?logo=htmx&logoColor=white)
+![Alpine.js](https://img.shields.io/badge/Alpine.js-3.x-8BC0D0?logo=alpine.js&logoColor=white)
+![pytest](https://img.shields.io/badge/pytest-8.x-0A9EDC?logo=pytest&logoColor=white)
+![Ruff](https://img.shields.io/badge/Ruff-0.5+-A300FF?logo=ruff&logoColor=white)
+![MyPy](https://img.shields.io/badge/MyPy-1.11+-007ACC?logo=mypy&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-multi--stage-2496ED?logo=docker&logoColor=white)
+
+---
+
+## Qué es
+
+SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
+
+- **Administración**: usuarios, clientes, productos, listas de precios, permisos y auditoría (Django Admin personalizado).
+- **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
+
+El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN), ni gestión de inventario/stock, ni modo offline.
+
+### Áreas funcionales actuales
+
+| Área | Qué cubre |
+|------|-----------|
+| **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), permisos efectivos con revocaciones explícitas |
+| **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
+| **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, administración en Django Admin |
+| **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable) |
+| **Ventas** | Registro, modificación y anulación (vendedor solo sobre las suyas; administrador sobre todas), estados `active`/`modified`/`cancelled`, precios congelados en SaleItem |
+| **Comprobantes** | Generación atómica en la misma transacción que la venta, número secuencial inmutable `YYYY-NNNNN`, HTML optimizado para pantalla e impresión |
+| **Auditoría** | Registro inmutable de operaciones sensibles (quién, cuándo, qué cambió, valores anterior/nuevo), acciones semánticas (`SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, etc.) |
+| **Dashboard y reportes** | Dashboard del administrador (métricas del mes actual: ventas, clientes/productos activos, totales), listado de ventas con filtros por fecha/cliente/vendedor |
+
+### Dos experiencias, por diseño
+
+- **Administrador**: Dashboard con métricas agregadas + grid de módulos (Django Admin para CRUD, vistas custom para ventas y auditoría).
+- **Usuario general (Vendedor)**: Workspace operativo con acciones permitidas por sus permisos efectivos (Nueva venta, Mis ventas, Cartera de clientes, Productos).
+
+---
+
+## Qué no es
+
+- **No** es un sistema de gestión de materias primas, inventario, stock o producción.
+- **No** gestiona facturación electrónica con validez fiscal ante la DIAN.
+- **No** utiliza Django REST Framework en el MVP (todo es server-side rendered HTML).
+- **No** tiene modo offline ni sincronización posterior.
+- **No** es multi-tenant (un solo negocio, un solo despliegue).
+- **No** incluye dashboards con gráficos, envío automático de comprobantes por WhatsApp/email, ni integraciones con pasarelas de pago.
+
+---
+
+## Características principales
+
+### Autenticación y usuarios
+- Usuario personalizado (`AbstractUser`) con `email` como `USERNAME_FIELD` y UUIDv7 como PK.
+- `first_name` y `last_name` obligatorios (aparecen en los comprobantes).
+- Dos grupos semilla: `Administrador` (todos los permisos del catálogo) y `Usuario general` (base: `sales.create`, `sales.view`, `customers.view`, `products.view`).
+- Catálogo de 21 permisos declarativos en código (`apps/accounts/permissions.py`).
+- Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
+- Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con botones grant/revoke/restore y auditoría `PERMISSION_CHANGED`.
+- Desactivación de usuarios (soft delete, preserva histórico); **no** invalida sesiones existentes.
+
+### Clientes
+- Modelo `Client` con nombre comercial, datos del propietario/contacto (5 campos: nombre comercial, primer/segundo nombre, primer/segundo apellido), dirección, municipio, departamento, contacto, NIT opcional.
+- Cada cliente tiene **exactamente una** `PriceList` asignada (FK `PROTECT`, never null).
+- Desactivación lógica (`is_active`), preserva ventas históricas.
+- Reasignación explícita de lista de precios vía servicio (`assign_client_pricelist`), auditable.
+
+### Productos
+- Modelo `Product`: nombre, descripción opcional, foto opcional (`ImageField`), código libre opcional.
+- Desactivación lógica (`is_active`), preserva histórico de ventas.
+- Administración en Django Admin.
+
+### Precios
+- `PriceList`: nombre, bandera `is_default` (exactamente una, índice único parcial), `is_active` (soft delete).
+- `PriceListItem`: relación explícita (price_list, product, price), unique constraint, `price >= 50 COP` (CheckConstraint).
+- Precios en **pesos colombianos enteros** (COP), sin decimales; valores fraccionarios se rechazan, nunca redondean.
+- Resolución de precio: lista del cliente → lista predeterminada → no disponible.
+- Lifecycle: predeterminada intocable; lista con clientes asignados no se desactiva; máx. 5 activas (cupo forzado con `pg_advisory_xact_lock`); reactivación solo si hay cupo.
+
+### Ventas
+- `Sale`: client (FK), vendor (FK), status (`active` | `modified` | `cancelled`), total, timestamps.
+- `SaleItem`: product, quantity, `unit_price` **congelado** al momento de la venta, subtotal.
+- Sin estado borrador; venta creada como `active` inmediatamente.
+- Modificación ilimitada y sin límite de tiempo (BR-008); solo productos activos se pueden **añadir**; productos inactivos ya en la venta permanecen visibles.
+- Venta anulada = read-only en "Mis ventas" del vendedor.
+- Validación de cliente activo **en confirmación** (no solo en selección).
+
+### Comprobantes
+- `Receipt`: one-to-one con `Sale`, número `YYYY-NNNNN`, `html_content` snapshot inmutable.
+- `ReceiptSequence`: una fila por año, `SELECT ... FOR UPDATE` para concurrencia (ADR 0003).
+- Accesible por URL, renderizado con `@media print` para impresión usable.
+
+### Auditoría
+- `AuditLog`: inmutable (bloqueado en manager, queryset y modelo), una fila por campo modificado en UPDATE.
+- Acciones semánticas + campos `field`/`old_value`/`new_value` con serialización determinista.
+- Emisión exclusivamente desde servicios de dominio, dentro de la misma `transaction.atomic()`.
+- Sin Django signals.
+
+---
+
+## Experiencia de usuario / Roles
+
+| Rol | Post-login (`/panel/`) | Acceso principal |
+|-----|------------------------|------------------|
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Django Admin (Usuarios, Clientes, Productos, Listas de precios, Ventas, Auditoría) + vistas custom de ventas |
+| **Usuario general / Vendedor** | Workspace operativo con acciones según permisos efectivos | Nueva venta, Mis ventas, Cartera de clientes, Productos (solo lectura) |
+
+> **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
+
+---
+
+## Arquitectura
+
+```mermaid
+flowchart TD
+    Browser[Navegador] --> Views[Django Views / Templates]
+    Views --> Services[Capa de Aplicación / Servicios]
+    Services --> ORM[Django ORM]
+    ORM --> PG[(PostgreSQL)]
+
+    subgraph Presentación
+        Templates[Django Templates]
+        HTMX[HTMX fragments]
+        Alpine[Alpine.js]
+        Tailwind[Tailwind CSS]
+        Admin[Django Admin]
+    end
+
+    subgraph Dominio
+        Accounts[accounts]
+        Customers[customers]
+        Products[products]
+        Pricing[pricing]
+        Sales[sales]
+        Reports[reports]
+        Audit[audit]
+    end
+
+    Views --> Templates
+    Views --> HTMX
+    Templates --> Alpine
+    Templates --> Tailwind
+    Admin --> Customers
+    Admin --> Products
+    Admin --> Pricing
+    Admin --> Accounts
+    Admin --> Audit
+    Views --> Sales
+    Views --> Reports
+    Services --> Accounts
+    Services --> Customers
+    Services --> Products
+    Services --> Pricing
+    Services --> Sales
+    Services --> Audit
+```
+
+### Capas
+
+| Capa | Responsabilidad | Qué NO hace |
+|------|-----------------|-------------|
+| **Presentación** (Views, Forms, Templates, HTMX, Django Admin) | Parse request, validar forms, llamar **un** servicio, renderizar template/HTML fragment | Multi-step ORM writes, resolución de precios, transiciones de estado de venta |
+| **Aplicación** (Services - `services.py` por app) | Casos de uso, reglas de negocio, coordinar escrituras multi-modelo en transacción, levantar excepciones de dominio | Importar `django.http`, conocer HTMX, renderizar templates |
+| **Persistencia** (Models) | Campos, constraints, índices, `Meta`, permissions custom | Orquestación multi-entidad (eso va en services) |
+
+**Regla de oro**: la línea divisoria son las **reglas de negocio**, no "lecturas vs escrituras". Una query que resuelve precio (p.ej. `resolve_price`) es lógica de negocio aunque solo lea, y vive en `pricing/services.py`.
+
+---
+
+## Principios de arquitectura
+
+### Django Views + Templates + HTMX (sin DRF)
+El MVP no usa DRF. Toda interacción HTTP devuelve HTML (página completa o fragmento HTMX). La lógica de negocio vive en `services.py`, desacoplada de la capa HTTP. Si en el futuro se necesita API, se agregan serializers/DRF views que llaman a los **mismos** servicios.
+
+### Capa de Servicios
+Toda regla de negocio de `docs/PRD.md` (secciones 7-8, `FR-0xx`/`BR-0xx`) se implementa en `apps/<app>/services.py`. Las views son delgadas: validan forma (Django Forms), llaman **un** servicio, traducen resultado/excepción a template.
+
+### UUIDv7
+Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El campo `code` (opcional, libre) es independiente y sin validación en MVP.
+
+### PostgreSQL obligatorio
+**PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
+
+### Django Admin vs Templates custom
+- **Django Admin**: CRUD administrativo (Usuarios, Clientes, Productos, Listas de precios, Auditoría read-only). Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
+- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador.
+
+### Permisos (modelo efectivo)
+```mermaid
+flowchart LR
+    Catalog["Catálogo de Permisos"] --> Groups["Grupos / Roles<br/>Administrador<br/>Usuario general"]
+    Groups --> Direct["Concesiones Directas<br/>user.user_permissions"]
+    Direct --> Revokes["Revocaciones Explícitas<br/>UserPermissionOverride"]
+    Revokes --> Effective["Permisos Efectivos<br/>(Grupo + Directos) - Revocados"]
+    Effective --> Authz["Autorización<br/>has_permission()"]
+```
+- Esconder un enlace en la UI **no** constituye autorización; el chequeo real está en `has_permission()` (servicios y decorador `require_catalog_permission`).
+- `users.permissions` protege la pantalla de gestión de permisos; un administrador no-superuser **no puede** revocarse su propio `users.permissions`.
+
+### Auditoría
+- Emisión explícita desde servicios (`log_action`), parte de la transacción de negocio.
+- Una fila por campo modificado + acciones semánticas.
+- Inmutable: manager/queryset/modelo bloquean UPDATE/DELETE/bulk_create.
+
+---
+
+## Estructura del proyecto
+
+```text
+SnackSales/
+├── apps/
+│   ├── accounts/           # Autenticación, usuarios, permisos, navegación post-login
+│   ├── audit/              # AuditLog inmutable, acciones semánticas
+│   ├── customers/          # Clientes, cartera, asignación de PriceList
+│   ├── pricing/            # PriceList, PriceListItem, resolución de precio, lifecycle
+│   ├── products/           # Catálogo de productos
+│   ├── reports/            # Dashboard métricas (agregación cross-domain)
+│   └── sales/              # Sale, SaleItem, Receipt, ReceiptSequence, flujos vendedor/admin
+├── config/
+│   ├── settings/
+│   │   ├── base.py         # Config compartida (django-environ)
+│   │   ├── dev.py          # Desarrollo
+│   │   ├── prod.py         # Producción
+│   │   └── test.py         # Tests (PostgreSQL real)
+│   ├── urls.py             # URLconf raíz
+│   ├── wsgi.py
+│   └── asgi.py
+├── core/                   # Modelos base compartidos (UUIDModel, UUIDv7)
+│   ├── models.py           # UUIDModel abstracto con PK UUIDv7
+│   └── exceptions.py       # Excepciones base del dominio
+├── templates/              # Templates globales + por app + components/
+│   ├── accounts/           # login, workspace, user_permissions, password reset
+│   ├── sales/              # Flujo vendedor + vistas admin de ventas
+│   ├── customers/          # client_list.html
+│   ├── products/           # product_list.html
+│   ├── reports/            # dashboard.html
+│   └── components/         # Fragmentos reutilizables (sale_status_badge.html)
+├── static/                 # Assets estáticos (CSS compilado en prod, vacío en dev)
+├── media/                  # Subidas (fotos de productos)
+├── docs/
+│   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
+│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos
+│   └── adr/                # Architecture Decision Records
+├── docker/
+│   └── entrypoint.sh       # Migrate + collectstatic + exec CMD
+├── docker-compose.yml      # Stack producción (api + db, target runtime)
+├── docker-compose.dev.yml  # Stack desarrollo (api + db + pgadmin, target development)
+├── Dockerfile              # Multi-stage: builder / development / runtime (en raíz)
+├── pyproject.toml          # uv, deps, ruff, mypy, pytest, coverage
+├── uv.lock
+├── .python-version         # 3.13
+├── .env.example            # Variables de entorno plantilla
+└── manage.py               # Entry point Django (comandos manage.py)
+```
+
+### Responsabilidad por app
+
+| App | Owns | Reglas clave |
+|-----|------|--------------|
+| `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
+| `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
+| `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
+| `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, Vistas admin ventas | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación |
+| `reports` | Métricas dashboard | Solo lectura cross-domain (sales + customers + products) |
+| `audit` | `AuditLog` | Trail inmutable, campo a campo + acciones semánticas |
+
+---
+
+## Primeros pasos
+
+### Requisitos
+- **Python 3.13+** (ver `.python-version`)
+- **uv** (gestor de dependencias, ver `pyproject.toml`)
+- **PostgreSQL 16+** (requerido en todos los entornos)
+- **Docker** (opcional, para stack completo local)
+
+> No se requiere Node.js/npm: Tailwind se usa vía **Play CDN en desarrollo** y **standalone CLI en producción** (ver sección Frontend).
+
+### Instalación
+
+```bash
+# Clonar y entrar
+git clone <repo-url>
+cd SnackSales
+
+# Instalar dependencias (incluye dev groups: ruff, mypy, pytest, etc.)
+uv sync --all-groups
+```
+
+### Entorno
+
+Copiar `.env.example` a `.env` y ajustar:
+
+```bash
+cp .env.example .env
+# Editar .env con tus valores (SECRET_KEY, credenciales BD, email, etc.)
+```
+
+Variables clave (ver `.env.example` para lista completa):
+
+| Variable | Descripción | Requerida | Default |
+|----------|-------------|-----------|---------|
+| `SECRET_KEY` | Django secret key | Sí | — |
+| `DEBUG` | Debug mode | No | `False` |
+| `ALLOWED_HOSTS` | Hosts permitidos | No | `localhost,127.0.0.1` |
+| `DJANGO_SETTINGS_MODULE` | Settings module | No | `config.settings.dev` |
+| `POSTGRES_HOST` | Host PostgreSQL | Sí (prod) | `db` (Docker) |
+| `POSTGRES_PORT` | Puerto PostgreSQL | No | `5432` |
+| `POSTGRES_DB` | Nombre BD | No | `snacksales` |
+| `POSTGRES_USER` | Usuario BD | No | `snacksales` |
+| `POSTGRES_PASSWORD` | Password BD | No | `snacksales-dev-password` |
+| `POSTGRES_DB_TEST` | BD para tests | No | `snacksales_test` |
+| `MAILERS_DEFAULT_BACKEND` | Email backend | No | `console.EmailBackend` |
+| `SMTP_HOST` | Host SMTP (prod) | Solo prod | — |
+| `SMTP_PORT` | Puerto SMTP | Solo prod | `587` |
+| `SMTP_USERNAME` | Usuario SMTP | Solo prod | — |
+| `SMTP_PASSWORD` | Password SMTP | Solo prod | — |
+| `SMTP_USE_TLS` | Usar TLS | Solo prod | `True` |
+| `DEFAULT_FROM_EMAIL` | Remitente emails | No | `no-reply@snacksales.com` |
+| `SESSION_COOKIE_AGE_SECONDS` | Duración sesión (seg) | No | `1209600` (14 días) |
+| `PGADMIN_DEFAULT_EMAIL` | pgAdmin email (dev) | No | `admin@snacksales.local` |
+| `PGADMIN_DEFAULT_PASSWORD` | pgAdmin password (dev) | No | `admin123` |
+
+> **Nunca** commitear valores secretos reales. `.env` está en `.gitignore`.
+
+### Base de datos (con Docker)
+
+```bash
+# Desarrollo: levantar PostgreSQL + pgAdmin
+docker compose -f docker-compose.dev.yml up -d db pgadmin
+
+# Producción: stack completo
+docker compose up -d
+
+# Aplicar migraciones
+uv run python manage.py migrate
+```
+
+### Ejecución (desarrollo)
+
+```bash
+# Opción A: Docker (stack completo desarrollo)
+docker compose -f docker-compose.dev.yml up
+
+# Opción B: Local (requiere PostgreSQL en localhost:5432 con credenciales de .env)
+uv run python manage.py runserver
+```
+
+Acceder a `http://localhost:8000/` → redirige a login → tras login a `/panel/`.
+
+### Archivos estáticos / Frontend
+
+- **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js.
+- **Producción**: **Tailwind standalone CLI** genera CSS purgado/minificado en etapa `runtime` del Dockerfile (servido por WhiteNoise).
+- **Antes del primer deploy a producción**: reemplazar el `<script>` del CDN por el build del CLI (checklist pre-lanzamiento).
+
+```bash
+# Collectstatic (en prod lo hace entrypoint.sh)
+uv run python manage.py collectstatic --noinput
+```
+
+---
+
+## Configuración
+
+Variables de entorno reales usadas (ver `.env.example` y `config/settings/base.py`):
+
+### Django
+- `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `DJANGO_SETTINGS_MODULE`
+
+### Base de datos
+- `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
+- `POSTGRES_DB_TEST` (para tests)
+- Se construye `DATABASE_URL` automáticamente en `base.py`
+
+### Email (Django 6.1 MAILERS)
+- `MAILERS_DEFAULT_BACKEND` (default `console.EmailBackend` para dev)
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS` (producción)
+- `DEFAULT_FROM_EMAIL`
+
+### Sesiones
+- `SESSION_COOKIE_AGE_SECONDS` (default 14 días = 1209600)
+
+### pgAdmin (opcional, solo dev)
+- `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD`
+
+---
+
+### Comandos Testing
+
+```bash
+# Suite completa
+uv run pytest
+
+# Una app concreta
+uv run pytest apps/sales/tests/
+
+# Un archivo
+uv run pytest apps/sales/tests/test_services.py
+
+# Detener en primer fallo
+uv run pytest -x
+
+# Con cobertura
+uv run pytest --cov=apps --cov=core --cov=config
+```
+
+### Qué se prueba (seams mínimos no negociables, ver `spec-mvp.md`)
+
+1. **Price resolution**: Client's list → default list → unavailable.
+2. **Sale creation**: atomic `Sale` + `SaleItem`s + `Receipt` + `ReceiptSequence` increment.
+3. **Sale modification**: solo productos activos añadibles; inactivos en histórico permanecen; transiciones de estado correctas.
+4. **Permission enforcement**: Vendor no accede a vistas admin, no modifica venta de otro vendor.
+5. **AuditLog generation**: registros correctos para cada operación auditable (US 69).
+6. **Receipt number concurrency**: ventas concurrentes → números únicos y secuenciales (ejercita `SELECT ... FOR UPDATE`).
+7. **PriceList lifecycle**: default intocable, cliente asignado bloquea, deactivate/reactivate idempotente, cupo 5 activas con race condition real (ejercita `pg_advisory_xact_lock`).
+
+### Factories
+- Una `factories.py` por app en `apps/<app>/tests/factories.py` (modelos de **esa** app).
+- `ClientFactory` en `customers`, `ProductFactory` en `products`, `SaleFactory` en `sales` importa de las otras.
+- **No** fixture `client` (colisiona con `pytest-django` test client); usar `ClientFactory()` directo en tests.
+
+---
+
+## Comprobaciones de calidad
+
+```bash
+# Lint + format check
+uv run ruff check .
+uv run ruff format --check .
+
+# Type checking (strict)
+uv run mypy .
+
+# Migraciones: detectar cambios de modelo sin migración
+uv run python manage.py makemigrations --check --dry-run
+
+# Tests con cobertura (fail_under = 75% global; pricing/sales requieren cobertura efectiva completa)
+uv run pytest --cov=apps --cov=core --cov=config
+```
+
+> Todos los checks deben pasar antes de commitear. Un commit = un cambio lógico.
+
+---
+
+## Flujo de negocio: Registro de Venta
+
+```mermaid
+sequenceDiagram
+    participant V as Vendedor
+    participant UI as Navegador Móvil
+    participant S as Sales Services
+    participant DB as PostgreSQL
+
+    V->>UI: Abre /registrar/
+    UI->>V: Busca cliente (HTMX)
+    V->>UI: Selecciona cliente
+    UI->>V: Lista productos con precio resuelto (client list → default)
+    V->>UI: Agrega productos + cantidades (cart HTMX)
+    UI->>V: Running total
+    V->>UI: Confirma venta
+    UI->>S: register_sale(actor=vendor, client, items[])
+    S->>DB: BEGIN TRANSACTION
+    S->>DB: SELECT FOR UPDATE ReceiptSequence (year)
+    S->>DB: INSERT Sale (active)
+    S->>DB: INSERT SaleItems (unit_price congelado)
+    S->>DB: INSERT Receipt (number YYYY-NNNNN, html_content)
+    S->>DB: UPDATE ReceiptSequence last_number
+    S->>DB: INSERT AuditLog (SALE_REGISTERED + field-level)
+    S->>DB: COMMIT
+    S-->>UI: Sale + Receipt creados
+    UI->>V: Muestra receipt (created.html)
+```
+
+**Puntos clave**:
+- Precio resuelto **en servicio** (`pricing.services.resolve_price`), no en template.
+- `unit_price` congelado en `SaleItem` (BR-005).
+- Cliente re-validado `is_active=True` **en confirmación** (no solo en selección).
+- Todo atómico: venta sin recibo no puede existir.
+
+---
+
+## Modelo de Permisos
+
+El sistema de autorización se basa en **Django Groups + Permissions nativas + catálogo declarativo + overrides explícitos**.
+
+### Componentes
+
+1. **Catálogo de Permisos** (21 codenames, `apps/accounts/permissions.py:PERMISSION_CATALOG`):
+   ```
+   sales.create, sales.view, sales.cancel
+   customers.view, customers.create, customers.update, customers.delete
+   products.view, products.create, products.update, products.delete
+   price_lists.view, price_lists.create, price_lists.update, price_lists.delete
+   users.view, users.create, users.update, users.deactivate, users.permissions
+   audit.view
+   ```
+
+2. **Grupos (Roles)**:
+   - `Administrador`: todos los 21 permisos.
+   - `Usuario general`: `sales.create`, `sales.view`, `customers.view`, `products.view`.
+
+3. **Direct Grants**: `user.user_permissions.add(permission)` — concesión individual.
+
+4. **Explicit Revokes**: `UserPermissionOverride` (FK user + permission) — revoca aunque un grupo conceda; **revoke always wins**.
+
+5. **Effective Permissions**:
+   ```
+   effective = (group_permissions ∪ direct_grants) − revokes
+   ```
+   - Superuser bypass: todos los permisos del catálogo.
+   - Usuario inactivo: ningún permiso efectivo.
+
+6. **Autorización**:
+   - Servicios: `has_permission(user, codename)` → `bool`.
+   - Vistas custom: decorador `@require_catalog_permission("codename")` (403 si no).
+   - Django Admin: `CatalogPermissionAdminMixin` mapea `has_view/add/change/delete_permission` a codenames del catálogo.
+
+7. **Gestión de permisos** (pantalla `accounts:user_permissions`):
+   - Tabla con cada permiso: fuente (grupo/directo/sin asignar), estado efectivo.
+   - Botones por fila: Grant / Revoke / Restaurar (PRG, sin JS).
+   - Audita cada cambio real como `PERMISSION_CHANGED` (before/after state string).
+   - Protección: actor debe tener `users.permissions`; non-superuser no puede revocarse su propio `users.permissions`.
+
+---
+
+## Documentación
+
+| Documento | Qué contiene | Fuente de verdad para... |
+|-----------|--------------|--------------------------|
+| `AGENTS.md` | Guías de ingeniería, capas, convenciones, reglas de contribución | Cómo modificar código, arquitectura, principios |
+| `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
+| `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
+| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope | Cómo se implementa el MVP (técnico) |
+| `docs/adr/` | ADR 0001–0005 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle) | Decisiones arquitectónicas vinculantes |
+
+> **Jerarquía de conflicto**: ADR > `spec-mvp.md` (implementation) > `PRD.md` (business rules) > `AGENTS.md`.
+
+---
+
+## Estado actual
+
+✅ **MVP completo** — todas las funcionalidades planificadas están implementadas y probadas.
+
+**Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
+- Proveedor de email saliente para producción (actualmente `console.EmailBackend`).
+- Switch Tailwind CDN → CLI standalone antes de primer deploy productivo.
+- Políticas de backup (recomendado en NFR-009, no implementado).
+- Límite de tiempo para modificar/anular ventas (BR-008, decisión abierta).
+
+---
+
+## Licencia / Autor
+
+Proyecto interno — sin licencia pública definida. Para información de autor contactar al equipo de desarrollo.
+
+---
