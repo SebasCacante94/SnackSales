@@ -83,7 +83,7 @@ Estructura visual persistente definida en `templates/base.html` que contiene sid
 _Avoid_: layout, plantilla base
 
 **SidebarGroup**:
-Agrupación de navegación en la sidebar. Contiene un `label` (nombre de la categoría, `None` para navegación plana del Vendor) y una tupla de `NavItem`s. La sidebar del Administrator tiene múltiples SidebarGroups con categorías (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN). La sidebar del Vendor tiene un solo SidebarGroup sin categoría. Devuelto por `nav_items_for()`.
+Agrupación de navegación en la sidebar. Contiene un `label` (nombre de la categoría, `None` para navegación plana del Vendor) y una tupla de `NavItem`s. La sidebar del Administrator tiene múltiples SidebarGroups con categorías (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN). La sidebar del Vendor tiene un solo SidebarGroup sin categoría. Devuelto por `sidebar_groups_for()`.
 _Avoid_: grupo de navegación, sección de sidebar
 
 **NavItem**:

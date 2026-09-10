@@ -6,6 +6,8 @@ The shell gives SnackSales the feel of a complete management application rather 
 
 **Navigation mechanism:** `hx-boost="true"` on the `<body>` with `hx-select="#main-content"`. Every view returns a full page. HTMX intercepts link clicks, downloads the full page, extracts the `<main id="main-content">` element, and swaps it into the DOM. The URL updates and browser Back/Forward work correctly. Progressive enhancement is preserved: without JavaScript, full-page navigation works as usual. Django Admin pages trigger full navigation (out of the shell); a "Volver a SnackSales" link in the Admin header returns the user to their role-appropriate home via `accounts:dashboard`.
 
+**HTMX shell boundary:** any link whose target is a standalone page - no `#main-content` - must disable boost on that element (`hx-boost="false"`): the logout form (which redirects to the standalone `/login/`), every `admin:*` link (Django Admin page), and the printable Receipt link. Otherwise HTMX would intercept the navigation and swap an empty fragment after the redirect, leaving a blank screen. Links out of the shell are the exception, not the rule.
+
 **Title synchronization:** Each page's `<main>` element carries a `data-page-title` attribute derived from the `NavItem.label` (or contextual text for secondary pages). After each HTMX swap, Alpine.js reads `data-page-title` from the new content and updates the `#page-title` element in the header. This keeps the visual title in sync without modifying the document title via OOB swaps.
 
 **Sidebar behavior:**
@@ -15,7 +17,7 @@ The shell gives SnackSales the feel of a complete management application rather 
 - Collapsed state: centered icons only, no category labels, native tooltip/aria-label for identification.
 - Logout: form POST at the bottom of the sidebar, visually separated from navigation items. Icon + text when expanded; icon only when collapsed.
 
-**Data model:** `NavItem` carries `codename`, `label`, `url_name`, `icon` (Heroicons SVG reference), and `category` (nullable, for Admin grouping). `SidebarGroup` carries `label: str | None` and `items: tuple[NavItem, ...]`. `nav_items_for()` returns `tuple[SidebarGroup, ...]` — pre-filtered by effective permissions and pre-grouped by category. The sidebar template receives this structure and renders it without template-level permission logic.
+**Data model:** `NavItem` carries `codename`, `label`, `url_name`, `icon` (Heroicons SVG reference), and `category` (nullable, for Admin grouping). `SidebarGroup` carries `label: str | None` and `items: tuple[NavItem, ...]`. The sidebar receives `tuple[SidebarGroup, ...]` from `sidebar_groups_for()` — pre-filtered by effective permissions and pre-grouped by category. (`nav_items_for()` is the flat, ungrouped counterpart used for the Vendor workspace actions and Administrator module grid cards.) The sidebar template renders this structure without template-level permission logic.
 
 **Component responsibilities:**
 - Tailwind CSS: styles

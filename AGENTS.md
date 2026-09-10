@@ -729,7 +729,8 @@ introduces them.
   this shell. HTMX navigates within the shell via `hx-boost="true"` on
   `<body>` with `hx-select="#main-content"`. The sidebar is rendered via
   `{% include %}` and receives `tuple[SidebarGroup, ...]` from
-  `nav_items_for()`. Login and password reset are standalone (outside the
+  `sidebar_groups_for()` (the flat `nav_items_for()` feeds the dashboard
+  card grids, not the sidebar). Login and password reset are standalone (outside the
   shell).
 - **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px
   expanded / 72px collapsed, toggle at bottom, state in `localStorage`.
