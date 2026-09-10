@@ -42,12 +42,16 @@ explains how to build the system correctly.
   a shortcut - it avoids building and maintaining CRUD screens the
   framework already provides well.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
-  surfaces (cartera de clientes, product catalog), and the Administrator
-  dashboard** are the parts of the system with **custom Django Templates +
-  HTMX**, because they need an interaction model (mobile-first, price
-  resolution, running totals, role-aware navigation) Django Admin cannot
-  express. Everything else the Administrator does (users, clients,
-  products, price lists, audit) stays in Django Admin.
+  surfaces (cartera de clientes, product catalog), the Administrator
+  dashboard, and the Administrator sale list/detail views** are the parts
+  of the system with **custom Django Templates + HTMX**, because they need
+  an interaction model (mobile-first, price resolution, running totals,
+  role-aware navigation) Django Admin cannot express. All these screens
+  share a persistent **Application Shell** (`templates/base.html`):
+  sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
+  (users, clients, products, price lists, audit) remains a separate
+  system with its own shell; the transition between SnackSales and Admin
+  is an intentional full-navigation seam.
 
 ---
 
@@ -386,11 +390,13 @@ For the custom (non-Admin) views, keep them disciplined:
 
 - URL names are resource-oriented and namespaced per app:
   `sales:create`, `sales:detail`, `customers:list`, etc.
-- Views that respond to HTMX requests (`request.htmx`) return a fragment
-  template (`templates/<app>/partials/...`); non-HTMX requests to the same
-  URL return the full page. Do not fork business logic based on
-  `request.htmx` - only the rendered template differs.
-- Form validation errors re-render the same fragment/page with errors
+- All custom views extend `templates/base.html` (the Application Shell, ADR
+  0006). Every view returns a full page; HTMX navigates within the shell by
+  extracting `#main-content` via `hx-select`. Do not return bare HTMX
+  fragments for page-level navigation - only intra-page interactions (add
+  to cart, search, etc.) use fragment responses. Views declare `active_nav`
+  in context and set `data-page-title` on their `<main>` element.
+- Form validation errors re-render the same page with errors
   attached to the form, never a bare error string.
 - HTTP status codes still matter even without a JSON API: `404` for missing
   resources, `403` for permission failures, `400` for invalid form
@@ -715,7 +721,35 @@ introduces them.
 - **Django Templates** for structure, **HTMX** for interactivity (partial
   page updates without a JS framework), **Alpine.js** for small client-side
   behavior (toggles, simple validation feedback), **Tailwind CSS** for
-  styling.
+  styling, **Flowbite** for visual base / markup reference (sidebar
+  pattern, components). Flowbite JavaScript is never used; Alpine.js
+  handles all shell interactivity. Defined in ADR 0006.
+- **Application Shell** (`templates/base.html`): persistent sidebar +
+  header + `<main id="main-content">`. All authenticated pages extend
+  this shell. HTMX navigates within the shell via `hx-boost="true"` on
+  `<body>` with `hx-select="#main-content"`. The sidebar is rendered via
+  `{% include %}` and receives `tuple[SidebarGroup, ...]` from
+  `nav_items_for()`. Login and password reset are standalone (outside the
+  shell).
+- **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px
+  expanded / 72px collapsed, toggle at bottom, state in `localStorage`.
+  Mobile/tablet (< 1024px): drawer overlay, 280px, state in Alpine.js
+  (`mobileDrawerOpen`), independent from desktop state. Drawer closes
+  immediately on item selection. Active item: left border accent +
+  text/icon in accent color.
+- **Sidebar navigation:** Admin sidebar has categorized groups
+  (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN) as static
+  labels. Vendor sidebar is flat. Categories only render when they have
+  visible items. Items are driven by effective catalog permissions; the
+  sidebar is never a security boundary.
+- **Header:** Desktop: section title (`#page-title`) + user name.
+  Mobile: hamburger + section title, no user name. Title syncs via
+  `data-page-title` on `<main>` + Alpine.js after HTMX swap.
+- **HTMX loading:** single load in `base.html`. Per-page CDN loads are
+  removed. Loading indicator during navigation (Alpine reacts to HTMX
+  lifecycle events).
+- **Heroicons:** SVG inline in templates. `NavItem.icon` is static
+  metadata, not a user preference.
 - **Tailwind toolchain (deliberate dev/prod split):** in development, use
   the **Tailwind Play CDN** (`cdn.tailwindcss.com`) - no build step, no
   Node.js, instant iteration, appropriate while the product hasn't
@@ -730,17 +764,14 @@ introduces them.
 - **Mobile-first for Vendor-facing screens** (sale registration, workspace,
   cartera de clientes, product catalog): large touch targets, minimal
   steps, usable one-handed where reasonable (`docs/PRD.md` Section 12).
-  Besides the sale flow and the Administrator dashboard, the workspace
-  hub, the cartera, and the product catalog are the other screens with
-  custom Templates - Administrator CRUD (clients, products, price lists,
-  users, audit) is Django Admin, customized with Tailwind-friendly styling
-  where it helps readability, not rebuilt from scratch.
+  All custom screens share the Application Shell; the sidebar complements
+  the landing pages, it does not replace them.
 - The `Receipt` template needs a `@media print` stylesheet in addition to
   its normal responsive layout, since it must render usably both on screen
   and via browser print (`docs/spec-mvp.md` user story 52).
 - Reusable fragments live in `templates/components/`; HTMX targets a named
-  fragment, never a full-page reload for in-flow interactions like "add
-  product to sale" or "search client."
+  fragment for intra-page interactions (add to cart, search, etc.), never
+  for page-level navigation.
 - Forms render server-side errors inline, next to the field - no toast-only
   error handling for form validation.
 - No client-side state management library. If a screen feels like it needs

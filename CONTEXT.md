@@ -78,12 +78,24 @@ _Avoid_: resolución de precio, lookup de precio
 
 ### Presentation
 
+**Application Shell**:
+Estructura visual persistente definida en `templates/base.html` que contiene sidebar, header y `#main-content`. Todas las páginas autenticadas extienden este shell. HTMX reemplaza únicamente `#main-content` durante la navegación interna; la sidebar y el header permanecen en el DOM. Se define en ADR 0006.
+_Avoid_: layout, plantilla base
+
+**SidebarGroup**:
+Agrupación de navegación en la sidebar. Contiene un `label` (nombre de la categoría, `None` para navegación plana del Vendor) y una tupla de `NavItem`s. La sidebar del Administrator tiene múltiples SidebarGroups con categorías (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN). La sidebar del Vendor tiene un solo SidebarGroup sin categoría. Devuelto por `nav_items_for()`.
+_Avoid_: grupo de navegación, sección de sidebar
+
+**NavItem**:
+Elemento de navegación en la sidebar. Contiene `codename` (permiso del catálogo), `label` (texto visible en español), `url_name` (nombre de URL de Django), `icon` (referencia al Heroicons SVG, metadata estática) y `category` (categoría para agrupamiento en la sidebar del Administrator, `None` para items sin categoría). Definido en `apps/accounts/navigation.py`.
+_Avoid_: item de navegación, entrada de menú
+
 **Dashboard**:
 Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users; el contenido divide en Dashboard (superusers o membresía del Group `Administrador`) y Workspace (el resto). El acceso al Dashboard es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
 _Avoid_: home, inicio, home del admin
 
 **Workspace**:
-Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos.
+Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos. Se mantiene como landing page con tarjetas de acceso rápido; la sidebar complementa la navegación, no la reemplaza.
 _Avoid_: escritorio del vendedor, home del vendedor
 
 ## Rules
