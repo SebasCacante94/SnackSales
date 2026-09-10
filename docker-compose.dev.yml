@@ -7,13 +7,14 @@ services:
     container_name: snacksales_api_dev
     env_file:
       - .env
+    environment:
+      - POSTGRES_HOST=db
     volumes:
       - .:/app
       - /app/.venv
       - dev_media_data:/app/media
     ports:
       - "8000:8000"
-    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
     depends_on:
       db:
         condition: service_healthy
