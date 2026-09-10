@@ -4,7 +4,15 @@ Post-login every User lands on ``accounts:dashboard``; that single hub
 decides what each User sees. Items are resolved against the effective
 Ticket 12 catalog permissions - never against Django model auto-permissions
 or hardcoded username lists - so the exact same engine drives the Vendor
-operational workspace and the Administrator module grid.
+operational workspace, the Administrator module grid, and the persistent
+Application Shell sidebar (ADR 0006).
+
+Two consumption surfaces exist:
+- **Flat cards** (Vendor workspace actions, Administrator dashboard module
+  grid): ``nav_items_for`` returns a flat, permission-filtered list.
+- **Sidebar** (Application Shell): ``sidebar_groups_for`` returns grouped
+  ``SidebarGroup`` structures, filtered by effective permissions and
+  grouped by category, ready for the sidebar template to render.
 """
 
 from __future__ import annotations
@@ -27,45 +35,147 @@ class NavItem:
         codename: The catalog permission the user must effectively hold.
         label: The Spanish label shown to the user.
         url_name: Django URL name resolved with ``{% url %}`` in templates.
+        icon: Heroicon name rendered as an inline SVG (static metadata, not
+            a user preference).
+        category: Sidebar group label, or ``None`` for ungrouped (Vendor)
+            items.
     """
 
     codename: str
     label: str
     url_name: str
+    icon: str = "dot"
+    category: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SidebarGroup:
+    """A category of navigation items rendered in the Application Shell.
+
+    Attributes:
+        label: The uppercase static category label, or ``None`` for a flat
+            (ungrouped) sidebar where no category header is shown.
+        items: The permission-filtered items belonging to this group.
+    """
+
+    label: str | None
+    items: tuple[NavItem, ...]
 
 
 OPERATIONAL_NAV: tuple[NavItem, ...] = (
-    NavItem("sales.create", "Nueva venta", "sales:create"),
-    NavItem("sales.view", "Mis ventas", "sales:my_sales"),
-    NavItem("customers.view", "Cartera de clientes", "customers:list"),
-    NavItem("products.view", "Productos", "products:list"),
+    NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
+    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag"),
+    NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),
+    NavItem("products.view", "Productos", "products:list", "cube"),
 )
 
 ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
-    NavItem("users.view", "Usuarios", "admin:accounts_user_changelist"),
-    NavItem("customers.view", "Clientes", "admin:customers_client_changelist"),
-    NavItem("products.view", "Productos", "admin:products_product_changelist"),
+    NavItem("users.view", "Usuarios", "admin:accounts_user_changelist", "user-circle"),
+    NavItem("customers.view", "Clientes", "admin:customers_client_changelist", "users"),
+    NavItem("products.view", "Productos", "admin:products_product_changelist", "cube"),
     NavItem(
-        "price_lists.view", "Listas de precios", "admin:pricing_pricelist_changelist"
+        "price_lists.view",
+        "Listas de precios",
+        "admin:pricing_pricelist_changelist",
+        "tag",
     ),
-    NavItem("sales.view", "Ventas", "sales:admin_sales_list"),
-    NavItem("audit.view", "Auditoría", "admin:audit_auditlog_changelist"),
+    NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag"),
+    NavItem("audit.view", "Auditoría", "admin:audit_auditlog_changelist", "document"),
+)
+
+# Sidebar catalog for administrators, grouped by category. Dashboard is a
+# role decision (``can_access_admin_dashboard``), not a permission, so its
+# codename is a stand-in that every Administrator effectively holds; the
+# item only ever renders in the admin catalog, which is selected by role.
+SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
+    NavItem("sales.view", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
+    NavItem("sales.create", "Nueva venta", "sales:create", "plus", "VENTAS"),
+    NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"),
+    NavItem("products.view", "Productos", "products:list", "cube", "CATÁLOGO"),
+    NavItem(
+        "price_lists.view",
+        "Listas de precios",
+        "admin:pricing_pricelist_changelist",
+        "tag",
+        "CATÁLOGO",
+    ),
+    NavItem("customers.view", "Clientes", "customers:list", "users", "CLIENTES"),
+    NavItem(
+        "users.view",
+        "Usuarios",
+        "admin:accounts_user_changelist",
+        "user-circle",
+        "ADMINISTRACIÓN",
+    ),
+    NavItem(
+        "audit.view",
+        "Auditoría",
+        "admin:audit_auditlog_changelist",
+        "document",
+        "ADMINISTRACIÓN",
+    ),
+)
+
+# Sidebar catalog for a Vendor: flat, no categories, vendor-flavoured URLs.
+SIDEBAR_VENDOR_NAV: tuple[NavItem, ...] = (
+    NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
+    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag"),
+    NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),
+    NavItem("products.view", "Productos", "products:list", "cube"),
 )
 
 
 def nav_items_for(user: User, catalog: Sequence[NavItem]) -> list[NavItem]:
     """Return the catalog items ``user`` is allowed to see, in catalog order.
 
-    The effective permission set is computed exactly once per call (instead
-    of one ``has_permission`` query per item) and membership is then a
-    pure set lookup. ``get_effective_permissions`` already fold in the
-    superuser bypass and revoke-wins overrides; the explicit ``is_active``
-    gate keeps an inactive or anonymous User from seeing any item.
+    The flat list feeds the Vendor workspace actions and Administrator module
+    grid cards. The effective permission set is computed exactly once per
+    call (instead of one ``has_permission`` query per item) and membership is
+    then a pure set lookup. ``get_effective_permissions`` already folds in
+    the superuser bypass and revoke-wins overrides; the explicit
+    ``is_active`` gate keeps an inactive or anonymous User from seeing any
+    item.
     """
     if not user.is_active:
         return []
     effective = get_effective_permissions(user)
     return [item for item in catalog if item.codename in effective]
+
+
+def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
+    """Return the Application Shell sidebar groups for ``user``.
+
+    Chooses the sidebar catalog by role (``can_access_admin_dashboard``:
+    Administrators get the categorized catalog, everyone else the flat
+    Vendor one), filters by effective catalog permissions, groups contiguous
+    items by ``category``, and drops any group left empty after filtering.
+    The result is ready to render in the sidebar template - no further
+    permission logic belongs in the template.
+
+    The sidebar is never a security boundary: it only reflects capacities
+    the user already holds, and the backend still enforces every URL.
+    """
+    if not user.is_active:
+        return ()
+    catalog = (
+        SIDEBAR_ADMIN_NAV if can_access_admin_dashboard(user) else SIDEBAR_VENDOR_NAV
+    )
+    effective = get_effective_permissions(user)
+    allowed = [item for item in catalog if item.codename in effective]
+
+    groups: list[SidebarGroup] = []
+    current_label: str | None = None
+    current_items: list[NavItem] = []
+    for item in allowed:
+        if item.category != current_label:
+            if current_items:
+                groups.append(SidebarGroup(current_label, tuple(current_items)))
+            current_label = item.category
+            current_items = []
+        current_items.append(item)
+    if current_items:
+        groups.append(SidebarGroup(current_label, tuple(current_items)))
+    return tuple(groups)
 
 
 def can_access_admin_dashboard(user: User) -> bool:

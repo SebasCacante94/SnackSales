@@ -1,11 +1,8 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Modificar venta - SnackSales</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+{% extends "base.html" %}
+
+{% block title %}Modificar venta - SnackSales{% endblock %}
+
+{% block extra_head %}
   <script>
     function recalcModifyTotal() {
       var total = 0;
@@ -57,29 +54,10 @@
     window.removeModifyLine = removeModifyLine;
     window.recalcModifyTotal = recalcModifyTotal;
   </script>
-</head>
-<body class="bg-gray-100 min-h-screen">
-  <nav class="bg-white shadow-sm sticky top-0 z-10">
-    <div class="max-w-md mx-auto px-4 py-3 flex justify-between items-center">
-      <h1 class="text-xl font-bold">Modificar venta</h1>
-      <form method="post" action="{% url 'accounts:logout' %}">
-        {% csrf_token %}
-        <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesi&oacute;n</button>
-      </form>
-    </div>
-  </nav>
+{% endblock %}
 
-  {% if messages %}
-  <div class="max-w-md mx-auto px-4 mt-4">
-    {% for message in messages %}
-      <div class="px-4 py-3 rounded text-sm {% if message.tags == 'error' %}bg-red-50 border border-red-300 text-red-700{% else %}bg-green-50 border border-green-300 text-green-700{% endif %}">
-        {{ message }}
-      </div>
-    {% endfor %}
-  </div>
-  {% endif %}
-
-  <main class="max-w-md mx-auto px-4 py-4 pb-32">
+{% block content %}
+  <div class="max-w-md mx-auto pb-32">
     <div class="flex items-center justify-between mb-4">
       <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
       <div>
@@ -150,7 +128,7 @@
 
     <div id="added-lines"></div>
 
-    <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4">
+    <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4 shell-nav-actions">
       <div class="max-w-md mx-auto flex items-center justify-between gap-4">
         <div>
           <span class="block text-xs uppercase text-gray-500">Total</span>
@@ -162,6 +140,5 @@
         </button>
       </div>
     </div>
-  </main>
-</body>
-</html>
+  </div>
+{% endblock %}

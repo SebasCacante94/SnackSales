@@ -1,40 +1,10 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Venta registrada {{ sale.receipt.number }} - SnackSales</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    @media print {
-      body { background: white !important; }
-      .no-print { display: none !important; }
-      .print-area {
-        box-shadow: none !important;
-        border: none !important;
-        max-width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-      }
-    }
-  </style>
-</head>
-<body class="bg-gray-100 min-h-screen">
-  <nav class="bg-white shadow-sm no-print sticky top-0 z-10">
-    <div class="max-w-lg mx-auto px-4 py-3 flex justify-between items-center">
-      <h1 class="text-xl font-bold">Venta registrada</h1>
-      <div class="flex items-center gap-3">
-        <a href="{% url 'accounts:dashboard' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Inicio</a>
-        <a href="{% url 'sales:my_sales' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Mis ventas</a>
-        <form method="post" action="{% url 'accounts:logout' %}">
-          {% csrf_token %}
-          <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesión</button>
-        </form>
-      </div>
-    </div>
-  </nav>
-  <main class="max-w-lg mx-auto px-4 py-8">
-    <div class="flex items-center justify-between mb-6 no-print">
+{% extends "base.html" %}
+
+{% block title %}Venta registrada {{ sale.receipt.number }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-lg mx-auto">
+    <div class="shell-nav-actions flex items-center justify-between mb-6 no-print">
       <a href="{% url 'sales:create' %}" class="bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm">Nueva venta</a>
       <button onclick="window.print()" class="bg-gray-200 text-gray-700 px-4 py-3 rounded-lg hover:bg-gray-300 text-sm no-print">Imprimir</button>
     </div>
@@ -42,6 +12,5 @@
     <div class="print-area bg-white rounded-lg shadow p-6">
       {% include "sales/partials/receipt_body.html" with show_bad=True %}
     </div>
-  </main>
-</body>
-</html>
+  </div>
+{% endblock %}

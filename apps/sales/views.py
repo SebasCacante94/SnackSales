@@ -22,6 +22,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 
 from apps.accounts.models import User
+from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
     require_catalog_permission,
@@ -70,6 +71,20 @@ SALES_CREATE_PERMISSION: list[ViewDecorator] = [
 ]
 
 SESSION_CART_KEY = "sale_cart"
+
+
+def _shell_context(
+    request: HttpRequest,
+    active_nav: str,
+    page_title: str,
+) -> dict[str, Any]:
+    """Build the Application Shell context for a full-page render."""
+    user = cast(User, request.user)
+    return {
+        "sidebar_nav": sidebar_groups_for(user),
+        "active_nav": active_nav,
+        "page_title": page_title,
+    }
 
 
 def _is_htmx(request: HttpRequest) -> bool:
@@ -264,11 +279,9 @@ class VendorSaleCreateView(View):
         )
         if _is_htmx(request):
             return render(request, template, self._context(request, summary))
-        return render(
-            request,
-            "sales/create.html",
-            self._context(request, summary),
-        )
+        ctx = self._context(request, summary)
+        ctx.update(_shell_context(request, "sales.create", "Registrar venta"))
+        return render(request, "sales/create.html", ctx)
 
     def _context(
         self,
@@ -531,11 +544,9 @@ class VendorSaleCreatedView(View):
             pk=pk,
             vendor=request.user,
         )
-        return render(
-            request,
-            "sales/created.html",
-            {"sale": sale},
-        )
+        ctx = {"sale": sale}
+        ctx.update(_shell_context(request, "sales.view", "Venta registrada"))
+        return render(request, "sales/created.html", ctx)
 
 
 def _load_sale_for_actor(request: HttpRequest, pk: uuid.UUID) -> Sale:
@@ -684,7 +695,9 @@ class VendorMySalesListView(View):
             .filter(vendor=cast(User, request.user))
             .order_by("-created_at")
         )
-        return render(request, "sales/my_sales.html", {"sales": sales})
+        ctx = {"sales": sales}
+        ctx.update(_shell_context(request, "sales.view", "Mis ventas"))
+        return render(request, "sales/my_sales.html", ctx)
 
 
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
@@ -699,7 +712,9 @@ class VendorSaleDetailView(View):
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render one of the current Vendor's sales in detail."""
         sale = _load_sale_for_actor(request, pk)
-        return render(request, "sales/detail.html", {"sale": sale})
+        ctx = {"sale": sale}
+        ctx.update(_shell_context(request, "sales.view", "Detalle de venta"))
+        return render(request, "sales/detail.html", ctx)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -730,6 +745,7 @@ class VendorModifySaleView(View):
                 [],
                 _addable_products(sale),
                 search="",
+                request=request,
             ),
         )
 
@@ -797,6 +813,7 @@ class VendorModifySaleView(View):
                 _added_product_rows(sale, added),
                 _addable_products(sale, exclude=exclude),
                 search="",
+                request=request,
             ),
             status=400,
         )
@@ -809,9 +826,10 @@ class VendorModifySaleView(View):
         available_products: list[tuple[Product, int]],
         *,
         search: str,
+        request: HttpRequest | None = None,
     ) -> dict[str, Any]:
         """Build the shared context for the modify page renders."""
-        return {
+        ctx: dict[str, Any] = {
             "sale": sale,
             "form": form,
             "existing_rows": [
@@ -826,6 +844,9 @@ class VendorModifySaleView(View):
             "available_products": available_products,
             "search": search,
         }
+        if request is not None:
+            ctx.update(_shell_context(request, "sales.view", "Modificar venta"))
+        return ctx
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -960,15 +981,13 @@ class AdminSalesListView(View):
         if form.is_valid():
             queryset = _apply_filters(queryset, form)
         totals = _compute_totals(queryset)
-        return render(
-            request,
-            "sales/admin_sales_list.html",
-            {
-                "form": form,
-                "sales": queryset,
-                "totals": totals,
-            },
-        )
+        ctx = {
+            "form": form,
+            "sales": queryset,
+            "totals": totals,
+        }
+        ctx.update(_shell_context(request, "sales.view", "Ventas"))
+        return render(request, "sales/admin_sales_list.html", ctx)
 
 
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
@@ -983,10 +1002,12 @@ class AdminSaleDetailView(View):
             ),
             pk=pk,
         )
+        ctx = {"sale": sale}
+        ctx.update(_shell_context(request, "sales.view", "Venta"))
         return render(
             request,
             "sales/admin_sale_detail.html",
-            {"sale": sale},
+            ctx,
         )
 
 
@@ -999,7 +1020,13 @@ class AdminSaleReceiptView(View):
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Render the receipt for a given sale."""
+        """Render the receipt for a given sale.
+
+        The receipt is a print artifact and the exact template used as the
+        immutable ``html_content`` snapshot at registration time (rendered
+        standalone with only ``{"sale": ...}`` context), so it intentionally
+        stays outside the Application Shell.
+        """
         sale = get_object_or_404(
             Sale.objects.select_related(
                 "client",

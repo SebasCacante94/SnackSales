@@ -55,8 +55,22 @@ class TestAdminDashboard:
         response = client.get(reverse("accounts:dashboard"))
 
         content = response.content.decode()
-        assert "Nueva venta" not in content
+        # The Application Shell sidebar is intentional redundancy with the
+        # module grid, so a VENTAS entry can appear; what must never appear
+        # is the Vendor workspace's own card set ("Mis ventas" is not even in
+        # the admin sidebar) or its greeting.
         assert "Mis ventas" not in content
+        assert "Hola," not in content
+
+    def test_usuario_general_sees_vendor_workspace(self) -> None:
+        admin = AdminFactory()
+        client = Client()
+        _login(client, admin.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        content = response.content.decode()
+        assert "Nueva venta" in content
 
     def test_administrador_group_sees_module_grid(self, administrador: User) -> None:
         client = Client()

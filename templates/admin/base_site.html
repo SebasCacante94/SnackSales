@@ -1,0 +1,9 @@
+{% extends "admin/base_site.html" %}
+{% load admin_extras %}
+
+{% block branding %}
+  <a href="{% snacksales_home_url %}" class="text-sm text-blue-600 hover:underline mr-4">
+    &larr; SnackSales
+  </a>
+  {{ block.super }}
+{% endblock %}

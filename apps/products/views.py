@@ -8,12 +8,16 @@ read-only product catalog.
 
 from __future__ import annotations
 
+from typing import cast
+
 from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.utils.decorators import method_decorator
 from django.views import View
 
+from apps.accounts.models import User
+from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import ViewDecorator, require_catalog_permission
 from apps.products.models import Product
 
@@ -35,7 +39,17 @@ class ProductCatalogView(View):
 
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the active-only product catalog."""
+        user = cast(User, request.user)
         products = Product.objects.filter(is_active=True).only(
             "name", "code", "description"
         )
-        return render(request, "products/product_list.html", {"products": products})
+        return render(
+            request,
+            "products/product_list.html",
+            {
+                "products": products,
+                "sidebar_nav": sidebar_groups_for(user),
+                "active_nav": "products.view",
+                "page_title": "Productos",
+            },
+        )

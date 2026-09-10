@@ -34,6 +34,7 @@ from apps.accounts.navigation import (
     OPERATIONAL_NAV,
     can_access_admin_dashboard,
     nav_items_for,
+    sidebar_groups_for,
 )
 from apps.accounts.permissions import (
     PERMISSIONS_MANAGEMENT_CODENAME,
@@ -147,12 +148,18 @@ class DashboardView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the appropriate hub page for the authenticated user."""
         user = cast(User, request.user)
-        context: dict[str, Any] = {"user": user}
+        context: dict[str, Any] = {
+            "user": user,
+            "sidebar_nav": sidebar_groups_for(user),
+            "active_nav": "sales.view",
+        }
         if can_access_admin_dashboard(user):
             context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
             context["metrics"] = dashboard_metrics()
+            context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         context["operational_nav"] = nav_items_for(user, OPERATIONAL_NAV)
+        context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
 
 
@@ -188,6 +195,7 @@ class UserPermissionsView(LoginRequiredMixin, View):
         target = get_object_or_404(User, pk=pk)
         states = permission_states(target)
         effective_count = sum(1 for state in states if state.effective)
+        actor = cast(User, request.user)
         return render(
             request,
             "accounts/user_permissions.html",
@@ -196,6 +204,9 @@ class UserPermissionsView(LoginRequiredMixin, View):
                 "sections": _group_states_by_section(states),
                 "effective_count": effective_count,
                 "total_count": len(states),
+                "sidebar_nav": sidebar_groups_for(actor),
+                "active_nav": "users.view",
+                "page_title": f"Permisos de {target.get_full_name()}",
             },
         )
 

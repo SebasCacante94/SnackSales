@@ -1,26 +1,9 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cartera de clientes - SnackSales</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-100 min-h-screen">
-  <nav class="bg-white shadow-sm sticky top-0 z-10">
-    <div class="max-w-md mx-auto px-4 py-3 flex justify-between items-center">
-      <h1 class="text-xl font-bold">Cartera de clientes</h1>
-      <div class="flex items-center gap-3">
-        <a href="{% url 'accounts:dashboard' %}" class="text-sm text-blue-600 hover:underline py-2 px-3">Inicio</a>
-        <form method="post" action="{% url 'accounts:logout' %}">
-          {% csrf_token %}
-          <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-3">Cerrar sesi&oacute;n</button>
-        </form>
-      </div>
-    </div>
-  </nav>
+{% extends "base.html" %}
 
-  <main class="max-w-md mx-auto px-4 py-4">
+{% block title %}Cartera de clientes - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-md mx-auto">
     <form method="get" action="{% url 'customers:list' %}" class="mb-4">
       <div class="flex gap-2">
         <input type="search" name="q" value="{{ query }}" placeholder="Buscar por nombre o código"
@@ -64,6 +47,5 @@
       </p>
       {% endfor %}
     </div>
-  </main>
-</body>
-</html>
+  </div>
+{% endblock %}

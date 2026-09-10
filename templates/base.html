@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}SnackSales{% endblock %}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>
+    @media print {
+      .shell-sidebar,
+      .shell-header,
+      .shell-nav-actions {
+        display: none !important;
+      }
+      .shell-content {
+        margin-left: 0 !important;
+      }
+    }
+  </style>
+  {% block extra_head %}{% endblock %}
+</head>
+<body
+  hx-boost="true"
+  hx-select="#main-content"
+  hx-indicator="#loading-bar"
+  class="bg-gray-100 min-h-screen"
+  x-data="{
+    collapsed: localStorage.getItem('sidebar-collapsed') === 'true',
+    mobileDrawerOpen: false,
+    windowWidth: window.innerWidth,
+    toggleSidebar() {
+      this.collapsed = !this.collapsed;
+      localStorage.setItem('sidebar-collapsed', this.collapsed);
+    },
+    init() {
+      window.addEventListener('resize', () => { this.windowWidth = window.innerWidth; });
+      document.body.addEventListener('htmx:afterSwap', (e) => {
+        if (e.detail.target.id === 'main-content' || e.detail.target.querySelector('#main-content')) {
+          const main = e.detail.target.id === 'main-content'
+            ? e.detail.target
+            : e.detail.target.querySelector('#main-content');
+          if (main) {
+            const title = main.getAttribute('data-page-title');
+            if (title) document.querySelector('#page-title').textContent = title;
+          }
+        }
+      });
+    }
+  }"
+>
+
+  {# ── Loading bar ──────────────────────────────────────────────── #}
+  <div id="loading-bar"
+       class="fixed top-0 left-0 right-0 h-0.5 bg-blue-600 z-[60] transition-opacity"
+       style="opacity: 0; pointer-events: none;"
+       x-data="{ visible: false }"
+       x-init="
+         document.body.addEventListener('htmx:beforeRequest', () => { visible = true; });
+         document.body.addEventListener('htmx:afterRequest', () => { visible = false; });
+       "
+       :style="visible ? 'opacity: 1' : 'opacity: 0'"
+  ></div>
+
+  {# ── Sidebar ──────────────────────────────────────────────────── #}
+  {% include "components/sidebar.html" %}
+
+  {# ── Content area (offset by sidebar width) ──────────────────── #}
+  <div class="shell-content transition-all duration-200"
+       :class="{
+         'lg:ml-[250px]': !collapsed && windowWidth >= 1024,
+         'lg:ml-[72px]': collapsed && windowWidth >= 1024,
+         'lg:ml-0': windowWidth < 1024,
+       }">
+
+    {# ── Header ─────────────────────────────────────────────────── #}
+    <header class="shell-header bg-white border-b border-gray-200 sticky top-0 z-30">
+      <div class="flex items-center h-16 px-4 lg:px-6">
+        {# Mobile hamburger #}
+        <button
+          @click="mobileDrawerOpen = true"
+          class="lg:hidden mr-3 text-gray-600 hover:text-gray-900"
+          aria-label="Abrir menú"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-6 h-6">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
+          </svg>
+        </button>
+
+        {# Page title #}
+        <h1 id="page-title" class="text-lg font-semibold text-gray-900">
+          {{ page_title|default:"SnackSales" }}
+        </h1>
+
+        {# User name (desktop only) #}
+        <span class="hidden lg:block ml-auto text-sm text-gray-500">
+          {{ user.get_full_name|default:user.email }}
+        </span>
+      </div>
+    </header>
+
+    {# ── Main content ───────────────────────────────────────────── #}
+    <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" class="p-4 lg:p-6">
+      {% if messages %}
+        <div class="mb-4 space-y-2">
+          {% for message in messages %}
+            <div class="px-4 py-3 rounded text-sm border
+              {% if message.tags == 'error' %}bg-red-50 border-red-300 text-red-700
+              {% elif message.tags == 'warning' %}bg-amber-50 border-amber-300 text-amber-700
+              {% else %}bg-green-50 border-green-300 text-green-700{% endif %}">
+              {{ message }}
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

@@ -14,10 +14,16 @@ from apps.accounts.models import User
 from apps.accounts.navigation import (
     ADMIN_MODULE_NAV,
     OPERATIONAL_NAV,
+    SIDEBAR_ADMIN_NAV,
+    SidebarGroup,
     can_access_admin_dashboard,
     nav_items_for,
+    sidebar_groups_for,
 )
-from apps.accounts.permissions import DEFAULT_GROUP_NAME
+from apps.accounts.permissions import (
+    DEFAULT_GROUP_NAME,
+    set_user_permission,
+)
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
 
 pytestmark = pytest.mark.django_db
@@ -122,3 +128,117 @@ def test_nav_items_for_inactive_user_should_be_empty(catalog: object) -> None:
     vendor.save()
 
     assert nav_items_for(vendor, catalog) == []
+
+
+class TestNavItemFields:
+    def test_nav_item_carries_icon_and_category(self) -> None:
+        item = OPERATIONAL_NAV[0]
+
+        assert item.icon == "plus"
+        assert item.category is None
+
+    def test_sidebar_admin_items_have_categories(self) -> None:
+        labels = {item.label: item.category for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Dashboard"] == "GENERAL"
+        assert labels["Nueva venta"] == "VENTAS"
+        assert labels["Productos"] == "CATÁLOGO"
+        assert labels["Clientes"] == "CLIENTES"
+        assert labels["Usuarios"] == "ADMINISTRACIÓN"
+
+
+class TestSidebarGroups:
+    def _flatten(self, groups: tuple[SidebarGroup, ...]) -> list[str]:
+        return [item.label for group in groups for item in group.items]
+
+    def test_administrador_gets_grouped_categories(self, administrador: User) -> None:
+        groups = sidebar_groups_for(administrador)
+
+        assert [g.label for g in groups] == [
+            "GENERAL",
+            "VENTAS",
+            "CATÁLOGO",
+            "CLIENTES",
+            "ADMINISTRACIÓN",
+        ]
+        assert self._flatten(groups) == [
+            "Dashboard",
+            "Nueva venta",
+            "Ventas",
+            "Productos",
+            "Listas de precios",
+            "Clientes",
+            "Usuarios",
+            "Auditoría",
+        ]
+
+    def test_usuario_general_gets_flat_ungrouped_sidebar(
+        self, usuario_general: User
+    ) -> None:
+        groups = sidebar_groups_for(usuario_general)
+
+        assert [g.label for g in groups] == [None]
+        assert self._flatten(groups) == [
+            "Nueva venta",
+            "Mis ventas",
+            "Cartera de clientes",
+            "Productos",
+        ]
+
+    def test_revoked_permission_removes_item_from_sidebar(
+        self, usuario_general: User
+    ) -> None:
+        set_user_permission(
+            usuario_general,
+            "sales.create",
+            grant=False,
+            actor=AdminFactory(),
+        )
+
+        labels = self._flatten(sidebar_groups_for(usuario_general))
+
+        assert "Nueva venta" not in labels
+        assert labels == ["Mis ventas", "Cartera de clientes", "Productos"]
+
+    def test_vendor_without_products_view_loses_productos(
+        self, usuario_general: User
+    ) -> None:
+        set_user_permission(
+            usuario_general,
+            "products.view",
+            grant=False,
+            actor=AdminFactory(),
+        )
+
+        labels = self._flatten(sidebar_groups_for(usuario_general))
+
+        assert "Productos" not in labels
+        assert labels == ["Nueva venta", "Mis ventas", "Cartera de clientes"]
+
+    def test_empty_category_is_dropped(self, administrador: User) -> None:
+        for codename in ("products.view", "price_lists.view"):
+            set_user_permission(
+                administrador,
+                codename,
+                grant=False,
+                actor=AdminFactory(),
+            )
+
+        groups = sidebar_groups_for(administrador)
+
+        labels = [g.label for g in groups]
+        assert "CATÁLOGO" not in labels
+
+    def test_superuser_gets_full_sidebar(self) -> None:
+        groups = sidebar_groups_for(AdminFactory())
+
+        assert len(groups) == 5
+        first_label = next(item.label for group in groups for item in group.items)
+        assert first_label == "Dashboard"
+
+    def test_inactive_user_gets_empty_sidebar(self) -> None:
+        vendor = VendorFactory()
+        vendor.is_active = False
+        vendor.save()
+
+        assert sidebar_groups_for(vendor) == ()

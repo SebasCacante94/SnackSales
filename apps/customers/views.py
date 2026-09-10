@@ -18,6 +18,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 
 from apps.accounts.models import User
+from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
     has_permission,
@@ -57,6 +58,9 @@ class ClientListView(View):
                 "clients": clients,
                 "query": query,
                 "can_create_sale": has_permission(user, "sales.create"),
+                "sidebar_nav": sidebar_groups_for(user),
+                "active_nav": "customers.view",
+                "page_title": "Cartera de clientes",
             },
         )
 
