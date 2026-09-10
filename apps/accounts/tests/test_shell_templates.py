@@ -4,19 +4,75 @@ Verifies the external structure produced by ``base.html``,
 ``components/sidebar.html``, and the ``admin/base_site.html`` override.
 Only server-rendered HTML structure is checked - no Alpine.js/HTMX
 client-side behavior is tested.
+
+Three contracts are exercised here:
+- Every authenticated custom view renders inside the shell (sidebar +
+  header + a single ``<main id="main-content">``); Django Admin pages stay
+  out of the shell (ADR 0006 boundary) while keeping the "Volver a
+  SnackSales" link.
+- ``active_nav`` is a view-declared, server-side value that highlights
+  exactly one sidebar item (matched by unique ``url_name``), never two.
+- The sidebar is filtered by effective catalog permissions (groups +
+  direct grants - revokes) and is never a security boundary: a hidden item
+  still yields a 403 on direct URL access.
 """
 
+from typing import cast
+
 import pytest
+from django.contrib.auth.models import Group
+from django.template.loader import get_template
 from django.test import Client
 from django.urls import reverse
 
 from apps.accounts.models import User
+from apps.accounts.navigation import NavItem, SidebarGroup
+from apps.accounts.permissions import (
+    ADMINISTRATOR_GROUP_NAME,
+    DEFAULT_GROUP_NAME,
+    set_user_permission,
+)
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.customers.tests.factories import ClientFactory
+from apps.pricing.services import add_pricelist_item
+from apps.products.tests.factories import ProductFactory
+from apps.sales.models import Sale
+from apps.sales.services import register_sale
 
 pytestmark = pytest.mark.django_db
+
+ACTIVE_CLASS = "text-blue-600 bg-blue-50 border-l-2 border-blue-600"
 
 
 def _login(django_client: Client, user: User) -> None:
     assert django_client.login(email=user.email, password="password123")
+
+
+def _register_sale(vendor: User) -> Sale:
+    """Register a sale with the default pricelist and a product."""
+    client_obj = ClientFactory()
+    product = ProductFactory()
+    add_pricelist_item(client_obj.price_list, product, 1500)
+    return register_sale(
+        actor=vendor,
+        client=client_obj,
+        items=[{"product": product, "quantity": 2}],
+        render_snapshot=lambda _s: "<p>comprobante</p>",
+    )
+
+
+def _make_vendor() -> User:
+    """Return a Vendor in the ``Usuario general`` group."""
+    vendor = cast(User, VendorFactory())
+    vendor.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
+    return vendor
+
+
+def _make_admin() -> User:
+    """Return a non-superuser Administrator in the ``Administrador`` group."""
+    admin = cast(User, AdminFactory(is_superuser=False))
+    admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+    return admin
 
 
 class TestBaseHtmlStructure:
@@ -118,38 +174,95 @@ class TestSidebarNavItems:
 
 
 class TestActiveNavHighlight:
-    """Active item carries the accent border class (server-driven active_nav)."""
+    """Exactly one sidebar item carries the accent (active) classes.
 
-    def test_vendor_active_item_has_accent_border(self, usuario_general: User) -> None:
-        client = Client()
-        _login(client, usuario_general)
-        html = client.get(reverse("accounts:dashboard")).content.decode()
+    ``active_nav`` is declared by the view and matched against each item's
+    unique ``url_name``. The admin sidebar used to carry two ``sales.view``
+    items (Dashboard and Ventas), which meant both were highlighted on the
+    dashboard; matching by codename is therefore gone.
+    """
 
-        assert "text-blue-600" in html
-        assert "bg-blue-50" in html
-        assert "border-blue-600" in html
-
-    def test_admin_active_item_has_accent_border(self, administrador: User) -> None:
+    def test_admin_dashboard_highlights_only_dashboard_item(
+        self, administrador: User
+    ) -> None:
         client = Client()
         _login(client, administrador)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert "text-blue-600" in html
-        assert "bg-blue-50" in html
-        assert "border-blue-600" in html
+        assert html.count(ACTIVE_CLASS) == 1
+        active_start = html.index(ACTIVE_CLASS)
+        href_pos = html.rfind("href=", 0, active_start)
+        assert reverse("accounts:dashboard") in html[href_pos : href_pos + 60]
 
-
-class TestCollapsedSidebar:
-    """Collapsed sidebar renders icons only, category labels hidden."""
-
-    def test_collapsed_sidebar_hides_category_labels(
-        self, usuario_general: User
-    ) -> None:
+    def test_vendor_dashboard_highlights_no_item(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert "x-show=" in html
+        assert ACTIVE_CLASS not in html
+
+    def test_admin_sales_list_highlights_only_ventas_item(
+        self, administrador: User
+    ) -> None:
+        admin = administrador
+        client = Client()
+        _login(client, admin)
+        html = client.get(reverse("sales:admin_sales_list")).content.decode()
+
+        assert html.count(ACTIVE_CLASS) == 1
+        active_start = html.index(ACTIVE_CLASS)
+        href_pos = html.rfind("href=", 0, active_start)
+        assert reverse("sales:admin_sales_list") in html[href_pos : href_pos + 60]
+
+    def test_vendor_my_sales_highlights_mis_ventas_item(
+        self, usuario_general: User
+    ) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("sales:my_sales")).content.decode()
+
+        assert html.count(ACTIVE_CLASS) == 1
+        active_start = html.index(ACTIVE_CLASS)
+        href_pos = html.rfind("href=", 0, active_start)
+        assert reverse("sales:my_sales") in html[href_pos : href_pos + 60]
+
+    def test_client_list_highlights_clientes_item(self, usuario_general: User) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("customers:list")).content.decode()
+
+        assert html.count(ACTIVE_CLASS) == 1
+        active_start = html.index(ACTIVE_CLASS)
+        href_pos = html.rfind("href=", 0, active_start)
+        assert reverse("customers:list") in html[href_pos : href_pos + 60]
+
+
+class TestCollapsedSidebar:
+    """Collapsed sidebar renders icons only with tooltip/aria-label."""
+
+    def test_nav_items_carry_aria_label(self, usuario_general: User) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert 'aria-label="Nueva venta"' in html
+        assert 'aria-label="Mis ventas"' in html
+        assert 'aria-label="Cartera de clientes"' in html
+        assert 'aria-label="Productos"' in html
+
+    def test_nav_items_carry_title_tooltip(self, usuario_general: User) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert 'title="Nueva venta"' in html
+
+    def test_logout_button_carries_aria_label(self, usuario_general: User) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert 'aria-label="Cerrar sesión"' in html
 
     def test_category_labels_have_x_show(self, administrador: User) -> None:
         client = Client()
@@ -159,8 +272,24 @@ class TestCollapsedSidebar:
         assert "x-show=" in html
 
 
+class TestIconFallback:
+    """Any NavItem icon, including the default "dot", renders a visible SVG."""
+
+    def test_unknown_icon_renders_fallback_svg(self) -> None:
+        nav: tuple[SidebarGroup, ...] = (
+            SidebarGroup(
+                None,
+                (NavItem("sales.create", "Prueba", "accounts:dashboard", "dot"),),
+            ),
+        )
+        template = get_template("components/sidebar.html")
+        html = template.render({"sidebar_nav": nav, "active_nav": ""})
+
+        assert "<circle" in html
+
+
 class TestLogoutForm:
-    """Logout form submits POST to accounts:logout."""
+    """Logout form submits POST to accounts:logout, outside HTMX boost."""
 
     def test_logout_form_present(self, usuario_general: User) -> None:
         client = Client()
@@ -172,6 +301,171 @@ class TestLogoutForm:
         assert "csrfmiddlewaretoken" in html
         assert "Cerrar sesión" in html
 
+    def test_logout_form_disables_hx_boost(self, usuario_general: User) -> None:
+        """Logout must not be treated as shell HTMX navigation.
+
+        With ``hx-boost`` enabled on ``<body>``, a POST to ``accounts:logout``
+        (which redirects to the standalone ``/login/`` page that has no
+        ``#main-content``) would make HTMX swap in an empty fragment and
+        leave the browser on a blank screen. ``hx-boost="false"`` on the form
+        restores a plain full-page POST so login renders normally.
+        """
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert f'action="{reverse("accounts:logout")}" hx-boost="false"' in html
+
+
+class TestAdminShellBoundary:
+    """Django Admin stays outside the shell but keeps the SnackSales link."""
+
+    def test_admin_site_includes_snacksales_link(self, administrador: User) -> None:
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("admin:index")).content.decode()
+
+        assert "&larr; SnackSales" in html or "← SnackSales" in html
+        assert reverse("accounts:dashboard") in html
+
+    def test_admin_pages_do_not_include_shell_sidebar(
+        self, administrador: User
+    ) -> None:
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("admin:index")).content.decode()
+
+        assert "shell-sidebar" not in html
+        assert 'id="main-content"' not in html
+
+
+class TestShellPersistsAcrossCustomViews:
+    """Every authenticated custom view renders inside the Application Shell.
+
+    Guard against a regression where a custom view stops extending
+    ``base.html`` (or renders its own ``<main>``): during HTMX navigation
+    the shell must never disappear or duplicate the main landmark.
+    """
+
+    def _assert_shell(self, response) -> None:
+        assert response.status_code == 200
+        html = response.content.decode()
+        assert 'class="shell-sidebar' in html
+        assert 'class="shell-header' in html
+        assert '<main id="main-content"' in html
+        assert html.count("<main") == 1
+
+    def test_vendor_custom_views_keep_shell(self, usuario_general: User) -> None:
+        sale = _register_sale(usuario_general)
+        client = Client()
+        _login(client, usuario_general)
+
+        urls = [
+            reverse("accounts:dashboard"),
+            reverse("sales:create"),
+            reverse("sales:my_sales"),
+            reverse("sales:detail", args=[sale.pk]),
+            reverse("sales:modify", args=[sale.pk]),
+            reverse("sales:created", args=[sale.pk]),
+            reverse("customers:list"),
+            reverse("products:list"),
+        ]
+        for url in urls:
+            self._assert_shell(client.get(url))
+
+    def test_admin_custom_views_keep_shell(self, administrador: User) -> None:
+        admin = administrador
+        sale = _register_sale(_make_vendor())
+        target = _make_vendor()
+        client = Client()
+        _login(client, admin)
+
+        urls = [
+            reverse("accounts:dashboard"),
+            reverse("sales:admin_sales_list"),
+            reverse("sales:admin_sale_detail", args=[sale.pk]),
+            reverse("accounts:user_permissions", args=[target.pk]),
+        ]
+        for url in urls:
+            self._assert_shell(client.get(url))
+
+
+class TestSidebarPermissionFiltering:
+    """Sidebar items are filtered by effective permissions; backend still guards.
+
+    The sidebar reflects ``(group grants + direct grants) - revokes`` and
+    renders no disabled placeholders: a hidden item disappears completely.
+    Access is still enforced server-side, so a direct URL request when the
+    catalog permission is revoked returns 403.
+    """
+
+    def _login(self, user: User) -> Client:
+        client = Client()
+        _login(client, user)
+        return client
+
+    def test_sales_create_holder_sees_nueva_venta(self, usuario_general: User) -> None:
+        client = self._login(usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert "Nueva venta" in html
+
+    def test_revoked_sales_create_hides_nueva_venta_and_blocks_url(
+        self, usuario_general: User
+    ) -> None:
+        set_user_permission(
+            usuario_general,
+            "sales.create",
+            grant=False,
+            actor=AdminFactory(),
+        )
+        client = self._login(usuario_general)
+
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+        assert "Nueva venta" not in html
+        assert "Mis ventas" in html
+        assert "Cartera de clientes" in html
+
+        response = client.get(reverse("sales:create"))
+        assert response.status_code == 403
+
+    def test_revoked_products_view_hides_productos_and_blocks_url(
+        self, usuario_general: User
+    ) -> None:
+        set_user_permission(
+            usuario_general,
+            "products.view",
+            grant=False,
+            actor=AdminFactory(),
+        )
+        client = self._login(usuario_general)
+
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+        assert "Productos" not in html
+
+        response = client.get(reverse("products:list"))
+        assert response.status_code == 403
+
+    def test_group_inherited_permission_revoked_hides_item(
+        self, usuario_general: User
+    ) -> None:
+        """Cancellation of sales.view inherited from ``Usuario general`` removes
+        ``Mis ventas`` even though nothing else grants it."""
+        set_user_permission(
+            usuario_general,
+            "sales.view",
+            grant=False,
+            actor=AdminFactory(),
+        )
+        client = self._login(usuario_general)
+
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+        assert "Mis ventas" not in html
+        assert "Nueva venta" in html
+
+        response = client.get(reverse("sales:my_sales"))
+        assert response.status_code == 403
+
 
 class TestMessagesBlock:
     """Django messages block renders within #main-content."""
@@ -182,17 +476,6 @@ class TestMessagesBlock:
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
         assert '<main id="main-content"' in html
-
-
-class TestAdminBaseSite:
-    """admin/base_site.html override includes the SnackSales link."""
-
-    def test_admin_site_includes_snacksales_link(self, administrador: User) -> None:
-        client = Client()
-        _login(client, administrador)
-        html = client.get(reverse("admin:index")).content.decode()
-
-        assert "&larr; SnackSales" in html or "← SnackSales" in html
 
 
 class TestPrintCss:

@@ -17,6 +17,8 @@
 
 {# ── Sidebar ────────────────────────────────────────────────────── #}
 <aside
+  id="shell-sidebar"
+  hx-swap-oob="true"
   class="shell-sidebar fixed top-0 left-0 z-50 h-screen bg-white border-r border-gray-200 flex flex-col transition-all duration-200"
   :class="{
     'w-[250px]': !collapsed && windowWidth >= 1024,
@@ -52,13 +54,10 @@
 
       {% for item in group.items %}
         <a href="{% url item.url_name %}"
-           class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap"
-           :class="
-             '{{ active_nav }}' === '{{ item.codename }}'
-               ? 'text-blue-600 bg-blue-50 border-l-2 border-blue-600'
-               : 'text-gray-700 hover:bg-gray-100 border-l-2 border-transparent'
-           "
-           {% if collapsed %}title="{{ item.label }}"{% endif %}
+           class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap {% if active_nav == item.url_name %}text-blue-600 bg-blue-50 border-l-2 border-blue-600{% else %}text-gray-700 hover:bg-gray-200 border-l-2 border-transparent{% endif %}"
+           {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
+           title="{{ item.label }}"
+           aria-label="{{ item.label }}"
            @click="mobileDrawerOpen = false"
         >
           <span class="shrink-0">
@@ -78,6 +77,8 @@
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M17.982 18.725A7.488 7.488 0 0 0 12 15.75a7.488 7.488 0 0 0-5.982 2.975m11.963 0a9 9 0 1 0-11.963 0m11.963 0A8.966 8.966 0 0 1 12 21a8.966 8.966 0 0 1-5.982-2.275M15 9.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>
             {% elif item.icon == "document" %}
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg>
+            {% else %}
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5"><circle cx="12" cy="12" r="4"/></svg>
             {% endif %}
           </span>
           <span x-show="!collapsed || windowWidth < 1024">{{ item.label }}</span>
@@ -89,9 +90,11 @@
   {# ── Logout + Toggle ─────────────────────────────────────────── #}
   <div class="border-t border-gray-200 p-2 shrink-0 space-y-1">
     {# Logout #}
-    <form method="post" action="{% url 'accounts:logout' %}">
+    <form method="post" action="{% url 'accounts:logout' %}" hx-boost="false">
       {% csrf_token %}
       <button type="submit"
+              title="Cerrar sesión"
+              aria-label="Cerrar sesión"
               class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors whitespace-nowrap"
               :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
         <span class="shrink-0">

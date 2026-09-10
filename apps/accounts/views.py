@@ -151,13 +151,15 @@ class DashboardView(LoginRequiredMixin, View):
         context: dict[str, Any] = {
             "user": user,
             "sidebar_nav": sidebar_groups_for(user),
-            "active_nav": "sales.view",
         }
         if can_access_admin_dashboard(user):
+            context["active_nav"] = "accounts:dashboard"
             context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
             context["metrics"] = dashboard_metrics()
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
+        # The Vendor workspace is the home; no sidebar item represents it.
+        context["active_nav"] = ""
         context["operational_nav"] = nav_items_for(user, OPERATIONAL_NAV)
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
@@ -205,7 +207,7 @@ class UserPermissionsView(LoginRequiredMixin, View):
                 "effective_count": effective_count,
                 "total_count": len(states),
                 "sidebar_nav": sidebar_groups_for(actor),
-                "active_nav": "users.view",
+                "active_nav": "admin:accounts_user_changelist",
                 "page_title": f"Permisos de {target.get_full_name()}",
             },
         )

@@ -441,6 +441,46 @@ class TestLogoutView:
         django_client.post(reverse("accounts:logout"))
         assert "_auth_user_id" not in django_client.session
 
+    @pytest.mark.django_db
+    def test_logout_follow_should_render_login_page_with_form(self) -> None:
+        """After logout the browser lands on a fully rendered login page.
+
+        Guards the "white screen" class of bug: the shell's ``body`` carries
+        ``hx-boost="true"`` + ``hx-select="#main-content"``, so a boosted
+        request that redirects to a standalone page (no ``#main-content``)
+        would have HTMX swap in an empty fragment. The logout form therefore
+        disables ``hx-boost`` and the login page must render normally.
+        """
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        django_client.login(username="vendor@example.com", password="testpass123")
+        response = django_client.post(reverse("accounts:logout"))
+        login_response = django_client.get(response["Location"])
+        assert login_response.status_code == 200
+        assert b"<form" in login_response.content
+        assert b"email" in login_response.content.lower()
+        assert b"password" in login_response.content
+
+    @pytest.mark.django_db
+    def test_login_page_is_standalone_without_shell_main(self) -> None:
+        """/login/ is outside the Application Shell.
+
+        It must never contain ``#main-content`` or the sidebar: shell-boosted
+        requests (which swap ``#main-content``) must never reach it, which is
+        exactly why the logout form and out-of-shell links carry
+        ``hx-boost="false"``.
+        """
+        django_client = Client()
+        response = django_client.get(reverse("accounts:login"))
+        assert response.status_code == 200
+        assert b'id="main-content"' not in response.content
+        assert b"shell-sidebar" not in response.content
+
 
 # ---------------------------------------------------------------------------
 # Password reset flow tests

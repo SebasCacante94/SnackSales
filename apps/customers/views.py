@@ -59,7 +59,7 @@ class ClientListView(View):
                 "query": query,
                 "can_create_sale": has_permission(user, "sales.create"),
                 "sidebar_nav": sidebar_groups_for(user),
-                "active_nav": "customers.view",
+                "active_nav": "customers:list",
                 "page_title": "Cartera de clientes",
             },
         )

@@ -82,7 +82,7 @@ class TestDashboardViewShellContext:
 
         response = client.get(reverse("accounts:dashboard"))
 
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "accounts:dashboard"
 
     def test_vendor_dashboard_passes_sidebar_nav(self, usuario_general: User) -> None:
         client = Client()
@@ -100,7 +100,7 @@ class TestDashboardViewShellContext:
 
         response = client.get(reverse("accounts:dashboard"))
 
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == ""
 
     def test_admin_dashboard_passes_admin_nav(self) -> None:
         admin = AdminFactory()
@@ -152,7 +152,7 @@ class TestUserPermissionsViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "users.view"
+        assert response.context["active_nav"] == "admin:accounts_user_changelist"
         assert "Juan" in response.context["page_title"]
         assert "Pérez" in response.context["page_title"]
 
@@ -177,7 +177,7 @@ class TestClientListViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "customers.view"
+        assert response.context["active_nav"] == "customers:list"
         assert response.context["page_title"] == "Cartera de clientes"
 
 
@@ -199,7 +199,7 @@ class TestProductCatalogViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "products.view"
+        assert response.context["active_nav"] == "products:list"
 
 
 # ===========================================================================
@@ -222,7 +222,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.create"
+        assert response.context["active_nav"] == "sales:create"
 
     def test_sale_created_passes_sidebar_nav_and_active_nav(
         self, usuario_general: User
@@ -238,7 +238,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:my_sales"
 
     def test_my_sales_passes_sidebar_nav_and_active_nav(
         self, usuario_general: User
@@ -252,7 +252,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:my_sales"
 
     def test_sale_detail_passes_sidebar_nav_and_active_nav(
         self, usuario_general: User
@@ -268,7 +268,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:my_sales"
 
     def test_modify_sale_passes_sidebar_nav_and_active_nav(
         self, usuario_general: User
@@ -284,7 +284,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:my_sales"
 
     def test_admin_sales_list_passes_sidebar_nav_and_active_nav(self) -> None:
         admin = AdminFactory()
@@ -299,7 +299,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:admin_sales_list"
 
     def test_admin_sale_detail_passes_sidebar_nav_and_active_nav(self) -> None:
         admin = AdminFactory()
@@ -316,7 +316,7 @@ class TestSalesFlowViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "sales.view"
+        assert response.context["active_nav"] == "sales:admin_sales_list"
 
 
 # ===========================================================================

@@ -5,7 +5,7 @@
 {% block content %}
   <div class="max-w-7xl mx-auto">
     <div class="mb-6">
-      <a href="{% url 'admin:accounts_user_changelist' %}" class="text-sm text-blue-600 hover:underline">&larr; Volver a usuarios</a>
+      <a href="{% url 'admin:accounts_user_changelist' %}" hx-boost="false" class="text-sm text-blue-600 hover:underline">&larr; Volver a usuarios</a>
     </div>
 
     <div class="flex items-center justify-between mb-6">
@@ -14,6 +14,7 @@
         <span class="text-base font-normal text-gray-500">({{ target_user.email }})</span>
       </h2>
       <a href="{% url 'admin:accounts_user_change' target_user.pk %}"
+         hx-boost="false"
          class="text-sm bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-md hover:bg-gray-50">
         Ver ficha del usuario
       </a>

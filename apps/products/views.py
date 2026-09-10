@@ -49,7 +49,7 @@ class ProductCatalogView(View):
             {
                 "products": products,
                 "sidebar_nav": sidebar_groups_for(user),
-                "active_nav": "products.view",
+                "active_nav": "products:list",
                 "page_title": "Productos",
             },
         )

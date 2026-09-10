@@ -32,7 +32,7 @@
         <div>
           <span class="font-semibold text-gray-500">Recibo:</span>
           <p>
-            <a href="{% url 'sales:admin_sale_receipt' sale.pk %}" class="text-blue-600 hover:underline">{{ sale.receipt.number }}</a>
+            <a href="{% url 'sales:admin_sale_receipt' sale.pk %}" hx-boost="false" class="text-blue-600 hover:underline">{{ sale.receipt.number }}</a>
           </p>
         </div>
       </div>

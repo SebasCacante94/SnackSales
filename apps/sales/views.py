@@ -280,7 +280,7 @@ class VendorSaleCreateView(View):
         if _is_htmx(request):
             return render(request, template, self._context(request, summary))
         ctx = self._context(request, summary)
-        ctx.update(_shell_context(request, "sales.create", "Registrar venta"))
+        ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
         return render(request, "sales/create.html", ctx)
 
     def _context(
@@ -545,7 +545,7 @@ class VendorSaleCreatedView(View):
             vendor=request.user,
         )
         ctx = {"sale": sale}
-        ctx.update(_shell_context(request, "sales.view", "Venta registrada"))
+        ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
         return render(request, "sales/created.html", ctx)
 
 
@@ -696,7 +696,7 @@ class VendorMySalesListView(View):
             .order_by("-created_at")
         )
         ctx = {"sales": sales}
-        ctx.update(_shell_context(request, "sales.view", "Mis ventas"))
+        ctx.update(_shell_context(request, "sales:my_sales", "Mis ventas"))
         return render(request, "sales/my_sales.html", ctx)
 
 
@@ -713,7 +713,7 @@ class VendorSaleDetailView(View):
         """Render one of the current Vendor's sales in detail."""
         sale = _load_sale_for_actor(request, pk)
         ctx = {"sale": sale}
-        ctx.update(_shell_context(request, "sales.view", "Detalle de venta"))
+        ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
 
 
@@ -845,7 +845,7 @@ class VendorModifySaleView(View):
             "search": search,
         }
         if request is not None:
-            ctx.update(_shell_context(request, "sales.view", "Modificar venta"))
+            ctx.update(_shell_context(request, "sales:my_sales", "Modificar venta"))
         return ctx
 
 
@@ -986,7 +986,7 @@ class AdminSalesListView(View):
             "sales": queryset,
             "totals": totals,
         }
-        ctx.update(_shell_context(request, "sales.view", "Ventas"))
+        ctx.update(_shell_context(request, "sales:admin_sales_list", "Ventas"))
         return render(request, "sales/admin_sales_list.html", ctx)
 
 
@@ -1003,7 +1003,7 @@ class AdminSaleDetailView(View):
             pk=pk,
         )
         ctx = {"sale": sale}
-        ctx.update(_shell_context(request, "sales.view", "Venta"))
+        ctx.update(_shell_context(request, "sales:admin_sales_list", "Venta"))
         return render(
             request,
             "sales/admin_sale_detail.html",
