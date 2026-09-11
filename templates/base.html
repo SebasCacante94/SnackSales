@@ -25,6 +25,7 @@
   hx-boost="true"
   hx-select="#main-content"
   hx-target="#main-content"
+  hx-swap="outerHTML"
   hx-indicator="#loading-bar"
   class="bg-gray-100 min-h-screen"
   x-data="{
@@ -37,17 +38,40 @@
     },
     init() {
       window.addEventListener('resize', () => { this.windowWidth = window.innerWidth; });
-      document.body.addEventListener('htmx:afterSettle', (e) => {
-        if (e.detail.target.id === 'main-content' || e.detail.target.querySelector('#main-content')) {
-          const main = e.detail.target.id === 'main-content'
-            ? e.detail.target
-            : e.detail.target.querySelector('#main-content');
-          if (main) {
-            const title = main.getAttribute('data-page-title');
-            if (title) document.querySelector('#page-title').textContent = title;
+
+      const syncUI = () => {
+        // 1. Sincronizar título desde el atributo data-page-title
+        const main = document.querySelector('#main-content');
+        if (main) {
+          const title = main.getAttribute('data-page-title');
+          const titleElement = document.querySelector('#page-title');
+          if (title && titleElement) {
+            titleElement.textContent = title;
           }
         }
-      });
+
+        // 2. Sincronizar clases de la barra lateral con la URL actual
+        const currentPath = window.location.pathname;
+        document.querySelectorAll('#shell-sidebar a[href]').forEach(a => {
+          const linkPath = new URL(a.href, window.location.origin).pathname;
+          const isMatch = (linkPath === currentPath) || (linkPath !== '/' && currentPath.startsWith(linkPath));
+
+          if (isMatch) {
+            a.classList.add('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
+            a.classList.remove('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
+          } else {
+            a.classList.remove('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
+            a.classList.add('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
+          }
+        });
+      };
+
+      // Ejecutar en carga de página (soporta recargas completas)
+      syncUI();
+
+      // Ejecutar tras peticiones AJAX de HTMX (usa document para capturar eventos que burbujean)
+      document.addEventListener('htmx:afterSettle', syncUI);
+      document.addEventListener('htmx:afterSwap', syncUI);
     }
   }"
 >
@@ -76,7 +100,7 @@
        }">
 
     {# ── Header ─────────────────────────────────────────────────── #}
-    <header id="shell-header" hx-swap-oob="true" class="shell-header bg-white border-b border-gray-200 sticky top-0 z-30">
+    <header id="shell-header" class="shell-header bg-white border-b border-gray-200 sticky top-0 z-30">
       <div class="flex items-center h-16 px-4 lg:px-6">
         {# Mobile hamburger #}
         <button

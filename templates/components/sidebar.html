@@ -18,7 +18,6 @@
 {# ── Sidebar ────────────────────────────────────────────────────── #}
 <aside
   id="shell-sidebar"
-  hx-swap-oob="true"
   class="shell-sidebar fixed top-0 left-0 z-50 h-screen bg-white border-r border-gray-200 flex flex-col transition-all duration-200"
   :class="{
     'w-[250px]': !collapsed && windowWidth >= 1024,
@@ -54,7 +53,7 @@
 
       {% for item in group.items %}
         <a href="{% url item.url_name %}"
-           class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap {% if active_nav == item.url_name %}text-blue-600 bg-blue-50 border-l-2 border-blue-600{% else %}text-gray-700 hover:bg-gray-200 border-l-2 border-transparent{% endif %}"
+           class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
            title="{{ item.label }}"
            aria-label="{{ item.label }}"
