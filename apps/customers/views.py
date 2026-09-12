@@ -3,9 +3,9 @@
 Presentation layer for customer-facing screens. Two surfaces exist (ADR
 0007): the Vendor ``Cartera de clientes`` read-only list and the
 Administrator ``Gestión de clientes`` module inside the Application Shell.
-The Administrator list and its read-only detail screen live here; creation
-and editing are placeholder stubs until their own tickets land, and the
-status toggle arrives in its own ticket.
+The Administrator list, its read-only detail screen, and the creation form
+live here; editing is a placeholder stub until its own ticket lands, and
+the status toggle arrives in its own ticket.
 """
 
 from __future__ import annotations
@@ -17,11 +17,12 @@ from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -33,7 +34,13 @@ from apps.accounts.permissions import (
     has_permission,
     require_catalog_permission,
 )
+from apps.customers.exceptions import (
+    ClientNameRequiredError,
+    DefaultPriceListNotFoundError,
+)
+from apps.customers.forms import ClientCreateForm
 from apps.customers.models import Client
+from apps.customers.services import create_client, get_default_pricelist
 from apps.pricing.models import PriceList
 
 CLIENT_LIST_PERMISSION: list[ViewDecorator] = [
@@ -406,22 +413,113 @@ class ClientUpdatePlaceholderView(View):
 
 
 @method_decorator(CLIENT_CREATE_PERMISSION, name="dispatch")
-class ClientCreatePlaceholderView(View):
-    """Temporary stand-in for the Client creation screen (ticket 03).
+class AdminClientCreateView(View):
+    """Administrator "Nuevo cliente" creation screen.
 
-    The list's "Crear cliente" action points at ``customers:create``; this
-    placeholder keeps the route resolving inside the shell until the real
-    creation form lands.
+    Renders the Client creation form inside the Application Shell with the
+    CLIENTES sidebar item highlighted (``active_nav = "customers:admin_list"``).
+    Creating requires ``customers.create`` (no ``customers.add`` is ever
+    consulted - the backend is the barrier, the "Crear cliente" button in the
+    list is only a convenience affordance).
+
+    The default PriceList is preselected through ``get_default_pricelist`` -
+    the domain's single accessor - so the resolution logic is never
+    duplicated in the view. The persisted write, the name validation, and
+    the CLIENT_CREATED audit row all happen inside ``create_client``. Domain
+    rejection (``ClientNameRequiredError``, ``DefaultPriceListNotFoundError``)
+    re-renders the same page with the service's message attached inline to
+    the relevant field, never a bare error string or a 500. Successful
+    creation is a POST -> redirect -> GET: the confirmation message survives
+    on the Client detail page.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the placeholder create page."""
+        """Render the create form with the default PriceList preselected."""
+        form = ClientCreateForm()
+        default_pricelist_error = ""
+        try:
+            default = get_default_pricelist()
+        except DefaultPriceListNotFoundError as exc:
+            default_pricelist_error = str(exc)
+        else:
+            form.initial["price_list"] = default
+        return self._render(
+            request,
+            form,
+            default_pricelist_error=default_pricelist_error,
+        )
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Persist through ``create_client``, or re-render with inline errors."""
+        form = ClientCreateForm(request.POST)
+        if not form.is_valid():
+            return self._render(request, form)
+        cleaned = form.cleaned_data
+        try:
+            client = create_client(
+                business_name=cleaned["business_name"],
+                first_name=cleaned["first_name"],
+                second_name=cleaned["second_name"],
+                first_last_name=cleaned["first_last_name"],
+                second_last_name=cleaned["second_last_name"],
+                code=cleaned["code"],
+                phone=cleaned["phone"],
+                address=cleaned["address"],
+                municipality=cleaned["municipality"],
+                department=cleaned["department"],
+                contact_info=cleaned["contact_info"],
+                nit=cleaned["nit"],
+                price_list=cleaned["price_list"],
+                actor=cast(User, request.user),
+            )
+        except ClientNameRequiredError as exc:
+            self._attach_name_errors(form, exc)
+        except DefaultPriceListNotFoundError as exc:
+            form.add_error("price_list", str(exc))
+        else:
+            messages.success(request, "Cliente creado correctamente.")
+            return redirect("customers:detail", pk=client.pk)
+        return self._render(request, form)
+
+    @staticmethod
+    def _attach_name_errors(
+        form: ClientCreateForm, exc: ClientNameRequiredError
+    ) -> None:
+        """Route the service's name error onto the name fields that are blank.
+
+        ``create_client`` raises one ``ClientNameRequiredError`` for any
+        empty required name; attaching it to the specific blank field makes
+        the message show up right where the Administrator must fix it. The
+        form reports which of its fields are blank; the rule itself lives in
+        the service.
+        """
+        for field in form.blank_name_fields():
+            form.add_error(field, str(exc))
+
+    def _render(
+        self,
+        request: HttpRequest,
+        form: ClientCreateForm,
+        *,
+        default_pricelist_error: str = "",
+    ) -> HttpResponse:
+        """Render the create page for GET or a rejected POST.
+
+        ``default_pricelist_error`` carries the ``DefaultPriceListNotFoundError``
+        message when no default list exists (GET). It is separate from
+        ``form.non_field_errors`` because that is only populated by the POST
+        bind path, and this view never calls ``add_error`` on an unbound form.
+        """
         return render(
             request,
-            "customers/stub.html",
+            "customers/client_create.html",
             {
                 **_shell_context(request, "customers:admin_list", "Crear cliente"),
-                "message": "La creación de clientes estará disponible próximamente.",
+                "form": form,
+                # The form is the single presentation-side record of which
+                # fields the domain requires; validation lives in the service.
+                "required_name_fields": form.required_name_fields,
+                "default_pricelist_error": default_pricelist_error,
             },
         )
 

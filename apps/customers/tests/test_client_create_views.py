@@ -1,0 +1,422 @@
+"""Tests for the Administrator client create screen (customers:create).
+
+The "Nuevo cliente" flow at ``/clientes/nuevo/``, gated by ``customers.create``
+and rendered inside the Application Shell with
+``active_nav = "customers:admin_list"``. The form preselects the domain's
+default PriceList, validates the three required names through the service
+(``ClientNameRequiredError``), and on success persists through
+``create_client`` then PRG-redirects to the Client detail with a
+confirmation message. Domain rejection re-renders the same page preserving
+the entered data - never a bare error or a 500.
+"""
+
+import re
+from typing import cast
+
+import pytest
+from django.test import Client as DjangoTestClient
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.accounts.tests.factories import AdminFactory
+from apps.audit.models import AuditLog
+from apps.customers.models import Client
+from apps.customers.tests.test_admin_list_views import _admin_with, _login
+from apps.pricing.models import PriceList
+from apps.pricing.tests.factories import PriceListFactory
+
+pytestmark = pytest.mark.django_db
+
+_ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
+
+REQUIRED_NAME_FIELDS = ("business_name", "first_name", "first_last_name")
+
+OPTIONAL_FIELDS = (
+    "second_name",
+    "second_last_name",
+    "code",
+    "phone",
+    "address",
+    "municipality",
+    "department",
+    "contact_info",
+    "nit",
+)
+
+NAME_ERROR_MESSAGE = "El nombre del cliente es obligatorio."
+DEFAULT_LIST_ERROR_MESSAGE = "No se encontró una lista de precios predeterminada."
+
+
+def _create_url() -> str:
+    return reverse("customers:create")
+
+
+def _detail_url(pk: str) -> str:
+    return reverse("customers:detail", args=[pk])
+
+
+def _create_data(**overrides: str) -> dict[str, str]:
+    """Return valid create POST data, overridable per field."""
+    data: dict[str, str] = {
+        "business_name": "Tienda Nueva",
+        "first_name": "Juan",
+        "first_last_name": "Pérez",
+    }
+    data.update(overrides)
+    return data
+
+
+class TestCreatePermissions:
+    """Access is gated by the ``customers.create`` catalog permission."""
+
+    def test_create_permission_holder_can_reach_form(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+
+        assert response.status_code == 200
+
+    def test_missing_customers_create_is_forbidden(self) -> None:
+        admin = _admin_with("customers.view")
+
+        response = _login(admin).get(_create_url())
+
+        assert response.status_code == 403
+
+    def test_user_without_any_catalog_permission_is_forbidden(self) -> None:
+        response = _login(_admin_with()).get(_create_url())
+
+        assert response.status_code == 403
+
+    def test_anonymous_redirects_to_login(self) -> None:
+        response = DjangoTestClient().get(_create_url())
+
+        assert response.status_code == 302
+        assert "login" in response["Location"]
+
+
+class TestCreateShell:
+    """Application Shell and active_nav contract."""
+
+    def test_renders_inside_application_shell(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert 'class="shell-sidebar' in content
+        assert '<main id="main-content"' in content
+
+    def test_active_nav_is_customers_admin_list(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        match = _ACTIVE_NAV_RE.search(content)
+        assert match is not None
+        assert match.group(1) == "customers:admin_list"
+
+    def test_exactly_one_sidebar_item_highlighted(self) -> None:
+        superuser = cast(User, AdminFactory())
+
+        response = _login(superuser).get(_create_url())
+        content = response.content.decode()
+
+        assert content.count('data-nav-name="customers:admin_list"') == 1
+
+
+class TestCreateFormRender:
+    """The rendered form exposes the full creation contract."""
+
+    def test_default_price_list_is_preselected(
+        self, default_pricelist: PriceList
+    ) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert f'<option value="{default_pricelist.pk}" selected>' in content
+
+    def test_all_creation_fields_present(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        expected = [
+            "business_name",
+            "first_name",
+            "second_name",
+            "first_last_name",
+            "second_last_name",
+            "code",
+            "phone",
+            "address",
+            "municipality",
+            "department",
+            "contact_info",
+            "nit",
+            "price_list",
+        ]
+        assert content.count('<input type="hidden" name="csrfmiddlewaretoken"') >= 1, (
+            "csrf token must be rendered inside the form"
+        )
+        for name in expected:
+            assert f'name="{name}"' in content, name
+
+    def test_status_is_not_a_form_field(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert 'name="status"' not in content
+        assert 'name="is_active"' not in content
+
+
+class TestRequiredNameValidation:
+    """Blank/whitespace names fail inline with the service's message."""
+
+    @pytest.mark.parametrize("field", REQUIRED_NAME_FIELDS)
+    def test_missing_required_name_shows_service_error_inline(self, field: str) -> None:
+        admin = _admin_with("customers.create")
+        data = _create_data(**{field: ""})
+
+        response = _login(admin).post(_create_url(), data)
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert NAME_ERROR_MESSAGE in content
+        assert f'id="id_{field}"' in content
+        assert "Traceback" not in content
+        assert not Client.objects.exists()
+
+    @pytest.mark.parametrize("field", REQUIRED_NAME_FIELDS)
+    def test_whitespace_required_name_shows_service_error_inline(
+        self, field: str
+    ) -> None:
+        admin = _admin_with("customers.create")
+        data = _create_data(**{field: "   "})
+
+        response = _login(admin).post(_create_url(), data)
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert NAME_ERROR_MESSAGE in content
+        assert not Client.objects.exists()
+
+    def test_blank_name_never_creates_a_client(self) -> None:
+        admin = _admin_with("customers.create")
+        before = Client.objects.count()
+
+        response = _login(admin).post(_create_url(), _create_data(business_name=""))
+        assert response.status_code == 200
+        assert Client.objects.count() == before
+
+
+class TestCreateSuccess:
+    """A valid POST persists through create_client and PRG-redirects."""
+
+    def test_successful_create_persists_client_with_default_price_list(
+        self, default_pricelist: PriceList
+    ) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+
+        assert response.status_code == 302
+        client = Client.objects.get()
+        assert client.business_name == "Tienda Nueva"
+        assert client.first_name == "Juan"
+        assert client.first_last_name == "Pérez"
+        assert client.is_active is True
+        assert client.price_list == default_pricelist
+
+    def test_create_with_explicit_price_list_persists_chosen_list(self) -> None:
+        admin = _admin_with("customers.create")
+        other = PriceListFactory(name="Lista Especial")
+
+        response = _login(admin).post(
+            _create_url(),
+            _create_data(price_list=str(other.pk)),
+        )
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert created.price_list == other
+
+    def test_create_without_price_list_still_resolves_default(
+        self, default_pricelist: PriceList
+    ) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+
+        assert response.status_code == 302
+        assert Client.objects.get().price_list == default_pricelist
+
+    def test_optional_fields_absent_do_not_block_creation(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(
+            _create_url(),
+            dict.fromkeys(OPTIONAL_FIELDS, "") | _create_data(),
+        )
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert created.business_name == "Tienda Nueva"
+        for key in OPTIONAL_FIELDS:
+            assert getattr(created, key) == "", key
+
+    def test_redirect_points_to_new_client_detail(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert response["Location"].endswith(_detail_url(str(created.pk)))
+
+    def test_confirmation_message_appears_after_redirect(self) -> None:
+        admin = _admin_with("customers.create", "customers.view")
+        http = _login(admin)
+
+        response = http.post(_create_url(), _create_data())
+        followed = http.get(response["Location"])
+
+        assert "Cliente creado correctamente" in followed.content.decode()
+
+    def test_client_created_audit_row_emitted_exactly_once(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_CREATED,
+            entity_type="customers.client",
+            entity_id=created.pk,
+        )
+        assert rows.count() == 1
+        assert rows.get().user_id == admin.pk
+
+    def test_successful_post_does_not_render_the_form_again(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+
+        assert response.status_code == 302
+
+
+class TestDomainErrorMapping:
+    """Domain rejects produce form errors, never a 500."""
+
+    def test_no_default_price_list_on_get_shows_visible_error(
+        self, default_pricelist: PriceList
+    ) -> None:
+        default_pricelist.delete()
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert DEFAULT_LIST_ERROR_MESSAGE in content
+        assert "Traceback" not in content
+
+    def test_no_default_price_list_on_post_shows_inline_error_and_creates_nothing(
+        self, default_pricelist: PriceList
+    ) -> None:
+        default_pricelist.delete()
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data())
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert DEFAULT_LIST_ERROR_MESSAGE in content
+        assert "Traceback" not in content
+        assert not Client.objects.exists()
+
+    def test_client_name_required_error_never_produces_500(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data(business_name=""))
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert "Traceback" not in content
+        assert NAME_ERROR_MESSAGE in content
+
+
+class TestPreserveStateOnRejection:
+    """A rejected save keeps everything the Administrator entered."""
+
+    def test_entered_data_preserved_after_rejection(self) -> None:
+        admin = _admin_with("customers.create")
+        data = _create_data(business_name="", code="CLI-777", phone="3001234567")
+
+        response = _login(admin).post(_create_url(), data)
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert 'value="CLI-777"' in content
+        assert 'value="3001234567"' in content
+        assert NAME_ERROR_MESSAGE in content
+        assert not Client.objects.exists()
+
+    def test_price_list_selection_preserved_after_rejection(self) -> None:
+        admin = _admin_with("customers.create")
+        other = PriceListFactory(name="Lista Conservada")
+        data = _create_data(business_name="", price_list=str(other.pk))
+
+        response = _login(admin).post(_create_url(), data)
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert f'<option value="{other.pk}" selected>' in content
+        assert not Client.objects.exists()
+
+
+class TestCreateNavigation:
+    """Back affordance keeps the flow inside Gestión de clientes."""
+
+    def test_back_link_points_to_admin_list(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert reverse("customers:admin_list") in content
+
+
+class TestHttpBehavior:
+    """HTTP semantics: GET only presents the form, POST creates."""
+
+    def test_get_does_not_create_a_client(self) -> None:
+        admin = _admin_with("customers.create")
+
+        _login(admin).get(_create_url())
+
+        assert not Client.objects.exists()
+
+    def test_form_declares_post_with_csrf(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert 'method="post"' in content
+        assert 'name="csrfmiddlewaretoken"' in content
+
+    def test_get_renders_form_without_creating_a_client(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+
+        assert response.status_code == 200
+        assert not Client.objects.exists()
