@@ -19,7 +19,7 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 
 SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
 
-- **Administración**: usuarios, clientes, productos, listas de precios, permisos y auditoría (Django Admin personalizado).
+- **Administración**: gestión de clientes en interfaz propia de SnackSales (ADR 0007) + usuarios, productos, listas de precios, permisos y auditoría (Django Admin personalizado).
 - **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
 
 El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN), ni gestión de inventario/stock, ni modo offline.
@@ -109,7 +109,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 | Rol | Post-login (`/panel/`) | Acceso principal |
 |-----|------------------------|------------------|
-| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Django Admin (Usuarios, Clientes, Productos, Listas de precios, Ventas, Auditoría) + vistas custom de ventas |
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes custom en el shell (ADR 0007) + Django Admin (Usuarios, Productos, Listas de precios, Auditoría) + vistas custom de ventas |
 | **Usuario general / Vendedor** | Workspace operativo con acciones según permisos efectivos | Nueva venta, Mis ventas, Cartera de clientes, Productos (solo lectura) |
 
 > **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
@@ -189,8 +189,8 @@ Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
 
 ### Django Admin vs Templates custom
-- **Django Admin**: CRUD administrativo (Usuarios, Clientes, Productos, Listas de precios, Auditoría read-only). Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
-- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador.
+- **Django Admin**: CRUD administrativo para los módulos que todavía no migraron (Usuarios, Productos, Listas de precios, Auditoría read-only). Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
+- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, y **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007). ClientAdmin sigue registrado como superficie secundaria.
 
 ### Permisos (modelo efectivo)
 ```mermaid
