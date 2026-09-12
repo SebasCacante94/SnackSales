@@ -36,8 +36,12 @@ backlog live in `docs/spec-mvp.md`. This file does not duplicate them - it
 explains how to build the system correctly.
 
 **Two distinct presentation surfaces, by design:**
-- **Administrator CRUD** (users, clients, products, price lists, audit log
-  read-only view) is built on a **customized Django Admin**, not custom
+- **Administrator CRUD for Clients** (the "Gestión de clientes" module:
+  `customers:admin_list` and its detail/create/update screens, plus the
+  `customers:toggle_status` state-change modal) is built with **custom
+  Django Templates + HTMX** inside the Application Shell (ADR 0007).
+- **The rest of Administrator CRUD** (users, products, price lists, audit
+  log read-only view) is built on a **customized Django Admin**, not custom
   templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
   a shortcut - it avoids building and maintaining CRUD screens the
   framework already provides well.
@@ -49,9 +53,11 @@ explains how to build the system correctly.
   role-aware navigation) Django Admin cannot express. All these screens
   share a persistent **Application Shell** (`templates/base.html`):
   sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
-  (users, clients, products, price lists, audit) remains a separate
+  (users, products, price lists, audit) remains a separate
   system with its own shell; the transition between SnackSales and Admin
-  is an intentional full-navigation seam.
+  is an intentional full-navigation seam. Client management migrated out
+  of Admin first (ADR 0007); the remaining Admin modules stay until
+  separate migration decisions.
 
 ---
 
@@ -216,7 +222,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | App | Owns | Key rules enforced here |
 |---|---|---|
 | `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), role-gated Dashboard-vs-Workspace navigation |
-| `customers` | `Client` | Mandatory `PriceList` assignment, soft deactivation |
+| `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
@@ -378,18 +384,22 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (Administrator CRUD - `customers`,
-`products`, `pricing`, `accounts`, read-only `audit`) or **custom Django
+project are either **Django Admin** (Administrator CRUD - `products`,
+`pricing`, `accounts`, read-only `audit`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
-including its Administrator list/filter/detail views, and the `reports`
+including its Administrator list/filter/detail views, the client
+management screens `customers:admin_list | detail | create | update` plus
+the `customers:toggle_status` endpoint, and the `reports`
 dashboard). Do not build a parallel custom CRUD UI for
-anything Django Admin already covers per `docs/spec-mvp.md` - that would
-duplicate maintenance for no product benefit.
+anything Django Admin still covers per `docs/spec-mvp.md` - that would
+duplicate maintenance for no product benefit. Client management is the
+first domain whose CRUD moved out of Admin into custom templates
+(ADR 0007).
 
 For the custom (non-Admin) views, keep them disciplined:
 
 - URL names are resource-oriented and namespaced per app:
-  `sales:create`, `sales:detail`, `customers:list`, etc.
+  `sales:create`, `sales:detail`, `customers:list`, `customers:admin_list`, etc.
 - All custom views extend `templates/base.html` (the Application Shell, ADR
   0006). Every view returns a full page; HTMX navigates within the shell by
   extracting `#main-content` via `hx-select`. Do not return bare HTMX
@@ -465,7 +475,7 @@ For the custom (non-Admin) views, keep them disciplined:
   - `customers.view/create/update/delete`
   - `products.view/create/update/delete`
   - `price_lists.view/create/update/delete`
-  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`).
+  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both surfaces.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
   full catalog with each permission's source (Group/direct/sin asignar) and
