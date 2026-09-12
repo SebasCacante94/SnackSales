@@ -17,6 +17,7 @@ Three contracts are exercised here:
   still yields a 403 on direct URL access.
 """
 
+import re
 from typing import cast
 
 import pytest
@@ -41,7 +42,21 @@ from apps.sales.services import register_sale
 
 pytestmark = pytest.mark.django_db
 
-ACTIVE_CLASS = "text-blue-600 bg-blue-50 border-l-2 border-blue-600"
+_ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
+
+
+def _active_nav_state(html: str) -> tuple[str, int]:
+    """Return ``(active_nav, matching sidebar links)`` from rendered HTML.
+
+    The sidebar highlight is applied client-side by Alpine from the exact
+    ``data-nav-name``/``data-active-nav`` pair (ADR 0007), so the
+    server-rendered contract to assert is: ``<main>`` declares the active
+    nav and exactly one sidebar link carries that same name.
+    """
+    match = _ACTIVE_NAV_RE.search(html)
+    assert match is not None, "main#main-content must declare data-active-nav"
+    active = match.group(1)
+    return active, html.count(f'data-nav-name="{active}"')
 
 
 def _login(django_client: Client, user: User) -> None:
@@ -174,12 +189,12 @@ class TestSidebarNavItems:
 
 
 class TestActiveNavHighlight:
-    """Exactly one sidebar item carries the accent (active) classes.
+    """Exactly one sidebar item matches the declared ``active_nav``.
 
-    ``active_nav`` is declared by the view and matched against each item's
-    unique ``url_name``. The admin sidebar used to carry two ``sales.view``
-    items (Dashboard and Ventas), which meant both were highlighted on the
-    dashboard; matching by codename is therefore gone.
+    ``active_nav`` is declared by the view on ``<main>`` and matched by exact
+    ``data-nav-name`` equality (ADR 0007); no URL-prefix heuristics. The
+    accent classes are applied client-side by Alpine after each swap, so the
+    server contract is the ``data-active-nav``/``data-nav-name`` pair.
     """
 
     def test_admin_dashboard_highlights_only_dashboard_item(
@@ -189,17 +204,17 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert html.count(ACTIVE_CLASS) == 1
-        active_start = html.index(ACTIVE_CLASS)
-        href_pos = html.rfind("href=", 0, active_start)
-        assert reverse("accounts:dashboard") in html[href_pos : href_pos + 60]
+        assert _active_nav_state(html) == ("accounts:dashboard", 1)
 
     def test_vendor_dashboard_highlights_no_item(self, usuario_general: User) -> None:
+        """The Vendor workspace is its own hub, present in no sidebar item."""
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert ACTIVE_CLASS not in html
+        active_nav, matches = _active_nav_state(html)
+        assert active_nav == ""
+        assert matches == 0
 
     def test_admin_sales_list_highlights_only_ventas_item(
         self, administrador: User
@@ -209,10 +224,7 @@ class TestActiveNavHighlight:
         _login(client, admin)
         html = client.get(reverse("sales:admin_sales_list")).content.decode()
 
-        assert html.count(ACTIVE_CLASS) == 1
-        active_start = html.index(ACTIVE_CLASS)
-        href_pos = html.rfind("href=", 0, active_start)
-        assert reverse("sales:admin_sales_list") in html[href_pos : href_pos + 60]
+        assert _active_nav_state(html) == ("sales:admin_sales_list", 1)
 
     def test_vendor_my_sales_highlights_mis_ventas_item(
         self, usuario_general: User
@@ -221,20 +233,24 @@ class TestActiveNavHighlight:
         _login(client, usuario_general)
         html = client.get(reverse("sales:my_sales")).content.decode()
 
-        assert html.count(ACTIVE_CLASS) == 1
-        active_start = html.index(ACTIVE_CLASS)
-        href_pos = html.rfind("href=", 0, active_start)
-        assert reverse("sales:my_sales") in html[href_pos : href_pos + 60]
+        assert _active_nav_state(html) == ("sales:my_sales", 1)
 
     def test_client_list_highlights_clientes_item(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("customers:list")).content.decode()
 
-        assert html.count(ACTIVE_CLASS) == 1
-        active_start = html.index(ACTIVE_CLASS)
-        href_pos = html.rfind("href=", 0, active_start)
-        assert reverse("customers:list") in html[href_pos : href_pos + 60]
+        assert _active_nav_state(html) == ("customers:list", 1)
+
+    def test_admin_client_list_highlights_same_clientes_item(
+        self, administrador: User
+    ) -> None:
+        """``customers:admin_list`` is a sub-route of the same nav item."""
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("customers:admin_list")).content.decode()
+
+        assert _active_nav_state(html) == ("customers:admin_list", 1)
 
 
 class TestCollapsedSidebar:
@@ -385,6 +401,8 @@ class TestShellPersistsAcrossCustomViews:
             reverse("sales:admin_sales_list"),
             reverse("sales:admin_sale_detail", args=[sale.pk]),
             reverse("accounts:user_permissions", args=[target.pk]),
+            reverse("customers:admin_list"),
+            reverse("customers:detail", args=[sale.client.pk]),
         ]
         for url in urls:
             self._assert_shell(client.get(url))

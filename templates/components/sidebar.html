@@ -53,6 +53,7 @@
 
       {% for item in group.items %}
         <a href="{% url item.url_name %}"
+           data-nav-name="{{ item.url_name }}"
            class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
            title="{{ item.label }}"

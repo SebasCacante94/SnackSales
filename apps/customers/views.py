@@ -1,19 +1,27 @@
 """Views for the customers domain.
 
-Presentation layer for customer-facing screens. In the MVP, most customer
-management is handled through Django Admin - this module is reserved for
-any custom views needed beyond the admin interface, such as the Vendor
-``Cartera de clientes`` read-only list.
+Presentation layer for customer-facing screens. Two surfaces exist (ADR
+0007): the Vendor ``Cartera de clientes`` read-only list and the
+Administrator ``Gestión de clientes`` module inside the Application Shell.
+The Administrator list lives here; the detail/create/update/toggle screens
+arrive in their own tickets.
 """
 
 from __future__ import annotations
 
-from typing import cast
+from dataclasses import asdict, dataclass
+from functools import reduce
+from operator import or_
+from typing import Any, cast
+from urllib.parse import urlencode
+from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
 
@@ -25,11 +33,357 @@ from apps.accounts.permissions import (
     require_catalog_permission,
 )
 from apps.customers.models import Client
+from apps.pricing.models import PriceList
 
 CLIENT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("customers.view"),
 ]
+
+CLIENT_CREATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("customers.create"),
+]
+
+DEFAULT_STATUS = "activos"
+DEFAULT_SORT = "cliente"
+DEFAULT_DIRECTION = "asc"
+ADMIN_CLIENT_LIST_PAGE_SIZE = 10
+
+# (value, Spanish label) for the status filter select; "activos" is default.
+ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("activos", "Activos"),
+    ("inactivos", "Inactivos"),
+    ("todos", "Todos"),
+)
+
+# sort query-string key -> UI label, in display order.
+ADMIN_SORT_COLUMNS: dict[str, str] = {
+    "cliente": "Cliente",
+    "codigo": "Código",
+    "nit": "NIT",
+    "municipio": "Municipio",
+    "lista_precios": "Lista de precios",
+    "estado": "Estado",
+}
+
+# sort key -> model field path used by ``order_by``.
+ADMIN_SORT_FIELDS: dict[str, str] = {
+    "cliente": "business_name",
+    "codigo": "code",
+    "nit": "nit",
+    "municipio": "municipality",
+    "lista_precios": "price_list__name",
+    "estado": "is_active",
+}
+
+
+def _shell_context(
+    request: HttpRequest,
+    active_nav: str,
+    page_title: str,
+) -> dict[str, Any]:
+    """Build the Application Shell context shared by the customer views."""
+    user = cast(User, request.user)
+    return {
+        "sidebar_nav": sidebar_groups_for(user),
+        "active_nav": active_nav,
+        "page_title": page_title,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class AdminClientListState:
+    """The canonical query-string state of the Administrator client list.
+
+    Every list interaction preserves this state: ``q`` (search), ``status``
+    and ``price_list`` (filters), ``sort`` + ``direction``, and ``page``.
+    It is the single source of truth for the list - a fresh GET with the
+    same query string restores the same list (spec-mvp, list contract).
+    """
+
+    q: str = ""
+    status: str = DEFAULT_STATUS
+    price_list: str = ""
+    sort: str = DEFAULT_SORT
+    direction: str = DEFAULT_DIRECTION
+    page: str = "1"
+
+    def query(self, **overrides: str) -> str:
+        """Return the URL-encoded query string for this state, with overrides.
+
+        ``status``, ``sort`` and ``direction`` are always serialized so the
+        URL is self-describing and carries the full list state, as the list
+        contract requires (spec-mvp, US 29); empty ``q``/``price_list`` and a
+        default ``page`` of 1 are omitted because a fresh GET restores them
+        anyway. Around a hypothetical page-3 search, dropping ``page`` on an
+        override is what makes search/filter/sort changes reset pagination
+        without the caller having to remember to strip it. "Limpiar filtros"
+        is the one explicit reset: it links to the bare ``customers:admin_list``
+        URL.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        parts: list[tuple[str, str]] = []
+        if data["q"]:
+            parts.append(("q", data["q"]))
+        parts.append(("status", data["status"]))
+        if data["price_list"]:
+            parts.append(("price_list", data["price_list"]))
+        parts.append(("sort", data["sort"]))
+        parts.append(("direction", data["direction"]))
+        if data["page"] != "1":
+            parts.append(("page", data["page"]))
+        return urlencode(parts)
+
+    def url(self, **overrides: str) -> str:
+        """Return the absolute ``customers:admin_list`` URL for this state."""
+        query = self.query(**overrides)
+        return (
+            f"{reverse('customers:admin_list')}?{query}"
+            if query
+            else reverse("customers:admin_list")
+        )
+
+
+# Token-AND search field sets. Both client lists share the base set; the
+# Administrator list additionally searches ``nit`` ("Gestión de clientes",
+# ADR 0007), which the Vendor cartera deliberately does not expose.
+CLIENT_SEARCH_FIELDS: tuple[str, ...] = (
+    "business_name",
+    "first_name",
+    "second_name",
+    "first_last_name",
+    "second_last_name",
+    "code",
+)
+ADMIN_CLIENT_SEARCH_FIELDS: tuple[str, ...] = (*CLIENT_SEARCH_FIELDS, "nit")
+
+
+def _client_token_query(token: str, fields: tuple[str, ...]) -> Q:
+    """Return the combined ``icontains`` OR for one token across ``fields``."""
+    return reduce(or_, (Q(**{f"{field}__icontains": token}) for field in fields))
+
+
+def _admin_filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
+    """Return Clients matching every whitespace-separated token in ``query``.
+
+    Token AND over ``ADMIN_CLIENT_SEARCH_FIELDS`` (the base set plus ``nit``,
+    the one field the Vendor cartera does not search), with case-insensitive
+    substring matching (``icontains``). No accent normalization, no fuzzy
+    matching - the searchable field set and granularity are the contract in
+    ``docs/spec-mvp.md`` (list contract) and ADR 0007.
+    """
+    for token in query.split():
+        clients = clients.filter(_client_token_query(token, ADMIN_CLIENT_SEARCH_FIELDS))
+    return clients
+
+
+def _parse_admin_list_state(request: HttpRequest) -> AdminClientListState:
+    """Build the canonical list state from a GET query string.
+
+    Unknown ``status``/``sort``/``direction`` values and non-numeric pages
+    fall back to their defaults, and a ``price_list`` that is not a valid
+    UUID is treated as "Todas" (no filter). Normalizing once here keeps the
+    rest of the view free of defensive parsing and stops a junk parameter
+    from being echoed back into the list's own links.
+    """
+    get = request.GET
+    status = get.get("status", DEFAULT_STATUS)
+    if status not in dict(ADMIN_STATUS_CHOICES):
+        status = DEFAULT_STATUS
+    sort = get.get("sort", DEFAULT_SORT)
+    if sort not in ADMIN_SORT_FIELDS:
+        sort = DEFAULT_SORT
+    direction = get.get("direction", DEFAULT_DIRECTION)
+    if direction not in ("asc", "desc"):
+        direction = DEFAULT_DIRECTION
+    page = get.get("page", "1")
+    price_list = get.get("price_list", "")
+    if price_list:
+        try:
+            UUID(price_list)
+        except ValueError:
+            price_list = ""
+    return AdminClientListState(
+        q=get.get("q", "").strip(),
+        status=status,
+        price_list=price_list,
+        sort=sort,
+        direction=direction,
+        page=page if page.isdigit() else "1",
+    )
+
+
+def _admin_list_queryset(state: AdminClientListState) -> QuerySet[Client]:
+    """Return the filtered, deterministically ordered Client queryset.
+
+    Applies the status and price-list filters, the token-AND search, and the
+    whitelisted sort. Ordering always appends ``pk`` as a tie-breaker so
+    pagination stays stable when the sort column has duplicate values.
+    """
+    clients = Client.objects.select_related("price_list")
+    if state.status == "activos":
+        clients = clients.filter(is_active=True)
+    elif state.status == "inactivos":
+        clients = clients.filter(is_active=False)
+    if state.price_list:
+        clients = clients.filter(price_list_id=UUID(state.price_list))
+    if state.q:
+        clients = _admin_filter_clients(clients, state.q)
+    field = ADMIN_SORT_FIELDS[state.sort]
+    if state.direction == "desc":
+        field = f"-{field}"
+    return clients.order_by(field, "pk")
+
+
+def _sort_columns(state: AdminClientListState) -> list[dict[str, Any]]:
+    """Return the sortable header metadata for the list template.
+
+    Each column carries its label, the URL to sort by it (flipping the
+    direction when it is already active, ascending otherwise), and its
+    ``aria-sort`` value. Only the active column exposes an ``aria-sort``, so
+    the header row never claims an order it is not in.
+    """
+    columns: list[dict[str, Any]] = []
+    for key, label in ADMIN_SORT_COLUMNS.items():
+        is_active = key == state.sort
+        if is_active:
+            aria_sort = "ascending" if state.direction == "asc" else "descending"
+            next_direction = "desc" if state.direction == "asc" else "asc"
+        else:
+            aria_sort = ""
+            next_direction = "asc"
+        columns.append(
+            {
+                "key": key,
+                "label": label,
+                "href": state.url(sort=key, direction=next_direction),
+                "aria_sort": aria_sort,
+            }
+        )
+    return columns
+
+
+@method_decorator(CLIENT_LIST_PERMISSION, name="dispatch")
+class AdminClientListView(View):
+    """Administrator "Gestión de clientes" list in the Application Shell.
+
+    Fully query-string driven (``q``, ``status``, ``price_list``, ``sort``,
+    ``direction``, ``page``): a fresh GET restores the same list, so the view
+    holds no server-side state. Reading requires ``customers.view``; the
+    create and status-toggle affordances are additionally gated by
+    ``customers.create`` and ``customers.delete``. The Vendor cartera
+    (``customers:list``) is a separate, untouched surface.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the filtered, sorted, paginated administrator list."""
+        user = cast(User, request.user)
+        state = _parse_admin_list_state(request)
+        paginator = Paginator(_admin_list_queryset(state), ADMIN_CLIENT_LIST_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
+
+        page_links: list[dict[str, Any]] = []
+        for item in paginator.get_elided_page_range(
+            page_obj.number, on_each_side=1, on_ends=1
+        ):
+            if str(item) == str(paginator.ELLIPSIS):
+                page_links.append(
+                    {
+                        "number": None,
+                        "href": "",
+                        "is_current": False,
+                        "is_ellipsis": True,
+                    }
+                )
+            else:
+                page_links.append(
+                    {
+                        "number": item,
+                        "href": state.url(page=str(item)),
+                        "is_current": item == page_obj.number,
+                        "is_ellipsis": False,
+                    }
+                )
+
+        context = {
+            **_shell_context(request, "customers:admin_list", "Gestión de clientes"),
+            "q": state.q,
+            "status": state.status,
+            "price_list": state.price_list,
+            "sort": state.sort,
+            "direction": state.direction,
+            "clients": page_obj.object_list,
+            "page_obj": page_obj,
+            "status_choices": ADMIN_STATUS_CHOICES,
+            "price_lists": PriceList.objects.order_by("name"),
+            "sort_columns": _sort_columns(state),
+            "page_links": page_links,
+            "previous_url": (
+                state.url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                state.url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
+            "clear_url": reverse("customers:admin_list"),
+            "total_count": paginator.count,
+            "catalog_empty": not Client.objects.exists(),
+            "can_create": has_permission(user, "customers.create"),
+            "can_toggle": has_permission(user, "customers.delete"),
+        }
+        return render(request, "customers/admin_client_list.html", context)
+
+
+@method_decorator(CLIENT_LIST_PERMISSION, name="dispatch")
+class ClientDetailPlaceholderView(View):
+    """Temporary stand-in for the Client detail screen (ticket 02).
+
+    The administrator list already links each row to ``customers:detail``;
+    this placeholder keeps that route resolving and rendering inside the
+    Application Shell until the real detail screen replaces it. It carries no
+    domain logic beyond resolving the Client (so an unknown UUID still 404s).
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the placeholder detail page for ``pk``."""
+        client = get_object_or_404(Client, pk=pk)
+        return render(
+            request,
+            "customers/stub.html",
+            {
+                **_shell_context(request, "customers:admin_list", "Detalle de cliente"),
+                "message": (
+                    f"El detalle de {client.display_name} estará disponible "
+                    "próximamente."
+                ),
+            },
+        )
+
+
+@method_decorator(CLIENT_CREATE_PERMISSION, name="dispatch")
+class ClientCreatePlaceholderView(View):
+    """Temporary stand-in for the Client creation screen (ticket 03).
+
+    The list's "Crear cliente" action points at ``customers:create``; this
+    placeholder keeps the route resolving inside the shell until the real
+    creation form lands.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the placeholder create page."""
+        return render(
+            request,
+            "customers/stub.html",
+            {
+                **_shell_context(request, "customers:admin_list", "Crear cliente"),
+                "message": "La creación de clientes estará disponible próximamente.",
+            },
+        )
 
 
 @method_decorator(CLIENT_LIST_PERMISSION, name="dispatch")
@@ -77,12 +431,5 @@ def _filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
     same token granularity Django Admin uses for ``search_fields``.
     """
     for token in query.split():
-        clients = clients.filter(
-            Q(business_name__icontains=token)
-            | Q(first_name__icontains=token)
-            | Q(second_name__icontains=token)
-            | Q(first_last_name__icontains=token)
-            | Q(second_last_name__icontains=token)
-            | Q(code__icontains=token)
-        )
+        clients = clients.filter(_client_token_query(token, CLIENT_SEARCH_FIELDS))
     return clients

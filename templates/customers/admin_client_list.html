@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block title %}Gestión de clientes - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-6xl mx-auto space-y-4">
+    {# ── Header: title + create action ───────────────────────────── #}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Gestión de clientes</h2>
+        <p class="text-sm text-gray-500">{{ total_count }} cliente{{ total_count|pluralize:"s" }}</p>
+      </div>
+      {% if can_create %}
+        <a href="{% url 'customers:create' %}"
+           class="inline-flex items-center rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+          Crear cliente
+        </a>
+      {% endif %}
+    </div>
+
+    {% if not catalog_empty %}
+      {# ── Live search (carries the current filters, never the page) ── #}
+      <form method="get" action="{% url 'customers:admin_list' %}">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="hidden" name="price_list" value="{{ price_list }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="direction" value="{{ direction }}">
+        <input type="search" name="q" value="{{ q }}"
+               placeholder="Buscar por nombre, código o NIT"
+               class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+               hx-get="{% url 'customers:admin_list' %}"
+               hx-trigger="input changed delay:300ms"
+               hx-include="closest form"
+               hx-target="#main-content"
+               hx-select="#main-content"
+               hx-swap="outerHTML"
+               hx-push-url="true">
+      </form>
+
+      {# ── Filters (applied on explicit submit) ──────────────────── #}
+      <form method="get" action="{% url 'customers:admin_list' %}"
+            class="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="direction" value="{{ direction }}">
+        <label class="block text-xs font-medium text-gray-600">
+          Estado
+          <select name="status" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            {% for value, label in status_choices %}
+              <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="block text-xs font-medium text-gray-600">
+          Lista de precios
+          <select name="price_list" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            <option value="">Todas</option>
+            {% for pricelist in price_lists %}
+              <option value="{{ pricelist.pk }}" {% if pricelist.pk|stringformat:"s" == price_list %}selected{% endif %}>{{ pricelist.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit"
+                class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+          Filtrar
+        </button>
+        <a href="{{ clear_url }}"
+           class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          Limpiar filtros
+        </a>
+      </form>
+    {% endif %}
+
+    {% if catalog_empty %}
+      {# ── Empty catalog (no Clients at all) ─────────────────────── #}
+      <div class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+        <p class="text-gray-600">Aún no hay clientes registrados</p>
+        {% if can_create %}
+          <a href="{% url 'customers:create' %}"
+             class="mt-4 inline-block rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Crear cliente
+          </a>
+        {% endif %}
+      </div>
+    {% elif not clients %}
+      {# ── Filters match nothing, but Clients exist ──────────────── #}
+      <div class="rounded-lg border border-amber-300 bg-amber-50 p-12 text-center">
+        <p class="text-amber-800">No se encontraron clientes con estos filtros</p>
+        <a href="{{ clear_url }}"
+           class="mt-4 inline-block rounded border border-amber-400 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">
+          Limpiar filtros
+        </a>
+      </div>
+    {% else %}
+      {# ── Results table ─────────────────────────────────────────── #}
+      <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+        <table class="min-w-full text-sm">
+          <thead>
+            <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+              {% for column in sort_columns %}
+                <th scope="col" {% if column.aria_sort %}aria-sort="{{ column.aria_sort }}"{% endif %}>
+                  <a href="{{ column.href }}" class="flex items-center gap-1 px-3 py-2 font-semibold hover:text-blue-600">
+                    {{ column.label }}
+                    {% if column.aria_sort == "ascending" %}
+                      <span aria-hidden="true">&uarr;</span>
+                    {% elif column.aria_sort == "descending" %}
+                      <span aria-hidden="true">&darr;</span>
+                    {% endif %}
+                  </a>
+                </th>
+              {% endfor %}
+              <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for client in clients %}
+              <tr class="border-b border-gray-100 hover:bg-gray-50">
+                <td class="px-3 py-2">
+                  <a href="{% url 'customers:detail' client.pk %}"
+                     class="font-medium text-gray-900 hover:text-blue-600">
+                    {{ client.display_name }}
+                  </a>
+                </td>
+                <td class="px-3 py-2 text-gray-600">{{ client.code|default:"-" }}</td>
+                <td class="px-3 py-2 text-gray-600">{{ client.nit|default:"-" }}</td>
+                <td class="px-3 py-2 text-gray-600">{{ client.municipality|default:"-" }}</td>
+                <td class="px-3 py-2 text-gray-600">{{ client.price_list.name }}</td>
+                <td class="px-3 py-2">
+                  {% if client.is_active %}
+                    <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
+                  {% else %}
+                    <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
+                  {% endif %}
+                </td>
+                <td class="px-3 py-2">
+                  {% if can_toggle %}
+                    <button type="button"
+                            data-client-status-toggle
+                            data-client-pk="{{ client.pk }}"
+                            data-client-name="{{ client.display_name }}"
+                            data-client-active="{{ client.is_active|yesno:'true,false' }}"
+                            class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                      {{ client.is_active|yesno:"Desactivar,Activar" }}
+                    </button>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if page_obj.paginator.num_pages > 1 %}
+        <nav aria-label="Paginación" class="flex items-center justify-between">
+          {% if previous_url %}
+            <a href="{{ previous_url }}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Anterior
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+          {% endif %}
+
+          <div class="flex items-center gap-1">
+            {% for link in page_links %}
+              {% if link.is_ellipsis %}
+                <span class="px-2 text-gray-400">...</span>
+              {% elif link.is_current %}
+                <span aria-current="page"
+                      class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+              {% else %}
+                <a href="{{ link.href }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+              {% endif %}
+            {% endfor %}
+          </div>
+
+          {% if next_url %}
+            <a href="{{ next_url }}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Siguiente
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+          {% endif %}
+        </nav>
+      {% endif %}
+    {% endif %}
+  </div>
+{% endblock %}

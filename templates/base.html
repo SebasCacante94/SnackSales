@@ -48,22 +48,22 @@
           if (title && titleElement) {
             titleElement.textContent = title;
           }
+
+          // 2. Sincronizar clases de la barra lateral con active_nav, usando
+          // igualdad exacta con data-nav-name (sin heurísticas de URL)
+          const activeNav = main.getAttribute('data-active-nav') || '';
+          document.querySelectorAll('#shell-sidebar a[data-nav-name]').forEach(a => {
+            const isActive = a.getAttribute('data-nav-name') === activeNav;
+
+            if (isActive) {
+              a.classList.add('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
+              a.classList.remove('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
+            } else {
+              a.classList.remove('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
+              a.classList.add('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
+            }
+          });
         }
-
-        // 2. Sincronizar clases de la barra lateral con la URL actual
-        const currentPath = window.location.pathname;
-        document.querySelectorAll('#shell-sidebar a[href]').forEach(a => {
-          const linkPath = new URL(a.href, window.location.origin).pathname;
-          const isMatch = (linkPath === currentPath) || (linkPath !== '/' && currentPath.startsWith(linkPath));
-
-          if (isMatch) {
-            a.classList.add('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
-            a.classList.remove('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
-          } else {
-            a.classList.remove('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
-            a.classList.add('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
-          }
-        });
       };
 
       // Ejecutar en carga de página (soporta recargas completas)
@@ -126,7 +126,7 @@
     </header>
 
     {# ── Main content ───────────────────────────────────────────── #}
-    <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" class="p-4 lg:p-6">
+    <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" data-active-nav="{{ active_nav|default:'' }}" class="p-4 lg:p-6">
       {% if messages %}
         <div class="mb-4 space-y-2">
           {% for message in messages %}

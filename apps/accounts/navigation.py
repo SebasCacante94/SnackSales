@@ -99,7 +99,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
         "tag",
         "CATÁLOGO",
     ),
-    NavItem("customers.view", "Clientes", "customers:list", "users", "CLIENTES"),
+    NavItem("customers.view", "Clientes", "customers:admin_list", "users", "CLIENTES"),
     NavItem(
         "users.view",
         "Usuarios",
