@@ -98,6 +98,14 @@ _Avoid_: home, inicio, home del admin
 Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos. Se mantiene como landing page con tarjetas de acceso rápido; la sidebar complementa la navegación, no la reemplaza.
 _Avoid_: escritorio del vendedor, home del vendedor
 
+**Gestión de clientes (Client Management)**:
+Superficie administrativa de gestión de Clients dentro del Application Shell (ADR 0007): listado (`customers:admin_list` → `/clientes/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante un modal HTMX (`customers:toggle_status`). Independiente de la Cartera de clientes; es la interfaz principal que reemplazó el CRUD de Django Admin para Clients (que sigue registrado solo como superficie secundaria).
+_Avoid_: crm de clientes, panel de clientes, clients admin
+
+**Cartera de clientes (Client Cartera)**:
+Superficie de consulta de Clients orientada al Vendor (`customers:list` → `/clientes/`). Mobile-first y enfocada a la venta: solo la información necesaria para vender, sin exponer la estructura de PriceLists. Independiente de la Gestión de clientes, aunque ambas representan la misma entidad Client.
+_Avoid_: listado de clientes, agenda de clientes
+
 ## Rules
 
 - A Client always has exactly one PriceList assigned (never null).
