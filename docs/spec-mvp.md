@@ -6,7 +6,7 @@ Una microempresa de snacks opera con facturación física informal, sin formato 
 
 ## Solution
 
-Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend. El administrador gestiona usuarios, clientes, productos, listas de precios y permisos desde Django Admin personalizado. Los vendedores registran ventas en campo desde su celular mediante una interfaz custom optimizada para velocidad. Cada venta genera atómicamente un comprobante digital HTML con número secuencial inmutable. Toda operación sensible queda registrada en un AuditLog inmutable.
+Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend. El administrador gestiona usuarios, productos, listas de precios y permisos desde Django Admin personalizado; la gestión administrativa de Clientes (Gestión de clientes) es una interfaz propia integrada al Application Shell (ADR 0007). Los vendedores registran ventas en campo desde su celular mediante una interfaz custom optimizada para velocidad. Cada venta genera atómicamente un comprobante digital HTML con número secuencial inmutable. Toda operación sensible queda registrada en un AuditLog inmutable.
 
 ## User Stories
 
@@ -130,8 +130,8 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - Frontend: Django Templates + HTMX + Alpine.js + Tailwind CSS + Flowbite (visual base only, no JS)
 - No DRF in MVP; all HTTP interactions via Django Views returning HTML (full pages or fragments)
 - Business logic decoupled from Views in service modules, enabling future DRF addition without moving logic
-- Django Admin for CRUD administration (users, clients, products, price lists, audit log)
-- Custom Templates + HTMX for sales flow and all non-Admin screens (vendor experience, admin dashboard, admin sale list)
+- Django Admin for CRUD administration (users, products, price lists, audit log)
+- Custom Templates + HTMX for sales flow and all non-Admin screens (vendor experience, admin dashboard, admin sale list, administrator client management - ADR 0007)
 - Language: English for code (models, variables, enums), Spanish for UI/messages
 
 ### Application Shell
@@ -141,7 +141,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - **Title synchronization:** Each page's `<main>` carries `data-page-title` (from `NavItem.label` or contextual text for secondary pages). After HTMX swap, Alpine.js reads `data-page-title` and updates `#page-title` in the header. Document title is not modified via OOB.
 - **Sidebar:** rendered once via `{% include %}` in `base.html`. Receives `tuple[SidebarGroup, ...]` from `sidebar_groups_for()`. Admin sidebar has categorized groups (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN); Vendor sidebar is flat. Categories are static labels (not expandable); only categories with visible items are rendered.
 - **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px expanded / 72px collapsed, toggle at bottom, state in `localStorage`. Mobile/tablet (< 1024px): drawer overlay, 280px, state in Alpine.js (`mobileDrawerOpen`), independent from desktop state. Drawer closes immediately on item selection.
-- **Sidebar active item:** left border accent + text/icon in accent color. Views declare `active_nav` in context; no URL-based inference.
+- **Sidebar active item:** left border accent + text/icon in accent color. `active_nav` is the source of truth defined by Django (declared in each view's context); Alpine.js reflects it via exact `data-nav-name` matching on the sidebar links. No URL-prefix, `startswith`, `includes`, or other heuristics.
 - **Sidebar collapsed state:** centered icons, no category labels, native tooltip/aria-label for identification. Toggle and logout shown as icons only.
 - **Sidebar logout:** form POST at the bottom, visually separated from nav items. Icon + text when expanded; icon only when collapsed. No confirmation dialog.
 - **Header:** Desktop: section title (`#page-title`) + user name. Mobile: hamburger + section title, no user name. Hamburger visible only when sidebar is in drawer mode.
@@ -149,13 +149,23 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - **Data model:** `NavItem` carries `codename`, `label`, `url_name`, `icon` (Heroicons SVG reference), `category` (nullable). `SidebarGroup` carries `label: str | None` and `items: tuple[NavItem, ...]`. `sidebar_groups_for()` returns `tuple[SidebarGroup, ...]`, pre-filtered by effective permissions and pre-grouped by category (`nav_items_for()` returns the flat, ungrouped `list[NavItem]` for workspace/module cards). Active state is view-declared: each view passes `active_nav` as the matching item's unique `url_name`, never its `codename` (two sidebar items share `sales.view`, so codename matching would highlight two items).
 - **Heroicons:** SVG inline in templates. `NavItem.icon` is static metadata (e.g., `"users"`, `"shopping-cart"`), not a user preference. No npm package needed.
 - **HTMX loading:** single load in `base.html`. Per-page CDN loads in `create.html` and `modify.html` are removed.
-- **Django Admin boundary:** Admin pages trigger full navigation (out of the shell). "Volver a SnackSales" link in `admin/base_site.html` header points to `accounts:dashboard` (role-aware resolver). Visible to all authenticated Admin users. The transition is an intentional seam, not a permanent architectural boundary — future Admin screens may migrate into the shell.
+- **Django Admin boundary:** Admin pages trigger full navigation (out of the shell). "Volver a SnackSales" link in `admin/base_site.html` header points to `accounts:dashboard` (role-aware resolver). Visible to all authenticated Admin users. The transition is an intentional seam, not a permanent architectural boundary - future Admin screens may migrate into the shell. The first migration is client management (ADR 0007): Clients now live in the shell; Products, PriceLists, Users, and Audit remain in Admin for now.
 - **Permissions and sidebar:** the sidebar renders items based on effective catalog permissions. It is never a security boundary; the backend always validates. The sidebar does not auto-refresh on HTMX navigation (requires full page reload to reflect permission changes). This is acceptable because permission changes are rare and the backend enforces access regardless.
 - **Django messages:** rendered inside `#main-content` per page. Not persistent across navigation. Each page shows its own messages on load.
 - **Vendor workspace:** landing page with greeting and action cards is maintained (intentional redundancy with sidebar). No new metrics or features added in this phase.
 - **Admin dashboard:** full module grid + metrics maintained (intentional redundancy with sidebar).
 - **Component responsibilities:** Tailwind CSS = styles; Flowbite = visual base / markup reference (no JavaScript); Alpine.js = sidebar state, drawer, title sync, loading indicator; HTMX = partial navigation; Django = rendering, authorization, navigation source of truth.
 - **Permission management screen:** `accounts:user_permissions` lives inside the shell (extends `base.html`), accessible from Django Admin. `data-page-title` is contextual (e.g., "Permisos de Juan Pérez").
+
+### Client management (Administrator)
+
+- Client CRUD is custom Django Templates + HTMX inside the shell (ADR 0007). Django Admin remains registered only as a secondary surface; the Admin sidebar "Clientes" item points to `customers:admin_list`.
+- Routes: `customers:admin_list` → `/clientes/gestion/`, `customers:detail` → `/clientes/<uuid>/`, `customers:create` → `/clientes/nuevo/`, `customers:update` → `/clientes/<uuid>/editar/`. English URL names, Spanish paths.
+- All four screens declare `active_nav = "customers:admin_list"`; highlighting is exact-match reflection of `active_nav`, no URL heuristics.
+- List: live HTMX search with debounce over `business_name` + the four owner-name parts + `code` + `nit` (token AND, `icontains`, no accent normalization); filters by status (default "Activos") and PriceList applied via explicit submit; numbered pagination; server-side sorting on Cliente/Código/NIT/Municipio/Lista de precios/Estado via `sort` + `direction` with `aria-sort`, default Cliente ascending. List state lives in the query string (`q`, `status`, `price_list`, `sort`, `direction`, `page`); any change resets to page 1; "Limpiar filtros" clears everything. Two distinct empty states (no Clients exist at all vs. filters produce no results).
+- Estado toggle: `POST /clientes/<uuid>/estado/` (`customers:toggle_status`) with `action=activate|deactivate` and `scope=list|detail`, returning a fragment; gated by `customers.delete` (no new codename); the service (`activate_client`/`deactivate_client`) is idempotent and audits atomically. Confirmation via an Alpine-controlled modal (first shared modal component).
+- Forms call the existing services (`create_client`, `update_client`, `assign_client_pricelist` in one transaction when the list changes); default PriceList preselected on create; status is never in the edit form; success redirects to detail with a confirmation message.
+- Intra-page interactions (search, sort, pagination, filter apply, toggle) update the list/detail region via HTMX fragments; page-level navigation keeps the full-page + `#main-content` pattern (ADR 0006).
 
 ### User and permissions model
 
@@ -292,7 +302,7 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - The PRD is at `docs/PRD.md` and should be treated as the source of business requirements
 - The domain glossary is at `CONTEXT.md` and should be used for all code naming
-- ADRs are at `docs/adr/` and document the six key architectural decisions
+- ADRs are at `docs/adr/` and document the seven key architectural decisions
 - The project uses `uv` for dependency management, `ruff` for linting/formatting, `mypy` with django-stubs for type checking
 - PostgreSQL is required (not SQLite) for `SELECT ... FOR UPDATE` and UUID7 support
 - The `code` field on Client, Product, and PriceList is optional and unvalidated in MVP; its format is a pending business decision
