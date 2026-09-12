@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block title %}{{ client.display_name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-3xl mx-auto space-y-4">
+    <a href="{% url 'customers:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de clientes
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 px-4 py-4">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-xl font-semibold text-gray-900">{{ client.display_name }}</h1>
+            {% if client.is_active %}
+              <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
+            {% else %}
+              <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
+            {% endif %}
+          </div>
+          <p class="mt-1 text-sm text-gray-500">Creado el {{ client.created_at|date:"d/m/Y" }}</p>
+        </div>
+        {% if can_edit or can_toggle %}
+          <div class="flex flex-wrap items-center gap-2">
+            {% if can_edit %}
+              <a href="{% url 'customers:update' client.pk %}"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                Editar
+              </a>
+            {% endif %}
+            {% if can_toggle %}
+              <button type="button"
+                      data-client-status-toggle
+                      data-client-pk="{{ client.pk }}"
+                      data-client-name="{{ client.display_name }}"
+                      data-client-active="{{ client.is_active|yesno:'true,false' }}"
+                      class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                {{ client.is_active|yesno:"Desactivar,Activar" }}
+              </button>
+            {% endif %}
+          </div>
+        {% endif %}
+      </div>
+
+      <dl>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Nombre comercial</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.business_name }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Dueño / contacto</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.full_name }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Código</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.code|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">NIT</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.nit|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Número de teléfono</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.phone|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Dirección</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.address|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Municipio</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.municipality|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Departamento</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.department|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Información de contacto</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.contact_info|default:"No especificado" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Lista de precios</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ client.price_list.name }}</dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+{% endblock %}

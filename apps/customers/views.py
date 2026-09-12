@@ -3,8 +3,9 @@
 Presentation layer for customer-facing screens. Two surfaces exist (ADR
 0007): the Vendor ``Cartera de clientes`` read-only list and the
 Administrator ``Gestión de clientes`` module inside the Application Shell.
-The Administrator list lives here; the detail/create/update/toggle screens
-arrive in their own tickets.
+The Administrator list and its read-only detail screen live here; creation
+and editing are placeholder stubs until their own tickets land, and the
+status toggle arrives in its own ticket.
 """
 
 from __future__ import annotations
@@ -43,6 +44,12 @@ CLIENT_LIST_PERMISSION: list[ViewDecorator] = [
 CLIENT_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("customers.create"),
+]
+
+CLIENT_UPDATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("customers.view"),
+    require_catalog_permission("customers.update"),
 ]
 
 DEFAULT_STATUS = "activos"
@@ -340,25 +347,58 @@ class AdminClientListView(View):
 
 
 @method_decorator(CLIENT_LIST_PERMISSION, name="dispatch")
-class ClientDetailPlaceholderView(View):
-    """Temporary stand-in for the Client detail screen (ticket 02).
+class AdminClientDetailView(View):
+    """Read-only detail screen for a single Client.
 
-    The administrator list already links each row to ``customers:detail``;
-    this placeholder keeps that route resolving and rendering inside the
-    Application Shell until the real detail screen replaces it. It carries no
-    domain logic beyond resolving the Client (so an unknown UUID still 404s).
+    Renders the complete Client record inside the Application Shell with the
+    CLIENTES sidebar item highlighted (``active_nav = "customers:admin_list"``).
+    Reading requires ``customers.view``; the "Editar" and status-toggle
+    affordances are additionally gated by ``customers.update`` and
+    ``customers.delete`` (their destinations arrive in their own tickets -
+    this view implements neither editing nor state changes). Because
+    deactivation is a soft delete and history must stay consultable, an
+    inactive Client still renders (200); only an unknown UUID 404s.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the placeholder detail page for ``pk``."""
+        """Render the detail page for ``pk``."""
+        user = cast(User, request.user)
+        client = get_object_or_404(
+            Client.objects.select_related("price_list"),
+            pk=pk,
+        )
+        return render(
+            request,
+            "customers/client_detail.html",
+            {
+                **_shell_context(request, "customers:admin_list", "Detalle de cliente"),
+                "client": client,
+                "can_edit": has_permission(user, "customers.update"),
+                "can_toggle": has_permission(user, "customers.delete"),
+            },
+        )
+
+
+@method_decorator(CLIENT_UPDATE_PERMISSION, name="dispatch")
+class ClientUpdatePlaceholderView(View):
+    """Temporary stand-in for the Client editing screen (ticket 04).
+
+    The detail's "Editar" action points at ``customers:update``; this
+    placeholder keeps that route resolving and rendering inside the
+    Application Shell until the real edit form lands. It carries no domain
+    logic beyond resolving the Client (so an unknown UUID still 404s).
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the placeholder edit page for ``pk``."""
         client = get_object_or_404(Client, pk=pk)
         return render(
             request,
             "customers/stub.html",
             {
-                **_shell_context(request, "customers:admin_list", "Detalle de cliente"),
+                **_shell_context(request, "customers:admin_list", "Editar cliente"),
                 "message": (
-                    f"El detalle de {client.display_name} estará disponible "
+                    f"La edición de {client.display_name} estará disponible "
                     "próximamente."
                 ),
             },

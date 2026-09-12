@@ -17,8 +17,13 @@ urlpatterns = [
     path("clientes/gestion/", views.AdminClientListView.as_view(), name="admin_list"),
     path("clientes/nuevo/", views.ClientCreatePlaceholderView.as_view(), name="create"),
     path(
+        "clientes/<uuid:pk>/editar/",
+        views.ClientUpdatePlaceholderView.as_view(),
+        name="update",
+    ),
+    path(
         "clientes/<uuid:pk>/",
-        views.ClientDetailPlaceholderView.as_view(),
+        views.AdminClientDetailView.as_view(),
         name="detail",
     ),
 ]
