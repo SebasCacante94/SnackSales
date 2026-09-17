@@ -364,29 +364,8 @@ class TestClientDetailNavigation:
         assert response.status_code == 200
 
 
-class TestUpdatePlaceholder:
-    """The "Editar" destination is a placeholder until ticket 04."""
-
-    def test_update_placeholder_requires_view_and_update(self) -> None:
-        client_obj = ClientFactory()
-        url = reverse("customers:update", args=[client_obj.pk])
-
-        no_view = _login(_admin_with("customers.update")).get(url)
-        assert no_view.status_code == 403
-
-        no_update = _login(_admin_with("customers.view")).get(url)
-        assert no_update.status_code == 403
-
-        both = _login(_admin_with("customers.view", "customers.update")).get(url)
-        assert both.status_code == 200
-
-    def test_update_placeholder_404_for_unknown_uuid(self) -> None:
-        admin = _admin_with("customers.view", "customers.update")
-        fake_pk = uuid4()
-
-        response = _login(admin).get(reverse("customers:update", args=[fake_pk]))
-
-        assert response.status_code == 404
+class TestEditEntryPoint:
+    """The detail page's "Editar" action points at customers:update."""
 
     def test_edit_link_targets_customers_update(self) -> None:
         admin = _admin_with("customers.view", "customers.update")

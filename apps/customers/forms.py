@@ -200,3 +200,35 @@ class ClientCreateForm(forms.Form):
         required=False,
         widget=forms.Select(attrs={"class": _INPUT_CLASS}),
     )
+
+
+class ClientUpdateForm(ClientCreateForm):
+    """Form for the Administrator "Editar cliente" screen.
+
+    Reuses the create form's field set unchanged - every Client display
+    field is editable and ``is_active`` is never a field here, so a tampered
+    POST with an ``is_active``/``status`` parameter is ignored by the form
+    and can never change the Client's state (state changes belong to the
+    status toggle). The two differences from ``ClientCreateForm`` are
+    deliberate:
+
+    - ``price_list`` accepts **any** PriceList, active or inactive. The
+      active-target rule is a domain rule enforced by
+      ``assign_client_pricelist`` (it raises ``InactivePriceListError``), so
+      the form must let an inactive selection through to the service instead
+      of rejecting it at shape-validation with a generic "select a valid
+      choice" message. This also lets the rejected selection stay selected
+      when the page re-renders with the domain error inline.
+    - ``price_list`` is required, because every persisted Client always has
+      exactly one PriceList; a missing value is a malformed request.
+
+    The three required names stay optional in shape and are enforced by the
+    service (``ClientNameRequiredError``), exactly as on create.
+    """
+
+    price_list = forms.ModelChoiceField(
+        label="Lista de precios",
+        queryset=PriceList.objects.all().order_by("name"),
+        required=True,
+        widget=forms.Select(attrs={"class": _INPUT_CLASS}),
+    )

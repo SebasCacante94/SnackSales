@@ -3,9 +3,8 @@
 Presentation layer for customer-facing screens. Two surfaces exist (ADR
 0007): the Vendor ``Cartera de clientes`` read-only list and the
 Administrator ``Gestión de clientes`` module inside the Application Shell.
-The Administrator list, its read-only detail screen, and the creation form
-live here; editing is a placeholder stub until its own ticket lands, and
-the status toggle arrives in its own ticket.
+The Administrator list, its read-only detail screen, the creation form and
+the editing form live here; the status toggle arrives in its own ticket.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from uuid import UUID
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -37,10 +37,16 @@ from apps.accounts.permissions import (
 from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
+    InactivePriceListError,
 )
-from apps.customers.forms import ClientCreateForm
+from apps.customers.forms import ClientCreateForm, ClientUpdateForm
 from apps.customers.models import Client
-from apps.customers.services import create_client, get_default_pricelist
+from apps.customers.services import (
+    assign_client_pricelist,
+    create_client,
+    get_default_pricelist,
+    update_client,
+)
 from apps.pricing.models import PriceList
 
 CLIENT_LIST_PERMISSION: list[ViewDecorator] = [
@@ -55,7 +61,6 @@ CLIENT_CREATE_PERMISSION: list[ViewDecorator] = [
 
 CLIENT_UPDATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    require_catalog_permission("customers.view"),
     require_catalog_permission("customers.update"),
 ]
 
@@ -386,28 +391,153 @@ class AdminClientDetailView(View):
         )
 
 
-@method_decorator(CLIENT_UPDATE_PERMISSION, name="dispatch")
-class ClientUpdatePlaceholderView(View):
-    """Temporary stand-in for the Client editing screen (ticket 04).
+# The Client display fields the create/update forms expose, in the same order
+# the form declares them. These names also match the Client model attributes,
+# so ``_client_form_initial`` can mirror a Client's current values into the
+# form for editing.
+_CLIENT_FORM_FIELDS: tuple[str, ...] = (
+    "business_name",
+    "first_name",
+    "second_name",
+    "first_last_name",
+    "second_last_name",
+    "code",
+    "phone",
+    "address",
+    "municipality",
+    "department",
+    "contact_info",
+    "nit",
+    "price_list",
+)
 
-    The detail's "Editar" action points at ``customers:update``; this
-    placeholder keeps that route resolving and rendering inside the
-    Application Shell until the real edit form lands. It carries no domain
-    logic beyond resolving the Client (so an unknown UUID still 404s).
+
+def _client_form_initial(client: Client) -> dict[str, Any]:
+    """Return form initial data carrying ``client``'s current values.
+
+    The edit form must load the Client's existing values on GET, including
+    the assigned PriceList (ticket 04). Every form field name is a direct
+    model attribute, so mirroring ``client`` into the form is a single
+    mapping - there is no business logic here, only preloading.
+    """
+    return {field: getattr(client, field) for field in _CLIENT_FORM_FIELDS}
+
+
+def _attach_name_errors(form: ClientCreateForm, exc: ClientNameRequiredError) -> None:
+    """Route the service's name error onto the name fields that are blank.
+
+    ``create_client``/``update_client`` raise one ``ClientNameRequiredError``
+    for any empty required name; attaching it to the specific blank field
+    makes the message show up right where the Administrator must fix it. The
+    form reports which of its fields are blank; the rule itself lives in the
+    service.
+    """
+    for field in form.blank_name_fields():
+        form.add_error(field, str(exc))
+
+
+@method_decorator(CLIENT_UPDATE_PERMISSION, name="dispatch")
+class AdminClientUpdateView(View):
+    """Administrator "Editar cliente" screen.
+
+    Renders the Client editing form inside the Application Shell with the
+    CLIENTES sidebar item highlighted (``active_nav = "customers:admin_list"``).
+    Editing requires ``customers.update`` (the backend is the barrier, the
+    "Editar" button in the detail page is only a convenience affordance) -
+    but never a new codename: ``customers.change`` does not exist.
+
+    Both active and inactive Clients can be edited; ``is_active`` is not a
+    form field, so a soft-deactivated Client's state is untouched by this
+    screen (state changes belong to the status toggle, ticket 05, and a
+    tampered POST with an ``is_active`` parameter is simply ignored).
+
+    Display fields persist through ``update_client``, which records one
+    granular CLIENT_UPDATED row per field that actually changed. When the
+    submitted PriceList differs from the Client's current one, the
+    reassignment goes through ``assign_client_pricelist`` in the **same**
+    transaction: both calls run inside one outer ``transaction.atomic()``, so
+    if ``assign_client_pricelist`` raises ``InactivePriceListError`` (inactive
+    target) nothing from the same POST is persisted - the name changes are not
+    committed either. Domain rejections (``ClientNameRequiredError``,
+    ``InactivePriceListError``) re-render the same page preserving every
+    submitted value with the error attached inline, never a bare error string
+    or a 500. Success is a POST -> redirect -> GET to the Client detail page
+    with a confirmation message.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the placeholder edit page for ``pk``."""
-        client = get_object_or_404(Client, pk=pk)
+        """Render the edit form preloaded with the Client's current values."""
+        client = get_object_or_404(
+            Client.objects.select_related("price_list"),
+            pk=pk,
+        )
+        return self._render(
+            request, client, ClientUpdateForm(initial=_client_form_initial(client))
+        )
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Persist the edit, or re-render with inline domain errors."""
+        client = get_object_or_404(
+            Client.objects.select_related("price_list"),
+            pk=pk,
+        )
+        form = ClientUpdateForm(request.POST)
+        if not form.is_valid():
+            return self._render(request, client, form)
+        cleaned = form.cleaned_data
+        target_pricelist = cleaned["price_list"]
+        try:
+            with transaction.atomic():
+                client = update_client(
+                    client,
+                    business_name=cleaned["business_name"],
+                    first_name=cleaned["first_name"],
+                    second_name=cleaned["second_name"],
+                    first_last_name=cleaned["first_last_name"],
+                    second_last_name=cleaned["second_last_name"],
+                    code=cleaned["code"],
+                    phone=cleaned["phone"],
+                    address=cleaned["address"],
+                    municipality=cleaned["municipality"],
+                    department=cleaned["department"],
+                    contact_info=cleaned["contact_info"],
+                    nit=cleaned["nit"],
+                    actor=cast(User, request.user),
+                )
+                if client.price_list != target_pricelist:
+                    client = assign_client_pricelist(
+                        client,
+                        target_pricelist,
+                        actor=cast(User, request.user),
+                    )
+        except ClientNameRequiredError as exc:
+            _attach_name_errors(form, exc)
+        except InactivePriceListError as exc:
+            form.add_error("price_list", str(exc))
+        else:
+            messages.success(request, "Cliente actualizado correctamente.")
+            return redirect("customers:detail", pk=client.pk)
+        # A rejected write rolled back the transaction above, so re-read the
+        # Client to render its committed state (the form keeps the submitted
+        # values, and the DB is the source of truth for the heading).
+        client = Client.objects.select_related("price_list").get(pk=pk)
+        return self._render(request, client, form)
+
+    @staticmethod
+    def _render(
+        request: HttpRequest, client: Client, form: ClientUpdateForm
+    ) -> HttpResponse:
+        """Render the update page for GET or a rejected POST."""
         return render(
             request,
-            "customers/stub.html",
+            "customers/client_update.html",
             {
                 **_shell_context(request, "customers:admin_list", "Editar cliente"),
-                "message": (
-                    f"La edición de {client.display_name} estará disponible "
-                    "próximamente."
-                ),
+                "client": client,
+                "form": form,
+                # The form is the single presentation-side record of which
+                # fields the domain requires; validation lives in the service.
+                "required_name_fields": form.required_name_fields,
             },
         )
 
@@ -473,28 +603,13 @@ class AdminClientCreateView(View):
                 actor=cast(User, request.user),
             )
         except ClientNameRequiredError as exc:
-            self._attach_name_errors(form, exc)
+            _attach_name_errors(form, exc)
         except DefaultPriceListNotFoundError as exc:
             form.add_error("price_list", str(exc))
         else:
             messages.success(request, "Cliente creado correctamente.")
             return redirect("customers:detail", pk=client.pk)
         return self._render(request, form)
-
-    @staticmethod
-    def _attach_name_errors(
-        form: ClientCreateForm, exc: ClientNameRequiredError
-    ) -> None:
-        """Route the service's name error onto the name fields that are blank.
-
-        ``create_client`` raises one ``ClientNameRequiredError`` for any
-        empty required name; attaching it to the specific blank field makes
-        the message show up right where the Administrator must fix it. The
-        form reports which of its fields are blank; the rule itself lives in
-        the service.
-        """
-        for field in form.blank_name_fields():
-            form.add_error(field, str(exc))
 
     def _render(
         self,

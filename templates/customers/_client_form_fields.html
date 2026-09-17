@@ -1,0 +1,18 @@
+<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+  {% for field in form %}
+    <div {% if field.name == "address" or field.name == "contact_info" or field.name == "price_list" %}class="sm:col-span-2"{% endif %}>
+      <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+        {{ field.label }}
+        {% if field.field.required or field.name in required_name_fields %}
+          <span class="text-red-600" aria-hidden="true">*</span>
+        {% else %}
+          <span class="font-normal text-gray-400">(opcional)</span>
+        {% endif %}
+      </label>
+      <div class="mt-1">{{ field }}</div>
+      {% for error in field.errors %}
+        <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+      {% endfor %}
+    </div>
+  {% endfor %}
+</div>

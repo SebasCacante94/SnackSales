@@ -2,8 +2,8 @@
 
 In the MVP the custom customer screens are the Vendor ``Cartera de
 clientes`` and the Administrator ``Gestión de clientes`` module inside the
-Application Shell (ADR 0007); client detail and creation are real screens,
-editing and the status toggle arrive in their own tickets.
+Application Shell (ADR 0007): list, detail, create and update are real
+screens; the status toggle arrives in its own ticket.
 """
 
 from django.urls import path
@@ -18,7 +18,7 @@ urlpatterns = [
     path("clientes/nuevo/", views.AdminClientCreateView.as_view(), name="create"),
     path(
         "clientes/<uuid:pk>/editar/",
-        views.ClientUpdatePlaceholderView.as_view(),
+        views.AdminClientUpdateView.as_view(),
         name="update",
     ),
     path(
