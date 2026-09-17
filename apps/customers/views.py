@@ -3,8 +3,9 @@
 Presentation layer for customer-facing screens. Two surfaces exist (ADR
 0007): the Vendor ``Cartera de clientes`` read-only list and the
 Administrator ``Gestión de clientes`` module inside the Application Shell.
-The Administrator list, its read-only detail screen, the creation form and
-the editing form live here; the status toggle arrives in its own ticket.
+The Administrator list, its read-only detail screen, the creation form, the
+editing form, and the ``customers:toggle_status`` endpoint driven by the
+shared client status modal live here.
 """
 
 from __future__ import annotations
@@ -21,7 +22,12 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q, QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseNotAllowed,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
@@ -42,8 +48,10 @@ from apps.customers.exceptions import (
 from apps.customers.forms import ClientCreateForm, ClientUpdateForm
 from apps.customers.models import Client
 from apps.customers.services import (
+    activate_client,
     assign_client_pricelist,
     create_client,
+    deactivate_client,
     get_default_pricelist,
     update_client,
 )
@@ -387,6 +395,91 @@ class AdminClientDetailView(View):
                 "client": client,
                 "can_edit": has_permission(user, "customers.update"),
                 "can_toggle": has_permission(user, "customers.delete"),
+            },
+        )
+
+
+CLIENT_TOGGLE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("customers.delete"),
+]
+
+VALID_TOGGLE_ACTIONS = frozenset({"activate", "deactivate"})
+VALID_TOGGLE_SCOPES = frozenset({"list", "detail"})
+
+
+@method_decorator(CLIENT_TOGGLE_PERMISSION, name="dispatch")
+class ClientStatusToggleView(View):
+    """POST-only soft deactivate/reactivate endpoint for Clients.
+
+    The status toggle (ticket 05) drives the idempotent
+    ``deactivate_client``/``activate_client`` services - the backend is the
+    barrier, the shared Alpine modal in the list/detail pages is only a
+    confirmation affordance. ``action=deactivate|activate`` selects the
+    direction and ``scope=list|detail`` selects the fragment swapped back:
+    ``list`` returns a fresh ``<tr>`` for the row, ``detail`` returns the
+    Client's status area (badge + toggle + a flash describing what happened,
+    including an explicit "no changes" message for a no-op). Both directions
+    are gated by ``customers.delete``.
+
+    Resolution order is deliberate: the Client is fetched first, so an
+    unknown UUID is a 404 regardless of ``action``/``scope`` (no "400 for a
+    UUID that does not exist"); the action/scope validation comes after.
+    Real transitions are audited atomically inside the service; repeated
+    same-state posts are write-free no-ops emitting no CLIENT_DEACTIVATED /
+    CLIENT_ACTIVATED row. Responses are bare fragments - never the
+    Application Shell - because this is an intra-page swap (the list keeps
+    ``active_nav = customers:admin_list``). Any other HTTP method is 405.
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Reject non-POST methods with HTTP 405."""
+        del request, pk
+        return HttpResponseNotAllowed(["POST"])
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Toggle the Client's active state and return an HTMX fragment."""
+        client = get_object_or_404(
+            Client.objects.select_related("price_list"),
+            pk=pk,
+        )
+        action = request.POST.get("action", "")
+        scope = request.POST.get("scope", "")
+        if action not in VALID_TOGGLE_ACTIONS:
+            return HttpResponseBadRequest("Acción no válida.")
+        if scope not in VALID_TOGGLE_SCOPES:
+            return HttpResponseBadRequest("Alcance no válido.")
+
+        was_active = client.is_active
+        user = cast(User, request.user)
+        if action == "deactivate":
+            client = deactivate_client(client, actor=user)
+        else:
+            client = activate_client(client, actor=user)
+
+        status_flash = ""
+        if scope == "detail":
+            if was_active and not client.is_active:
+                status_flash = "Cliente desactivado."
+            elif not was_active and client.is_active:
+                status_flash = "Cliente reactivado."
+            elif not client.is_active:
+                status_flash = "El cliente ya se encontraba inactivo, no hay cambios."
+            else:
+                status_flash = "El cliente ya se encontraba activo, no hay cambios."
+
+        template_name = (
+            "customers/_admin_client_row.html"
+            if scope == "list"
+            else "customers/_client_detail_status.html"
+        )
+        return render(
+            request,
+            template_name,
+            {
+                "client": client,
+                "can_toggle": True,
+                "status_flash": status_flash,
             },
         )
 

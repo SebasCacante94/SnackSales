@@ -22,6 +22,11 @@ urlpatterns = [
         name="update",
     ),
     path(
+        "clientes/<uuid:pk>/estado/",
+        views.ClientStatusToggleView.as_view(),
+        name="toggle_status",
+    ),
+    path(
         "clientes/<uuid:pk>/",
         views.AdminClientDetailView.as_view(),
         name="detail",

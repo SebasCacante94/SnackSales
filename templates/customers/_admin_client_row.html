@@ -1,0 +1,33 @@
+<tr id="client-row-{{ client.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
+  <td class="px-3 py-2">
+    <a href="{% url 'customers:detail' client.pk %}"
+       class="font-medium text-gray-900 hover:text-blue-600">
+      {{ client.display_name }}
+    </a>
+  </td>
+  <td class="px-3 py-2 text-gray-600">{{ client.code|default:"-" }}</td>
+  <td class="px-3 py-2 text-gray-600">{{ client.nit|default:"-" }}</td>
+  <td class="px-3 py-2 text-gray-600">{{ client.municipality|default:"-" }}</td>
+  <td class="px-3 py-2 text-gray-600">{{ client.price_list.name }}</td>
+  <td class="px-3 py-2">
+    {% if client.is_active %}
+      <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
+    {% else %}
+      <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
+    {% endif %}
+  </td>
+  <td class="px-3 py-2">
+    {% if can_toggle %}
+      <button type="button"
+              data-client-status-toggle
+              data-client-pk="{{ client.pk }}"
+              data-client-name="{{ client.display_name }}"
+              data-client-active="{{ client.is_active|yesno:'true,false' }}"
+              data-toggle-scope="list"
+              data-toggle-url="{% url 'customers:toggle_status' client.pk %}"
+              class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+        {{ client.is_active|yesno:"Desactivar,Activar" }}
+      </button>
+    {% endif %}
+  </td>
+</tr>
