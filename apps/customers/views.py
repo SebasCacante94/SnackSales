@@ -131,7 +131,7 @@ class AdminClientListState:
 
     q: str = ""
     status: str = DEFAULT_STATUS
-    price_list: str = ""
+    price_list: UUID | None = None
     sort: str = DEFAULT_SORT
     direction: str = DEFAULT_DIRECTION
     page: str = "1"
@@ -156,7 +156,7 @@ class AdminClientListState:
             parts.append(("q", data["q"]))
         parts.append(("status", data["status"]))
         if data["price_list"]:
-            parts.append(("price_list", data["price_list"]))
+            parts.append(("price_list", str(data["price_list"])))
         parts.append(("sort", data["sort"]))
         parts.append(("direction", data["direction"]))
         if data["page"] != "1":
@@ -226,12 +226,13 @@ def _parse_admin_list_state(request: HttpRequest) -> AdminClientListState:
     if direction not in ("asc", "desc"):
         direction = DEFAULT_DIRECTION
     page = get.get("page", "1")
-    price_list = get.get("price_list", "")
-    if price_list:
+    price_list: UUID | None = None
+    raw_price_list = get.get("price_list", "")
+    if raw_price_list:
         try:
-            UUID(price_list)
+            price_list = UUID(raw_price_list)
         except ValueError:
-            price_list = ""
+            price_list = None
     return AdminClientListState(
         q=get.get("q", "").strip(),
         status=status,
@@ -255,7 +256,7 @@ def _admin_list_queryset(state: AdminClientListState) -> QuerySet[Client]:
     elif state.status == "inactivos":
         clients = clients.filter(is_active=False)
     if state.price_list:
-        clients = clients.filter(price_list_id=UUID(state.price_list))
+        clients = clients.filter(price_list_id=state.price_list)
     if state.q:
         clients = _admin_filter_clients(clients, state.q)
     field = ADMIN_SORT_FIELDS[state.sort]
@@ -285,7 +286,7 @@ def _sort_columns(state: AdminClientListState) -> list[dict[str, Any]]:
             {
                 "key": key,
                 "label": label,
-                "href": state.url(sort=key, direction=next_direction),
+                "href": state.url(sort=key, direction=next_direction, page="1"),
                 "aria_sort": aria_sort,
             }
         )
@@ -338,7 +339,7 @@ class AdminClientListView(View):
             **_shell_context(request, "customers:admin_list", "Gestión de clientes"),
             "q": state.q,
             "status": state.status,
-            "price_list": state.price_list,
+            "price_list": str(state.price_list) if state.price_list else "",
             "sort": state.sort,
             "direction": state.direction,
             "clients": page_obj.object_list,
@@ -660,10 +661,9 @@ class AdminClientCreateView(View):
         """Render the create form with the default PriceList preselected."""
         form = ClientCreateForm()
         default_pricelist_error = ""
-        try:
-            default = get_default_pricelist()
-        except DefaultPriceListNotFoundError as exc:
-            default_pricelist_error = str(exc)
+        default = get_default_pricelist()
+        if default is None:
+            default_pricelist_error = str(DefaultPriceListNotFoundError())
         else:
             form.initial["price_list"] = default
         return self._render(
