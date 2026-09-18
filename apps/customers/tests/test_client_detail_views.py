@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
@@ -249,7 +250,8 @@ class TestClientDetailRendering:
         response = _login(admin).get(_detail_url(client_obj.pk))
         content = response.content.decode()
 
-        assert client_obj.created_at.strftime("%d/%m/%Y") in content
+        localized = timezone.localtime(client_obj.created_at)
+        assert localized.strftime("%d/%m/%Y") in content
 
 
 class TestClientDetailStatus:

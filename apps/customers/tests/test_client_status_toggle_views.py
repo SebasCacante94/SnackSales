@@ -32,7 +32,7 @@ from apps.customers.tests.test_admin_list_views import (
     _login,
 )
 from apps.sales.models import Sale
-from apps.sales.tests.factories import SaleFactory
+from apps.sales.tests.factories import ReceiptFactory, SaleFactory, SaleItemFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -395,6 +395,62 @@ class TestHistoricalSalesUntouched:
         assert refreshed.client_id == client_obj.pk
         assert refreshed.status == Sale.Status.ACTIVE
         assert refreshed.total == Decimal("5000.00")
+
+    def test_deactivation_does_not_touch_historical_sale_items(self) -> None:
+        admin = _admin_with("customers.delete")
+        client_obj = ClientFactory()
+        sale = SaleFactory(client=client_obj)
+        item = SaleItemFactory(
+            sale=sale,
+            quantity=3,
+            unit_price=Decimal("2500.00"),
+            subtotal=Decimal("7500.00"),
+        )
+
+        response = _login(admin).post(
+            _toggle_url(client_obj.pk), _toggle_data(action="deactivate")
+        )
+
+        assert response.status_code == 200
+        from apps.sales.models import SaleItem
+
+        refreshed = SaleItem.objects.get(pk=item.pk)
+        assert refreshed.sale_id == sale.pk
+        assert refreshed.quantity == 3
+        assert refreshed.unit_price == Decimal("2500.00")
+        assert refreshed.subtotal == Decimal("7500.00")
+
+    def test_deactivation_does_not_touch_historical_receipts(self) -> None:
+        admin = _admin_with("customers.delete")
+        client_obj = ClientFactory()
+        sale = SaleFactory(client=client_obj)
+        receipt = ReceiptFactory(sale=sale, number="2026-00001")
+
+        response = _login(admin).post(
+            _toggle_url(client_obj.pk), _toggle_data(action="deactivate")
+        )
+
+        assert response.status_code == 200
+        from apps.sales.models import Receipt
+
+        refreshed = Receipt.objects.get(pk=receipt.pk)
+        assert refreshed.sale_id == sale.pk
+        assert refreshed.number == "2026-00001"
+
+    def test_reactivation_does_not_touch_historical_sales(self) -> None:
+        admin = _admin_with("customers.delete")
+        client_obj = ClientFactory(is_active=False)
+        sale = SaleFactory(client=client_obj, total=Decimal("3000.00"))
+
+        response = _login(admin).post(
+            _toggle_url(client_obj.pk), _toggle_data(action="activate")
+        )
+
+        assert response.status_code == 200
+        refreshed = Sale.objects.get(pk=sale.pk)
+        assert refreshed.client_id == client_obj.pk
+        assert refreshed.status == Sale.Status.ACTIVE
+        assert refreshed.total == Decimal("3000.00")
 
 
 class TestCsrf:

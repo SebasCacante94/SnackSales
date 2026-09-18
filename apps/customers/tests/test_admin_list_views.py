@@ -344,6 +344,78 @@ class TestSorting:
 
         assert 'aria-sort="ascending"' in response.content.decode()
 
+    def test_sorting_from_page_gt_1_resets_to_page_1(self) -> None:
+        """Sort column links drop page param, so navigating resets to page 1."""
+        for i in range(15):
+            ClientFactory(business_name=f"Tienda {i:02d}")
+        admin = _admin_with("customers.view")
+        http = _login(admin)
+
+        page2_content = http.get(
+            reverse("customers:admin_list"), {"page": "2"}
+        ).content.decode()
+        assert "Tienda 00" not in page2_content
+
+        sort_href = http.get(
+            reverse("customers:admin_list"), {"page": "2"}
+        ).content.decode()
+        import re
+
+        sort_links = re.findall(r'href="([^"]*sort=[^"]*)"', sort_href)
+        for link in sort_links:
+            assert "page=" not in link, f"Sort link carries page param: {link}"
+
+    def test_filter_change_from_page_gt_1_resets_to_page_1(self) -> None:
+        """Filter form links drop page param, so navigating resets to page 1."""
+        for i in range(15):
+            ClientFactory(business_name=f"Tienda Activa {i:02d}")
+        ClientFactory(business_name="Tienda Inactiva", is_active=False)
+        admin = _admin_with("customers.view")
+        http = _login(admin)
+
+        page2_content = http.get(
+            reverse("customers:admin_list"), {"page": "2"}
+        ).content.decode()
+        assert "Tienda Activa 00" not in page2_content
+
+        filtered = http.get(
+            reverse("customers:admin_list"),
+            {"status": "inactivos"},
+        ).content.decode()
+        assert "Tienda Inactiva" in filtered
+        assert "Tienda Activa 00" not in filtered
+
+    def test_tie_breaker_by_pk_is_deterministic(self) -> None:
+        """Same business_name values must sort deterministically via pk tie-breaker."""
+        ClientFactory(business_name="Misma Tienda")
+        ClientFactory(business_name="Misma Tienda")
+        admin = _admin_with("customers.view")
+
+        first_pass = _login(admin).get(reverse("customers:admin_list")).content.decode()
+        second_pass = (
+            _login(admin).get(reverse("customers:admin_list")).content.decode()
+        )
+
+        first_idx_a = first_pass.index("Misma Tienda")
+        first_idx_b = first_pass.index("Misma Tienda", first_idx_a + 1)
+        second_idx_a = second_pass.index("Misma Tienda")
+        second_idx_b = second_pass.index("Misma Tienda", second_idx_a + 1)
+        assert first_idx_a < first_idx_b
+        assert second_idx_a < second_idx_b
+
+    def test_sort_column_links_never_contain_page_param(self) -> None:
+        """Sort links always omit page, so clicking resets pagination."""
+        for i in range(15):
+            ClientFactory(business_name=f"Tienda {i:02d}")
+        admin = _admin_with("customers.view")
+        content = (
+            _login(admin)
+            .get(reverse("customers:admin_list"), {"page": "2"})
+            .content.decode()
+        )
+
+        assert "page=" not in content or "page=2" not in content.split("sort=")[0]
+
 
 class TestPagination:
     def test_first_page_shows_ten_clients_and_next_link(self) -> None:

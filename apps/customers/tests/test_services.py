@@ -2,6 +2,7 @@
 
 import pytest
 
+from apps.audit.models import AuditLog
 from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
@@ -206,6 +207,10 @@ class TestDeactivateClient:
         result = deactivate_client(client)
         assert result.is_active is False
         assert result.pk == client.pk
+        assert (
+            AuditLog.objects.filter(action=AuditLog.Action.CLIENT_DEACTIVATED).count()
+            == 1
+        )
 
     def test_deactivate_client_preserves_all_fields(
         self, default_pricelist: PriceList
@@ -245,6 +250,30 @@ class TestDeactivateClient:
         assert client.price_list == default_pricelist
         assert client.is_active is False
 
+    def test_deactivate_emits_exactly_one_audit_row(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """deactivate_client should emit exactly one CLIENT_DEACTIVATED audit row."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+
+        deactivate_client(client)
+
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_DEACTIVATED,
+            entity_type="customers.client",
+            entity_id=client.pk,
+        )
+        assert rows.count() == 1
+        row = rows.get()
+        assert row.field == "is_active"
+        assert row.old_value == "true"
+        assert row.new_value == "false"
+
 
 @pytest.mark.django_db
 class TestActivateClient:
@@ -265,6 +294,31 @@ class TestActivateClient:
         assert activated.is_active is True
         assert activated.pk == client.pk
 
+    def test_activate_emits_exactly_one_audit_row(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """activate_client should emit exactly one CLIENT_ACTIVATED audit row."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        deactivate_client(client)
+
+        activate_client(client)
+
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_ACTIVATED,
+            entity_type="customers.client",
+            entity_id=client.pk,
+        )
+        assert rows.count() == 1
+        row = rows.get()
+        assert row.field == "is_active"
+        assert row.old_value == "false"
+        assert row.new_value == "true"
+
     def test_activate_client_is_idempotent(self, default_pricelist: PriceList) -> None:
         """activate_client should be idempotent on already active client."""
         client = create_client(
@@ -277,6 +331,10 @@ class TestActivateClient:
         result = activate_client(client)
         assert result.is_active is True
         assert result.pk == client.pk
+        assert (
+            AuditLog.objects.filter(action=AuditLog.Action.CLIENT_ACTIVATED).count()
+            == 0
+        )
 
 
 @pytest.mark.django_db
