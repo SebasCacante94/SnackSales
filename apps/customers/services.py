@@ -27,7 +27,7 @@ from apps.pricing.models import PriceList
 CLIENT_ENTITY_TYPE = "customers.client"
 
 
-def get_default_pricelist() -> PriceList:
+def get_default_pricelist() -> PriceList | None:
     """Get the default (fallback) PriceList.
 
     The bootstrap migration ensures exactly one default exists. This
@@ -35,15 +35,9 @@ def get_default_pricelist() -> PriceList:
     query logic.
 
     Returns:
-        The default PriceList instance.
-
-    Raises:
-        DefaultPriceListNotFoundError: If no default exists.
+        The default PriceList instance, or None if no default exists.
     """
-    price_list = PriceList.objects.filter(is_default=True).first()
-    if price_list is None:
-        raise DefaultPriceListNotFoundError()
-    return price_list
+    return PriceList.objects.filter(is_default=True).first()
 
 
 def create_client(
@@ -108,6 +102,8 @@ def create_client(
 
     if price_list is None:
         price_list = get_default_pricelist()
+        if price_list is None:
+            raise DefaultPriceListNotFoundError()
 
     client = Client(
         business_name=stripped_business_name,
