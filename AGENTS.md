@@ -305,6 +305,13 @@ executable checks in services, not as comments:
   offered in that `Client`'s sale flow - this is a `pricing` service
   concern (`resolve_price`, tracked as issue 06), not a template-level
   filter.
+- A `Client`'s `nit` and `phone` are optional but, when provided, must be
+  valid (BR-017): the `nit`'s Colombian verification digit must match and
+  `phone` must be a valid Colombian number. Enforced in `create_client` /
+  `update_client` via `apps/customers/validators.py` (`validate_nit`,
+  `validate_phone`); the stored `nit` is digit-normalized and the stored
+  `phone` is E.164, while `contact_info` stays free text and is never
+  phone-validated.
 - A `Vendor` may only modify/cancel `Sale`s where they are the registered
   vendor (BR-007) - enforced in the service layer, not only via UI hiding.
 - Deactivating a `Product` or `Client` never touches historical `Sale` data.

@@ -33,8 +33,16 @@ _Avoid_: override (en español), excepción de permiso
 ### Business Entities
 
 **Client**:
-Tienda de barrio o puesto de comida al que se le vende. Entidad pasiva del dominio (no inicia sesión). Siempre tiene exactamente una PriceList asignada. Se desactiva en lugar de eliminarse para preservar historial.
+Tienda de barrio o puesto de comida al que se le vende. Entidad pasiva del dominio (no inicia sesión). Siempre tiene exactamente una PriceList asignada. Se desactiva en lugar de eliminarse para preservar historial. Su NIT y su teléfono son opcionales; si se proporcionan, deben ser válidos.
 _Avoid_: customer, comprador, negocio
+
+**Phone**:
+Número telefónico del Client. Opcional; cuando se proporciona, debe ser un número colombiano válido según el plan de numeración. Concepto distinto de ContactInfo.
+_Avoid_: teléfono, número de contacto, contacto
+
+**ContactInfo**:
+Información de contacto libre del Client (texto, opcional). Nunca se interpreta ni se valida como número telefónico. Concepto distinto de Phone.
+_Avoid_: info de contacto, campo de contacto
 
 **Product**:
 Snack vendible. Entidad independiente sin categorías ni variantes jerárquicas. Tiene estado activo/inactivo y foto opcional. Se desactiva en lugar de eliminarse.
@@ -122,3 +130,4 @@ _Avoid_: listado de clientes, agenda de clientes
 - The effective permissions of a User are (Group permissions union direct grants) minus explicit revokes; a revoke always wins, even over a direct grant.
 - Explicitly granting a permission clears any standing revoke; restoring removes both the direct grant and the revoke.
 - A non-superuser Administrator can never revoke their own `users.permissions` (management would strand the account).
+- A Client's NIT and phone are optional; when provided, each must be valid (NIT: correct verification digit; phone: valid Colombian number). An invalid value rejects the save; there is no "save with warning".
