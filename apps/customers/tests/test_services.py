@@ -7,7 +7,10 @@ from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidNitError,
+    InvalidPhoneError,
 )
+from apps.customers.models import Client
 from apps.customers.services import (
     activate_client,
     assign_client_pricelist,
@@ -38,7 +41,7 @@ class TestCreateClient:
             municipality="Medellín",
             department="Antioquia",
             contact_info="Juan Pérez",
-            nit="900123456-7",
+            nit="900123456-8",
             price_list=default_pricelist,
         )
         assert client.pk is not None
@@ -48,12 +51,12 @@ class TestCreateClient:
         assert client.first_last_name == "Pérez"
         assert client.second_last_name == "García"
         assert client.code == "CL001"
-        assert client.phone == "3001234567"
+        assert client.phone == "+573001234567"
         assert client.address == "Calle 123"
         assert client.municipality == "Medellín"
         assert client.department == "Antioquia"
         assert client.contact_info == "Juan Pérez"
-        assert client.nit == "900123456-7"
+        assert client.nit == "9001234568"
         assert client.price_list == default_pricelist
         assert client.is_active is True
 
@@ -228,7 +231,7 @@ class TestDeactivateClient:
             municipality="Medellín",
             department="Antioquia",
             contact_info="Juan Pérez",
-            nit="900123456-7",
+            nit="900123456-8",
             price_list=default_pricelist,
         )
 
@@ -241,12 +244,12 @@ class TestDeactivateClient:
         assert client.first_last_name == "Pérez"
         assert client.second_last_name == "García"
         assert client.code == "CL001"
-        assert client.phone == "3001234567"
+        assert client.phone == "+573001234567"
         assert client.address == "Calle 123"
         assert client.municipality == "Medellín"
         assert client.department == "Antioquia"
         assert client.contact_info == "Juan Pérez"
-        assert client.nit == "900123456-7"
+        assert client.nit == "9001234568"
         assert client.price_list == default_pricelist
         assert client.is_active is False
 
@@ -363,7 +366,7 @@ class TestUpdateClient:
             municipality="Bogotá",
             department="Cundinamarca",
             contact_info="María García",
-            nit="900765432-1",
+            nit="900765432-6",
         )
         assert updated.business_name == "Tienda Actualizada"
         assert updated.first_name == "María"
@@ -371,12 +374,12 @@ class TestUpdateClient:
         assert updated.first_last_name == "García"
         assert updated.second_last_name == "López"
         assert updated.code == "CL002"
-        assert updated.phone == "3007654321"
+        assert updated.phone == "+573007654321"
         assert updated.address == "Carrera 456"
         assert updated.municipality == "Bogotá"
         assert updated.department == "Cundinamarca"
         assert updated.contact_info == "María García"
-        assert updated.nit == "900765432-1"
+        assert updated.nit == "9007654326"
         # price_list unchanged
         assert updated.price_list == default_pricelist
 
@@ -634,3 +637,140 @@ class TestAssignClientPricelist:
         # Just verify the service doesn't crash and doesn't touch sales
         assign_client_pricelist(client, other_list)
         assert client.price_list == other_list
+
+
+@pytest.mark.django_db
+class TestClientContactValidation:
+    """BR-017: optional NIT/phone must be valid and persist normalized."""
+
+    def test_create_rejects_invalid_nit(self, default_pricelist: PriceList) -> None:
+        """create_client should reject a NIT with a wrong verification digit."""
+        with pytest.raises(InvalidNitError):
+            create_client(
+                business_name="Tienda Test",
+                first_name="Juan",
+                first_last_name="Pérez",
+                nit="900123456-7",
+                price_list=default_pricelist,
+            )
+        assert not Client.objects.exists()
+
+    def test_create_rejects_invalid_phone(self, default_pricelist: PriceList) -> None:
+        """create_client should reject a malformed phone number."""
+        with pytest.raises(InvalidPhoneError):
+            create_client(
+                business_name="Tienda Test",
+                first_name="Juan",
+                first_last_name="Pérez",
+                phone="123",
+                price_list=default_pricelist,
+            )
+        assert not Client.objects.exists()
+
+    def test_create_rejects_foreign_phone(self, default_pricelist: PriceList) -> None:
+        """create_client should reject a valid non-Colombian phone number."""
+        with pytest.raises(InvalidPhoneError):
+            create_client(
+                business_name="Tienda Test",
+                first_name="Juan",
+                first_last_name="Pérez",
+                phone="+34 600 123 456",
+                price_list=default_pricelist,
+            )
+        assert not Client.objects.exists()
+
+    def test_create_normalizes_nit_and_phone(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """create_client should store the NIT as digits and the phone as E.164."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            phone="300-123-4567",
+            nit="900.123.456-8",
+            price_list=default_pricelist,
+        )
+        assert client.phone == "+573001234567"
+        assert client.nit == "9001234568"
+
+    def test_blank_contacts_stay_blank(self, default_pricelist: PriceList) -> None:
+        """create_client should keep blank optional contact fields blank."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        assert client.phone == ""
+        assert client.nit == ""
+
+    def test_update_rejects_invalid_nit(self, default_pricelist: PriceList) -> None:
+        """update_client should reject a NIT with a wrong verification digit."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        with pytest.raises(InvalidNitError):
+            update_client(
+                client,
+                business_name="Tienda Test",
+                first_name="Juan",
+                first_last_name="Pérez",
+                nit="900123456-7",
+            )
+        client.refresh_from_db()
+        assert client.nit == ""
+
+    def test_update_rejects_invalid_phone(self, default_pricelist: PriceList) -> None:
+        """update_client should reject a malformed phone number."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        with pytest.raises(InvalidPhoneError):
+            update_client(
+                client,
+                business_name="Tienda Test",
+                first_name="Juan",
+                first_last_name="Pérez",
+                phone="123",
+            )
+        client.refresh_from_db()
+        assert client.phone == ""
+
+    def test_update_normalizes_contacts(self, default_pricelist: PriceList) -> None:
+        """update_client should persist the normalized NIT and phone."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        updated = update_client(
+            client,
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            phone="+57 300 765 4321",
+            nit="900765432-6",
+        )
+        assert updated.phone == "+573007654321"
+        assert updated.nit == "9007654326"
+
+    def test_contact_info_is_never_validated(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """contact_info stays free text even when it looks like a phone."""
+        client = create_client(
+            business_name="Tienda Test",
+            first_name="Juan",
+            first_last_name="Pérez",
+            contact_info="300 123 4567",
+            price_list=default_pricelist,
+        )
+        assert client.contact_info == "300 123 4567"
