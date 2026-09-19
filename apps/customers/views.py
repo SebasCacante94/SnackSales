@@ -44,6 +44,8 @@ from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidNitError,
+    InvalidPhoneError,
 )
 from apps.customers.forms import ClientCreateForm, ClientUpdateForm
 from apps.customers.models import Client
@@ -608,6 +610,10 @@ class AdminClientUpdateView(View):
             _attach_name_errors(form, exc)
         except InactivePriceListError as exc:
             form.add_error("price_list", str(exc))
+        except InvalidNitError as exc:
+            form.add_error("nit", str(exc))
+        except InvalidPhoneError as exc:
+            form.add_error("phone", str(exc))
         else:
             messages.success(request, "Cliente actualizado correctamente.")
             return redirect("customers:detail", pk=client.pk)
@@ -699,6 +705,10 @@ class AdminClientCreateView(View):
             _attach_name_errors(form, exc)
         except DefaultPriceListNotFoundError as exc:
             form.add_error("price_list", str(exc))
+        except InvalidNitError as exc:
+            form.add_error("nit", str(exc))
+        except InvalidPhoneError as exc:
+            form.add_error("phone", str(exc))
         else:
             messages.success(request, "Cliente creado correctamente.")
             return redirect("customers:detail", pk=client.pk)

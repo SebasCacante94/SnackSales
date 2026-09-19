@@ -2,15 +2,18 @@
 
 Services in this module handle client lifecycle operations such as
 creation, deactivation, and price list assignment. They enforce the
-business rules defined in docs/PRD.md Section 8 and emit the audit trail
-for every sensitive operation: CLIENT_CREATED, CLIENT_UPDATED,
-CLIENT_DEACTIVATED, CLIENT_ACTIVATED, and CLIENT_PRICELIST_CHANGED
-(``docs/spec-mvp.md`` user story 69). Each audited write happens in the
-same transaction as its AuditLog row.
+business rules defined in docs/PRD.md Section 8 (including BR-017: an
+optional NIT must carry a valid verification digit and an optional phone
+must be a valid Colombian number, both normalized before persisting) and
+emit the audit trail for every sensitive operation: CLIENT_CREATED,
+CLIENT_UPDATED, CLIENT_DEACTIVATED, CLIENT_ACTIVATED, and
+CLIENT_PRICELIST_CHANGED (``docs/spec-mvp.md`` user story 69). Each
+audited write happens in the same transaction as its AuditLog row.
 """
 
 from __future__ import annotations
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from apps.accounts.models import User
@@ -20,11 +23,51 @@ from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidNitError,
+    InvalidPhoneError,
 )
 from apps.customers.models import Client
+from apps.customers.validators import (
+    normalize_nit,
+    normalize_phone,
+    validate_nit,
+    validate_phone,
+)
 from apps.pricing.models import PriceList
 
 CLIENT_ENTITY_TYPE = "customers.client"
+
+
+def _normalized_contact_fields(nit: str, phone: str) -> tuple[str, str]:
+    """Normalize the optional NIT and phone, or raise the matching domain error.
+
+    ``create_client``/``update_client`` enforce BR-017: a NIT must carry a
+    valid verification digit and a phone must be a valid Colombian number.
+    The validators raise ``ValidationError`` (shared with the forms); here
+    each failure is translated to the corresponding domain exception so
+    callers that skip the form layer (e.g. Django Admin) get the same typed
+    rejection message, attached to the right field.
+
+    Args:
+        nit: The raw NIT string (optional).
+        phone: The raw phone string (optional).
+
+    Returns:
+        A ``(nit, phone)`` pair normalized to bare digits and E.164.
+
+    Raises:
+        InvalidNitError: If the NIT fails its verification-digit check.
+        InvalidPhoneError: If the phone is not a valid Colombian number.
+    """
+    try:
+        validate_nit(nit)
+    except ValidationError as exc:
+        raise InvalidNitError() from exc
+    try:
+        validate_phone(phone)
+    except ValidationError as exc:
+        raise InvalidPhoneError() from exc
+    return normalize_nit(nit), normalize_phone(phone)
 
 
 def get_default_pricelist() -> PriceList | None:
@@ -71,12 +114,14 @@ def create_client(
         second_name: Second name of the owner/contact person (optional).
         second_last_name: Second last name of the owner/contact person (optional).
         code: Optional free-form client code.
-        phone: Optional phone number.
+        phone: Optional phone number; must be a valid Colombian number and
+            is persisted normalized to E.164 (BR-017).
         address: Optional physical address.
         municipality: Optional municipality.
         department: Optional department.
         contact_info: Optional additional contact information.
-        nit: Optional NIT (tax ID).
+        nit: Optional NIT (tax ID); must carry a valid verification digit
+            and is persisted normalized to bare digits (BR-017).
         price_list: Optional PriceList to assign. If not provided, the
             default PriceList is used.
         actor: The User performing the creation (audit).
@@ -89,6 +134,10 @@ def create_client(
             stripping surrounding whitespace.
         DefaultPriceListNotFoundError: If no default PriceList exists and
             none was provided.
+        InvalidNitError: If the provided NIT fails the verification-digit
+            check (BR-017).
+        InvalidPhoneError: If the provided phone is not a valid Colombian
+            number (BR-017).
     """
     stripped_business_name = business_name.strip()
     stripped_first_name = first_name.strip()
@@ -105,6 +154,8 @@ def create_client(
         if price_list is None:
             raise DefaultPriceListNotFoundError()
 
+    normalized_nit, normalized_phone = _normalized_contact_fields(nit, phone)
+
     client = Client(
         business_name=stripped_business_name,
         first_name=stripped_first_name,
@@ -112,12 +163,12 @@ def create_client(
         first_last_name=stripped_first_last_name,
         second_last_name=second_last_name.strip(),
         code=code.strip(),
-        phone=phone.strip(),
+        phone=normalized_phone,
         address=address.strip(),
         municipality=municipality.strip(),
         department=department.strip(),
         contact_info=contact_info.strip(),
-        nit=nit.strip(),
+        nit=normalized_nit,
         is_active=True,
         price_list=price_list,
     )
@@ -233,12 +284,14 @@ def update_client(
         second_name: The new second name.
         second_last_name: The new second last name.
         code: The new free-form code.
-        phone: The new phone number.
+        phone: The new phone number; must be a valid Colombian number and
+            is persisted normalized to E.164 (BR-017).
         address: The new address.
         municipality: The new municipality.
         department: The new department.
         contact_info: The new contact info.
-        nit: The new NIT.
+        nit: The new NIT; must carry a valid verification digit and is
+            persisted normalized to bare digits (BR-017).
         actor: The User performing the update (audit).
 
     Returns:
@@ -247,6 +300,10 @@ def update_client(
     Raises:
         ClientNameRequiredError: If any required name field is blank after
             stripping surrounding whitespace.
+        InvalidNitError: If the provided NIT fails the verification-digit
+            check (BR-017).
+        InvalidPhoneError: If the provided phone is not a valid Colombian
+            number (BR-017).
     """
     stripped_business_name = business_name.strip()
     stripped_first_name = first_name.strip()
@@ -257,6 +314,8 @@ def update_client(
         or not stripped_first_last_name
     ):
         raise ClientNameRequiredError()
+
+    normalized_nit, normalized_phone = _normalized_contact_fields(nit, phone)
 
     updated_fields = [
         "business_name",
@@ -279,12 +338,12 @@ def update_client(
         "first_last_name": stripped_first_last_name,
         "second_last_name": second_last_name.strip(),
         "code": code.strip(),
-        "phone": phone.strip(),
+        "phone": normalized_phone,
         "address": address.strip(),
         "municipality": municipality.strip(),
         "department": department.strip(),
         "contact_info": contact_info.strip(),
-        "nit": nit.strip(),
+        "nit": normalized_nit,
     }
     changed_fields = [
         field for field in updated_fields if getattr(client, field) != new_values[field]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from django import forms
 
+from apps.customers.validators import validate_nit, validate_phone
 from apps.pricing.models import PriceList
 
 _INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
@@ -131,6 +132,7 @@ class ClientCreateForm(forms.Form):
         max_length=30,
         strip=True,
         required=False,
+        validators=[validate_phone],
         widget=forms.TextInput(
             attrs={
                 "class": _INPUT_CLASS,
@@ -186,6 +188,7 @@ class ClientCreateForm(forms.Form):
         max_length=30,
         strip=True,
         required=False,
+        validators=[validate_nit],
         widget=forms.TextInput(
             attrs={
                 "class": _INPUT_CLASS,

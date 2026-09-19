@@ -2,6 +2,39 @@
 
 from core.exceptions import SnackSalesError
 
+NIT_INVALID_MESSAGE = (
+    "El NIT ingresado no es válido. Verifica el dígito de verificación."
+)
+PHONE_INVALID_MESSAGE = "El teléfono ingresado no es un número colombiano válido."
+
+
+class InvalidNitError(SnackSalesError):
+    """Raised when a provided NIT fails the Colombian verification-digit check.
+
+    The NIT is optional (BR-017), but when provided its verification digit
+    must match the official modulo-11 algorithm. The message is defined once
+    here and reused by the validators, forms, and this exception, so every
+    surface renders the same wording.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the canonical, user-facing message."""
+        super().__init__(NIT_INVALID_MESSAGE)
+
+
+class InvalidPhoneError(SnackSalesError):
+    """Raised when a provided phone number is not a valid Colombian number.
+
+    The phone is optional (BR-017), but when provided it must be a valid
+    Colombian number (any valid number from another country is rejected).
+    The message is defined once here and reused by the validators, forms,
+    and this exception, so every surface renders the same wording.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the canonical, user-facing message."""
+        super().__init__(PHONE_INVALID_MESSAGE)
+
 
 class ClientNameRequiredError(SnackSalesError):
     """Raised when a Client is created without a non-blank name.
