@@ -19,6 +19,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
 from apps.customers.admin import ClientAdmin
+from apps.customers.exceptions import PHONE_INVALID_MESSAGE
 from apps.customers.models import Client
 from apps.customers.services import create_client
 from apps.pricing.models import PriceList
@@ -182,7 +183,7 @@ class TestClientAdminSaveModel:
 
         client.refresh_from_db()
         assert client.business_name == "Tienda El Sol Renovada"
-        assert client.phone == "3001234567"
+        assert client.phone == "+573001234567"
         rows = AuditLog.objects.filter(
             action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
         )
@@ -350,9 +351,28 @@ class TestClientAdminHttp:
         assert client.second_name == "Andrés"
         assert client.second_last_name == "López"
         assert client.code == "CL-001"
-        assert client.phone == "3000000000"
+        assert client.phone == "+573000000000"
         assert client.municipality == "Medellín"
         assert client.department == "Antioquia"
+
+    def test_change_invalid_phone_should_render_form_error(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """An invalid phone is rejected by the service, rendering an error, not 500."""
+        client = create_client(
+            business_name="Tienda",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        client_obj = self._login()
+        url = reverse("admin:customers_client_change", args=[str(client.pk)])
+        data = _client_form_data(phone="123", price_list=default_pricelist)
+        response = client_obj.post(url, data)
+        assert response.status_code == 200
+        assert PHONE_INVALID_MESSAGE.encode("utf-8") in response.content
+        client.refresh_from_db()
+        assert client.phone == ""
 
     def test_add_with_blank_required_name_should_render_form_error(
         self, default_pricelist: PriceList
