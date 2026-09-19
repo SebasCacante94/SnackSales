@@ -300,6 +300,8 @@ FR-027  La interfaz debe ser responsive, con una experiencia optimizada para uso
 FR-028  La lista de precios predeterminada no puede desactivarse ni eliminarse; solo deja de ser predeterminada al ser reemplazada por otra mediante la acción explícita del Administrador.
 FR-029  Una lista de precios asignada a uno o más clientes no puede desactivarse; el sistema nunca reasigna clientes automáticamente y el Administrador debe reasignarlos explícitamente antes de desactivarla.
 FR-030  El sistema permite un máximo de 5 listas de precios activas a la vez (la lista predeterminada cuenta dentro del cupo); crear o reactivar una lista cuando el cupo está lleno debe rechazarse.
+FR-031  El campo NIT de un Cliente es opcional. Si se proporciona, debe tener un dígito de verificación válido según el algoritmo oficial colombiano de NIT, y el valor se almacena normalizado (solo dígitos, conservando el dígito de verificación como último dígito).
+FR-032  El campo teléfono de un Cliente es opcional. Si se proporciona, debe ser un número telefónico colombiano válido conforme al plan de numeración vigente, y el valor se almacena normalizado en formato E.164.
 ```
 
 ---
@@ -323,6 +325,7 @@ BR-013  La lista de precios predeterminada es siempre activa e intocable: no pue
 BR-014  Una lista de precios asignada a uno o más clientes no puede desactivarse ni eliminarse; el sistema nunca reasigna clientes automáticamente.
 BR-015  En ningún momento pueden existir más de 5 listas de precios activas (la lista predeterminada cuenta dentro del cupo); el límite se garantiza incluso ante creación o reactivación concurrente.
 BR-016  Una lista de precios desactivada puede reactivarse si hay cupo disponible; las listas inactivas no consumen cupo.
+BR-017  El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (dígito de verificación correcto para el NIT, número colombiano válido para el teléfono). Un valor inválido rechaza el guardado; no existe modo de "guardar con advertencia".
 ```
 
 ---
@@ -351,7 +354,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 
 - **Usuario**: persona con acceso al sistema (Administrador o Usuario general). Atributos: id, correo, contraseña (hash), rol, estado (activo/inactivo), permisos individuales.
 - **Permiso**: acción concreta que puede activarse o desactivarse por usuario (ej. "crear cliente", "anular venta propia"). Relación muchos-a-muchos con Usuario.
-- **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), **nombre comercial**, **primer nombre**, **segundo nombre** (opcional), **primer apellido**, **segundo apellido** (opcional), dirección, municipio, departamento, contacto, NIT (opcional), estado (activo/inactivo), lista de precios asignada.
+- **Cliente**: tienda o puesto de comida al que se le vende. Atributos: id (UUID7), código (opcional), **nombre comercial**, **primer nombre**, **segundo nombre** (opcional), **primer apellido**, **segundo apellido** (opcional), dirección, municipio, departamento, teléfono (opcional, validado, normalizado a E.164), información de contacto (texto libre), NIT (opcional, validado con dígito de verificación, normalizado a dígitos), estado (activo/inactivo), lista de precios asignada. Teléfono e información de contacto son dos conceptos distintos: solo el teléfono se valida como número marcable.
 - **Producto**: snack vendible. Atributos: id (UUID7), código (opcional), nombre, descripción (opcional), foto (opcional), estado (activo/inactivo).
 - **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano), estado (activo/inactivo).
 - **Precio de lista**: relación entre Lista de precios y Producto, con el valor del precio. No todo producto tiene precio en toda lista.
@@ -388,6 +391,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - La lista de precios predeterminada es siempre activa y nunca puede desactivarse ni eliminarse.
 - Una lista de precios asignada a clientes no puede desactivarse; sus clientes nunca se reasignan automáticamente.
 - No pueden existir más de 5 listas de precios activas a la vez (la predeterminada cuenta dentro del cupo).
+- El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (BR-017). El NIT se almacena normalizado, solo con dígitos, y el teléfono se almacena en formato E.164.
 
 ---
 
