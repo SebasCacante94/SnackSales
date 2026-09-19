@@ -20,6 +20,7 @@ from django.urls import reverse
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
+from apps.customers.exceptions import NIT_INVALID_MESSAGE, PHONE_INVALID_MESSAGE
 from apps.customers.models import Client
 from apps.customers.tests.test_admin_list_views import _admin_with, _login
 from apps.pricing.models import PriceList
@@ -420,3 +421,42 @@ class TestHttpBehavior:
 
         assert response.status_code == 200
         assert not Client.objects.exists()
+
+
+class TestContactFieldValidation:
+    """Invalid NIT/phone values fail inline (BR-017) on create too."""
+
+    def test_invalid_phone_shows_inline_error_and_does_not_persist(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data(phone="300999"))
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert PHONE_INVALID_MESSAGE in content
+        assert "Traceback" not in content
+        assert not Client.objects.exists()
+
+    def test_invalid_nit_shows_inline_error_and_does_not_persist(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(_create_url(), _create_data(nit="900123456-7"))
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert NIT_INVALID_MESSAGE in content
+        assert "Traceback" not in content
+        assert not Client.objects.exists()
+
+    def test_valid_phone_and_nit_persist_normalized(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(
+            _create_url(),
+            _create_data(phone="300-765-4321", nit="900.123.456-8"),
+        )
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert created.phone == "+573007654321"
+        assert created.nit == "9001234568"

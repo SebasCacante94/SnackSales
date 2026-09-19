@@ -20,6 +20,7 @@ from django.urls import reverse
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
+from apps.customers.exceptions import NIT_INVALID_MESSAGE, PHONE_INVALID_MESSAGE
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.customers.tests.test_admin_list_views import _admin_with, _login
@@ -290,7 +291,7 @@ class TestUpdateSuccess:
         )
 
         client.refresh_from_db()
-        assert client.phone == "3007654321"
+        assert client.phone == "+573007654321"
         assert client.business_name == "Tienda Aurora"
 
     def test_multiple_field_update_persists(self) -> None:
@@ -312,25 +313,25 @@ class TestUpdateSuccess:
 
         client.refresh_from_db()
         assert client.business_name == "Tienda Renovada"
-        assert client.phone == "3007654321"
+        assert client.phone == "+573007654321"
         assert client.municipality == "Bogotá"
 
     def test_inactive_client_display_fields_can_be_updated(self) -> None:
         client = ClientFactory(is_active=False, phone="3001234567")
 
         _login(_admin_with("customers.update")).post(
-            _update_url(client.pk), _update_data(client, phone="300111")
+            _update_url(client.pk), _update_data(client, phone="3001112223")
         )
 
         client.refresh_from_db()
-        assert client.phone == "300111"
+        assert client.phone == "+573001112223"
         assert client.is_active is False
 
     def test_success_redirects_to_client_detail(self) -> None:
         client = ClientFactory()
 
         response = _login(_admin_with("customers.update")).post(
-            _update_url(client.pk), _update_data(client, phone="300111")
+            _update_url(client.pk), _update_data(client, phone="3002223334")
         )
 
         assert response.status_code == 302
@@ -341,7 +342,7 @@ class TestUpdateSuccess:
         http = _login(_admin_with("customers.update", "customers.view"))
 
         response = http.post(
-            _update_url(client.pk), _update_data(client, phone="300222")
+            _update_url(client.pk), _update_data(client, phone="3004445556")
         )
         followed = http.get(response["Location"])
 
@@ -363,7 +364,7 @@ class TestGranularAudit:
         assert len(rows) == 1
         assert rows[0].field == "phone"
         assert rows[0].old_value == "3001234567"
-        assert rows[0].new_value == "3007654321"
+        assert rows[0].new_value == "+573007654321"
         assert rows[0].user_id == admin.pk
 
     def test_multiple_field_changes_emit_one_row_per_changed_field(self) -> None:
@@ -490,7 +491,7 @@ class TestPriceListChange:
             _update_data(
                 client,
                 business_name="Tienda Renovada",
-                phone="300999",
+                phone="3007654321",
                 price_list=str(inactive.pk),
             ),
         )
@@ -512,12 +513,12 @@ class TestPreserveStateOnRejection:
 
         response = _login(_admin_with("customers.update")).post(
             _update_url(client.pk),
-            _update_data(client, phone="300999", price_list=str(inactive.pk)),
+            _update_data(client, phone="3007654321", price_list=str(inactive.pk)),
         )
         content = response.content.decode()
 
         assert response.status_code == 200
-        assert 'value="300999"' in content
+        assert 'value="3007654321"' in content
         assert f'<option value="{inactive.pk}" selected>' in content
 
     def test_entered_data_preserved_after_name_rejection(self) -> None:
@@ -525,12 +526,13 @@ class TestPreserveStateOnRejection:
 
         response = _login(_admin_with("customers.update")).post(
             _update_url(client.pk),
-            _update_data(client, business_name="", phone="300999"),
+            _update_data(client, business_name="", phone="3007654321"),
         )
 
         assert response.status_code == 200
-        assert 'value="300999"' in response.content.decode()
+        assert 'value="3007654321"' in response.content.decode()
         assert NAME_ERROR_MESSAGE in response.content.decode()
+        assert "teléfono ingresado" not in response.content.decode()
 
 
 class TestNameValidation:
@@ -570,12 +572,70 @@ class TestNameValidation:
 
         _login(_admin_with("customers.update")).post(
             _update_url(client.pk),
-            _update_data(client, business_name="", phone="300999"),
+            _update_data(client, business_name="", phone="3007654321"),
         )
 
         client.refresh_from_db()
         assert client.phone == "3001234567"
         assert client.business_name != ""
+
+
+class TestContactFieldValidation:
+    """Invalid NIT/phone values fail inline (BR-017) and never persist."""
+
+    def test_invalid_phone_shows_inline_error_and_preserves_value(self) -> None:
+        client = ClientFactory(phone="3001234567")
+
+        response = _login(_admin_with("customers.update")).post(
+            _update_url(client.pk), _update_data(client, phone="300999")
+        )
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert PHONE_INVALID_MESSAGE in content
+        assert 'value="300999"' in content
+        client.refresh_from_db()
+        assert client.phone == "3001234567"
+
+    def test_foreign_phone_rejected_with_inline_error(self) -> None:
+        client = ClientFactory()
+
+        response = _login(_admin_with("customers.update")).post(
+            _update_url(client.pk), _update_data(client, phone="+34 600 123 456")
+        )
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert PHONE_INVALID_MESSAGE in content
+        client.refresh_from_db()
+        assert client.phone == ""
+
+    def test_invalid_nit_shows_inline_error_and_preserves_value(self) -> None:
+        client = ClientFactory()
+
+        response = _login(_admin_with("customers.update")).post(
+            _update_url(client.pk), _update_data(client, nit="900123456-7")
+        )
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert NIT_INVALID_MESSAGE in content
+        assert 'value="900123456-7"' in content
+        client.refresh_from_db()
+        assert client.nit == ""
+
+    def test_valid_phone_and_nit_persist_normalized(self) -> None:
+        client = ClientFactory()
+
+        response = _login(_admin_with("customers.update")).post(
+            _update_url(client.pk),
+            _update_data(client, phone="300-765-4321", nit="900.123.456-8"),
+        )
+
+        assert response.status_code == 302
+        client.refresh_from_db()
+        assert client.phone == "+573007654321"
+        assert client.nit == "9001234568"
 
 
 class TestUpdateNavigation:
