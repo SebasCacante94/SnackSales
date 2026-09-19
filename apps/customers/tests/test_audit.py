@@ -105,7 +105,7 @@ class TestUpdateClientAudit:
         assert by_field["business_name"].old_value == old_business_name
         # Serialized before/after snapshots disagree for the four edited fields.
         assert by_field["business_name"].new_value == "Tienda Renombrada"
-        assert by_field["phone"].new_value == "3000000000"
+        assert by_field["phone"].new_value == "+573000000000"
         assert by_field["code"].new_value == "CL-001"
         assert by_field["municipality"].new_value == "Medellín"
 
@@ -188,3 +188,138 @@ class TestAssignPriceListAudit:
             ).count()
             == 0
         )
+
+
+@pytest.mark.django_db
+class TestUpdateClientCanonicalNormalizationAudit:
+    """Canonical normalization of phone/NIT must not generate spurious audit rows."""
+
+    def test_update_phone_same_canonical_value_no_audit(self) -> None:
+        """Different representation of same E.164 phone emits no audit row."""
+        administrator = AdminFactory()
+        client = ClientFactory(phone="+573001234567")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            phone="300-123-4567",
+            actor=administrator,
+        )
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+            ).count()
+            == 0
+        )
+        client.refresh_from_db()
+        assert client.phone == "+573001234567"
+
+    def test_update_nit_same_canonical_value_no_audit(self) -> None:
+        """Different representation of same NIT emits no audit row."""
+        administrator = AdminFactory()
+        client = ClientFactory(nit="9001234568")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            nit="900.123.456-8",
+            actor=administrator,
+        )
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+            ).count()
+            == 0
+        )
+        client.refresh_from_db()
+        assert client.nit == "9001234568"
+
+    def test_update_phone_cleared_emits_audit(self) -> None:
+        """Clearing an existing phone generates one CLIENT_UPDATED row."""
+        administrator = AdminFactory()
+        client = ClientFactory(phone="+573001234567")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            phone="",
+            actor=administrator,
+        )
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+        )
+        assert rows.count() == 1
+        row = rows.get()
+        assert row.field == "phone"
+        assert row.old_value == "+573001234567"
+        assert row.new_value == ""
+        client.refresh_from_db()
+        assert client.phone == ""
+
+    def test_update_nit_cleared_emits_audit(self) -> None:
+        """Clearing an existing NIT generates one CLIENT_UPDATED row."""
+        administrator = AdminFactory()
+        client = ClientFactory(nit="9001234568")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            nit="",
+            actor=administrator,
+        )
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+        )
+        assert rows.count() == 1
+        row = rows.get()
+        assert row.field == "nit"
+        assert row.old_value == "9001234568"
+        assert row.new_value == ""
+        client.refresh_from_db()
+        assert client.nit == ""
+
+    def test_update_phone_already_empty_no_audit(self) -> None:
+        """Updating an already-empty phone with empty string emits no row."""
+        administrator = AdminFactory()
+        client = ClientFactory(phone="")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            phone="",
+            actor=administrator,
+        )
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+            ).count()
+            == 0
+        )
+        client.refresh_from_db()
+        assert client.phone == ""
+
+    def test_update_nit_already_empty_no_audit(self) -> None:
+        """Updating an already-empty NIT with empty string emits no row."""
+        administrator = AdminFactory()
+        client = ClientFactory(nit="")
+        update_client(
+            client,
+            business_name=client.business_name,
+            first_name=client.first_name,
+            first_last_name=client.first_last_name,
+            nit="",
+            actor=administrator,
+        )
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.CLIENT_UPDATED, entity_id=client.pk
+            ).count()
+            == 0
+        )
+        client.refresh_from_db()
+        assert client.nit == ""
