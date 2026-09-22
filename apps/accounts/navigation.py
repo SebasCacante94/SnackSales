@@ -91,7 +91,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     NavItem("sales.view", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
     NavItem("sales.create", "Nueva venta", "sales:create", "plus", "VENTAS"),
     NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"),
-    NavItem("products.view", "Productos", "products:list", "cube", "CATÁLOGO"),
+    NavItem("products.view", "Productos", "products:admin_list", "cube", "CATÁLOGO"),
     NavItem(
         "price_lists.view",
         "Listas de precios",

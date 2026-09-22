@@ -252,6 +252,16 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("customers:admin_list", 1)
 
+    def test_admin_product_list_highlights_same_catalogo_item(
+        self, administrador: User
+    ) -> None:
+        """``products:admin_list`` shares the Catalog entry with the Vendor list."""
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("products:admin_list")).content.decode()
+
+        assert _active_nav_state(html) == ("products:admin_list", 1)
+
 
 class TestCollapsedSidebar:
     """Collapsed sidebar renders icons only with tooltip/aria-label."""
@@ -393,6 +403,7 @@ class TestShellPersistsAcrossCustomViews:
         admin = administrador
         sale = _register_sale(_make_vendor())
         target = _make_vendor()
+        product = ProductFactory()
         client = Client()
         _login(client, admin)
 
@@ -403,6 +414,9 @@ class TestShellPersistsAcrossCustomViews:
             reverse("accounts:user_permissions", args=[target.pk]),
             reverse("customers:admin_list"),
             reverse("customers:detail", args=[sale.client.pk]),
+            reverse("products:admin_list"),
+            reverse("products:create"),
+            reverse("products:detail", args=[product.pk]),
         ]
         for url in urls:
             self._assert_shell(client.get(url))

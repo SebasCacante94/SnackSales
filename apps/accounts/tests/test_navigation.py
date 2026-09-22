@@ -152,6 +152,12 @@ class TestNavItemFields:
 
         assert labels["Clientes"] == "customers:admin_list"
 
+    def test_sidebar_productos_points_to_admin_list(self) -> None:
+        """Product management stays inside the shell (ADR 0008)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Productos"] == "products:admin_list"
+
 
 class TestSidebarGroups:
     def _flatten(self, groups: tuple[SidebarGroup, ...]) -> list[str]:

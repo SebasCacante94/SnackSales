@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+
+{% block title %}Gestión de productos - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-6xl mx-auto space-y-4">
+    {# ── Header: title + create action ───────────────────────────── #}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Gestión de productos</h2>
+        <p class="text-sm text-gray-500">{{ total_count }} producto{{ total_count|pluralize:"s" }}</p>
+      </div>
+      {% if can_create %}
+        <a href="{% url 'products:create' %}"
+           class="inline-flex items-center rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+          Nuevo producto
+        </a>
+      {% endif %}
+    </div>
+
+    {% if not catalog_empty %}
+      {# ── Live search (carries current filters, never the page) ── #}
+      {# Swaps only #product-grid so the input keeps focus; the URL   #}
+      {# updates via hx-push-url (ADR 0008, surgical swap).           #}
+      <form method="get" action="{% url 'products:admin_list' %}">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="direction" value="{{ direction }}">
+        <input type="search" name="q" value="{{ q }}"
+               placeholder="Buscar por nombre, código o descripción"
+               class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+               hx-get="{% url 'products:admin_list' %}"
+               hx-trigger="input changed delay:300ms"
+               hx-include="closest form"
+               hx-target="#product-grid"
+               hx-select="#product-grid"
+               hx-swap="outerHTML"
+               hx-push-url="true">
+      </form>
+
+      {# ── Status filter (applied on explicit submit) ───────────── #}
+      <form method="get" action="{% url 'products:admin_list' %}"
+            class="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="direction" value="{{ direction }}">
+        <label class="block text-xs font-medium text-gray-600">
+          Estado
+          <select name="status" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            {% for value, label in status_choices %}
+              <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit"
+                class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+          Filtrar
+        </button>
+        <a href="{{ clear_url }}"
+           class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          Limpiar filtros
+        </a>
+      </form>
+
+      {# ── Sort (selects + explicit "Ordenar", never on-change) ─── #}
+      <form method="get" action="{% url 'products:admin_list' %}"
+            class="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="status" value="{{ status }}">
+        <label class="block text-xs font-medium text-gray-600">
+          Ordenar por
+          <select name="sort" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            {% for value, label in sort_choices %}
+              <option value="{{ value }}" {% if value == sort %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="block text-xs font-medium text-gray-600">
+          Ordenamiento
+          <select name="direction" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            {% for value, label in direction_choices %}
+              <option value="{{ value }}" {% if value == direction %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit"
+                class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+          Ordenar
+        </button>
+      </form>
+
+      {# ── Results grid (surgical HTMX swap target) ─────────────── #}
+      <section id="product-grid" aria-live="polite">
+        {% if products %}
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {% for product in products %}
+              {% include "products/_admin_product_card.html" %}
+            {% endfor %}
+          </div>
+
+          {% if page_obj.paginator.num_pages > 1 %}
+            <nav aria-label="Paginación" class="flex items-center justify-between">
+              {% if previous_url %}
+                <a href="{{ previous_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Anterior
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+              {% endif %}
+
+              <div class="flex items-center gap-1">
+                {% for link in page_links %}
+                  {% if link.is_ellipsis %}
+                    <span class="px-2 text-gray-400">...</span>
+                  {% elif link.is_current %}
+                    <span aria-current="page"
+                          class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                  {% else %}
+                    <a href="{{ link.href }}"
+                       class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                  {% endif %}
+                {% endfor %}
+              </div>
+
+              {% if next_url %}
+                <a href="{{ next_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Siguiente
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+              {% endif %}
+            </nav>
+          {% endif %}
+        {% else %}
+          {# ── Filters match nothing, but Products exist ──────────── #}
+          <div class="rounded-lg border border-amber-300 bg-amber-50 p-12 text-center">
+            <p class="text-amber-800">No se encontraron productos con estos filtros</p>
+            <a href="{{ clear_url }}"
+               class="mt-4 inline-block rounded border border-amber-400 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">
+              Limpiar filtros
+            </a>
+          </div>
+        {% endif %}
+      </section>
+    {% else %}
+      {# ── Empty catalog (no Products at all) ─────────────────────── #}
+      <div class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+        <p class="text-gray-600">Aún no hay productos registrados</p>
+        {% if can_create %}
+          <a href="{% url 'products:create' %}"
+             class="mt-4 inline-block rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Crear producto
+          </a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}
