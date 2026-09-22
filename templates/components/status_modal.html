@@ -1,10 +1,10 @@
 {# ── Shared status confirmation modal (product-management ticket 01) ── #}
 {# A single Alpine-controlled overlay hosting the HTMX form that POSTs to #}
 {# an entity's status-toggle endpoint. Included once per page by surfaces #}
-{# that toggle an entity (currently Clients; Products joins in a later     #}
-{# ticket), gated on the delete permission. Any [data-status-toggle]       #}
-{# button opens it; Cancel and the overlay close it without sending a      #}
-{# request. There must never be a second, equivalent modal mechanism.      #}
+{# that toggle an entity (currently Clients and Products), gated on the   #}
+{# delete permission. Any [data-status-toggle] button opens it; Cancel    #}
+{# and the overlay close it without sending a request. There must never   #}
+{# be a second, equivalent modal mechanism.                               #}
 {#
    Parametrized via include context (ADR 0008):
    - status_modal_id:          container id (default "status-modal")

@@ -39,6 +39,8 @@
               data-entity-pk="{{ product.pk }}"
               data-entity-name="{{ product.name }}"
               data-entity-active="{{ product.is_active|yesno:'true,false' }}"
+              data-toggle-scope="list"
+              data-toggle-url="{% url 'products:toggle_status' product.pk %}"
               class="w-full rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
         {{ product.is_active|yesno:"Desactivar,Activar" }}
       </button>

@@ -12,7 +12,6 @@ Vendor catalog (``products:list``) is intentionally untouched.
 """
 
 from typing import cast
-from uuid import uuid4
 
 import pytest
 from django.contrib.auth.models import Permission
@@ -440,17 +439,19 @@ class TestCardActions:
         )
         assert "data-status-toggle" in with_permission.content.decode()
 
-    def test_toggle_button_carries_entity_data_without_url_yet(self) -> None:
-        """The toggle endpoint and modal wiring land in ticket 06."""
+    def test_toggle_button_carries_entity_data_scope_and_url(self) -> None:
+        """Ticket 06 wires the toggle entry: card carries scope and URL."""
         product = ProductFactory(name="Producto Tarjeta")
         admin = _admin_with("products.view", "products.delete")
+        toggle_url = reverse("products:toggle_status", args=[product.pk])
 
         content = _login(admin).get(reverse("products:admin_list")).content.decode()
 
         assert f'data-entity-pk="{product.pk}"' in content
         assert 'data-entity-name="Producto Tarjeta"' in content
         assert 'data-entity-active="true"' in content
-        assert "data-toggle-url" not in content
+        assert 'data-toggle-scope="list"' in content
+        assert f'data-toggle-url="{toggle_url}"' in content
 
     def test_card_links_to_detail_and_has_no_edit_action(self) -> None:
         product = ProductFactory(name="Producto Detalle")
@@ -517,24 +518,6 @@ class TestShellIntegration:
         assert 'data-nav-name="products:list"' not in content
         assert 'data-active-nav="products:admin_list"' in content
         assert reverse("products:admin_list") in content
-
-    def test_detail_placeholder_renders_the_product(self) -> None:
-        product = ProductFactory(name="Producto Detalle")
-        admin = _admin_with("products.view")
-
-        response = _login(admin).get(reverse("products:detail", args=[product.pk]))
-
-        assert response.status_code == 200
-        content = response.content.decode()
-        assert "Producto Detalle" in content
-        assert 'data-active-nav="products:admin_list"' in content
-
-    def test_detail_placeholder_404_for_unknown_uuid(self) -> None:
-        admin = _admin_with("products.view")
-
-        response = _login(admin).get(reverse("products:detail", args=[uuid4()]))
-
-        assert response.status_code == 404
 
     def test_create_placeholder_gated_by_products_create(self) -> None:
         url = reverse("products:create")

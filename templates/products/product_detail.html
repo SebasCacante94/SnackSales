@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}{{ product.name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-3xl mx-auto space-y-4">
+    <a href="{% url 'products:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de productos
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 px-4 py-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100">
+            {% if product.photo %}
+              <img src="{{ product.photo.url }}" alt="{{ product.name }}" class="h-full w-full object-cover">
+            {% else %}
+              {% include "components/product_placeholder.html" %}
+            {% endif %}
+          </div>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="text-xl font-semibold text-gray-900">{{ product.name }}</h1>
+              {% include "products/_product_detail_status.html" %}
+            </div>
+            <p class="mt-1 text-sm text-gray-500">Creado el {{ product.created_at|date:"d/m/Y" }}</p>
+          </div>
+        </div>
+        {% if can_edit %}
+          <div class="flex flex-wrap items-center gap-2">
+            <a href="{% url 'products:update' product.pk %}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Editar
+            </a>
+          </div>
+        {% endif %}
+      </div>
+
+      <dl>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Nombre</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ product.name }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Código</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ product.code|default:"No definido" }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Descripción</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ product.description|default:"No especificado" }}</dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+
+  {% if can_toggle %}
+    {% include "components/status_modal.html" with status_list_prefix="product-card" status_detail_target="#product-status-area" status_activate_title="Activar producto" status_deactivate_title="Desactivar producto" status_activate_suffix="el producto volverá a ofrecerse en nuevas ventas." status_deactivate_suffix="las ventas históricas no se ven afectadas y el producto dejará de ofrecerse en nuevas ventas." status_activate_button="Activar" status_deactivate_button="Desactivar" %}
+  {% endif %}
+{% endblock %}

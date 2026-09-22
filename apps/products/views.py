@@ -3,9 +3,10 @@
 Presentation layer for product-facing screens. Two surfaces exist (ADR
 0008): the Vendor read-only catalog (``products:list``) and the
 Administrator ``Gestión de productos`` module inside the Application
-Shell. This ticket ships the Administrator list; the detail and create
-routes are placeholders that keep their links resolving inside the shell
-until their own tickets (03 and 04) replace them.
+Shell. The Administrator surface ships the list, the read-only detail
+screen, and the ``products:toggle_status`` endpoint driven by the shared
+status modal; the create and update routes are placeholders until their
+own tickets (04 and 05) replace them.
 """
 
 from __future__ import annotations
@@ -20,7 +21,12 @@ from uuid import UUID
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseNotAllowed,
+)
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
@@ -34,6 +40,7 @@ from apps.accounts.permissions import (
     require_catalog_permission,
 )
 from apps.products.models import Product
+from apps.products.services import activate_product, deactivate_product
 
 PRODUCT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -43,6 +50,16 @@ PRODUCT_LIST_PERMISSION: list[ViewDecorator] = [
 PRODUCT_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("products.create"),
+]
+
+PRODUCT_UPDATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("products.update"),
+]
+
+PRODUCT_TOGGLE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("products.delete"),
 ]
 
 DEFAULT_STATUS = "activos"
@@ -308,26 +325,133 @@ class ProductCreatePlaceholderView(View):
 
 
 @method_decorator(PRODUCT_LIST_PERMISSION, name="dispatch")
-class ProductDetailPlaceholderView(View):
-    """Temporary stand-in for the Product detail screen (ticket 03).
+class ProductDetailView(View):
+    """Read-only detail screen for a single Product.
 
-    The list's cards already link to ``products:detail``; this placeholder
-    keeps that route resolving and rendering inside the Application Shell
-    until the real detail screen replaces it. It carries no domain logic
-    beyond resolving the Product (so an unknown UUID still 404s).
+    Renders the complete Product record inside the Application Shell with
+    the PRODUCTOS sidebar item highlighted (``active_nav =
+    "products:admin_list"``). Reading requires ``products.view``; the
+    "Editar" and status-toggle affordances are additionally gated by
+    ``products.update`` and ``products.delete`` (the toggle endpoint lands
+    in ticket 06, the edit screen in ticket 05). Because deactivation is a
+    soft delete and history must stay consultable, an inactive Product
+    still renders (200); only an unknown UUID 404s. The module never
+    renders prices - resolution is exclusively a pricing + sales concern.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the placeholder detail page for ``pk``."""
+        """Render the detail page for ``pk``."""
+        user = cast(User, request.user)
+        product = get_object_or_404(Product, pk=pk)
+        return render(
+            request,
+            "products/product_detail.html",
+            {
+                **_shell_context(request, "products:admin_list", "Detalle de producto"),
+                "product": product,
+                "can_edit": has_permission(user, "products.update"),
+                "can_toggle": has_permission(user, "products.delete"),
+            },
+        )
+
+
+@method_decorator(PRODUCT_UPDATE_PERMISSION, name="dispatch")
+class ProductUpdatePlaceholderView(View):
+    """Temporary stand-in for the Product editing screen (ticket 05).
+
+    The detail page's "Editar" action points at ``products:update``; this
+    placeholder keeps the route resolving inside the shell until the real
+    editing form (with the photo lifecycle) lands.
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the placeholder edit page for ``pk``."""
         product = get_object_or_404(Product, pk=pk)
         return render(
             request,
             "products/stub.html",
             {
-                **_shell_context(request, "products:admin_list", "Detalle de producto"),
+                **_shell_context(request, "products:admin_list", "Editar producto"),
                 "message": (
-                    f"El detalle de {product.name} estará disponible próximamente."
+                    f"La edición de {product.name} estará disponible próximamente."
                 ),
+            },
+        )
+
+
+VALID_TOGGLE_ACTIONS = frozenset({"activate", "deactivate"})
+VALID_TOGGLE_SCOPES = frozenset({"list", "detail"})
+
+
+@method_decorator(PRODUCT_TOGGLE_PERMISSION, name="dispatch")
+class ProductStatusToggleView(View):
+    """POST-only soft deactivate/reactivate endpoint for Products.
+
+    The status toggle (ticket 06) drives the idempotent
+    ``deactivate_product``/``activate_product`` services - the backend is
+    the barrier, the shared Alpine modal in the list/detail pages is only a
+    confirmation affordance. ``action=deactivate|activate`` selects the
+    direction and ``scope=list|detail`` selects the fragment swapped back:
+    ``list`` returns a fresh card for ``#product-card-<pk>``, ``detail``
+    returns the Product's status area (badge + toggle + a flash describing
+    what happened, including an explicit "no changes" message for a no-op).
+    Both directions are gated by ``products.delete``.
+
+    Resolution order is deliberate: the Product is fetched first, so an
+    unknown UUID is a 404 regardless of ``action``/``scope`` (no "400 for a
+    UUID that does not exist"); the action/scope validation comes after.
+    Real transitions are audited atomically inside the service; repeated
+    same-state posts are write-free no-ops emitting no PRODUCT_DEACTIVATED /
+    PRODUCT_ACTIVATED row. Responses are bare fragments - never the
+    Application Shell - because this is an intra-page swap (the list keeps
+    ``active_nav = products:admin_list``). Any other HTTP method is 405.
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Reject non-POST methods with HTTP 405."""
+        del request, pk
+        return HttpResponseNotAllowed(["POST"])
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Toggle the Product's active state and return an HTMX fragment."""
+        product = get_object_or_404(Product, pk=pk)
+        action = request.POST.get("action", "")
+        scope = request.POST.get("scope", "")
+        if action not in VALID_TOGGLE_ACTIONS:
+            return HttpResponseBadRequest("Acción no válida.")
+        if scope not in VALID_TOGGLE_SCOPES:
+            return HttpResponseBadRequest("Alcance no válido.")
+
+        was_active = product.is_active
+        user = cast(User, request.user)
+        if action == "deactivate":
+            product = deactivate_product(product, actor=user)
+        else:
+            product = activate_product(product, actor=user)
+
+        status_flash = ""
+        if scope == "detail":
+            if was_active and not product.is_active:
+                status_flash = "Producto desactivado."
+            elif not was_active and product.is_active:
+                status_flash = "Producto reactivado."
+            elif not product.is_active:
+                status_flash = "El producto ya se encontraba inactivo, no hay cambios."
+            else:
+                status_flash = "El producto ya se encontraba activo, no hay cambios."
+
+        template_name = (
+            "products/_admin_product_card.html"
+            if scope == "list"
+            else "products/_product_detail_status.html"
+        )
+        return render(
+            request,
+            template_name,
+            {
+                "product": product,
+                "can_toggle": True,
+                "status_flash": status_flash,
             },
         )
 
