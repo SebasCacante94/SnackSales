@@ -114,6 +114,14 @@ _Avoid_: crm de clientes, panel de clientes, clients admin
 Superficie de consulta de Clients orientada al Vendor (`customers:list` → `/clientes/`). Mobile-first y enfocada a la venta: solo la información necesaria para vender, sin exponer la estructura de PriceLists. Independiente de la Gestión de clientes, aunque ambas representan la misma entidad Client.
 _Avoid_: listado de clientes, agenda de clientes
 
+**Gestión de productos (Product Management)**:
+Superficie administrativa de gestión de Products dentro del Application Shell (ADR 0008): listado en cuadrícula de tarjetas (`products:admin_list` → `/productos/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante el modal de estado compartido (`products:toggle_status`). Independiente del Catálogo de productos; es la interfaz principal que reemplazó el CRUD de Django Admin para Products (que sigue registrado solo como superficie secundaria). No muestra precios: pertenecen al dominio de Pricing.
+_Avoid_: admin de productos, catálogo admin, products admin
+
+**Catálogo de productos (Product Catalog)**:
+Superficie de consulta de Products orientada al Vendor (`products:list` → `/productos/`). Lectura de productos activos sin administrar el catálogo. Independiente de la Gestión de productos, aunque ambas representan la misma entidad Product.
+_Avoid_: listado de productos, gestor de productos
+
 ## Rules
 
 - A Client always has exactly one PriceList assigned (never null).

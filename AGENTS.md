@@ -40,8 +40,15 @@ explains how to build the system correctly.
   `customers:admin_list` and its detail/create/update screens, plus the
   `customers:toggle_status` state-change modal) is built with **custom
   Django Templates + HTMX** inside the Application Shell (ADR 0007).
-- **The rest of Administrator CRUD** (users, products, price lists, audit
-  log read-only view) is built on a **customized Django Admin**, not custom
+- **Administrator CRUD for Products** (the "Gestión de productos" module:
+  `products:admin_list` and its detail/create/update screens, the
+  `products:toggle_status` endpoint, and the shared `status_modal.html`
+  confirmation component generalized out of the Clients-only modal) is
+  built with **custom Django Templates + HTMX** inside the Application
+  Shell (ADR 0008). The Vendor read-only catalog (`products:list`) is a
+  separate, untouched surface.
+- **The rest of Administrator CRUD** (users, price lists, audit log
+  read-only view) is built on a **customized Django Admin**, not custom
   templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
   a shortcut - it avoids building and maintaining CRUD screens the
   framework already provides well.
@@ -56,8 +63,8 @@ explains how to build the system correctly.
   (users, products, price lists, audit) remains a separate
   system with its own shell; the transition between SnackSales and Admin
   is an intentional full-navigation seam. Client management migrated out
-  of Admin first (ADR 0007); the remaining Admin modules stay until
-  separate migration decisions.
+  of Admin first (ADR 0007), then Product management (ADR 0008); the
+  remaining Admin modules stay until separate migration decisions.
 
 ---
 
@@ -391,17 +398,19 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (Administrator CRUD - `products`,
-`pricing`, `accounts`, read-only `audit`) or **custom Django
+project are either **Django Admin** (Administrator CRUD - `pricing`,
+`accounts`, read-only `audit`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views, the client
 management screens `customers:admin_list | detail | create | update` plus
-the `customers:toggle_status` endpoint, and the `reports`
+the `customers:toggle_status` endpoint, the product management screens
+`products:admin_list | detail | create | update` plus the
+`products:toggle_status` endpoint, and the `reports`
 dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin still covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit. Client management is the
 first domain whose CRUD moved out of Admin into custom templates
-(ADR 0007).
+(ADR 0007); Product management is the second (ADR 0008).
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -482,7 +491,7 @@ For the custom (non-Admin) views, keep them disciplined:
   - `customers.view/create/update/delete`
   - `products.view/create/update/delete`
   - `price_lists.view/create/update/delete`
-  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both surfaces.
+  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008): the primary workflow is the custom "Gestión de productos" screens and the Admin sidebar (and soon the README navigation) points to `products:admin_list`; the same `products.*` codenames gate both surfaces.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
   full catalog with each permission's source (Group/direct/sin asignar) and

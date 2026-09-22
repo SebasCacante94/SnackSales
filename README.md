@@ -30,7 +30,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 |------|-----------|
 | **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), permisos efectivos con revocaciones explícitas |
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
-| **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, administración en Django Admin |
+| **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008) con Django Admin como superficie secundaria |
 | **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable) |
 | **Ventas** | Registro, modificación y anulación (vendedor solo sobre las suyas; administrador sobre todas), estados `active`/`modified`/`cancelled`, precios congelados en SaleItem |
 | **Comprobantes** | Generación atómica en la misma transacción que la venta, número secuencial inmutable `YYYY-NNNNN`, HTML optimizado para pantalla e impresión |
@@ -109,7 +109,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 | Rol | Post-login (`/panel/`) | Acceso principal |
 |-----|------------------------|------------------|
-| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes custom en el shell (ADR 0007) + Django Admin (Usuarios, Productos, Listas de precios, Auditoría) + vistas custom de ventas |
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes y de productos custom en el shell (ADR 0007, ADR 0008) + Django Admin (Usuarios, Listas de precios, Auditoría) + vistas custom de ventas |
 | **Usuario general / Vendedor** | Workspace operativo con acciones según permisos efectivos | Nueva venta, Mis ventas, Cartera de clientes, Productos (solo lectura) |
 
 > **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
@@ -189,8 +189,8 @@ Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
 
 ### Django Admin vs Templates custom
-- **Django Admin**: CRUD administrativo para los módulos que todavía no migraron (Usuarios, Productos, Listas de precios, Auditoría read-only). Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
-- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, y **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007). ClientAdmin sigue registrado como superficie secundaria.
+- **Django Admin**: CRUD administrativo para los módulos que todavía no migraron (Usuarios, Listas de precios, Auditoría read-only). Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
+- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007) y **Gestión de productos** (CRUD administrativo de Productos dentro del shell, ADR 0008). `ClientAdmin` y `ProductAdmin` siguen registrados como superficie secundaria.
 
 ### Permisos (modelo efectivo)
 ```mermaid
