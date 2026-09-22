@@ -6,10 +6,10 @@
   {% endif %}
   {% if can_toggle %}
     <button type="button"
-            data-client-status-toggle
-            data-client-pk="{{ client.pk }}"
-            data-client-name="{{ client.display_name }}"
-            data-client-active="{{ client.is_active|yesno:'true,false' }}"
+            data-status-toggle
+            data-entity-pk="{{ client.pk }}"
+            data-entity-name="{{ client.display_name }}"
+            data-entity-active="{{ client.is_active|yesno:'true,false' }}"
             data-toggle-scope="detail"
             data-toggle-url="{% url 'customers:toggle_status' client.pk %}"
             class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">

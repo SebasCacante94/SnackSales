@@ -74,6 +74,6 @@
   </div>
 
   {% if can_toggle %}
-    {% include "components/client_status_modal.html" %}
+    {% include "components/status_modal.html" with status_list_prefix="client-row" status_detail_target="#client-status-area" status_activate_title="Activar cliente" status_deactivate_title="Desactivar cliente" status_activate_suffix="el cliente volverá a recibir nuevas ventas." status_deactivate_suffix="no se podrán registrar nuevas ventas para este cliente." status_activate_button="Activar" status_deactivate_button="Desactivar" %}
   {% endif %}
 {% endblock %}

@@ -500,24 +500,24 @@ class TestSharedModal:
         url = reverse("customers:admin_list")
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
-        assert 'id="client-status-modal"' not in without
-        assert "data-client-status-toggle" not in without
+        assert 'id="status-modal"' not in without
+        assert "data-status-toggle" not in without
 
         with_permission = (
             _login(_admin_with("customers.view", "customers.delete"))
             .get(url)
             .content.decode()
         )
-        assert 'id="client-status-modal"' in with_permission
-        assert "data-client-status-toggle" in with_permission
+        assert 'id="status-modal"' in with_permission
+        assert "data-status-toggle" in with_permission
 
     def test_detail_renders_shared_modal_only_with_permission(self) -> None:
         client_obj = ClientFactory(business_name="Tienda Modal")
         url = reverse("customers:detail", args=[client_obj.pk])
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
-        assert 'id="client-status-modal"' not in without
-        assert "data-client-status-toggle" not in without
+        assert 'id="status-modal"' not in without
+        assert "data-status-toggle" not in without
         assert "Activo" in without
 
         with_permission = (
@@ -525,8 +525,8 @@ class TestSharedModal:
             .get(url)
             .content.decode()
         )
-        assert 'id="client-status-modal"' in with_permission
-        assert "data-client-status-toggle" in with_permission
+        assert 'id="status-modal"' in with_permission
+        assert "data-status-toggle" in with_permission
 
     def test_toggle_entries_carry_scope_and_toggle_url(self) -> None:
         admin = _admin_with("customers.view", "customers.delete")
@@ -555,7 +555,7 @@ class TestSharedModal:
 
         content = _login(admin).get(reverse("customers:admin_list")).content.decode()
 
-        assert 'id="client-status-modal"' in content
+        assert 'id="status-modal"' in content
         assert 'role="dialog"' in content
         assert 'name="csrfmiddlewaretoken"' in content
         assert ':hx-post="url"' in content

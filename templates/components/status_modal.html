@@ -1,10 +1,24 @@
-{# ── Client status confirmation modal (ticket 05) ────────────────── #}
+{# ── Shared status confirmation modal (product-management ticket 01) ── #}
 {# A single Alpine-controlled overlay hosting the HTMX form that POSTs to #}
-{# customers:toggle_status. Included once per page by the list and detail #}
-{# templates, gated on can_toggle. Any [data-client-status-toggle] button #}
-{# opens it; Cancel and the overlay close it without sending a request.  #}
+{# an entity's status-toggle endpoint. Included once per page by surfaces #}
+{# that toggle an entity (currently Clients; Products joins in a later     #}
+{# ticket), gated on the delete permission. Any [data-status-toggle]       #}
+{# button opens it; Cancel and the overlay close it without sending a      #}
+{# request. There must never be a second, equivalent modal mechanism.      #}
+{#
+   Parametrized via include context (ADR 0008):
+   - status_modal_id:          container id (default "status-modal")
+   - status_list_prefix:       list-scope fragment id prefix (#<prefix>-<pk>)
+   - status_detail_target:     detail-scope fragment id (e.g. "#client-status-area")
+   - status_activate_title:    dialog heading when the entity is inactive
+   - status_deactivate_title:  dialog heading when the entity is active
+   - status_activate_suffix:   sentence that follows "Al activar <name>"
+   - status_deactivate_suffix: sentence that follows "Al desactivar <name>"
+   - status_activate_button:   confirm button label to reactivate
+   - status_deactivate_button: confirm button label to deactivate
+#}
 <div
-  id="client-status-modal"
+  id="{{ status_modal_id|default:"status-modal" }}"
   class="fixed inset-0 z-[70] flex items-center justify-center"
   x-data="{
     open: false,
@@ -18,9 +32,9 @@
     },
     openFor(entry) {
       if (!entry) return;
-      this.pk = entry.dataset.clientPk;
-      this.name = entry.dataset.clientName;
-      this.active = entry.dataset.clientActive === 'true';
+      this.pk = entry.dataset.entityPk;
+      this.name = entry.dataset.entityName;
+      this.active = entry.dataset.entityActive === 'true';
       this.scope = entry.dataset.toggleScope || 'list';
       this.url = entry.dataset.toggleUrl || '';
       this.open = true;
@@ -38,7 +52,7 @@
   x-show="open"
   style="display: none;"
   :aria-hidden="open ? 'false' : 'true'"
-  @click.document="openFor($event.target.closest('[data-client-status-toggle]'))"
+  @click.document="openFor($event.target.closest('[data-status-toggle]'))"
   @keydown.escape.window="open = false"
 >
   <div class="fixed inset-0 bg-black/50" @click="close()" aria-hidden="true"></div>
@@ -46,32 +60,30 @@
   <div
     role="dialog"
     aria-modal="true"
-    aria-labelledby="client-status-modal-title"
+    aria-labelledby="{{ status_modal_id|default:"status-modal" }}-title"
     class="relative z-10 mx-4 w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
     x-show="open"
     x-transition:enter="transition ease-out duration-150"
     x-transition:enter-start="opacity-0 scale-95"
     x-transition:enter-end="opacity-100 scale-100"
   >
-    <h2 id="client-status-modal-title" class="text-lg font-semibold text-gray-900">
-      <span x-show="active">Desactivar cliente</span>
-      <span x-show="!active">Activar cliente</span>
+    <h2 id="{{ status_modal_id|default:"status-modal" }}-title" class="text-lg font-semibold text-gray-900">
+      <span x-show="active">{{ status_deactivate_title|default:"Desactivar" }}</span>
+      <span x-show="!active">{{ status_activate_title|default:"Activar" }}</span>
     </h2>
     <p class="mt-2 text-sm text-gray-600">
       <span x-show="active">
-        Al desactivar <strong x-text="name"></strong>
-        no se podrán registrar nuevas ventas para este cliente.
+        Al desactivar <strong x-text="name"></strong> {{ status_deactivate_suffix }}
       </span>
       <span x-show="!active">
-        Al activar <strong x-text="name"></strong>
-        el cliente volverá a recibir nuevas ventas.
+        Al activar <strong x-text="name"></strong> {{ status_activate_suffix }}
       </span>
     </p>
 
     <form
       x-ref="form"
       :hx-post="url"
-      :hx-target="scope === 'list' ? '#client-row-' + pk : '#client-status-area'"
+      :hx-target="scope === 'list' ? '#' + '{{ status_list_prefix|default:"entity-row" }}' + '-' + pk : '{{ status_detail_target|default:"#entity-status-area" }}'"
       hx-swap="outerHTML"
       hx-select="unset"
       @htmx:after-request="
@@ -91,8 +103,8 @@
               x-ref="confirm"
               class="rounded px-4 py-2 text-sm font-semibold text-white"
               :class="active ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'">
-        <span x-show="active">Desactivar</span>
-        <span x-show="!active">Activar</span>
+        <span x-show="active">{{ status_deactivate_button|default:"Desactivar" }}</span>
+        <span x-show="!active">{{ status_activate_button|default:"Activar" }}</span>
       </button>
     </form>
   </div>

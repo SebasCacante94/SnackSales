@@ -556,12 +556,12 @@ class TestRowActions:
         without = _login(_admin_with("customers.view")).get(
             reverse("customers:admin_list")
         )
-        assert "data-client-status-toggle" not in without.content.decode()
+        assert "data-status-toggle" not in without.content.decode()
 
         with_permission = _login(_admin_with("customers.view", "customers.delete")).get(
             reverse("customers:admin_list")
         )
-        assert "data-client-status-toggle" in with_permission.content.decode()
+        assert "data-status-toggle" in with_permission.content.decode()
 
 
 class TestShellIntegration:
