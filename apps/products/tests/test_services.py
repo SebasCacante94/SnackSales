@@ -6,21 +6,18 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 
-from apps.products.exceptions import ProductNameRequiredError
+from apps.products.exceptions import (
+    InvalidProductPhotoError,
+    ProductNameRequiredError,
+)
 from apps.products.models import Product
 from apps.products.services import (
     activate_product,
     create_product,
     deactivate_product,
 )
-
-
-def _make_photo(name: str = "chip.png") -> SimpleUploadedFile:
-    """Return a small valid PNG for photo upload tests."""
-    buffer = BytesIO()
-    Image.new("RGB", (8, 8), color="red").save(buffer, format="PNG")
-    buffer.seek(0)
-    return SimpleUploadedFile(name, buffer.read(), content_type="image/png")
+from apps.products.tests.photo import make_photo
+from apps.products.validators import MAX_PRODUCT_PHOTO_SIZE
 
 
 class TestCreateProduct:
@@ -36,7 +33,7 @@ class TestCreateProduct:
     @pytest.mark.django_db
     def test_create_with_optional_fields_should_persist_them(self) -> None:
         """Optional code, description, and photo should be persisted."""
-        photo = _make_photo()
+        photo = make_photo()
         product = create_product(
             name="Papas Limón",
             code="P-002",
@@ -102,6 +99,57 @@ class TestCreateProduct:
         """Code is free-form; any non-whitespace string is accepted."""
         product = create_product(name="Papas Fritas", code="abc-123 XYZ")
         assert product.code == "abc-123 XYZ"
+
+
+@pytest.mark.django_db
+class TestCreateProductPhotoValidation:
+    """create_product enforces the photo contract (ADR 0008, ticket 04).
+
+    The service is the authority: an invalid photo must reject the whole
+    creation, persisting neither the Product nor its photo, even though the
+    form already provides early feedback.
+    """
+
+    def test_invalid_photo_rejects_with_typed_error_and_persists_nothing(self) -> None:
+        fake = SimpleUploadedFile("falso.jpg", b"esto no es una imagen")
+
+        with pytest.raises(InvalidProductPhotoError):
+            create_product(name="Papas Falsas", photo=fake)
+
+        assert Product.objects.count() == 0
+
+    def test_oversized_photo_rejects_before_persisting(self) -> None:
+        oversized = SimpleUploadedFile(
+            "grande.jpg",
+            b"\x00" * (MAX_PRODUCT_PHOTO_SIZE + 1),
+            content_type="image/jpeg",
+        )
+
+        with pytest.raises(InvalidProductPhotoError) as excinfo:
+            create_product(name="Papas Grandes", photo=oversized)
+
+        assert Product.objects.count() == 0
+        assert str(excinfo.value) == "La foto no puede superar los 5 MB."
+
+    def test_unsupported_format_rejects_by_content_not_extension(self) -> None:
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8), color="blue").save(buffer, format="BMP")
+        buffer.seek(0)
+        bmp = SimpleUploadedFile("bmp.png", buffer.read(), content_type="image/png")
+
+        with pytest.raises(InvalidProductPhotoError) as excinfo:
+            create_product(name="Papas BMP", photo=bmp)
+
+        assert Product.objects.count() == 0
+        assert str(excinfo.value) == "La foto debe estar en formato JPEG, PNG o WebP."
+
+    def test_valid_photo_is_kept(self) -> None:
+        product = create_product(name="Papas Con Foto", photo=make_photo(name="chip"))
+
+        photo_name = product.photo.name
+        assert product.photo
+        assert photo_name is not None
+        assert photo_name.startswith("products/")
 
 
 class TestDeactivateProduct:

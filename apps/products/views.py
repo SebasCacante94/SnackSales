@@ -4,9 +4,9 @@ Presentation layer for product-facing screens. Two surfaces exist (ADR
 0008): the Vendor read-only catalog (``products:list``) and the
 Administrator ``Gestión de productos`` module inside the Application
 Shell. The Administrator surface ships the list, the read-only detail
-screen, and the ``products:toggle_status`` endpoint driven by the shared
-status modal; the create and update routes are placeholders until their
-own tickets (04 and 05) replace them.
+screen, the creation form with the photo contract (ticket 04), and the
+``products:toggle_status`` endpoint driven by the shared status modal; the
+update route is a placeholder until ticket 05 replaces it.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
@@ -27,7 +28,7 @@ from django.http import (
     HttpResponseBadRequest,
     HttpResponseNotAllowed,
 )
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -39,8 +40,17 @@ from apps.accounts.permissions import (
     has_permission,
     require_catalog_permission,
 )
+from apps.products.exceptions import (
+    InvalidProductPhotoError,
+    ProductNameRequiredError,
+)
+from apps.products.forms import ProductCreateForm
 from apps.products.models import Product
-from apps.products.services import activate_product, deactivate_product
+from apps.products.services import (
+    activate_product,
+    create_product,
+    deactivate_product,
+)
 
 PRODUCT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -304,22 +314,66 @@ class AdminProductListView(View):
 
 
 @method_decorator(PRODUCT_CREATE_PERMISSION, name="dispatch")
-class ProductCreatePlaceholderView(View):
-    """Temporary stand-in for the Product creation screen (ticket 04).
+class ProductCreateView(View):
+    """Administrator "Nuevo producto" creation screen.
 
-    The list's "Nuevo producto" action points at ``products:create``; this
-    placeholder keeps the route resolving inside the shell until the real
-    creation form (with the photo contract) lands.
+    Renders the Product creation form inside the Application Shell with the
+    PRODUCTOS sidebar item highlighted (``active_nav = "products:admin_list"``).
+    Creating requires ``products.create`` (no model-based permission is ever
+    consulted - the backend is the barrier, the "Nuevo producto" affordance in
+    the list is only convenience).
+
+    The persisted write, the required-name check, the photo contract, and the
+    PRODUCT_CREATED audit row all happen inside ``create_product``; the form
+    reuses ``validate_product_photo`` for early inline feedback but is never
+    the only barrier (ADR 0008). Products are always created active -
+    ``is_active`` is not a form field, so a tampered POST parameter is ignored.
+    Domain rejection (``ProductNameRequiredError``, ``InvalidProductPhotoError``)
+    re-renders the same page with the service's message attached inline to the
+    relevant field, preserving the entered values - never a bare error string
+    or a 500. Successful creation is a POST -> redirect -> GET: the
+    confirmation message survives on the Product detail page.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the placeholder create page."""
+        """Render the create form."""
+        return self._render(request, ProductCreateForm())
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Persist through ``create_product``, or re-render with inline errors."""
+        form = ProductCreateForm(request.POST, request.FILES)
+        if not form.is_valid():
+            return self._render(request, form)
+        cleaned = form.cleaned_data
+        try:
+            product = create_product(
+                name=cleaned["name"],
+                code=cleaned["code"],
+                description=cleaned["description"],
+                photo=cleaned["photo"],
+                actor=cast(User, request.user),
+            )
+        except ProductNameRequiredError as exc:
+            form.add_error("name", str(exc))
+        except InvalidProductPhotoError as exc:
+            form.add_error("photo", str(exc))
+        else:
+            messages.success(request, "Producto creado correctamente.")
+            return redirect("products:detail", pk=product.pk)
+        return self._render(request, form)
+
+    @staticmethod
+    def _render(request: HttpRequest, form: ProductCreateForm) -> HttpResponse:
+        """Render the create page for GET or a rejected POST."""
         return render(
             request,
-            "products/stub.html",
+            "products/product_create.html",
             {
                 **_shell_context(request, "products:admin_list", "Crear producto"),
-                "message": "La creación de productos estará disponible próximamente.",
+                "form": form,
+                # The form is the single presentation-side record of which
+                # fields the domain requires; validation lives in the service.
+                "required_name_fields": form.required_name_fields,
             },
         )
 

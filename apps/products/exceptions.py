@@ -15,3 +15,20 @@ class ProductNameRequiredError(SnackSalesError):
     def __init__(self) -> None:
         """Initialize with a descriptive, user-facing message."""
         super().__init__("El nombre del producto es obligatorio.")
+
+
+PHOTO_NOT_IMAGE_MESSAGE = "El archivo no es una imagen válida."
+PHOTO_TOO_LARGE_MESSAGE = "La foto no puede superar los 5 MB."
+PHOTO_FORMAT_MESSAGE = "La foto debe estar en formato JPEG, PNG o WebP."
+
+
+class InvalidProductPhotoError(SnackSalesError):
+    """Raised when a Product's photo violates the photo contract (ADR 0008).
+
+    The photo contract (ADR 0008 / ticket 04) is enforced by
+    ``validate_product_photo``: real content sniffing with Pillow (never the
+    file extension), JPEG/PNG/WebP only, and a 5 MB ceiling. ``create_product``
+    raises this instead of propagating the form-facing ``ValidationError`` so
+    the view can attach the canonical message inline and callers that skip
+    the form layer (e.g. Django Admin) get the same typed rejection.
+    """

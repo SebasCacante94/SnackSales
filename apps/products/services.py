@@ -17,16 +17,49 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.core.files import File
 from django.db import transaction
 
 from apps.accounts.models import User
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
-from apps.products.exceptions import ProductNameRequiredError
+from apps.products.exceptions import (
+    InvalidProductPhotoError,
+    ProductNameRequiredError,
+)
 from apps.products.models import Product
+from apps.products.validators import validate_product_photo
 
 PRODUCT_ENTITY_TYPE = "products.product"
+
+
+def _validate_product_photo(photo: File[Any] | None) -> None:
+    """Validate ``photo`` against the photo contract (ADR 0008, ticket 04).
+
+    The create/update forms reuse ``validate_product_photo`` for early
+    feedback, but no application write may depend solely on form validation -
+    the services are the authority. The validator raises ``ValidationError``
+    (shared with the forms); here each failure is translated to the typed
+    domain exception so every caller (views, Django Admin) gets the same
+    canonical rejection message.
+
+    Args:
+        photo: The uploaded photo file, or ``None``.
+
+    Raises:
+        InvalidProductPhotoError: If the photo violates the contract.
+    """
+    if photo is None:
+        return
+    try:
+        validate_product_photo(photo)
+    except ValidationError as exc:
+        # Django's ValidationError.__str__ renders the message list repr
+        # (e.g. "['...']"); the domain error must carry the plain message so
+        # views can attach it inline verbatim.
+        message = exc.messages[0] if exc.messages else str(exc)
+        raise InvalidProductPhotoError(message) from exc
 
 
 def create_product(
@@ -52,10 +85,13 @@ def create_product(
     Raises:
         ProductNameRequiredError: If ``name`` is blank after stripping
             surrounding whitespace.
+        InvalidProductPhotoError: If ``photo`` violates the photo contract
+            (ADR 0008): oversize, not a decodable image, or not JPEG/PNG/WebP.
     """
     stripped_name = name.strip()
     if not stripped_name:
         raise ProductNameRequiredError()
+    _validate_product_photo(photo)
     product = Product(
         name=stripped_name,
         code=code.strip(),

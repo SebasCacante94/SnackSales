@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Crear producto - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-4">
+    <a href="{% url 'products:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de productos
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="border-b border-gray-200 px-4 py-4">
+        <h1 class="text-xl font-semibold text-gray-900">Nuevo producto</h1>
+        <p class="mt-1 text-sm text-gray-500">
+          Los campos marcados con <span class="text-red-600">*</span> son obligatorios.
+        </p>
+      </div>
+
+      <form method="post" enctype="multipart/form-data" class="px-4 py-4" novalidate>
+        {% csrf_token %}
+
+        {% for field in form %}
+          {% if field.name == "photo" %}
+            {% include "products/_product_photo_input.html" %}
+          {% else %}
+            <div class="mb-4">
+              <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+                {{ field.label }}
+                {% if field.field.required or field.name in required_name_fields %}
+                  <span class="text-red-600" aria-hidden="true">*</span>
+                {% else %}
+                  <span class="font-normal text-gray-400">(opcional)</span>
+                {% endif %}
+              </label>
+              <div class="mt-1">{{ field }}</div>
+              {% for error in field.errors %}
+                <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endfor %}
+
+        <div class="mt-6 flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Crear producto
+          </button>
+          <a href="{% url 'products:admin_list' %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endblock %}
