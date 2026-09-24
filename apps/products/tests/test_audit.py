@@ -18,6 +18,7 @@ from apps.products.services import (
     deactivate_product,
     update_product,
 )
+from apps.products.tests.photo import make_photo
 
 
 @pytest.mark.django_db
@@ -101,6 +102,79 @@ class TestUpdateProductAudit:
             ).count()
             == 0
         )
+
+    def test_photo_replacement_should_emit_single_photo_row_with_old_and_new_names(
+        self,
+    ) -> None:
+        """Replacing the photo records one row with before/after file names."""
+        administrator = AdminFactory()
+        product = create_product(name="Papas Limón", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+
+        update_product(
+            product,
+            name=product.name,
+            code=product.code,
+            description=product.description,
+            photo=make_photo(name="nueva"),
+            actor=administrator,
+        )
+
+        rows = list(
+            AuditLog.objects.filter(
+                action=AuditLog.Action.PRODUCT_UPDATED, entity_id=product.pk
+            )
+        )
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.field == "photo"
+        assert row.user_id == administrator.pk
+        assert row.old_value == old_name
+        assert row.new_value == product.photo.name
+
+    def test_clearing_photo_should_emit_photo_row_with_empty_new_value(self) -> None:
+        """Removing the photo records the file name as before and '' as after."""
+        administrator = AdminFactory()
+        product = create_product(name="Papas Limón", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+
+        update_product(
+            product,
+            name=product.name,
+            code=product.code,
+            description=product.description,
+            clear_photo=True,
+            actor=administrator,
+        )
+
+        rows = list(
+            AuditLog.objects.filter(
+                action=AuditLog.Action.PRODUCT_UPDATED, entity_id=product.pk
+            )
+        )
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.field == "photo"
+        assert row.old_value == old_name
+        assert row.new_value == ""
+
+    def test_keeping_photo_should_emit_no_photo_row(self) -> None:
+        """Leaving the photo untouched writes no photo audit row."""
+        product = create_product(name="Papas Limón", photo=make_photo(name="vieja"))
+
+        update_product(
+            product,
+            name=product.name,
+            code=product.code,
+            description=product.description,
+            actor=AdminFactory(),
+        )
+
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.PRODUCT_UPDATED, entity_id=product.pk
+        ).exists()
 
 
 @pytest.mark.django_db

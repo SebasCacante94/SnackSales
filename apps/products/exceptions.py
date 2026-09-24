@@ -28,7 +28,25 @@ class InvalidProductPhotoError(SnackSalesError):
     The photo contract (ADR 0008 / ticket 04) is enforced by
     ``validate_product_photo``: real content sniffing with Pillow (never the
     file extension), JPEG/PNG/WebP only, and a 5 MB ceiling. ``create_product``
-    raises this instead of propagating the form-facing ``ValidationError`` so
-    the view can attach the canonical message inline and callers that skip
-    the form layer (e.g. Django Admin) get the same typed rejection.
+    and ``update_product`` raise this instead of propagating the form-facing
+    ``ValidationError`` so the view can attach the canonical message inline
+    and callers that skip the form layer (e.g. Django Admin) get the same
+    typed rejection.
     """
+
+
+class CannotReplaceAndClearPhotoError(SnackSalesError):
+    """Raised when a photo replacement and a photo removal are requested together.
+
+    ``update_product`` takes three mutually exclusive photo signals: keep
+    (``photo=None`` + ``clear_photo=False``), replace (``photo=<file>``), and
+    remove (``clear_photo=True``). A request carrying both a new file and a
+    ``clear_photo=True`` flag is ambiguous, so the service rejects it before
+    any write. The edit form forces ``clear_photo`` off whenever a new file is
+    uploaded, but the guard stays in the service so no caller (form, Admin, or
+    script) can express the contradictory request.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__("No se puede reemplazar y quitar la foto al mismo tiempo.")

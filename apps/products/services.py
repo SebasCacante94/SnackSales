@@ -15,16 +15,19 @@ transaction as the domain write (``docs/spec-mvp.md`` user story 69).
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.core.files import File
+from django.core.files.storage import default_storage
 from django.db import transaction
 
 from apps.accounts.models import User
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.products.exceptions import (
+    CannotReplaceAndClearPhotoError,
     InvalidProductPhotoError,
     ProductNameRequiredError,
 )
@@ -111,6 +114,25 @@ def create_product(
     return product
 
 
+def _delete_photo_file(name: str) -> None:
+    """Physically delete an orphaned Product photo from storage.
+
+    Called from a ``transaction.on_commit`` callback once the row no longer
+    references the file. Storage does not participate in the PostgreSQL
+    transaction, so removal must wait until the DB write committed - a
+    rollback must never leave a committed database row pointing at an
+    already-deleted file, and a committed replacement must not leave the old
+    file orphaned on disk. A missing file is tolerated: the photo may already
+    be gone (manual cleanup, a previously queued callback), and storage
+    deletion must never fail the surrounding operation.
+
+    Args:
+        name: The storage name of the photo to delete.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        default_storage.delete(name)
+
+
 def update_product(
     product: Product,
     *,
@@ -118,6 +140,7 @@ def update_product(
     code: str,
     description: str,
     photo: File[Any] | None = None,
+    clear_photo: bool = False,
     actor: User | None = None,
 ) -> Product:
     """Update a Product's display fields through the service.
@@ -125,19 +148,36 @@ def update_product(
     Editing a Product has no business rules beyond the non-blank name
     invariant shared with creation. This function is the service seam for
     admin writes so audit wiring lives here, not in the admin: each field
-    that actually changed is recorded as a separate PRODUCT_UPDATED row.
+    that actually changed (including the photo) is recorded as a separate
+    PRODUCT_UPDATED row.
 
-    The photo is compared by its storage name (the actual file bytes are
-    never part of the audit trail, which only records that the photo
-    changed).
+    The photo lifecycle (ADR 0008, ticket 05) is an explicit three-state
+    contract:
+    - ``photo=None`` + ``clear_photo=False`` keeps the stored photo;
+    - ``photo=<file>`` replaces it (the new file is validated against the
+      photo contract through ``_validate_product_photo``, exactly as on
+      create - the update never introduces its own validation);
+    - ``clear_photo=True`` removes it.
+    A new file combined with ``clear_photo=True`` is invalid input and raises
+    ``CannotReplaceAndClearPhotoError`` before any write.
+
+    The former photo file (if any) is only physically deleted from storage
+    after the DB transaction commits (``transaction.on_commit``), so a
+    rollback never leaves a live DB reference pointing at an already-deleted
+    file; a missing old file is tolerated. The DB column and the storage are
+    therefore never in a mutually inconsistent state.
 
     Args:
         product: The Product instance to update (already persisted).
         name: The new display name.
-        code: The new free-form code.
-        description: The new description.
-        photo: The new photo file, or ``None`` to leave the photo
-            untouched.
+        code: The new free-form code; pass the current value to keep it
+            (these three text fields are explicitly substituted on every
+            call - an omitted field is not "unchanged").
+        description: The new description; pass the current value to keep it.
+        photo: The new photo file, or ``None`` to keep the photo untouched
+            unless ``clear_photo`` is set.
+        clear_photo: Whether to remove the stored photo (mutually exclusive
+            with ``photo``).
         actor: The User performing the update (audit).
 
     Returns:
@@ -146,40 +186,76 @@ def update_product(
     Raises:
         ProductNameRequiredError: If ``name`` is blank after stripping
             surrounding whitespace.
+        InvalidProductPhotoError: If ``photo`` violates the photo contract
+            (ADR 0008): oversize, not a decodable image, or not JPEG/PNG/WebP.
+        CannotReplaceAndClearPhotoError: If both ``photo`` and
+            ``clear_photo=True`` are provided together.
     """
     stripped_name = name.strip()
     if not stripped_name:
         raise ProductNameRequiredError()
+    _validate_product_photo(photo)
+    if photo is not None and clear_photo:
+        raise CannotReplaceAndClearPhotoError()
 
-    changed: list[tuple[str, object, object]] = []
+    old_photo_name: str | None = product.photo.name if product.photo else None
+    replace_photo = photo is not None
+    remove_photo = clear_photo and old_photo_name is not None
+    photo_changed = replace_photo or remove_photo
+
+    field_updates: dict[str, str] = {}
     if product.name != stripped_name:
-        changed.append(("name", product.name, stripped_name))
+        field_updates["name"] = stripped_name
     if product.code != code.strip():
-        changed.append(("code", product.code, code.strip()))
+        field_updates["code"] = code.strip()
     if product.description != description.strip():
-        changed.append(("description", product.description, description.strip()))
-    if photo is not None:
-        new_photo_name = photo.name if isinstance(photo, File) else None
-        old_photo_name = product.photo.name if product.photo else None
-        if old_photo_name != new_photo_name:
-            changed.append(("photo", old_photo_name or "", new_photo_name or ""))
+        field_updates["description"] = description.strip()
+
+    changed_fields = [*field_updates.keys()]
+    if photo_changed:
+        changed_fields.append("photo")
+    if not changed_fields:
+        return product
+
+    old_values: dict[str, object] = {
+        field: getattr(product, field) for field in field_updates
+    }
+    if photo_changed:
+        old_values["photo"] = old_photo_name or ""
 
     with transaction.atomic():
-        if changed:
-            for field, _, new_value in changed:
-                setattr(product, field, new_value)
-            update_fields = [field for field, _, _ in changed]
-            product.save(update_fields=update_fields)
-            for field, old_value, new_value in changed:
-                log_action(
-                    user=actor,
-                    action=AuditLog.Action.PRODUCT_UPDATED,
-                    entity_type=PRODUCT_ENTITY_TYPE,
-                    entity_id=product.pk,
-                    field=field,
-                    old_value=old_value,
-                    new_value=new_value,
-                )
+        for field, new_value in field_updates.items():
+            setattr(product, field, new_value)
+        if photo is not None:
+            product.photo = photo
+        elif remove_photo:
+            product.photo = ""
+
+        product.save(update_fields=changed_fields)
+
+        new_values: dict[str, object] = {
+            field: getattr(product, field) for field in field_updates
+        }
+        if photo_changed:
+            new_values["photo"] = product.photo.name if product.photo else ""
+
+        for field in changed_fields:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.PRODUCT_UPDATED,
+                entity_type=PRODUCT_ENTITY_TYPE,
+                entity_id=product.pk,
+                field=field,
+                old_value=old_values[field],
+                new_value=new_values[field],
+            )
+
+        if (replace_photo or remove_photo) and old_photo_name:
+            # ``old_photo_name`` is a non-empty str here (narrowed by the
+            # ``and``), but the lambda captures it by value so the deferred
+            # deletion always targets the replaced/removed file.
+            photo_to_delete = old_photo_name
+            transaction.on_commit(lambda: _delete_photo_file(photo_to_delete))
     return product
 
 

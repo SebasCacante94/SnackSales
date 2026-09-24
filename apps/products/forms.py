@@ -7,6 +7,8 @@ enforced in ``services.py`` (the services are the authority, per ADR 0008).
 
 from __future__ import annotations
 
+from typing import Any
+
 from django import forms
 
 from apps.products.validators import validate_product_photo
@@ -93,3 +95,48 @@ class ProductCreateForm(forms.Form):
             }
         ),
     )
+
+
+class ProductUpdateForm(ProductCreateForm):
+    """Form for the Administrator "Editar producto" screen.
+
+    Reuses the create form's editable fields (name, code, description,
+    photo) plus an explicit ``clear_photo`` boolean that translates the
+    three photo states understood by ``update_product`` (ADR 0008, ticket
+    05):
+
+    - no new file + unchecked ``clear_photo`` -> keep the stored photo;
+    - new file -> replace - ``clean`` forces ``clear_photo`` off whenever a
+      file is present, so a tampered "replace + remove" combination is never
+      passed to the service (which still guards it), and the partial hides
+      the "Quitar imagen" affordance while a file is selected;
+    - ``clear_photo`` checked without a new file -> remove.
+
+    ``is_active`` is deliberately not a field, exactly as on create: state
+    changes belong to the status toggle, and a tampered
+    ``is_active``/``status`` POST parameter is ignored by the form and can
+    never change the Product's state.
+    """
+
+    clear_photo = forms.BooleanField(
+        label="Quitar imagen",
+        required=False,
+        widget=forms.CheckboxInput(
+            attrs={"class": "h-4 w-4 rounded border-gray-300 text-red-600"}
+        ),
+    )
+
+    def clean(self) -> dict[str, Any] | None:
+        """Force ``clear_photo`` off when a new file is uploaded.
+
+        A new photo means "replace"; there is no scenario in which the same
+        save both replaces and removes. The service keeps its own guard, so
+        this is presentation-side normalization, never the only barrier.
+
+        Returns:
+            The cleaned data with a consistent photo/clear_photo pair.
+        """
+        cleaned = super().clean()
+        if cleaned is not None and cleaned.get("photo") is not None:
+            cleaned["clear_photo"] = False
+        return cleaned

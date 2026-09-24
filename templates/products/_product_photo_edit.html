@@ -1,0 +1,67 @@
+{# Product-specific photo editor (ADR 0008, ticket 05). Deliberately not a   #}
+{# generic image-upload component: Product is currently the only module that #}
+{# uploads images (no speculative abstraction, AGENTS.md Section 5). Alpine  #}
+{# state is scoped to this partial. The three photo states map to the        #}
+{# service's photo/clear_photo seam: a new file means replace (the checkbox  #}
+{# hides while a file is selected, and the form's clean() also forces it     #}
+{# off), clear_photo alone means remove, neither means keep. The rendered    #}
+{# stored photo is guarded by {% if product.photo %} so no .url is touched   #}
+{# when there is nothing to show.                                            #}
+<div class="mb-4" x-data="{
+  previewUrl: '',
+  hasSelection: false,
+  hasStoredPhoto: {{ product.photo|yesno:'true,false' }},
+  onFileSelected(event) {
+    const file = event.target.files[0];
+    this.hasSelection = !!file;
+    this.previewUrl = file ? URL.createObjectURL(file) : '';
+  },
+  clearSelection() {
+    this.hasSelection = false;
+    this.previewUrl = '';
+    if (this.$refs.photoFile) this.$refs.photoFile.value = '';
+  }
+}">
+  <label for="{{ photo_field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+    {{ photo_field.label }}
+    <span class="font-normal text-gray-400">(opcional)</span>
+  </label>
+
+  <div class="mt-1 flex items-start gap-4">
+    <div class="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
+      <template x-if="previewUrl">
+        <img :src="previewUrl" alt="Vista previa de la nueva foto" class="h-full w-full object-cover">
+      </template>
+      <template x-if="!previewUrl && hasStoredPhoto">
+        {% if product.photo %}<img src="{{ product.photo.url }}" alt="Foto actual del producto" class="h-full w-full object-cover">{% endif %}
+      </template>
+      <template x-if="!previewUrl && !hasStoredPhoto">
+        <div class="text-gray-300">
+          {% include "components/product_placeholder.html" %}
+        </div>
+      </template>
+    </div>
+
+    <div class="min-w-0 flex-1">
+      <div class="mt-1">{{ photo_field }}</div>
+      <p class="mt-1 text-xs text-gray-500">JPEG, PNG o WebP, hasta 5 MB.</p>
+      <button type="button"
+              x-show="hasSelection"
+              @click="clearSelection()"
+              class="mt-2 text-sm font-medium text-red-600 hover:text-red-700">
+        Cancelar selección
+      </button>
+      <label x-show="hasStoredPhoto && !hasSelection"
+             class="mt-3 flex cursor-pointer items-center gap-2 text-sm text-gray-700">
+        {{ clear_photo_field }}
+        {{ clear_photo_field.label }}
+      </label>
+      {% for error in photo_field.errors %}
+        <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+      {% endfor %}
+      {% for error in clear_photo_field.errors %}
+        <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+      {% endfor %}
+    </div>
+  </div>
+</div>

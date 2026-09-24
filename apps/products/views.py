@@ -4,9 +4,9 @@ Presentation layer for product-facing screens. Two surfaces exist (ADR
 0008): the Vendor read-only catalog (``products:list``) and the
 Administrator ``Gestión de productos`` module inside the Application
 Shell. The Administrator surface ships the list, the read-only detail
-screen, the creation form with the photo contract (ticket 04), and the
-``products:toggle_status`` endpoint driven by the shared status modal; the
-update route is a placeholder until ticket 05 replaces it.
+screen, the creation form with the photo contract (ticket 04), the
+editing form with the photo lifecycle (ticket 05), and the
+``products:toggle_status`` endpoint driven by the shared status modal.
 """
 
 from __future__ import annotations
@@ -41,15 +41,17 @@ from apps.accounts.permissions import (
     require_catalog_permission,
 )
 from apps.products.exceptions import (
+    CannotReplaceAndClearPhotoError,
     InvalidProductPhotoError,
     ProductNameRequiredError,
 )
-from apps.products.forms import ProductCreateForm
+from apps.products.forms import ProductCreateForm, ProductUpdateForm
 from apps.products.models import Product
 from apps.products.services import (
     activate_product,
     create_product,
     deactivate_product,
+    update_product,
 )
 
 PRODUCT_LIST_PERMISSION: list[ViewDecorator] = [
@@ -409,26 +411,121 @@ class ProductDetailView(View):
         )
 
 
-@method_decorator(PRODUCT_UPDATE_PERMISSION, name="dispatch")
-class ProductUpdatePlaceholderView(View):
-    """Temporary stand-in for the Product editing screen (ticket 05).
+# The Product display fields the update form exposes, matching the Product
+# model attributes, so ``_product_form_initial`` mirrors a Product's current
+# values into the form for editing. The photo is intentionally absent: a
+# FileInput cannot be pre-populated, and the edit screen shows the stored
+# photo separately.
+_PRODUCT_FORM_FIELDS: tuple[str, ...] = ("name", "code", "description")
 
-    The detail page's "Editar" action points at ``products:update``; this
-    placeholder keeps the route resolving inside the shell until the real
-    editing form (with the photo lifecycle) lands.
+
+def _product_form_initial(product: Product) -> dict[str, Any]:
+    """Return form initial data carrying ``product``'s current values.
+
+    The edit form must load the Product's existing name/code/description on
+    GET. Every form field name is a direct model attribute, so mirroring
+    ``product`` into the form is a single mapping - there is no business logic
+    here, only preloading.
+
+    Args:
+        product: The Product whose values preload the form.
+
+    Returns:
+        A mapping of form field name to the Product's current value.
+    """
+    return {field: getattr(product, field) for field in _PRODUCT_FORM_FIELDS}
+
+
+@method_decorator(PRODUCT_UPDATE_PERMISSION, name="dispatch")
+class ProductUpdateView(View):
+    """Administrator "Editar producto" screen (ticket 05).
+
+    Renders the Product editing form inside the Application Shell with the
+    PRODUCTOS sidebar item highlighted (``active_nav = "products:admin_list"``).
+    Editing requires ``products.update`` (the backend is the barrier, the
+    "Editar" button in the detail page is only a convenience affordance) - but
+    never a new codename: ``products.change`` does not exist.
+
+    Both active and inactive Products can be edited; ``is_active`` is not a
+    form field, so a soft-deactivated Product's state is untouched by this
+    screen (state changes belong to the status toggle; a tampered POST with an
+    ``is_active``/``status`` parameter is simply ignored).
+
+    The photo field reuses the ticket 04 photo contract (real content with
+    Pillow, JPEG/PNG/WebP, 5 MB), enforced inside ``update_product``; the form
+    only reuses the same validator for early feedback. The form's
+    ``clear_photo`` boolean is the explicit "Quitar imagen" signal - the
+    three photo states (keep / replace / remove) translate to the service's
+    ``photo``/``clear_photo`` seam, and a simultaneous replace+remove is
+    rejected by the service. Display fields persist through ``update_product``,
+    which records one granular PRODUCT_UPDATED row per field that actually
+    changed (including the photo) and only deletes the replaced/removed photo
+    file from storage after the DB transaction commits.
+
+    Domain rejections (``ProductNameRequiredError``,
+    ``InvalidProductPhotoError``, ``CannotReplaceAndClearPhotoError``)
+    re-render the same page preserving every submitted value with the error
+    attached inline, never a bare error string or a 500. Success is a POST ->
+    redirect -> GET to the Product detail page with a confirmation message.
+    An unknown UUID 404s.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the placeholder edit page for ``pk``."""
+        """Render the edit form preloaded with the Product's current values."""
         product = get_object_or_404(Product, pk=pk)
+        return self._render(
+            request,
+            product,
+            ProductUpdateForm(initial=_product_form_initial(product)),
+        )
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Persist the edit through ``update_product``, or re-render inline."""
+        product = get_object_or_404(Product, pk=pk)
+        form = ProductUpdateForm(request.POST, request.FILES)
+        if not form.is_valid():
+            return self._render(request, product, form)
+        cleaned = form.cleaned_data
+        try:
+            product = update_product(
+                product,
+                name=cleaned["name"],
+                code=cleaned["code"],
+                description=cleaned["description"],
+                photo=cleaned["photo"],
+                clear_photo=cleaned["clear_photo"],
+                actor=cast(User, request.user),
+            )
+        except ProductNameRequiredError as exc:
+            form.add_error("name", str(exc))
+        except InvalidProductPhotoError as exc:
+            form.add_error("photo", str(exc))
+        except CannotReplaceAndClearPhotoError as exc:
+            form.add_error("photo", str(exc))
+        else:
+            messages.success(request, "Producto actualizado correctamente.")
+            return redirect("products:detail", pk=product.pk)
+        # A rejected write rolled back the transaction above, so re-read the
+        # Product to render its committed state (the form keeps the submitted
+        # values, and the DB is the source of truth for the heading).
+        product = Product.objects.get(pk=pk)
+        return self._render(request, product, form)
+
+    @staticmethod
+    def _render(
+        request: HttpRequest, product: Product, form: ProductUpdateForm
+    ) -> HttpResponse:
+        """Render the update page for GET or a rejected POST."""
         return render(
             request,
-            "products/stub.html",
+            "products/product_update.html",
             {
                 **_shell_context(request, "products:admin_list", "Editar producto"),
-                "message": (
-                    f"La edición de {product.name} estará disponible próximamente."
-                ),
+                "product": product,
+                "form": form,
+                # The form is the single presentation-side record of which
+                # fields the domain requires; validation lives in the service.
+                "required_name_fields": form.required_name_fields,
             },
         )
 

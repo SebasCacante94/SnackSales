@@ -3,10 +3,13 @@
 from io import BytesIO
 
 import pytest
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
 from PIL import Image
 
 from apps.products.exceptions import (
+    CannotReplaceAndClearPhotoError,
     InvalidProductPhotoError,
     ProductNameRequiredError,
 )
@@ -15,6 +18,7 @@ from apps.products.services import (
     activate_product,
     create_product,
     deactivate_product,
+    update_product,
 )
 from apps.products.tests.photo import make_photo
 from apps.products.validators import MAX_PRODUCT_PHOTO_SIZE
@@ -150,6 +154,241 @@ class TestCreateProductPhotoValidation:
         assert product.photo
         assert photo_name is not None
         assert photo_name.startswith("products/")
+
+
+class TestUpdateProduct:
+    """Tests for update_product."""
+
+    @pytest.mark.django_db
+    def test_update_should_change_display_fields(self) -> None:
+        """Name, code, and description persist through update_product."""
+        product = create_product(name="Papas Fritas", code="OLD", description="antes")
+
+        update_product(product, name="Papas Limón", code="NEW", description="después")
+
+        product.refresh_from_db()
+        assert product.name == "Papas Limón"
+        assert product.code == "NEW"
+        assert product.description == "después"
+
+    @pytest.mark.django_db
+    def test_update_should_strip_surrounding_whitespace(self) -> None:
+        """update_product trims all three editable text fields."""
+        product = create_product(name="Papas")
+
+        update_product(
+            product,
+            name="  Papas Cítricas  ",
+            code="   P-04   ",
+            description="   sabor cítrico   ",
+        )
+
+        product.refresh_from_db()
+        assert product.name == "Papas Cítricas"
+        assert product.code == "P-04"
+        assert product.description == "sabor cítrico"
+
+    @pytest.mark.django_db
+    def test_update_single_field_should_preserve_the_others(self) -> None:
+        """Editing one field never touches the other non-empty fields."""
+        product = create_product(name="Papas", code="C1", description="original")
+
+        update_product(product, name="Papas 2", code="C1", description="original")
+
+        product.refresh_from_db()
+        assert product.name == "Papas 2"
+        assert product.code == "C1"
+        assert product.description == "original"
+
+    @pytest.mark.django_db
+    def test_update_should_reject_blank_name_and_leave_product_unchanged(self) -> None:
+        """A whitespace-only name aborts the edit and changes nothing."""
+        product = create_product(name="Papas", code="C1")
+
+        with pytest.raises(ProductNameRequiredError):
+            update_product(product, name="   ", code="C1", description="")
+
+        product.refresh_from_db()
+        assert product.name == "Papas"
+        assert product.code == "C1"
+
+    @pytest.mark.django_db
+    def test_update_without_changes_should_be_a_noop(self) -> None:
+        """Re-submitting identical values leaves the product untouched."""
+        product = create_product(name="Papas", code="C1", description="d")
+
+        update_product(
+            product,
+            name=product.name,
+            code=product.code,
+            description=product.description,
+        )
+
+        product.refresh_from_db()
+        assert product.name == "Papas"
+        assert product.is_active is True
+
+    @pytest.mark.django_db
+    def test_update_should_never_touch_is_active(self) -> None:
+        """is_active is never editable; an inactive edited product stays so."""
+        product = create_product(name="Papas")
+        deactivate_product(product)
+
+        update_product(product, name="Papas 2", code="", description="")
+
+        product.refresh_from_db()
+        assert product.name == "Papas 2"
+        assert product.is_active is False
+
+
+@pytest.mark.django_db
+class TestUpdateProductPhotoLifecycle:
+    """update_product photo lifecycle (ADR 0008, ticket 05).
+
+    Three explicit photo states: keep (no photo + no clear), replace (a new
+    file), remove (clear_photo). Replacing/removing never touches storage
+    until the DB transaction commits (``transaction.on_commit``), so a
+    rollback can never leave a live DB reference pointing at a deleted file.
+    """
+
+    def test_no_photo_signal_keeps_stored_photo(self) -> None:
+        """Omitting both signals keeps the current photo in DB and storage."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        stored_before = product.photo.name
+        assert stored_before
+
+        update_product(product, name="Papas 2", code="", description="")
+
+        product.refresh_from_db()
+        assert product.photo.name == stored_before
+        assert default_storage.exists(stored_before)
+
+    def test_replacement_swaps_row_immediately_and_deletes_old_file_after_commit(
+        self,
+    ) -> None:
+        """A new file replaces the DB photo now, the old file only on commit."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+
+        with TestCase.captureOnCommitCallbacks(execute=False) as callbacks:
+            update_product(
+                product,
+                name="Papas",
+                code="",
+                description="",
+                photo=make_photo(name="nueva"),
+            )
+
+        product.refresh_from_db()
+        new_name = product.photo.name
+        assert new_name != old_name
+        assert default_storage.exists(new_name)
+        # The physical deletion is deferred until the DB transaction commits,
+        # so the replaced file still exists while the transaction is open.
+        assert default_storage.exists(old_name)
+
+        for callback in callbacks:
+            callback()
+        assert not default_storage.exists(old_name)
+
+    def test_clear_photo_empties_column_and_deletes_file_after_commit(self) -> None:
+        """clear_photo removes the photo from the row and deletes its file."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            update_product(
+                product, name="Papas", code="", description="", clear_photo=True
+            )
+
+        product.refresh_from_db()
+        assert not product.photo
+        assert not default_storage.exists(old_name)
+
+    def test_clear_photo_without_stored_photo_is_a_noop(self) -> None:
+        """Removing a photo that does not exist changes nothing."""
+        product = create_product(name="Papas")
+
+        update_product(
+            product, name="Papas Actualizado", code="", description="", clear_photo=True
+        )
+
+        product.refresh_from_db()
+        assert not product.photo
+        assert product.name == "Papas Actualizado"
+
+    def test_photo_and_clear_photo_together_should_reject(self) -> None:
+        """A replace+remove request is a contradiction and must be rejected."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+
+        with pytest.raises(CannotReplaceAndClearPhotoError):
+            update_product(
+                product,
+                name="Papas",
+                code="",
+                description="",
+                photo=make_photo(name="nueva"),
+                clear_photo=True,
+            )
+
+        product.refresh_from_db()
+        assert product.photo.name == old_name
+        assert default_storage.exists(old_name)
+
+    def test_invalid_photo_rejects_update_and_keeps_original(self) -> None:
+        """The photo contract is enforced inside update_product too."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+        fake = SimpleUploadedFile("falso.jpg", b"esto no es una imagen")
+
+        with pytest.raises(InvalidProductPhotoError):
+            update_product(product, name="Papas", code="", description="", photo=fake)
+
+        product.refresh_from_db()
+        assert product.name == "Papas"
+        assert product.photo.name == old_name
+        assert default_storage.exists(old_name)
+
+    def test_oversized_photo_rejects_update(self) -> None:
+        """An oversized replacement is rejected before any write."""
+        product = create_product(name="Papas")
+        oversized = SimpleUploadedFile(
+            "grande.jpg",
+            b"\x00" * (MAX_PRODUCT_PHOTO_SIZE + 1),
+            content_type="image/jpeg",
+        )
+
+        with pytest.raises(InvalidProductPhotoError):
+            update_product(
+                product, name="Papas", code="", description="", photo=oversized
+            )
+
+        product.refresh_from_db()
+        assert not product.photo
+
+    def test_replacement_tolerates_missing_old_file(self) -> None:
+        """A replacement never fails if the old file is already gone."""
+        product = create_product(name="Papas", photo=make_photo(name="vieja"))
+        old_name = product.photo.name
+        assert old_name
+        default_storage.delete(old_name)
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            update_product(
+                product,
+                name="Papas",
+                code="",
+                description="",
+                photo=make_photo(name="nueva"),
+            )
+
+        product.refresh_from_db()
+        assert product.photo.name != old_name
 
 
 class TestDeactivateProduct:

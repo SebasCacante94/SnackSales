@@ -2,10 +2,9 @@
 
 In the MVP the custom product screens are the Vendor read-only catalog
 (``products:list``) and the Administrator ``Gestión de productos`` module
-inside the Application Shell (ADR 0008): the list, the creation form and
-the detail screen are real, the status-toggle endpoint powers the shared
-confirmation modal, and the update route is a placeholder until ticket 05
-lands.
+inside the Application Shell (ADR 0008): the list, the creation form, the
+detail screen and the editing form (ticket 05) are real, and the status-toggle
+endpoint powers the shared confirmation modal.
 """
 
 from django.urls import path
@@ -20,7 +19,7 @@ urlpatterns = [
     path("productos/nuevo/", views.ProductCreateView.as_view(), name="create"),
     path(
         "productos/<uuid:pk>/editar/",
-        views.ProductUpdatePlaceholderView.as_view(),
+        views.ProductUpdateView.as_view(),
         name="update",
     ),
     path(
