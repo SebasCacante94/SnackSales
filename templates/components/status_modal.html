@@ -5,7 +5,7 @@
 {# delete permission. Any [data-status-toggle] button opens it; Cancel    #}
 {# and the overlay close it without sending a request. There must never   #}
 {# be a second, equivalent modal mechanism.                               #}
-{#
+<!--
    Parametrized via include context (ADR 0008):
    - status_modal_id:          container id (default "status-modal")
    - status_list_prefix:       list-scope fragment id prefix (#<prefix>-<pk>)
@@ -16,7 +16,7 @@
    - status_deactivate_suffix: sentence that follows "Al desactivar <name>"
    - status_activate_button:   confirm button label to reactivate
    - status_deactivate_button: confirm button label to deactivate
-#}
+-->
 <div
   id="{{ status_modal_id|default:"status-modal" }}"
   class="fixed inset-0 z-[70] flex items-center justify-center"
