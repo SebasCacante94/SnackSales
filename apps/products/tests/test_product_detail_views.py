@@ -375,7 +375,7 @@ class TestProductDetailSharedModal:
 
         without = _login(_admin_with("products.view")).get(url).content.decode()
         assert 'id="status-modal"' not in without
-        assert "data-status-toggle" not in without
+        assert "data-confirm-open" not in without
 
         with_permission = (
             _login(_admin_with("products.view", "products.delete"))
@@ -383,7 +383,7 @@ class TestProductDetailSharedModal:
             .content.decode()
         )
         assert 'id="status-modal"' in with_permission
-        assert "data-status-toggle" in with_permission
+        assert "data-confirm-open" in with_permission
 
     def test_detail_toggle_entry_targets_status_area_and_url(self) -> None:
         admin = _admin_with("products.view", "products.delete")
@@ -392,7 +392,7 @@ class TestProductDetailSharedModal:
 
         content = _login(admin).get(_detail_url(product.pk)).content.decode()
 
-        assert 'data-toggle-scope="detail"' in content
-        assert f'data-toggle-url="{toggle_url}"' in content
+        assert 'data-confirm-field-scope="detail"' in content
+        assert f'data-confirm-url="{toggle_url}"' in content
+        assert 'data-confirm-target="#product-status-area"' in content
         assert content.count(":hx-post") == 1
-        assert "#product-status-area" in content

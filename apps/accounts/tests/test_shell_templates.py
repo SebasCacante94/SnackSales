@@ -36,6 +36,7 @@ from apps.accounts.permissions import (
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
+from apps.pricing.tests.factories import PriceListFactory
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
@@ -262,6 +263,17 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("products:admin_list", 1)
 
+    def test_admin_price_list_list_highlights_only_its_own_catalogo_item(
+        self, administrador: User
+    ) -> None:
+        """``pricing:admin_list`` is its own CATALOGO entry, not shared with
+        the Vendor product list (ADR 0009)."""
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("pricing:admin_list")).content.decode()
+
+        assert _active_nav_state(html) == ("pricing:admin_list", 1)
+
 
 class TestCollapsedSidebar:
     """Collapsed sidebar renders icons only with tooltip/aria-label."""
@@ -404,6 +416,7 @@ class TestShellPersistsAcrossCustomViews:
         sale = _register_sale(_make_vendor())
         target = _make_vendor()
         product = ProductFactory()
+        price_list = PriceListFactory()
         client = Client()
         _login(client, admin)
 
@@ -417,6 +430,9 @@ class TestShellPersistsAcrossCustomViews:
             reverse("products:admin_list"),
             reverse("products:create"),
             reverse("products:detail", args=[product.pk]),
+            reverse("pricing:admin_list"),
+            reverse("pricing:create"),
+            reverse("pricing:detail", args=[price_list.pk]),
         ]
         for url in urls:
             self._assert_shell(client.get(url))

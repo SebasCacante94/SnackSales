@@ -76,6 +76,14 @@ class TestAdminModuleNav:
     def test_vendor_without_permissions_sees_no_admin_modules(self) -> None:
         assert nav_items_for(VendorFactory(), ADMIN_MODULE_NAV) == []
 
+    def test_listas_de_precios_module_card_still_points_to_admin(self) -> None:
+        """The dashboard grid keeps the Admin changelist; the shell item is the
+        primary surface (ADR 0009), so the two are deliberately not the same.
+        """
+        url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
+
+        assert url_names["Listas de precios"] == ("admin:pricing_pricelist_changelist")
+
     def test_usuario_general_holds_only_permitted_module_items(
         self, usuario_general: User
     ) -> None:
@@ -157,6 +165,12 @@ class TestNavItemFields:
         labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
 
         assert labels["Productos"] == "products:admin_list"
+
+    def test_sidebar_listas_de_precios_points_to_admin_list(self) -> None:
+        """Price-list management moves into the shell (ADR 0009)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Listas de precios"] == "pricing:admin_list"
 
 
 class TestSidebarGroups:

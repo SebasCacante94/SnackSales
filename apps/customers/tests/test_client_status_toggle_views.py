@@ -501,7 +501,7 @@ class TestSharedModal:
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
         assert 'id="status-modal"' not in without
-        assert "data-status-toggle" not in without
+        assert "data-confirm-open" not in without
 
         with_permission = (
             _login(_admin_with("customers.view", "customers.delete"))
@@ -509,7 +509,7 @@ class TestSharedModal:
             .content.decode()
         )
         assert 'id="status-modal"' in with_permission
-        assert "data-status-toggle" in with_permission
+        assert "data-confirm-open" in with_permission
 
     def test_detail_renders_shared_modal_only_with_permission(self) -> None:
         client_obj = ClientFactory(business_name="Tienda Modal")
@@ -517,7 +517,7 @@ class TestSharedModal:
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
         assert 'id="status-modal"' not in without
-        assert "data-status-toggle" not in without
+        assert "data-confirm-open" not in without
         assert "Activo" in without
 
         with_permission = (
@@ -526,7 +526,7 @@ class TestSharedModal:
             .content.decode()
         )
         assert 'id="status-modal"' in with_permission
-        assert "data-status-toggle" in with_permission
+        assert "data-confirm-open" in with_permission
 
     def test_toggle_entries_carry_scope_and_toggle_url(self) -> None:
         admin = _admin_with("customers.view", "customers.delete")
@@ -536,16 +536,32 @@ class TestSharedModal:
 
         http = _login(admin)
         list_content = http.get(url).content.decode()
-        assert 'data-toggle-scope="list"' in list_content
-        assert f'data-toggle-url="{toggle_url}"' in list_content
+        assert 'data-confirm-field-scope="list"' in list_content
+        assert f'data-confirm-url="{toggle_url}"' in list_content
+        assert f'data-confirm-target="#client-row-{client_obj.pk}"' in list_content
+        assert 'data-confirm-field-action="deactivate"' in list_content
         assert list_content.count(":hx-post") == 1
 
         detail_content = http.get(
             reverse("customers:detail", args=[client_obj.pk])
         ).content.decode()
-        assert 'data-toggle-scope="detail"' in detail_content
-        assert f'data-toggle-url="{toggle_url}"' in detail_content
+        assert 'data-confirm-field-scope="detail"' in detail_content
+        assert f'data-confirm-url="{toggle_url}"' in detail_content
+        assert 'data-confirm-target="#client-status-area"' in detail_content
         assert detail_content.count(":hx-post") == 1
+
+    def test_inactive_client_entry_confirms_activation_not_deactivation(self) -> None:
+        """One text set per trigger: the partial renders the operation it performs."""
+        admin = _admin_with("customers.view", "customers.delete")
+        client_obj = ClientFactory(is_active=False)
+        url = reverse("customers:detail", args=[client_obj.pk])
+
+        content = _login(admin).get(url).content.decode()
+
+        assert 'data-confirm-title="Activar cliente"' in content
+        assert 'data-confirm-label="Activar"' in content
+        assert 'data-confirm-field-action="activate"' in content
+        assert 'data-confirm-title="Desactivar cliente"' not in content
 
     def test_modal_form_declares_post_csrf_and_cancel_without_request(
         self,
@@ -561,9 +577,8 @@ class TestSharedModal:
         assert ':hx-post="url"' in content
         assert 'hx-select="unset"' in content
         assert 'hx-swap="outerHTML"' in content
-        assert "#client-status-area" in content
-        assert 'name="action"' in content
-        assert 'name="scope"' in content
+        assert 'data-confirm-field-action="deactivate"' in content
+        assert 'data-confirm-field-scope="list"' in content
         assert "Cancelar" in content
         assert 'type="button"' in content
         assert 'type="submit"' in content

@@ -417,26 +417,26 @@ class TestCardActions:
         without = _login(_admin_with("products.view")).get(
             reverse("products:admin_list")
         )
-        assert "data-status-toggle" not in without.content.decode()
+        assert "data-confirm-open" not in without.content.decode()
 
         with_permission = _login(_admin_with("products.view", "products.delete")).get(
             reverse("products:admin_list")
         )
-        assert "data-status-toggle" in with_permission.content.decode()
+        assert "data-confirm-open" in with_permission.content.decode()
 
-    def test_toggle_button_carries_entity_data_scope_and_url(self) -> None:
-        """Ticket 06 wires the toggle entry: card carries scope and URL."""
+    def test_toggle_button_carries_confirm_data_scope_and_url(self) -> None:
+        """The card trigger carries the whole operation (ADR 0009)."""
         product = ProductFactory(name="Producto Tarjeta")
         admin = _admin_with("products.view", "products.delete")
         toggle_url = reverse("products:toggle_status", args=[product.pk])
 
         content = _login(admin).get(reverse("products:admin_list")).content.decode()
 
-        assert f'data-entity-pk="{product.pk}"' in content
-        assert 'data-entity-name="Producto Tarjeta"' in content
-        assert 'data-entity-active="true"' in content
-        assert 'data-toggle-scope="list"' in content
-        assert f'data-toggle-url="{toggle_url}"' in content
+        assert 'data-confirm-entity="Producto Tarjeta"' in content
+        assert 'data-confirm-title="Desactivar producto"' in content
+        assert 'data-confirm-field-scope="list"' in content
+        assert f'data-confirm-url="{toggle_url}"' in content
+        assert f'data-confirm-target="#product-card-{product.pk}"' in content
 
     def test_card_links_to_detail_and_has_no_edit_action(self) -> None:
         product = ProductFactory(name="Producto Detalle")

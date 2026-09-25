@@ -95,7 +95,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     NavItem(
         "price_lists.view",
         "Listas de precios",
-        "admin:pricing_pricelist_changelist",
+        "pricing:admin_list",
         "tag",
         "CATÁLOGO",
     ),

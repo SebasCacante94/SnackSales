@@ -35,20 +35,27 @@ Full functional scope, business rules, and acceptance criteria live in
 backlog live in `docs/spec-mvp.md`. This file does not duplicate them - it
 explains how to build the system correctly.
 
-**Two distinct presentation surfaces, by design:**
+**Three distinct presentation surfaces, by design:**
 - **Administrator CRUD for Clients** (the "Gestión de clientes" module:
   `customers:admin_list` and its detail/create/update screens, plus the
   `customers:toggle_status` state-change modal) is built with **custom
   Django Templates + HTMX** inside the Application Shell (ADR 0007).
 - **Administrator CRUD for Products** (the "Gestión de productos" module:
   `products:admin_list` and its detail/create/update screens, the
-  `products:toggle_status` endpoint, and the shared `status_modal.html`
-  confirmation component generalized out of the Clients-only modal) is
-  built with **custom Django Templates + HTMX** inside the Application
-  Shell (ADR 0008). The Vendor read-only catalog (`products:list`) is a
-  separate, untouched surface.
-- **The rest of Administrator CRUD** (users, price lists, audit log
-  read-only view) is built on a **customized Django Admin**, not custom
+  `products:toggle_status` endpoint, and the shared confirmation component
+  generalized out of the Clients-only modal) is built with **custom
+  Django Templates + HTMX** inside the Application Shell (ADR 0008). The
+  Vendor read-only catalog (`products:list`) is a separate, untouched surface.
+- **Administrator CRUD for Price Lists** (the "Gestión de listas de precios"
+  module: `pricing:admin_list`, `pricing:detail`, `pricing:create`,
+  `pricing:update`, `pricing:manage_items`, and the `pricing:toggle_status`
+  / `pricing:set_default` endpoints) is built the same way inside the
+  Application Shell (ADR 0009) - the third module to leave Django Admin. It
+  consumes `apps/pricing/services.py` as the authority; the screens never
+  reimplement a lifecycle, quota or default-list rule. `PriceListAdmin`
+  remains registered as a secondary surface.
+- **The rest of Administrator CRUD** (users, audit log read-only view) is
+  built on a **customized Django Admin**, not custom
   templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
   a shortcut - it avoids building and maintaining CRUD screens the
   framework already provides well.
@@ -59,12 +66,14 @@ explains how to build the system correctly.
   an interaction model (mobile-first, price resolution, running totals,
   role-aware navigation) Django Admin cannot express. All these screens
   share a persistent **Application Shell** (`templates/base.html`):
-  sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
-  (users, products, price lists, audit) remains a separate
-  system with its own shell; the transition between SnackSales and Admin
-  is an intentional full-navigation seam. Client management migrated out
-  of Admin first (ADR 0007), then Product management (ADR 0008); the
-  remaining Admin modules stay until separate migration decisions.
+   sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
+   (users, audit, and any module whose custom screens have not landed yet)
+   remains a separate
+   system with its own shell; the transition between SnackSales and Admin
+   is an intentional full-navigation seam. Client management migrated out
+   of Admin first (ADR 0007), then Product management (ADR 0008), then
+  price list management (ADR 0009); the remaining Admin modules stay until
+  separate migration decisions.
 
 ---
 
@@ -231,7 +240,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), role-gated Dashboard-vs-Workspace navigation |
 | `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
-| `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic |
+| `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **metrics aggregation** - figures that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the role gate and navigation; `reports` owns only the numbers |
 | `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
@@ -398,19 +407,22 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (Administrator CRUD - `pricing`,
-`accounts`, read-only `audit`) or **custom Django
+project are either **Django Admin** (Administrator CRUD - `accounts`,
+read-only `audit`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views, the client
 management screens `customers:admin_list | detail | create | update` plus
 the `customers:toggle_status` endpoint, the product management screens
 `products:admin_list | detail | create | update` plus the
-`products:toggle_status` endpoint, and the `reports`
-dashboard). Do not build a parallel custom CRUD UI for
+`products:toggle_status` endpoint, the price list management screens
+`pricing:admin_list | detail | create | update | manage_items` plus the
+`pricing:toggle_status` and `pricing:set_default` endpoints, and the
+`reports` dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin still covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit. Client management is the
 first domain whose CRUD moved out of Admin into custom templates
-(ADR 0007); Product management is the second (ADR 0008).
+(ADR 0007); Product management is the second (ADR 0008); price list
+management is the third (ADR 0009).
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -491,7 +503,14 @@ For the custom (non-Admin) views, keep them disciplined:
   - `customers.view/create/update/delete`
   - `products.view/create/update/delete`
   - `price_lists.view/create/update/delete`
-  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008): the primary workflow is the custom "Gestión de productos" screens and the Admin sidebar (and soon the README navigation) points to `products:admin_list`; the same `products.*` codenames gate both surfaces.
+  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both   surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008):
+  the primary workflow is the custom "Gestión de productos" screens and the
+  Admin sidebar (and soon the README navigation) points to
+  `products:admin_list`; the same `products.*` codenames gate both surfaces.
+  PriceListAdmin follows the same pattern (ADR 0009): the primary workflow is
+  the custom "Gestión de listas de precios" screens and the sidebar points to
+  `pricing:admin_list`, while the dashboard module grid keeps pointing at the
+  Admin changelist; the same `price_lists.*` codenames gate both surfaces.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
   full catalog with each permission's source (Group/direct/sin asignar) and
@@ -777,6 +796,25 @@ introduces them.
   lifecycle events).
 - **Heroicons:** SVG inline in templates. `NavItem.icon` is static
   metadata, not a user preference.
+- **Shared confirmation component** (`templates/components/status_modal.html`,
+  ADR 0009): one dialog for every confirmation in the system, generalized out
+  of the Clients-only modal of ADR 0007. The component is
+  **operation-agnostic** - it owns the dialog, the two submit paths and the
+  hidden-field plumbing, never the operation. A trigger element carries the
+  whole contract in `data-*` attributes: `data-confirm-open` marks it, then
+  `title`, `entity` (shown emphasized), `body` (the consequence sentence,
+  which must not repeat the entity name), `label`, `cancel` (default
+  "Cancelar"), `url`, `method` (default `POST`), `mode` (`htmx` | `form`),
+  `target` (selector swapped in htmx mode) and `tone` (`danger` | `primary`,
+  default not destructive). Any number of `data-confirm-field-<name>`
+  attributes become hidden POST fields named `<name>`. Two submit modes live
+  in that one dialog: `hx-post` + `hx-swap="outerHTML"` for fragment swaps
+  (closing on a 200), and a native `method`/`action` form with
+  `hx-boost="false"` for operations that end in a PRG redirect. One text set
+  per trigger, not two variants switched by state - a state change re-renders
+  the fragment carrying the trigger. Copy is inserted with `x-text`, never
+  `x-html`; `hx-confirm` and `window.confirm` are banned everywhere. Do not
+  add a second modal, and do not reintroduce include-time parameters.
 - **Tailwind toolchain (deliberate dev/prod split):** in development, use
   the **Tailwind Play CDN** (`cdn.tailwindcss.com`) - no build step, no
   Node.js, instant iteration, appropriate while the product hasn't

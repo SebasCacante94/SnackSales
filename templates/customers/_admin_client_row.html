@@ -18,16 +18,36 @@
   </td>
   <td class="px-3 py-2">
     {% if can_toggle %}
-      <button type="button"
-              data-status-toggle
-              data-entity-pk="{{ client.pk }}"
-              data-entity-name="{{ client.display_name }}"
-              data-entity-active="{{ client.is_active|yesno:'true,false' }}"
-              data-toggle-scope="list"
-              data-toggle-url="{% url 'customers:toggle_status' client.pk %}"
-              class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
-        {{ client.is_active|yesno:"Desactivar,Activar" }}
-      </button>
+      {% if client.is_active %}
+        <button type="button"
+                data-confirm-open
+                data-confirm-title="Desactivar cliente"
+                data-confirm-entity="{{ client.display_name }}"
+                data-confirm-body="Al desactivarlo no se podrán registrar nuevas ventas para este cliente."
+                data-confirm-label="Desactivar"
+                data-confirm-tone="danger"
+                data-confirm-url="{% url 'customers:toggle_status' client.pk %}"
+                data-confirm-target="#client-row-{{ client.pk }}"
+                data-confirm-field-action="deactivate"
+                data-confirm-field-scope="list"
+                class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+          Desactivar
+        </button>
+      {% else %}
+        <button type="button"
+                data-confirm-open
+                data-confirm-title="Activar cliente"
+                data-confirm-entity="{{ client.display_name }}"
+                data-confirm-body="Al reactivarlo volverá a recibir nuevas ventas."
+                data-confirm-label="Activar"
+                data-confirm-url="{% url 'customers:toggle_status' client.pk %}"
+                data-confirm-target="#client-row-{{ client.pk }}"
+                data-confirm-field-action="activate"
+                data-confirm-field-scope="list"
+                class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+          Activar
+        </button>
+      {% endif %}
     {% endif %}
   </td>
 </tr>

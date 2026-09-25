@@ -159,6 +159,6 @@
   </div>
 
   {% if can_toggle %}
-    {% include "components/status_modal.html" with status_list_prefix="product-card" status_detail_target="#product-status-area" status_activate_title="Activar producto" status_deactivate_title="Desactivar producto" status_activate_suffix="el producto volverá a ofrecerse en nuevas ventas." status_deactivate_suffix="las ventas históricas no se ven afectadas y el producto dejará de ofrecerse en nuevas ventas." status_activate_button="Activar" status_deactivate_button="Desactivar" %}
+    {% include "components/status_modal.html" %}
   {% endif %}
 {% endblock %}

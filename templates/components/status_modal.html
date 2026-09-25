@@ -1,48 +1,71 @@
-{# ── Shared status confirmation modal (product-management ticket 01) ── #}
-{# A single Alpine-controlled overlay hosting the HTMX form that POSTs to #}
-{# an entity's status-toggle endpoint. Included once per page by surfaces #}
-{# that toggle an entity (currently Clients and Products), gated on the   #}
-{# delete permission. Any [data-status-toggle] button opens it; Cancel    #}
-{# and the overlay close it without sending a request. There must never   #}
-{# be a second, equivalent modal mechanism.                               #}
-<!--
-   Parametrized via include context (ADR 0008):
-   - status_modal_id:          container id (default "status-modal")
-   - status_list_prefix:       list-scope fragment id prefix (#<prefix>-<pk>)
-   - status_detail_target:     detail-scope fragment id (e.g. "#client-status-area")
-   - status_activate_title:    dialog heading when the entity is inactive
-   - status_deactivate_title:  dialog heading when the entity is active
-   - status_activate_suffix:   sentence that follows "Al activar <name>"
-   - status_deactivate_suffix: sentence that follows "Al desactivar <name>"
-   - status_activate_button:   confirm button label to reactivate
-   - status_deactivate_button: confirm button label to deactivate
--->
+{# ── Shared confirmation modal (generic; ADR 0009) ─────────────────────── #}
+{# One Alpine-controlled overlay for every confirmation in the system:     #}
+{# activate/deactivate a Client, Product or PriceList, remove a price,     #}
+{# promote a list to default. It owns the dialog and the mechanics only;    #}
+{# the operation lives entirely on the trigger element, so a second,        #}
+{# equivalent modal can never be needed. Included once per page by surfaces #}
+{# that have at least one trigger, usually gated on the relevant            #}
+{# permission.                                                              #}
+{#                                                                          #}
+{# Trigger contract (presence-based data-confirm-open marks the trigger):   #}
+{# - data-confirm-title:     dialog heading                                #}
+{# - data-confirm-entity:    the display name, shown emphasized             #}
+{# - data-confirm-body:      the consequence sentence (never repeats the    #}
+{#                            entity name, which is already above it)      #}
+{# - data-confirm-label:     confirm button label                          #}
+{# - data-confirm-cancel:    cancel button label (default "Cancelar")      #}
+{# - data-confirm-url:       endpoint to POST to                           #}
+{# - data-confirm-method:    HTTP method (default "POST")                  #}
+{# - data-confirm-mode:      "htmx" (fragment swap, default) or "form"      #}
+{#                            (full-page POST/redirect)                     #}
+{# - data-confirm-target:    CSS selector to swap in htmx mode             #}
+{#                            (default "this")                             #}
+{# - data-confirm-tone:      "danger" for a destructive confirm,           #}
+{#                            "primary" otherwise (default)                #}
+{# - data-confirm-field-<name>: repeatable; each becomes a hidden POST      #}
+{#                            field named <name>                           #}
 <div
-  id="{{ status_modal_id|default:"status-modal" }}"
+  id="status-modal"
   class="fixed inset-0 z-[70] flex items-center justify-center"
   x-data="{
     open: false,
-    pk: '',
-    name: '',
-    active: false,
-    scope: '',
+    mode: 'htmx',
+    method: 'POST',
+    tone: 'primary',
     url: '',
-    get action() {
-      return this.active ? 'deactivate' : 'activate';
-    },
-    openFor(entry) {
-      if (!entry) return;
-      this.pk = entry.dataset.entityPk;
-      this.name = entry.dataset.entityName;
-      this.active = entry.dataset.entityActive === 'true';
-      this.scope = entry.dataset.toggleScope || 'list';
-      this.url = entry.dataset.toggleUrl || '';
+    target: 'this',
+    title: '',
+    entity: '',
+    body: '',
+    label: '',
+    cancel: 'Cancelar',
+    fields: [],
+    openFor(trigger) {
+      if (!trigger) return;
+      this.mode = trigger.dataset.confirmMode || 'htmx';
+      this.method = (trigger.dataset.confirmMethod || 'POST').toUpperCase();
+      this.tone = trigger.dataset.confirmTone || 'primary';
+      this.url = trigger.dataset.confirmUrl || '';
+      this.target = trigger.dataset.confirmTarget || 'this';
+      this.title = trigger.dataset.confirmTitle || '';
+      this.entity = trigger.dataset.confirmEntity || '';
+      this.body = trigger.dataset.confirmBody || '';
+      this.label = trigger.dataset.confirmLabel || 'Confirmar';
+      this.cancel = trigger.dataset.confirmCancel || 'Cancelar';
+      this.fields = Array.from(trigger.attributes)
+        .filter((attribute) => attribute.name.startsWith('data-confirm-field-'))
+        .map((attribute) => ({
+          name: attribute.name.slice('data-confirm-field-'.length),
+          value: attribute.value,
+        }));
       this.open = true;
       this.$nextTick(() => {
-        // htmx runs its initial pass before Alpine binds the hx-post attribute,
-        // so re-init the form now that the URL is set (htmx 2 re-binds on change).
-        if (window.htmx) { htmx.process(this.$refs.form); }
-        if (this.$refs.confirm) { this.$refs.confirm.focus(); }
+        // htmx runs its initial pass before Alpine binds the trigger's data,
+        // so re-init now that the URL and target are set (htmx 2 re-binds the
+        // element on change). The whole overlay is cheap to re-process.
+        if (window.htmx) { htmx.process(this.$el); }
+        const focusTarget = this.mode === 'form' ? this.$refs.confirmForm : this.$refs.confirm;
+        if (focusTarget) { focusTarget.focus(); }
       });
     },
     close() {
@@ -52,7 +75,7 @@
   x-show="open"
   style="display: none;"
   :aria-hidden="open ? 'false' : 'true'"
-  @click.document="openFor($event.target.closest('[data-status-toggle]'))"
+  @click.document="openFor($event.target.closest('[data-confirm-open]'))"
   @keydown.escape.window="open = false"
 >
   <div class="fixed inset-0 bg-black/50" @click="close()" aria-hidden="true"></div>
@@ -60,30 +83,22 @@
   <div
     role="dialog"
     aria-modal="true"
-    aria-labelledby="{{ status_modal_id|default:"status-modal" }}-title"
+    aria-labelledby="status-modal-title"
     class="relative z-10 mx-4 w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
     x-show="open"
     x-transition:enter="transition ease-out duration-150"
     x-transition:enter-start="opacity-0 scale-95"
     x-transition:enter-end="opacity-100 scale-100"
   >
-    <h2 id="{{ status_modal_id|default:"status-modal" }}-title" class="text-lg font-semibold text-gray-900">
-      <span x-show="active">{{ status_deactivate_title|default:"Desactivar" }}</span>
-      <span x-show="!active">{{ status_activate_title|default:"Activar" }}</span>
-    </h2>
-    <p class="mt-2 text-sm text-gray-600">
-      <span x-show="active">
-        Al desactivar <strong x-text="name"></strong> {{ status_deactivate_suffix }}
-      </span>
-      <span x-show="!active">
-        Al activar <strong x-text="name"></strong> {{ status_activate_suffix }}
-      </span>
-    </p>
+    <h2 id="status-modal-title" class="text-lg font-semibold text-gray-900" x-text="title"></h2>
+    <p class="mt-2 text-sm font-medium text-gray-900" x-show="entity" x-text="entity"></p>
+    <p class="mt-2 text-sm text-gray-600" x-text="body"></p>
 
+    {# (a) HTMX: POST and swap the trigger's target fragment, then close. #}
     <form
-      x-ref="form"
+      x-show="mode === 'htmx'"
       :hx-post="url"
-      :hx-target="scope === 'list' ? '#' + '{{ status_list_prefix|default:"entity-row" }}' + '-' + pk : '{{ status_detail_target|default:"#entity-status-area" }}'"
+      :hx-target="target"
       hx-swap="outerHTML"
       hx-select="unset"
       @htmx:after-request="
@@ -92,19 +107,45 @@
       class="mt-5 flex justify-end gap-2"
     >
       {% csrf_token %}
-      <input type="hidden" name="action" :value="action">
-      <input type="hidden" name="scope" :value="scope">
+      <template x-for="field in fields" :key="field.name">
+        <input type="hidden" :name="field.name" :value="field.value">
+      </template>
       <button type="button"
               @click="close()"
-              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-        Cancelar
+              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              x-text="cancel">
       </button>
       <button type="submit"
               x-ref="confirm"
               class="rounded px-4 py-2 text-sm font-semibold text-white"
-              :class="active ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'">
-        <span x-show="active">{{ status_deactivate_button|default:"Desactivar" }}</span>
-        <span x-show="!active">{{ status_activate_button|default:"Activar" }}</span>
+              :class="tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'"
+              x-text="label">
+      </button>
+    </form>
+
+    {# (b) Native form: full-page POST that ends in a redirect (PRG).     #}
+    {# hx-boost="false" keeps the shell's boost from rewriting the submit. #}
+    <form
+      x-show="mode === 'form'"
+      hx-boost="false"
+      :action="url"
+      :method="method"
+      class="mt-5 flex justify-end gap-2"
+    >
+      {% csrf_token %}
+      <template x-for="field in fields" :key="field.name">
+        <input type="hidden" :name="field.name" :value="field.value">
+      </template>
+      <button type="button"
+              @click="close()"
+              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              x-text="cancel">
+      </button>
+      <button type="submit"
+              x-ref="confirmForm"
+              class="rounded px-4 py-2 text-sm font-semibold text-white"
+              :class="tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'"
+              x-text="label">
       </button>
     </form>
   </div>

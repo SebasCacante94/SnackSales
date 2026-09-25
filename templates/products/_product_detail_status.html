@@ -5,16 +5,36 @@
     <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
   {% endif %}
   {% if can_toggle %}
-    <button type="button"
-            data-status-toggle
-            data-entity-pk="{{ product.pk }}"
-            data-entity-name="{{ product.name }}"
-            data-entity-active="{{ product.is_active|yesno:'true,false' }}"
-            data-toggle-scope="detail"
-            data-toggle-url="{% url 'products:toggle_status' product.pk %}"
-            class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-      {{ product.is_active|yesno:"Desactivar,Activar" }}
-    </button>
+    {% if product.is_active %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Desactivar producto"
+              data-confirm-entity="{{ product.name }}"
+              data-confirm-body="Las ventas históricas no se ven afectadas, pero dejará de ofrecerse en nuevas ventas."
+              data-confirm-label="Desactivar"
+              data-confirm-tone="danger"
+              data-confirm-url="{% url 'products:toggle_status' product.pk %}"
+              data-confirm-target="#product-status-area"
+              data-confirm-field-action="deactivate"
+              data-confirm-field-scope="detail"
+              class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Desactivar
+      </button>
+    {% else %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Activar producto"
+              data-confirm-entity="{{ product.name }}"
+              data-confirm-body="Volverá a ofrecerse en nuevas ventas."
+              data-confirm-label="Activar"
+              data-confirm-url="{% url 'products:toggle_status' product.pk %}"
+              data-confirm-target="#product-status-area"
+              data-confirm-field-action="activate"
+              data-confirm-field-scope="detail"
+              class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Activar
+      </button>
+    {% endif %}
   {% endif %}
   {% if status_flash %}
     <span class="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{{ status_flash }}</span>
