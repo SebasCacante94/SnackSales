@@ -27,11 +27,7 @@ from django.urls import reverse
 from apps.audit.models import AuditLog
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
-from apps.products.tests.test_admin_product_list_views import (
-    PASSWORD,
-    _admin_with,
-    _login,
-)
+from apps.products.tests.http_auth import PASSWORD, _admin_with, _login
 from apps.sales.tests.factories import ReceiptFactory, SaleFactory, SaleItemFactory
 
 pytestmark = pytest.mark.django_db

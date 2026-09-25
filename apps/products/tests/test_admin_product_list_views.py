@@ -14,15 +14,13 @@ Vendor catalog (``products:list``) is intentionally untouched.
 from typing import cast
 
 import pytest
-from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.products.tests.factories import ProductFactory
-
-PASSWORD = "password123"
+from apps.products.tests.http_auth import _admin_with, _login
 
 pytestmark = pytest.mark.django_db
 
@@ -31,19 +29,6 @@ SEARCHABLE_VALUES = {
     "code": "PAP-777",
     "description": "Bocadito con sal marina",
 }
-
-
-def _admin_with(*codenames: str) -> User:
-    """Return a non-superuser Administrator holding exactly ``codenames``."""
-    admin = cast(User, AdminFactory(is_superuser=False))
-    admin.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
-    return admin
-
-
-def _login(user: User) -> Client:
-    http = Client()
-    assert http.login(email=user.email, password=PASSWORD)
-    return http
 
 
 def _order(content: str, *names: str) -> list[str]:

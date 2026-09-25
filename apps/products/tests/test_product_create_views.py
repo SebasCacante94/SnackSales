@@ -31,8 +31,8 @@ from apps.products.exceptions import (
     PHOTO_TOO_LARGE_MESSAGE,
 )
 from apps.products.models import Product
+from apps.products.tests.http_auth import _admin_with, _login
 from apps.products.tests.photo import make_photo
-from apps.products.tests.test_admin_product_list_views import _admin_with, _login
 from apps.products.validators import MAX_PRODUCT_PHOTO_SIZE
 
 pytestmark = pytest.mark.django_db

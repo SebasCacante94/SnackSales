@@ -26,7 +26,7 @@ from PIL import Image
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.products.tests.factories import ProductFactory
-from apps.products.tests.test_admin_product_list_views import _admin_with, _login
+from apps.products.tests.http_auth import _admin_with, _login
 
 pytestmark = pytest.mark.django_db
 
