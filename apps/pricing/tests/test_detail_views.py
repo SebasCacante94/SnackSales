@@ -825,6 +825,27 @@ class TestTriggerContract:
         assert body
         assert price_list.name not in body
 
+    def test_deactivate_body_states_the_real_consequence(self) -> None:
+        """The body must not claim deactivation changes what new sales pay.
+
+        A list with Clients can never be deactivated (BR-014) and a client-less
+        list is never consulted by ``resolve_price``, so the real consequences
+        are availability and quota, not prices. The copy was corrected in ticket
+        03 and the old wording ("...dejarán de usar sus precios") is pinned
+        here as absent so it cannot come back unnoticed.
+        """
+        price_list = PriceListFactory(name="Lista Libre")
+
+        area = _status_area(
+            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+        )
+
+        body = _attribute(area, "data-confirm-body")
+        assert body
+        assert "no podrá asignarse a nuevos clientes" in body
+        assert "Sus precios se conservan" in body
+        assert "dejarán de usar" not in body
+
     def test_promotion_trigger_uses_the_native_post_path(self) -> None:
         price_list = PriceListFactory(name="Lista Corriente")
         url = reverse("pricing:set_default", args=[price_list.pk])

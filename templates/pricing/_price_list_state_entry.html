@@ -20,6 +20,11 @@
 {# and a list with assigned Clients cannot be deactivated (BR-014), so each   #}
 {# reason replaces the entry rather than offering a dead button, and both are #}
 {# shown when a default list also has Clients.                                #}
+{#                                                                             #}
+{# The confirmation body states the real consequence and must keep doing so:   #}
+{# a list with Clients can never be deactivated, and a client-less list is    #}
+{# never consulted by ``resolve_price``, so nothing about new sales changes.   #}
+{# The consequences are availability and quota (BR-014/BR-015), not prices.    #}
 {% if can_toggle %}
   {% if price_list.is_active %}
     {% if price_list.is_default %}
@@ -33,7 +38,7 @@
               data-confirm-open
               data-confirm-title="Desactivar lista de precios"
               data-confirm-entity="{{ price_list.name }}"
-              data-confirm-body="Las ventas nuevas dejarán de usar sus precios. Las ventas ya registradas no se modifican."
+              data-confirm-body="La lista dejará de estar activa y no podrá asignarse a nuevos clientes. Sus precios se conservan y podrás reactivarla más adelante si hay cupo disponible."
               data-confirm-label="Desactivar"
               data-confirm-tone="danger"
               data-confirm-url="{% url 'pricing:toggle_status' price_list.pk %}"
