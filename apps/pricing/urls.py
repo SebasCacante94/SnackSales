@@ -8,8 +8,10 @@ third surface to leave Django Admin after Clients (ADR 0007) and Products
 
 The whole route set lands at once, as the module's guardian (ticket 01), so
 the later tickets (list, detail, create/update, price grid, state/default)
-inherit agreed names and paths instead of re-deriving them. The screens
-are placeholders and the two POST endpoints answer 501 until ticket 06.
+inherit agreed names and paths instead of re-deriving them. Each screen
+replaces its placeholder in its own ticket - ``admin_list`` (02), ``detail``
+(03) and ``create``/``update`` (04) are live; ``manage_items`` is still a
+placeholder and the two POST endpoints answer 501 until ticket 06.
 """
 
 from django.urls import path

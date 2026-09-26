@@ -23,11 +23,12 @@ so what is asserted here is the *contract*, not behavior:
   (navigation assertions live in ``apps/accounts/tests/test_navigation.py``).
 
 Screens stop being placeholders one ticket at a time: ``admin_list`` in ticket
-02 and ``detail`` in ticket 03 replaced ``pricing/stub.html`` with real
-content, so their own test modules now own their behavior. This module keeps
-asserting only the contract ticket 01 fixed for all seven routes (paths, gates,
-shell placement, ``active_nav``) - which is exactly why the ``detail`` route
-needs a real ``PriceList`` here instead of any UUID.
+02, ``detail`` in ticket 03 and ``create``/``update`` in ticket 04 replaced
+``pricing/stub.html`` with real content, so their own test modules now own
+their behavior. This module keeps asserting only the contract ticket 01 fixed
+for all seven routes (paths, gates, shell placement, ``active_nav``) - which is
+exactly why the pk-scoped routes that have landed need a real ``PriceList``
+here instead of any UUID.
 """
 
 import re
@@ -69,7 +70,7 @@ _POST_ENDPOINTS = (
 
 # Page routes that have left the skeleton and now resolve their pk (an unknown
 # UUID is a 404, which those tickets assert with their own coverage).
-_RESOLVED_PK_PAGES = frozenset({"detail"})
+_RESOLVED_PK_PAGES = frozenset({"detail", "update"})
 
 _ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
 
@@ -79,9 +80,10 @@ _ROUTES_BY_NAME = {route.name: route for route in _PAGE_VIEWS + _POST_ENDPOINTS}
 def _url(route: _Route | str) -> str:
     """Return the URL of a route, with a real pk once the screen resolves it.
 
-    The placeholder screens ignore the pk entirely, so any uuid reverses a pk
-    route. ``detail`` (ticket 03) loads its PriceList, so it needs one that
-    exists; the seeded default list from migration ``0005`` is never touched.
+    The remaining placeholder screens ignore the pk entirely, so any uuid
+    reverses a pk route. ``detail`` (ticket 03) and ``update`` (ticket 04) load
+    their PriceList, so they need one that exists; the seeded default list from
+    migration ``0005`` is never touched.
     """
     if isinstance(route, str):
         route = _ROUTES_BY_NAME[route]

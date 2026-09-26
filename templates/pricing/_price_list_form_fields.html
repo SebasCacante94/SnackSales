@@ -1,0 +1,23 @@
+{# Shared PriceList display fields for the create and update screens.        #}
+{# One partial for both because the two screens edit the same two fields with #}
+{# the same labels, required marker and inline errors - the only difference   #}
+{# between them is the surrounding header and the submit's destination.       #}
+{# ``required_name_fields`` comes from the form, so the required marker never #}
+{# restates the field name the domain requires. Errors render next to their   #}
+{# own field, never as a bare error string.                                  #}
+{% for field in form %}
+  <div class="mb-4">
+    <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+      {{ field.label }}
+      {% if field.field.required or field.name in required_name_fields %}
+        <span class="text-red-600" aria-hidden="true">*</span>
+      {% else %}
+        <span class="font-normal text-gray-400">(opcional)</span>
+      {% endif %}
+    </label>
+    <div class="mt-1">{{ field }}</div>
+    {% for error in field.errors %}
+      <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+    {% endfor %}
+  </div>
+{% endfor %}

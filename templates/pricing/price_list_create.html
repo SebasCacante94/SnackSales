@@ -1,0 +1,76 @@
+{# ── PriceList create (ticket 04) ──────────────────────────────────────────── #}
+{# The only screen where the active-quota occupancy changes what is          #}
+{# possible, so it is the only screen that shows the count and - at the        #}
+{# ceiling - disables the submit and says why. The numbers arrive computed    #}
+{# (active_count / the domain's MAX_ACTIVE_PRICELISTS): the template never    #}
+{# counts and never knows the ceiling (spec-mvp, list contract). That block    #}
+{# is UX only; ``create_pricelist`` still re-checks the quota under its        #}
+{# advisory lock on the POST, so the enforcement lives in the domain.         #}
+{# There is deliberately no "create it inactive" affordance here: an inactive #}
+{# list would dodge the ceiling, and the ceiling counts active lists on       #}
+{# purpose (FR-030).                                                          #}
+{% extends "base.html" %}
+
+{% block title %}Nueva lista de precios - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-4">
+    <a href="{% url 'pricing:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de listas de precios
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="border-b border-gray-200 px-4 py-4">
+        <h1 class="text-xl font-semibold text-gray-900">Nueva lista de precios</h1>
+        <p class="mt-1 text-sm text-gray-500">
+          Los campos marcados con <span class="text-red-600">*</span> son obligatorios.
+        </p>
+        <p class="mt-1 inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
+          {{ active_count }} de {{ max_active_price_lists }} listas activas
+        </p>
+        {% if is_quota_full %}
+          <div class="mt-3 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            <p class="font-semibold">
+              La cuota de listas de precios activas está agotada
+              ({{ active_count }} de {{ max_active_price_lists }}).
+            </p>
+            <p class="mt-1">
+              Desactiva una lista antes de crear otra. Sus precios y clientes
+              asignados se conservan, y podrás reactivarla más adelante.
+            </p>
+          </div>
+        {% endif %}
+      </div>
+
+      <form method="post" class="px-4 py-4" novalidate>
+        {% csrf_token %}
+
+        {# A POST that arrives with a full quota is rejected by the service, not #}
+        {# by this screen: the message lands on the form and is presented here,  #}
+        {# with the submitted values preserved for a retry.                     #}
+        {% if form.non_field_errors %}
+          <div class="mb-4">
+            {% for error in form.non_field_errors %}
+              <div class="mb-2 rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{{ error }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% include "pricing/_price_list_form_fields.html" %}
+
+        <div class="mt-6 flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  {% if is_quota_full %}disabled aria-disabled="true"{% endif %}
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white {% if not is_quota_full %}hover:bg-blue-700{% else %}cursor-not-allowed bg-gray-400{% endif %}">
+            Crear lista
+          </button>
+          <a href="{% url 'pricing:admin_list' %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endblock %}

@@ -1,0 +1,53 @@
+{# ── PriceList update (ticket 04) ──────────────────────────────────────────── #}
+{# Edits exactly two things: the name and the code. ``is_active`` and          #}
+{# ``is_default`` are not fields, so editing can never move a list's state or  #}
+{# its default role - that belongs exclusively to the toggle and promotion     #}
+{# endpoints (ticket 06), which re-validate the domain's blocking rules. An    #}
+{# inactive list is still editable (its data is being prepared, not read), and #}
+{# so is the default list. No quota occupancy appears here because editing never #}
+{# changes the active count.                                                   #}
+{% extends "base.html" %}
+
+{% block title %}Editar {{ price_list.name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-4">
+    <a href="{% url 'pricing:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de listas de precios
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="border-b border-gray-200 px-4 py-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-xl font-semibold text-gray-900">Editar lista de precios</h1>
+          {% if price_list.is_default %}
+            <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Predeterminada</span>
+          {% endif %}
+          {% include "pricing/_price_list_detail_status.html" %}
+        </div>
+        <p class="mt-1 text-sm text-gray-500">{{ price_list.name }}</p>
+        <p class="mt-1 text-sm text-gray-500">
+          Los campos marcados con <span class="text-red-600">*</span> son obligatorios.
+        </p>
+      </div>
+
+      <form method="post" class="px-4 py-4" novalidate>
+        {% csrf_token %}
+
+        {% include "pricing/_price_list_form_fields.html" %}
+
+        <div class="mt-6 flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Guardar cambios
+          </button>
+          <a href="{% url 'pricing:detail' price_list.pk %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endblock %}

@@ -7,10 +7,10 @@ itself is untouched: price resolution, the list lifecycle, the default-list
 invariants and the 5-active quota all stay in ``services.py``, and these
 views only read and render around them.
 
-The ``Gestión de listas de precios`` table (ticket 02) and the read-only
-detail screen (ticket 03) are the module's first real screens; the remaining
-ones still render the shared ``pricing/stub.html`` placeholder and the two POST
-endpoints answer 501 until their own ticket (06).
+The ``Gestión de listas de precios`` table (ticket 02), the read-only detail
+screen (ticket 03) and the create/edit forms (ticket 04) are the module's real
+screens so far; the price grid still renders the shared ``pricing/stub.html``
+placeholder and the two POST endpoints answer 501 until their own ticket (06).
 """
 
 from __future__ import annotations
@@ -22,11 +22,12 @@ from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -38,7 +39,13 @@ from apps.accounts.permissions import (
     has_permission,
     require_catalog_permission,
 )
+from apps.pricing.exceptions import (
+    PriceListMaxActiveError,
+    PriceListNameRequiredError,
+)
+from apps.pricing.forms import PriceListForm
 from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
+from apps.pricing.services import create_pricelist, update_pricelist
 from apps.products.models import Product
 
 PRICE_LIST_VIEW_PERMISSION: list[ViewDecorator] = [
@@ -409,31 +416,185 @@ class PriceListDetailView(View):
 
 @method_decorator(PRICE_LIST_CREATE_PERMISSION, name="dispatch")
 class PriceListCreateView(View):
-    """Administrator "Nueva lista de precios" form (ticket 04).
+    """Administrator "Nueva lista de precios" screen (ticket 04).
 
-    Placeholder until its own ticket: creating requires
-    ``price_lists.create``; the domain rule that a list is always created
-    active and never default is enforced by ``create_pricelist``, not here.
+    Renders the creation form inside the Application Shell with the LISTAS DE
+    PRECIOS sidebar item highlighted (``active_nav = "pricing:admin_list"``).
+    Creating requires ``price_lists.create`` - the backend is the barrier, the
+    "+ Nueva lista" affordance in the table is only convenience.
+
+    Two fields and nothing else: the name and the free-form code (FR-026, whose
+    format is still undecided, so the form validates its shape - the model's
+    ``max_length`` - and nothing more). ``is_active`` and ``is_default`` are not
+    fields, so a tampered POST parameter is dropped by the form and a list is
+    always created active and never default (``create_pricelist`` decides).
+    The non-blank name rule lives only in the service, so the view attaches
+    ``PriceListNameRequiredError``'s own message to the name field instead of
+    paraphrasing the rule.
+
+    This is the only screen that shows the active-quota occupancy, because it
+    is the only one where the answer changes what is possible: at the ceiling
+    the submit is disabled and the page explains that a list must be
+    deactivated first. That is prevention, not enforcement - a POST that still
+    reaches the screen with a full quota (or that arrives between the check and
+    a concurrent creation) is rejected by ``create_pricelist`` under its
+    advisory lock, and ``PriceListMaxActiveError`` is presented as a non-field
+    error on the same page. There is no "create it inactive" affordance: it
+    would dodge the very ceiling the screen reports.
+
+    Success is a POST -> redirect -> GET to ``pricing:detail`` with a
+    confirmation message, so a reload never re-posts.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the create placeholder in the shell."""
-        return _render_stub(request, "Crear lista de precios")
+        """Render the create form with the current quota occupancy."""
+        return self._render(request, PriceListForm())
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Persist through ``create_pricelist``, or re-render with errors."""
+        form = PriceListForm(request.POST)
+        if not form.is_valid():
+            return self._render(request, form)
+        cleaned = form.cleaned_data
+        try:
+            price_list = create_pricelist(
+                name=cleaned["name"],
+                code=cleaned["code"],
+                actor=cast(User, request.user),
+            )
+        except PriceListNameRequiredError as exc:
+            form.add_error("name", str(exc))
+        except PriceListMaxActiveError as exc:
+            form.add_error(None, str(exc))
+        else:
+            messages.success(request, "Lista de precios creada correctamente.")
+            return redirect("pricing:detail", pk=price_list.pk)
+        return self._render(request, form)
+
+    @staticmethod
+    def _render(request: HttpRequest, form: PriceListForm) -> HttpResponse:
+        """Render the create page for GET or a rejected POST.
+
+        ``is_quota_full`` is derived from the counts the domain already owns
+        (``active_count`` against ``MAX_ACTIVE_PRICELISTS``) and used only to
+        present the ceiling: the service re-checks it, so a stale ``False`` here
+        can never let a sixth active list through.
+        """
+        active_count = PriceList.objects.filter(is_active=True).count()
+        return render(
+            request,
+            "pricing/price_list_create.html",
+            {
+                **_shell_context(request, "Crear lista de precios"),
+                "form": form,
+                "required_name_fields": form.required_name_fields,
+                "active_count": active_count,
+                "max_active_price_lists": MAX_ACTIVE_PRICELISTS,
+                "is_quota_full": active_count >= MAX_ACTIVE_PRICELISTS,
+            },
+        )
+
+
+# The PriceList display fields the form exposes, matching the PriceList model
+# attributes, so ``_price_list_form_initial`` mirrors a list's current values
+# into the form. The flags are intentionally absent: they are not form fields,
+# so preloading them would be dead data.
+_PRICE_LIST_FORM_FIELDS: tuple[str, ...] = ("name", "code")
+
+
+def _price_list_form_initial(price_list: PriceList) -> dict[str, Any]:
+    """Return form initial data carrying ``price_list``'s current values.
+
+    The edit form must load the list's existing name and code on GET, or a
+    submit would silently blank the code. Every form field name is a direct
+    model attribute, so mirroring the list into the form is a single mapping -
+    there is no business logic here, only preloading.
+
+    Args:
+        price_list: The PriceList whose values preload the form.
+
+    Returns:
+        A mapping of form field name to the PriceList's current value.
+    """
+    return {field: getattr(price_list, field) for field in _PRICE_LIST_FORM_FIELDS}
 
 
 @method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
 class PriceListUpdateView(View):
-    """Administrator "Editar lista de precios" form (ticket 04).
+    """Administrator "Editar lista de precios" screen (ticket 04).
 
-    Placeholder until its own ticket: editing requires
-    ``price_lists.update``; ``is_active``/``is_default`` are never form
-    fields, so this screen can only ever delegate to ``update_pricelist``.
+    Renders the editing form inside the Application Shell with the LISTAS DE
+    PRECIOS sidebar item highlighted (``active_nav = "pricing:admin_list"``).
+    Editing requires ``price_lists.update``, the same verb that promotes a list
+    to default - the screen introduces no new codename.
+
+    The form preloads the list's current name and code and edits only those, so
+    the screen can only ever delegate to ``update_pricelist``; ``is_active`` and
+    ``is_default`` are not fields, and a tampered POST parameter is ignored.
+    Keeping the flags out of the form is what stops this screen and the state
+    endpoints (ticket 06) from disagreeing: that service saves with
+    ``update_fields=["name", "code"]`` and never touches the flags, and the
+    state has its own operations with their own blocking rules (the default
+    list, a list assigned to Clients). Every list is editable, active, inactive
+    or default - editing a name or a code is data hygiene, not a state change -
+    so a soft-deactivated list still renders (200); only an unknown UUID 404s.
+
+    No quota occupancy is shown: an edit never changes the active count, so the
+    count would be decoration. Domain rejection (``PriceListNameRequiredError``)
+    re-renders the same page with the service's message attached to the name
+    field, preserving the submitted values. Success is a POST -> redirect -> GET
+    to ``pricing:detail``; the per-field ``PRICE_LIST_UPDATED`` audit rows are
+    the service's, emitted only for the fields that actually changed.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the edit placeholder in the shell."""
-        del pk
-        return _render_stub(request, "Editar lista de precios")
+        """Render the edit form preloaded with the list's current values."""
+        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        return self._render(
+            request,
+            price_list,
+            PriceListForm(initial=_price_list_form_initial(price_list)),
+        )
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Persist the edit through ``update_pricelist``, or re-render inline."""
+        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        form = PriceListForm(request.POST)
+        if not form.is_valid():
+            return self._render(request, price_list, form)
+        cleaned = form.cleaned_data
+        try:
+            price_list = update_pricelist(
+                price_list,
+                name=cleaned["name"],
+                code=cleaned["code"],
+                actor=cast(User, request.user),
+            )
+        except PriceListNameRequiredError as exc:
+            form.add_error("name", str(exc))
+        else:
+            messages.success(request, "Lista de precios actualizada correctamente.")
+            return redirect("pricing:detail", pk=price_list.pk)
+        # A rejected write rolled back inside the service, so re-read the row to
+        # render its committed state: the form keeps the submitted values, and
+        # the stored list is the source of truth for the heading and the badges.
+        return self._render(request, PriceList.objects.get(pk=pk), form)
+
+    @staticmethod
+    def _render(
+        request: HttpRequest, price_list: PriceList, form: PriceListForm
+    ) -> HttpResponse:
+        """Render the update page for GET or a rejected POST."""
+        return render(
+            request,
+            "pricing/price_list_update.html",
+            {
+                **_shell_context(request, "Editar lista de precios"),
+                "form": form,
+                "required_name_fields": form.required_name_fields,
+                "price_list": price_list,
+            },
+        )
 
 
 @method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
