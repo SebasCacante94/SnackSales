@@ -7,21 +7,26 @@ itself is untouched: price resolution, the list lifecycle, the default-list
 invariants and the 5-active quota all stay in ``services.py``, and these
 views only read and render around them.
 
-This module is currently the module's **skeleton** (ticket 01): the route
-names, paths, catalog gates, ``active_nav`` and shell placement every later
-ticket inherits. Each screen renders the shared ``pricing/stub.html``
-placeholder and the two POST endpoints answer 501 until their own ticket
-(06), so no business rule is decided here and no service is called.
+The ``Gestión de listas de precios`` table (ticket 02) is the module's first
+real screen; the remaining ones still render the shared ``pricing/stub.html``
+placeholder and the two POST endpoints answer 501 until their own ticket (06).
 """
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
+from functools import reduce
+from operator import or_
 from typing import Any, cast
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
 
@@ -29,8 +34,10 @@ from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
+    has_permission,
     require_catalog_permission,
 )
+from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
 
 PRICE_LIST_VIEW_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -57,6 +64,20 @@ PRICE_LIST_TOGGLE_PERMISSION: list[ViewDecorator] = [
 ACTIVE_NAV = "pricing:admin_list"
 
 NOT_IMPLEMENTED = "Todavía no hay una pantalla para esta operación."
+
+DEFAULT_STATUS = "activas"
+ADMIN_PRICE_LIST_PAGE_SIZE = 10
+
+# (value, Spanish label) for the status filter select; "activas" is default.
+ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("activas", "Activas"),
+    ("inactivas", "Inactivas"),
+    ("todas", "Todas"),
+)
+
+# Token-AND search field set: the list screen searches the two fields the
+# Administrator can identify a list by (name and code), per the list contract.
+PRICE_LIST_SEARCH_FIELDS: tuple[str, ...] = ("name", "code")
 
 
 def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
@@ -91,18 +112,191 @@ def _render_stub(request: HttpRequest, page_title: str) -> HttpResponse:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PriceListListState:
+    """The canonical query-string state of the price-list administration table.
+
+    Only three keys, because the list offers no column sorting in v1: ``q``
+    (search), ``status`` and ``page``. Every list interaction preserves this
+    state, so a fresh GET with the same query string restores the same table -
+    the screen holds no server-side state at all (spec-mvp, list contract).
+    """
+
+    q: str = ""
+    status: str = DEFAULT_STATUS
+    page: str = "1"
+
+    def query(self, **overrides: str) -> str:
+        """Return the URL-encoded query string for this state, with overrides.
+
+        ``status`` is always serialized so the URL is self-describing; an empty
+        ``q`` and a default ``page`` of 1 are omitted because a fresh GET
+        restores them anyway. Around a hypothetical page-3 search, dropping
+        ``page`` on an override is what makes search/filter changes reset
+        pagination without the caller having to remember to strip it.
+        "Limpiar filtros" is the one explicit reset: it links to the bare
+        ``pricing:admin_list`` URL.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        parts: list[tuple[str, str]] = []
+        if data["q"]:
+            parts.append(("q", data["q"]))
+        parts.append(("status", data["status"]))
+        if data["page"] != "1":
+            parts.append(("page", data["page"]))
+        return urlencode(parts)
+
+    def url(self, **overrides: str) -> str:
+        """Return the absolute ``pricing:admin_list`` URL for this state."""
+        query = self.query(**overrides)
+        return (
+            f"{reverse('pricing:admin_list')}?{query}"
+            if query
+            else reverse("pricing:admin_list")
+        )
+
+
+def _price_list_token_query(token: str) -> Q:
+    """Return the combined ``icontains`` OR for one token across the fields."""
+    return reduce(
+        or_, (Q(**{f"{field}__icontains": token}) for field in PRICE_LIST_SEARCH_FIELDS)
+    )
+
+
+def _parse_admin_list_state(request: HttpRequest) -> PriceListListState:
+    """Build the canonical list state from a GET query string.
+
+    An unknown ``status`` and a non-numeric ``page`` fall back to their
+    defaults. Normalizing once here keeps the rest of the view free of
+    defensive parsing and stops a junk parameter from being echoed back into
+    the list's own links.
+    """
+    get = request.GET
+    status = get.get("status", DEFAULT_STATUS)
+    if status not in dict(ADMIN_STATUS_CHOICES):
+        status = DEFAULT_STATUS
+    page = get.get("page", "1")
+    return PriceListListState(
+        q=get.get("q", "").strip(),
+        status=status,
+        page=page if page.isdigit() else "1",
+    )
+
+
+def _admin_list_queryset(state: PriceListListState) -> QuerySet[PriceList]:
+    """Return the filtered, deterministically ordered PriceList queryset.
+
+    The two counters the table shows are annotated here, each with
+    ``distinct=True`` because a single row joins both ``items`` and ``clients``:
+    without it the cross-product would inflate both numbers. Ordering is fixed
+    by name (the model ordering) with ``pk`` as a tie-breaker, so pagination
+    stays stable when two lists share a name and no query parameter can change
+    it - v1 has no column sorting.
+    """
+    price_lists = PriceList.objects.annotate(
+        items_count=Count("items", distinct=True),
+        clients_count=Count("clients", distinct=True),
+    )
+    if state.status == "activas":
+        price_lists = price_lists.filter(is_active=True)
+    elif state.status == "inactivas":
+        price_lists = price_lists.filter(is_active=False)
+    for token in state.q.split():
+        price_lists = price_lists.filter(_price_list_token_query(token))
+    return price_lists.order_by("name", "pk")
+
+
 @method_decorator(PRICE_LIST_VIEW_PERMISSION, name="dispatch")
 class PriceListAdminListView(View):
-    """Administrator "Gestión de listas de precios" list (ticket 02).
+    """Administrator "Gestión de listas de precios" table in the shell.
 
-    Placeholder until its own ticket: reads require ``price_lists.view``, and
-    the screen is reached from the Administrator sidebar instead of the
-    Django Admin changelist (ADR 0009).
+    Fully query-string driven (``q``, ``status``, ``page``): a fresh GET
+    restores the same table, so the view holds no server-side state. Reading
+    requires ``price_lists.view``; the create, edit, promotion and
+    state-toggle entries are additionally gated by ``price_lists.create``,
+    ``price_lists.update`` and ``price_lists.delete``.
+
+    The active-quota occupancy is computed here and handed to the template as
+    two numbers, together with ``MAX_ACTIVE_PRICELISTS`` from the domain: the
+    "5" is a domain constant and is never re-decided in the view or the
+    template.
+
+    Row blocking (default list, assigned Clients) is *preventive UX*, decided
+    per row in the row template from the row's own state and the counts
+    annotated here - the spec calls these row rules preventive precisely so an
+    impossible entry is never offered. The rules themselves stay untouched in
+    ``services.py``: the domain remains the authority on the POST, which is why
+    this ticket ships no endpoint and no service call.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the list placeholder in the shell."""
-        return _render_stub(request, "Gestión de listas de precios")
+        """Render the filtered, paginated administrator table."""
+        user = cast(User, request.user)
+        state = _parse_admin_list_state(request)
+        paginator = Paginator(_admin_list_queryset(state), ADMIN_PRICE_LIST_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
+
+        page_links: list[dict[str, Any]] = []
+        for item in paginator.get_elided_page_range(
+            page_obj.number, on_each_side=1, on_ends=1
+        ):
+            if str(item) == str(paginator.ELLIPSIS):
+                page_links.append(
+                    {
+                        "number": None,
+                        "href": "",
+                        "is_current": False,
+                        "is_ellipsis": True,
+                    }
+                )
+            else:
+                page_links.append(
+                    {
+                        "number": item,
+                        "href": state.url(page=str(item)),
+                        "is_current": item == page_obj.number,
+                        "is_ellipsis": False,
+                    }
+                )
+
+        can_create = has_permission(user, "price_lists.create")
+        can_update = has_permission(user, "price_lists.update")
+        can_toggle = has_permission(user, "price_lists.delete")
+        context = {
+            **_shell_context(request, "Gestión de listas de precios"),
+            "q": state.q,
+            "status": state.status,
+            "price_lists": page_obj.object_list,
+            "page_obj": page_obj,
+            "status_choices": ADMIN_STATUS_CHOICES,
+            "page_links": page_links,
+            "previous_url": (
+                state.url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                state.url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
+            "clear_url": reverse("pricing:admin_list"),
+            "total_count": paginator.count,
+            "active_count": PriceList.objects.filter(is_active=True).count(),
+            "max_active_price_lists": MAX_ACTIVE_PRICELISTS,
+            "catalog_empty": not PriceList.objects.exists(),
+            "can_create": can_create,
+            "can_update": can_update,
+            "can_toggle": can_toggle,
+            # The shared dialog is included whenever at least one row can carry
+            # a trigger: the state triggers need ``price_lists.delete`` and the
+            # promotion trigger needs ``price_lists.update``. Gating it on
+            # ``price_lists.delete`` alone would render a "Marcar como
+            # predeterminada" button with no dialog to open - a dead button.
+            "show_status_modal": can_toggle or can_update,
+        }
+        return render(request, "pricing/admin_price_list.html", context)
 
 
 @method_decorator(PRICE_LIST_VIEW_PERMISSION, name="dispatch")

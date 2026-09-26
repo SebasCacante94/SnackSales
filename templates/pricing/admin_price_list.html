@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+
+{% block title %}Gestión de listas de precios - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-6xl mx-auto space-y-4">
+    {# ── Header: title + quota occupancy + create action ─────────── #}
+    {# The quota numbers arrive computed (active_count / the domain's     #}
+    {# MAX_ACTIVE_PRICELISTS); the template never counts and never knows #}
+    {# the ceiling - the domain owns the rule (spec-mvp, list contract). #}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Gestión de listas de precios</h2>
+        <p class="text-sm text-gray-500">{{ total_count }} lista{{ total_count|pluralize:"s" }}</p>
+        <p class="mt-1 inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
+          {{ active_count }} de {{ max_active_price_lists }} listas activas
+        </p>
+      </div>
+      {% if can_create %}
+        <a href="{% url 'pricing:create' %}"
+           class="inline-flex items-center rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+          + Nueva lista
+        </a>
+      {% endif %}
+    </div>
+
+    {% if not catalog_empty %}
+      {# ── Live search (carries the current filter, never the page) ── #}
+      {# Swaps only #price-list-results so the input keeps focus and the   #}
+      {# quota header is not re-rendered; the URL updates via hx-push-url.  #}
+      <form method="get" action="{% url 'pricing:admin_list' %}">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="search" name="q" value="{{ q }}"
+               placeholder="Buscar por nombre o código"
+               class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+               hx-get="{% url 'pricing:admin_list' %}"
+               hx-trigger="input changed delay:300ms"
+               hx-include="closest form"
+               hx-target="#price-list-results"
+               hx-select="#price-list-results"
+               hx-swap="outerHTML"
+               hx-push-url="true">
+      </form>
+
+      {# ── Status filter (applied on explicit submit) ──────────────── #}
+      <form method="get" action="{% url 'pricing:admin_list' %}"
+            class="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="q" value="{{ q }}">
+        <label class="block text-xs font-medium text-gray-600">
+          Estado
+          <select name="status" class="mt-1 rounded border border-gray-300 px-3 py-2 text-sm">
+            {% for value, label in status_choices %}
+              <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit"
+                class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+          Filtrar
+        </button>
+        <a href="{{ clear_url }}"
+           class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          Limpiar filtros
+        </a>
+      </form>
+
+      {# ── Results region (surgical HTMX swap target) ──────────────── #}
+      <section id="price-list-results" aria-live="polite">
+        {% if price_lists %}
+          <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+            <table class="min-w-full text-sm">
+              <thead>
+                {# Fixed ordering by name: no sortable columns in v1, so the #}
+                {# header never claims an order it cannot change.          #}
+                <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                  <th scope="col" class="px-3 py-2 font-semibold">Nombre</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Código</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Estado</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Productos con precio</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Clientes asignados</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for price_list in price_lists %}
+                  {% include "pricing/_admin_price_list_row.html" %}
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          {% if page_obj.paginator.num_pages > 1 %}
+            <nav aria-label="Paginación" class="flex items-center justify-between">
+              {% if previous_url %}
+                <a href="{{ previous_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Anterior
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+              {% endif %}
+
+              <div class="flex items-center gap-1">
+                {% for link in page_links %}
+                  {% if link.is_ellipsis %}
+                    <span class="px-2 text-gray-400">...</span>
+                  {% elif link.is_current %}
+                    <span aria-current="page"
+                          class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                  {% else %}
+                    <a href="{{ link.href }}"
+                       class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                  {% endif %}
+                {% endfor %}
+              </div>
+
+              {% if next_url %}
+                <a href="{{ next_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Siguiente
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+              {% endif %}
+            </nav>
+          {% endif %}
+        {% else %}
+          {# ── Filters match nothing, but lists exist ────────────────── #}
+          <div class="rounded-lg border border-amber-300 bg-amber-50 p-12 text-center">
+            <p class="text-amber-800">No hay listas que coincidan</p>
+            <a href="{{ clear_url }}"
+               class="mt-4 inline-block rounded border border-amber-400 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">
+              Limpiar filtros
+            </a>
+          </div>
+        {% endif %}
+      </section>
+    {% else %}
+      {# ── Empty catalog (no PriceList at all) ─────────────────────── #}
+      <div class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+        <p class="text-gray-600">Aún no hay listas de precios</p>
+        {% if can_create %}
+          <a href="{% url 'pricing:create' %}"
+             class="mt-4 inline-block rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Crear lista
+          </a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+
+  {# ── Shared confirmation dialog (generalized in ADR 0009) ──────────── #}
+  {# Included once, and only when at least one row can carry a trigger.    #}
+  {% if show_status_modal %}
+    {% include "components/status_modal.html" %}
+  {% endif %}
+{% endblock %}

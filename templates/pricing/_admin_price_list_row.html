@@ -1,0 +1,111 @@
+{# ── One PriceList row (ticket 02) ──────────────────────────────────── #}
+{# Row rules are UX-preventive: the service is the authority (spec-mvp,   #}
+{# row rules). A blocked state shows *why* in place of the action it would #}
+{# replace - never a disabled button, never a tooltip - and the reason is #}
+{# plain visible text. Entries are authorized by their own codename:       #}
+{# Ver (view), Editar (update), Desactivar/Activar (delete), Marcar como   #}
+{# predeterminada (update). The triggers carry the shared dialog contract   #}
+{# and point at the ticket-06 endpoints.                                   #}
+<tr id="price-list-row-{{ price_list.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
+  <td class="px-3 py-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <a href="{% url 'pricing:detail' price_list.pk %}"
+         class="font-medium text-gray-900 hover:text-blue-600">
+        {{ price_list.name }}
+      </a>
+      {% if price_list.is_default %}
+        <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Predeterminada</span>
+      {% endif %}
+    </div>
+  </td>
+  <td class="px-3 py-2 text-gray-600">{{ price_list.code|default:"-" }}</td>
+  <td class="px-3 py-2">
+    {% if price_list.is_active %}
+      <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activa</span>
+    {% else %}
+      <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactiva</span>
+    {% endif %}
+  </td>
+  <td class="px-3 py-2 text-gray-600">{{ price_list.items_count }}</td>
+  {# Informative, read-only counter: Clients are never reassigned from here #}
+  {# (reassignment belongs to the Clients module alone, spec US 14).       #}
+  <td class="px-3 py-2 text-gray-600">{{ price_list.clients_count }}</td>
+  <td class="px-3 py-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <a href="{% url 'pricing:detail' price_list.pk %}"
+         class="inline-flex items-center rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+        Ver
+      </a>
+
+      {% if can_update %}
+        <a href="{% url 'pricing:update' price_list.pk %}"
+           class="inline-flex items-center rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+          Editar
+        </a>
+      {% endif %}
+
+      {% if can_toggle %}
+        {% if price_list.is_active %}
+          {# The default list is untouchable (BR-013) and a list with assigned #}
+          {# Clients cannot be deactivated either (BR-014): each reason      #}
+          {# replaces the entry instead of offering a dead button, and both   #}
+          {# are shown when a default list also has Clients.                  #}
+          {% if price_list.is_default %}
+            <span class="text-xs text-gray-500">La lista predeterminada no puede desactivarse</span>
+          {% endif %}
+          {% if price_list.clients_count %}
+            <span class="text-xs text-gray-500">En uso por {{ price_list.clients_count }} cliente{{ price_list.clients_count|pluralize:"s" }}</span>
+          {% endif %}
+          {% if not price_list.is_default and not price_list.clients_count %}
+            <button type="button"
+                    data-confirm-open
+                    data-confirm-title="Desactivar lista de precios"
+                    data-confirm-entity="{{ price_list.name }}"
+                    data-confirm-body="Las ventas nuevas dejarán de usar sus precios. Las ventas ya registradas no se modifican."
+                    data-confirm-label="Desactivar"
+                    data-confirm-tone="danger"
+                    data-confirm-url="{% url 'pricing:toggle_status' price_list.pk %}"
+                    data-confirm-target="#price-list-row-{{ price_list.pk }}"
+                    data-confirm-field-action="deactivate"
+                    data-confirm-field-scope="list"
+                    class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+              Desactivar
+            </button>
+          {% endif %}
+        {% else %}
+          {# Reactivation respects the quota, revalidated by the service; the #}
+          {# list is inactive, so no promotion is offered here.             #}
+          <button type="button"
+                  data-confirm-open
+                  data-confirm-title="Activar lista de precios"
+                  data-confirm-entity="{{ price_list.name }}"
+                  data-confirm-body="Volverá a estar disponible para las ventas nuevas, siempre que haya cupo disponible."
+                  data-confirm-label="Activar"
+                  data-confirm-url="{% url 'pricing:toggle_status' price_list.pk %}"
+                  data-confirm-target="#price-list-row-{{ price_list.pk }}"
+                  data-confirm-field-action="activate"
+                  data-confirm-field-scope="list"
+                  class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+            Activar
+          </button>
+        {% endif %}
+      {% endif %}
+
+      {# Promotion is a native POST ending in a redirect, so the trigger uses #}
+      {# the dialog's form mode and carries no swap target (spec, set-default). #}
+      {% if can_update and price_list.is_active and not price_list.is_default %}
+        <button type="button"
+                data-confirm-open
+                data-confirm-title="¿Deseas marcar esta lista como predeterminada?"
+                data-confirm-entity="{{ price_list.name }}"
+                data-confirm-body="La lista predeterminada actual dejará de serlo. Sus precios y estado no se modificarán."
+                data-confirm-label="Sí, marcar como predeterminada"
+                data-confirm-mode="form"
+                data-confirm-url="{% url 'pricing:set_default' price_list.pk %}"
+                class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+          Marcar como predeterminada
+        </button>
+      {% endif %}
+    </div>
+  </td>
+</tr>
