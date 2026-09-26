@@ -7,9 +7,10 @@ itself is untouched: price resolution, the list lifecycle, the default-list
 invariants and the 5-active quota all stay in ``services.py``, and these
 views only read and render around them.
 
-The ``Gestión de listas de precios`` table (ticket 02) is the module's first
-real screen; the remaining ones still render the shared ``pricing/stub.html``
-placeholder and the two POST endpoints answer 501 until their own ticket (06).
+The ``Gestión de listas de precios`` table (ticket 02) and the read-only
+detail screen (ticket 03) are the module's first real screens; the remaining
+ones still render the shared ``pricing/stub.html`` placeholder and the two POST
+endpoints answer 501 until their own ticket (06).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -38,6 +39,7 @@ from apps.accounts.permissions import (
     require_catalog_permission,
 )
 from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
+from apps.products.models import Product
 
 PRICE_LIST_VIEW_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -79,6 +81,12 @@ ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
 # Administrator can identify a list by (name and code), per the list contract.
 PRICE_LIST_SEARCH_FIELDS: tuple[str, ...] = ("name", "code")
 
+# The id of the detail screen's status fragment. The view owns it because
+# ticket 06 both re-renders that fragment in place (``scope=detail``) and
+# swaps it, so the id is a contract between the page and the endpoint rather
+# than a literal living in two templates.
+DETAIL_STATUS_AREA_ID = "price-list-status-area"
+
 
 def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
     """Build the Application Shell context shared by the pricing views.
@@ -93,6 +101,28 @@ def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
         "active_nav": ACTIVE_NAV,
         "page_title": page_title,
     }
+
+
+def _status_modal_included(*, can_update: bool, can_toggle: bool) -> bool:
+    """Whether a screen must include the shared confirmation dialog.
+
+    Decided by permission, not by the list's state: the ticket's rule
+    "include the dialog with ``price_lists.delete``" contradicts its own "no
+    dead buttons", because the promotion trigger is gated by
+    ``price_lists.update`` - including the dialog only with ``delete`` would
+    leave a "Marcar como predeterminada" button with no dialog to open. Ticket
+    02 took the same resolution for the table.
+
+    Deliberately *not* refined per list: whether a given list can actually
+    render a trigger also depends on the blocking rules (default list, Clients
+    assigned), and mirroring those in the view would duplicate domain decisions
+    in the presentation layer and let the two disagree. A viewer who can mutate
+    a module may therefore get a dialog no trigger opens - inert, and the only
+    safe direction to err in; a trigger with no dialog is a dead button.
+
+    Both screens ask this one function instead of deciding twice.
+    """
+    return can_toggle or can_update
 
 
 def _render_stub(request: HttpRequest, page_title: str) -> HttpResponse:
@@ -207,6 +237,29 @@ def _admin_list_queryset(state: PriceListListState) -> QuerySet[PriceList]:
     return price_lists.order_by("name", "pk")
 
 
+def _detail_queryset() -> QuerySet[PriceList]:
+    """Return the annotated queryset that backs the detail screen.
+
+    Three numbers, all local counts that the template never computes:
+    ``items_count`` (the list's own prices), ``clients_count`` (its assigned
+    Clients, which also decides the deactivation blocker) and
+    ``active_priced_count`` (how much of the *active* catalog this list prices).
+    The filtered aggregate must still be ``distinct`` because the same row also
+    joins ``clients``, whose multiplicity would otherwise inflate it.
+
+    The detail status fragment re-renders the same annotations on a state
+    change (ticket 06), so they live in one place: the screen and its fragment
+    can never disagree about the numbers.
+    """
+    return PriceList.objects.annotate(
+        items_count=Count("items", distinct=True),
+        clients_count=Count("clients", distinct=True),
+        active_priced_count=Count(
+            "items", filter=Q(items__product__is_active=True), distinct=True
+        ),
+    )
+
+
 @method_decorator(PRICE_LIST_VIEW_PERMISSION, name="dispatch")
 class PriceListAdminListView(View):
     """Administrator "Gestión de listas de precios" table in the shell.
@@ -289,12 +342,9 @@ class PriceListAdminListView(View):
             "can_create": can_create,
             "can_update": can_update,
             "can_toggle": can_toggle,
-            # The shared dialog is included whenever at least one row can carry
-            # a trigger: the state triggers need ``price_lists.delete`` and the
-            # promotion trigger needs ``price_lists.update``. Gating it on
-            # ``price_lists.delete`` alone would render a "Marcar como
-            # predeterminada" button with no dialog to open - a dead button.
-            "show_status_modal": can_toggle or can_update,
+            "show_status_modal": _status_modal_included(
+                can_update=can_update, can_toggle=can_toggle
+            ),
         }
         return render(request, "pricing/admin_price_list.html", context)
 
@@ -303,15 +353,58 @@ class PriceListAdminListView(View):
 class PriceListDetailView(View):
     """Read-only PriceList detail screen (ticket 03).
 
-    Placeholder until its own ticket: reading requires ``price_lists.view``,
-    and the UUID resolution (including the 404 for an unknown one) is that
-    ticket's business, not this skeleton's.
+    The stable reading surface of a list: its identity (name, code, the
+    "Predeterminada" and "Activa"/"Inactiva" badges, creation date), the
+    active-quota occupancy, an informative price summary, and the Clients
+    currently assigned to it. Reading requires ``price_lists.view``; the three
+    ``price_lists.update`` entries (edit name/code, manage prices, promote to
+    default) and the ``price_lists.delete`` state toggle are each authorized by
+    their own codename, so access to the module never enables an operation.
+
+    The screen is read-only by construction: it writes nothing and calls no
+    service. The assigned Clients are *information* - reassignment belongs to
+    the Clients module alone - and the price summary counts this list's items
+    against the active catalog without ever resolving a per-Product price,
+    which is exclusively ``resolve_price``'s job.
+
+    Because deactivation is logical (BR-009), an inactive list still renders
+    (200) and stays fully administrable; only an unknown UUID 404s.
+
+    State blocking (the default list, a list assigned to Clients) is the same
+    preventive UX the table renders, decided from the list's own state and the
+    annotated counts: the reason is shown where the state entry would be, never
+    as a dead button. The rules themselves stay untouched in ``services.py``,
+    which stays the authority on the POST (ticket 06).
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the detail placeholder in the shell."""
-        del pk
-        return _render_stub(request, "Detalle de lista de precios")
+        """Render the detail page for ``pk``."""
+        user = cast(User, request.user)
+        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        can_update = has_permission(user, "price_lists.update")
+        can_toggle = has_permission(user, "price_lists.delete")
+        return render(
+            request,
+            "pricing/price_list_detail.html",
+            {
+                **_shell_context(request, "Detalle de lista de precios"),
+                "price_list": price_list,
+                # Read-only relation traversal: no import of the customers app
+                # and no write. Clients are ordered by business name (the model
+                # ordering) with a ``pk`` tie-breaker, so two shops sharing a
+                # name never swap places between renders.
+                "clients": price_list.clients.order_by("business_name", "pk"),
+                "active_count": PriceList.objects.filter(is_active=True).count(),
+                "max_active_price_lists": MAX_ACTIVE_PRICELISTS,
+                "active_products_count": Product.objects.filter(is_active=True).count(),
+                "status_area_id": DETAIL_STATUS_AREA_ID,
+                "can_update": can_update,
+                "can_toggle": can_toggle,
+                "show_status_modal": _status_modal_included(
+                    can_update=can_update, can_toggle=can_toggle
+                ),
+            },
+        )
 
 
 @method_decorator(PRICE_LIST_CREATE_PERMISSION, name="dispatch")

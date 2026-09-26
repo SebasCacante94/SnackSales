@@ -1,0 +1,64 @@
+{# ── PriceList state entry: list row and detail screen ───────────────────── #}
+{# One operation, one fragment. Both the table row (ticket 02) and the detail #}
+{# header (ticket 03) must offer exactly the same state entry, under the same #}
+{# ``price_lists.delete`` gate, with the same preventive rules - so the rules  #}
+{# and the copy live here instead of being copied per screen. A rule that    #}
+{# drifts between the two surfaces is a bug the Administrator sees as a dead  #}
+{# button, which is precisely what the blocking reasons exist to prevent.    #}
+{#                                                                             #}
+{# Contract: ``price_list`` (with ``items_count``/``clients_count``            #}
+{# annotations) and ``can_toggle`` from the caller, plus two parameters:      #}
+{#                                                                             #}
+{# - ``swap_target_id``: the id of the fragment the ticket-06 endpoint re-    #}
+{#   renders, which differs per screen (the row id vs. the detail status      #}
+{#   area);                                                                   #}
+{# - ``scope``: which screen asked, so the endpoint knows which fragment to   #}
+{#   answer with.                                                             #}
+{#                                                                             #}
+{# The rules themselves are UX-preventive mirrors: the service is the        #}
+{# authority (spec-mvp, row rules). The default list is untouchable (BR-013)  #}
+{# and a list with assigned Clients cannot be deactivated (BR-014), so each   #}
+{# reason replaces the entry rather than offering a dead button, and both are #}
+{# shown when a default list also has Clients.                                #}
+{% if can_toggle %}
+  {% if price_list.is_active %}
+    {% if price_list.is_default %}
+      <span class="text-xs text-gray-500">La lista predeterminada no puede desactivarse</span>
+    {% endif %}
+    {% if price_list.clients_count %}
+      <span class="text-xs text-gray-500">En uso por {{ price_list.clients_count }} cliente{{ price_list.clients_count|pluralize:"s" }}</span>
+    {% endif %}
+    {% if not price_list.is_default and not price_list.clients_count %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Desactivar lista de precios"
+              data-confirm-entity="{{ price_list.name }}"
+              data-confirm-body="Las ventas nuevas dejarán de usar sus precios. Las ventas ya registradas no se modifican."
+              data-confirm-label="Desactivar"
+              data-confirm-tone="danger"
+              data-confirm-url="{% url 'pricing:toggle_status' price_list.pk %}"
+              data-confirm-target="#{{ swap_target_id }}"
+              data-confirm-field-action="deactivate"
+              data-confirm-field-scope="{{ scope }}"
+              class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+        Desactivar
+      </button>
+    {% endif %}
+  {% else %}
+    {# Reactivation respects the quota, revalidated by the service; an inactive #}
+    {# list is fully administrable, never read-only, and can never be promoted. #}
+    <button type="button"
+            data-confirm-open
+            data-confirm-title="Activar lista de precios"
+            data-confirm-entity="{{ price_list.name }}"
+            data-confirm-body="Volverá a estar disponible para las ventas nuevas, siempre que haya cupo disponible."
+            data-confirm-label="Activar"
+            data-confirm-url="{% url 'pricing:toggle_status' price_list.pk %}"
+            data-confirm-target="#{{ swap_target_id }}"
+            data-confirm-field-action="activate"
+            data-confirm-field-scope="{{ scope }}"
+            class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+      Activar
+    </button>
+  {% endif %}
+{% endif %}

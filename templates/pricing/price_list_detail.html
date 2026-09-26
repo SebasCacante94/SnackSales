@@ -1,0 +1,123 @@
+{# ── PriceList detail (ticket 03) ───────────────────────────────────────── #}
+{# The reading surface of one list: identity and badges, quota occupancy, an  #}
+{# informative price summary, and the assigned Clients as information. The   #}
+{# screen writes nothing; every entry is authorized by its own codename and   #}
+{# points either at another screen (edit, price grid) or at the shared       #}
+{# confirmation component (state, promotion). All counts arrive computed from #}
+{# the view - the template never counts, and the quota ceiling is the        #}
+{# domain's constant, never a literal here.                                  #}
+{% extends "base.html" %}
+
+{% block title %}{{ price_list.name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-3xl mx-auto space-y-4">
+    <a href="{% url 'pricing:admin_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Gestión de listas de precios
+    </a>
+
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 px-4 py-4">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-xl font-semibold text-gray-900">{{ price_list.name }}</h1>
+            {% if price_list.is_default %}
+              <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Predeterminada</span>
+            {% endif %}
+            {% include "pricing/_price_list_detail_status.html" %}
+          </div>
+          <p class="mt-1 text-sm text-gray-500">Creado el {{ price_list.created_at|date:"d/m/Y" }}</p>
+          {# Occupancy is a domain fact, legible wherever a list is assessed. #}
+          <p class="mt-1 inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
+            {{ active_count }} de {{ max_active_price_lists }} listas activas
+          </p>
+        </div>
+        {# Promotion is a native POST ending in a redirect, so the trigger uses #}
+        {# the dialog's form mode and carries no swap target. It is offered    #}
+        {# only where the domain would accept it: an inactive list cannot be  #}
+        {# promoted and the default list is already the default.             #}
+        {% if can_update %}
+          <div class="flex flex-wrap items-center gap-2">
+            {% include "pricing/_price_list_promote_trigger.html" %}
+            <a href="{% url 'pricing:update' price_list.pk %}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Editar lista
+            </a>
+          </div>
+        {% endif %}
+      </div>
+
+      <dl>
+        <div class="grid grid-cols-3 gap-4 border-b border-gray-100 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Nombre</dt>
+          <dd class="col-span-2 text-sm text-gray-900">{{ price_list.name }}</dd>
+        </div>
+        <div class="grid grid-cols-3 gap-4 px-4 py-3">
+          <dt class="text-sm font-medium text-gray-500">Código</dt>
+          {# The code is optional and free-form (FR-026); an empty one says so #}
+          {# instead of rendering a blank cell.                               #}
+          <dd class="col-span-2 text-sm text-gray-900">{{ price_list.code|default:"—" }}</dd>
+        </div>
+      </dl>
+    </div>
+
+    {# ── Price summary: coverage, not an editor ────────────────────────── #}
+    {# Two local counts - this list's own prices and the active catalog. This #}
+    {# is deliberately not a resolution per Product: explaining the default  #}
+    {# list fallback would reimplement ``resolve_price`` in a template.      #}
+    <div class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-gray-900">Precios</h2>
+          <p class="mt-1 text-sm text-gray-600">
+            {{ price_list.items_count }} producto{{ price_list.items_count|pluralize:"s" }} con precio
+          </p>
+          <p class="text-sm text-gray-600">
+            {{ price_list.active_priced_count }} de {{ active_products_count }} producto{{ active_products_count|pluralize:"s" }} activo{{ active_products_count|pluralize:"s" }} {{ active_products_count|pluralize:"tiene,tienen" }} precio definido en esta lista
+          </p>
+        </div>
+        {% if can_update %}
+          <a href="{% url 'pricing:manage_items' price_list.pk %}"
+             class="inline-flex items-center rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-700">
+            Gestionar precios
+          </a>
+        {% endif %}
+      </div>
+    </div>
+
+    {# ── Assigned Clients: information only ────────────────────────────── #}
+    {# The Client -> PriceList relation is owned by the Clients module, so    #}
+    {# this section is deliberately read-only: it answers "who uses this      #}
+    {# list?" and offers no way to change the answer from here.               #}
+    <div class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+      <h2 class="text-base font-semibold text-gray-900">Clientes con esta lista</h2>
+      {% if clients %}
+        <ul class="mt-2 divide-y divide-gray-100">
+          {% for client in clients %}
+            <li class="py-2">
+              <a href="{% url 'customers:detail' client.pk %}"
+                 class="font-medium text-gray-900 hover:text-blue-600">
+                {{ client.display_name }}
+              </a>
+              {% if client.code %}
+                <span class="ml-2 text-sm text-gray-500">{{ client.code }}</span>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        <p class="mt-2 text-sm text-gray-500">
+          La reasignación de listas de precios se hace en Gestión de clientes.
+        </p>
+      {% else %}
+        <p class="mt-2 text-sm text-gray-500">Sin clientes asignados</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {# ── Shared confirmation dialog (generalized in ADR 0009) ──────────── #}
+  {# Included once, and only when at least one trigger can be rendered.    #}
+  {% if show_status_modal %}
+    {% include "components/status_modal.html" %}
+  {% endif %}
+{% endblock %}

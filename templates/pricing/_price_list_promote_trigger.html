@@ -1,0 +1,19 @@
+{# ── PriceList promotion trigger: list row and detail screen ──────────────── #}
+{# Promotion is the second state change of a list and, like the state entry, #}
+{# must be offered under exactly the same condition and copy on both screens  #}
+{# (``price_lists.update``, and only while the list is active and not already #}
+{# the default), so it is one fragment with no parameters: a native POST ends  #}
+{# in a redirect, hence ``mode="form"``, no swap target and no hidden fields. #}
+{% if can_update and price_list.is_active and not price_list.is_default %}
+  <button type="button"
+          data-confirm-open
+          data-confirm-title="¿Deseas marcar esta lista como predeterminada?"
+          data-confirm-entity="{{ price_list.name }}"
+          data-confirm-body="La lista predeterminada actual dejará de serlo. Sus precios y estado no se modificarán."
+          data-confirm-label="Sí, marcar como predeterminada"
+          data-confirm-mode="form"
+          data-confirm-url="{% url 'pricing:set_default' price_list.pk %}"
+          class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+    Marcar como predeterminada
+  </button>
+{% endif %}
