@@ -33,13 +33,12 @@
             {{ active_count }} de {{ max_active_price_lists }} listas activas
           </p>
         </div>
-        {# Promotion is a native POST ending in a redirect, so the trigger uses #}
-        {# the dialog's form mode and carries no swap target. It is offered    #}
-        {# only where the domain would accept it: an inactive list cannot be  #}
-        {# promoted and the default list is already the default.             #}
+        {# Only the edit link lives here. The promotion trigger is inside the #}
+        {# status area on purpose: its visibility depends on ``is_active``, so #}
+        {# it must be re-rendered by the same ``scope=detail`` swap that changes #}
+        {# the state, instead of going stale the moment a list is deactivated.  #}
         {% if can_update %}
           <div class="flex flex-wrap items-center gap-2">
-            {% include "pricing/_price_list_promote_trigger.html" %}
             <a href="{% url 'pricing:update' price_list.pk %}"
                class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
               Editar lista

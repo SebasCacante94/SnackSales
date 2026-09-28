@@ -10,9 +10,10 @@ These tests assert over the HTTP seam, i.e. what the browser receives:
 permission gating, columns and badges, the quota indicator, search and filter
 semantics, fixed ordering, pagination, the query-string round trip, the two
 empty states, the inline blocking reasons, the permission-conditioned row
-entries and the ``data-confirm-*`` contract of the triggers. The triggers still
-point at the 501 stubs of ticket 06 - this ticket ships no endpoint - and no
-JavaScript is executed here.
+entries and the ``data-confirm-*`` contract of the triggers. The triggers point
+at the endpoints of ticket 06, whose own behavior is covered in
+``test_status_toggle_views.py`` and ``test_set_default_views.py``; no JavaScript
+is executed here.
 
 The test database always contains the one active default list seeded by data
 migration ``0005``, so the helpers that assert on exact row counts or on an

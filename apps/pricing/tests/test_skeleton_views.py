@@ -3,9 +3,9 @@
 Ticket 01 is the module's guardian, not its functionality: it lands the
 agreed names, paths, catalog gates, ``active_nav`` and Application Shell
 placement that every later pricing ticket (list, detail, create/update, price
-grid, state/default) inherits instead of re-deriving. The screens themselves
-are placeholders and the two POST endpoints answer 501 until their own ticket,
-so what is asserted here is the *contract*, not behavior:
+grid, state/default) inherits instead of re-deriving. Each screen replaced its
+placeholder in its own ticket, so what is asserted here is the *contract* the
+guardian fixed, not behavior:
 
 - the seven ``pricing:*`` routes exist at the documented Spanish paths;
 - every page view renders inside the Application Shell with
@@ -15,20 +15,21 @@ so what is asserted here is the *contract*, not behavior:
 - each view is gated by the catalog codename of its own route
   (``price_lists.view`` / ``create`` / ``update`` / ``delete``) after
   ``login_required``, with no new codename;
-- the POST endpoints reject any other method and answer 501 for a permitted
-  POST, without touching the domain (their 404/400 resolution order lands
-  with ticket 06);
+- the two POST endpoints reject any other method, and a POST without their
+  codename is refused;
 - the Administrator sidebar item points at ``pricing:admin_list`` while the
   dashboard module card still points at the Django Admin changelist
   (navigation assertions live in ``apps/accounts/tests/test_navigation.py``).
 
 Screens stop being placeholders one ticket at a time: ``admin_list`` in ticket
-02, ``detail`` in ticket 03, ``create``/``update`` in ticket 04 and
-``manage_items`` in ticket 05 replaced ``pricing/stub.html`` with real content,
-so their own test modules now own their behavior. This module keeps asserting
-only the contract ticket 01 fixed for all seven routes (paths, gates, shell
-placement, ``active_nav``) - which is exactly why the pk-scoped routes that have
-landed need a real ``PriceList`` here instead of any UUID.
+02, ``detail`` in ticket 03, ``create``/``update`` in ticket 04, ``manage_items``
+in ticket 05 and the two state endpoints in ticket 06 replaced
+``pricing/stub.html`` and the 501 stubs with real content, so their own test
+modules now own their behavior (transitions, idempotency, the domain
+rejections and the PRG). This module keeps asserting only the contract ticket 01
+fixed for all seven routes (paths, gates, shell placement, ``active_nav``) -
+which is exactly why every pk-scoped route, those endpoints included, now needs
+a real ``PriceList`` here instead of any UUID.
 """
 
 import re
@@ -68,9 +69,11 @@ _POST_ENDPOINTS = (
     _Route("set_default", "price_lists.update", needs_pk=True),
 )
 
-# Page routes that have left the skeleton and now resolve their pk (an unknown
-# UUID is a 404, which those tickets assert with their own coverage).
-_RESOLVED_PK_PAGES = frozenset({"detail", "update", "manage_items"})
+# Routes that have left the skeleton and now resolve their pk (an unknown UUID
+# is a 404, which those tickets assert with their own coverage).
+_RESOLVED_PK_ROUTES = frozenset(
+    {"detail", "update", "manage_items", "toggle_status", "set_default"}
+)
 
 _ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
 
@@ -78,17 +81,17 @@ _ROUTES_BY_NAME = {route.name: route for route in _PAGE_VIEWS + _POST_ENDPOINTS}
 
 
 def _url(route: _Route | str) -> str:
-    """Return the URL of a route, with a real pk once the screen resolves it.
+    """Return the URL of a route, with a real pk once the route resolves it.
 
-    The remaining placeholder screens ignore the pk entirely, so any uuid
-    reverses a pk route. ``detail`` (ticket 03), ``update`` (ticket 04) and
-    ``manage_items`` (ticket 05) load their PriceList, so they need one that
-    exists; the seeded default list from migration ``0005`` is never touched.
+    Every route that has left the skeleton loads its PriceList, so it needs one
+    that exists; the seeded default list from migration ``0005`` is never
+    touched. Reversing a pk route with any uuid was only meaningful while the
+    placeholder screens ignored the pk.
     """
     if isinstance(route, str):
         route = _ROUTES_BY_NAME[route]
     if route.needs_pk:
-        pk = PriceListFactory().pk if route.name in _RESOLVED_PK_PAGES else uuid4()
+        pk = PriceListFactory().pk if route.name in _RESOLVED_PK_ROUTES else uuid4()
         return reverse(f"pricing:{route.name}", args=[pk])
     return reverse(f"pricing:{route.name}")
 
@@ -222,14 +225,13 @@ class TestPageGatesAreRouteSpecific:
         assert response.status_code == 403
 
 
-class TestPostEndpointStubs:
-    """The two POST endpoints exist, are POST-only, and answer 501 for now."""
+class TestPostEndpointGates:
+    """The two POST endpoints exist, are POST-only, and are gated per route.
 
-    @pytest.mark.parametrize("route", _POST_ENDPOINTS)
-    def test_permitted_post_answers_501(self, route: _Route) -> None:
-        response = _login(_admin_with(route.codename)).post(_url(route))
-
-        assert response.status_code == 501
+    Their behavior is ticket 06's own coverage (``test_status_toggle_views.py``
+    and ``test_set_default_views.py``); what stays here is the part of the
+    contract ticket 01 fixed for every route of the module.
+    """
 
     @pytest.mark.parametrize("route", _POST_ENDPOINTS)
     def test_post_without_codename_is_forbidden(self, route: _Route) -> None:
@@ -244,13 +246,6 @@ class TestPostEndpointStubs:
         assert response.status_code == 405
         # Django's dispatcher adds OPTIONS to every view's allowed set.
         assert response["Allow"] == "POST, OPTIONS"
-
-    @pytest.mark.parametrize("route", _POST_ENDPOINTS)
-    def test_stub_does_not_touch_the_domain(self, route: _Route) -> None:
-        """A stub answers 501 for any pk; resolution order lands in ticket 06."""
-        response = _login(_admin_with(route.codename)).post(_url(route))
-
-        assert response.status_code == 501
 
     @pytest.mark.parametrize("route", _POST_ENDPOINTS)
     def test_anonymous_post_is_redirected_to_login(self, route: _Route) -> None:

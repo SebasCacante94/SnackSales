@@ -8,9 +8,12 @@ invariants and the 5-active quota all stay in ``services.py``, and these
 views only read and render around them.
 
 The ``Gestión de listas de precios`` table (ticket 02), the read-only detail
-screen (ticket 03), the create/edit forms (ticket 04) and the per-list price
-grid (ticket 05) are the module's real screens; the two POST endpoints of the
-list lifecycle answer 501 until their own ticket (06).
+screen (ticket 03), the create/edit forms (ticket 04), the per-list price grid
+(ticket 05) and the two state endpoints - the HTMX state toggle and the PRG
+promotion (ticket 06) - are the module's screens. None of them decides a rule:
+the lifecycle, the default-list invariants and the quota all stay in
+``services.py``, and these views translate its decisions - including its
+rejections - into what an Administrator reads.
 """
 
 from __future__ import annotations
@@ -52,9 +55,12 @@ from apps.pricing.models import (
     PriceListItem,
 )
 from apps.pricing.services import (
+    activate_pricelist,
     add_pricelist_item,
     create_pricelist,
+    deactivate_pricelist,
     remove_pricelist_item,
+    set_default_pricelist,
     update_pricelist,
     update_pricelist_item,
 )
@@ -85,8 +91,6 @@ PRICE_LIST_TOGGLE_PERMISSION: list[ViewDecorator] = [
 
 ACTIVE_NAV = "pricing:admin_list"
 
-NOT_IMPLEMENTED = "Todavía no hay una pantalla para esta operación."
-
 DEFAULT_STATUS = "activas"
 ADMIN_PRICE_LIST_PAGE_SIZE = 10
 PRICE_GRID_PAGE_SIZE = 10
@@ -111,6 +115,41 @@ PRODUCT_SEARCH_FIELDS: tuple[str, ...] = ("name", "code")
 # swaps it, so the id is a contract between the page and the endpoint rather
 # than a literal living in two templates.
 DETAIL_STATUS_AREA_ID = "price-list-status-area"
+
+# The state toggle's whole vocabulary, mirroring ``products:toggle_status``:
+# ``action`` chooses the direction the service runs and ``scope`` chooses the
+# fragment swapped back. Both are whitelists rather than branches spread over
+# the view, so a tampered value is a 400 instead of a silent default.
+TOGGLE_ACTIVATE = "activate"
+TOGGLE_DEACTIVATE = "deactivate"
+VALID_TOGGLE_ACTIONS: tuple[str, ...] = (TOGGLE_ACTIVATE, TOGGLE_DEACTIVATE)
+TOGGLE_SCOPE_LIST = "list"
+TOGGLE_SCOPE_DETAIL = "detail"
+VALID_TOGGLE_SCOPES: tuple[str, ...] = (TOGGLE_SCOPE_LIST, TOGGLE_SCOPE_DETAIL)
+
+# A 400 body is a developer's view, not a rendered message: a malformed or
+# tampered submission must not look like a successful state change.
+INVALID_TOGGLE_ACTION_RESPONSE = "Acción no válida."
+INVALID_TOGGLE_SCOPE_RESPONSE = "Alcance no válido."
+
+# Outcome copy of an *accepted* state POST, rendered inside the fragment the
+# Administrator is looking at (a row-local or status-area-local flash; a global
+# message would be invisible to an HTMX swap). A real transition and a no-op
+# never share a sentence: telling someone a list was deactivated when nothing
+# changed is the kind of quiet wrong answer this module refuses everywhere
+# else. A *rejection* carries the domain's own message instead, which is why
+# these four strings exist rather than one.
+PRICE_LIST_DEACTIVATED_FLASH = "Lista de precios desactivada."
+PRICE_LIST_REACTIVATED_FLASH = "Lista de precios reactivada."
+PRICE_LIST_ALREADY_ACTIVE_FLASH = "La lista ya estaba activa, no hay cambios."
+PRICE_LIST_ALREADY_INACTIVE_FLASH = "La lista ya estaba inactiva, no hay cambios."
+
+# Promotion ends in a redirect, so its feedback is a page-level message (PRG),
+# and its copy names the list because the promotion is a whole-table effect.
+PRICE_LIST_PROMOTED_FLASH = 'La lista "{name}" ahora es la predeterminada.'
+PRICE_LIST_ALREADY_DEFAULT_FLASH = (
+    'La lista "{name}" ya era la predeterminada, no hay cambios.'
+)
 
 # The two actions a grid row can submit. A missing ``action`` is a save, never a
 # removal: an empty price submission is a no-op, so nothing but the explicit
@@ -284,20 +323,24 @@ def _parse_admin_list_state(request: HttpRequest) -> PriceListListState:
     )
 
 
+# The two counters a table row shows, defined once because the table and the
+# row fragment the state toggle swaps back in must never disagree about them.
+# Each aggregate is ``distinct`` because a single row joins both ``items`` and
+# ``clients``: without it the cross-product would inflate both numbers.
+_ROW_COUNTERS: dict[str, Count] = {
+    "items_count": Count("items", distinct=True),
+    "clients_count": Count("clients", distinct=True),
+}
+
+
 def _admin_list_queryset(state: PriceListListState) -> QuerySet[PriceList]:
     """Return the filtered, deterministically ordered PriceList queryset.
 
-    The two counters the table shows are annotated here, each with
-    ``distinct=True`` because a single row joins both ``items`` and ``clients``:
-    without it the cross-product would inflate both numbers. Ordering is fixed
-    by name (the model ordering) with ``pk`` as a tie-breaker, so pagination
-    stays stable when two lists share a name and no query parameter can change
-    it - v1 has no column sorting.
+    Ordering is fixed by name (the model ordering) with ``pk`` as a tie-breaker,
+    so pagination stays stable when two lists share a name and no query
+    parameter can change it - v1 has no column sorting.
     """
-    price_lists = PriceList.objects.annotate(
-        items_count=Count("items", distinct=True),
-        clients_count=Count("clients", distinct=True),
-    )
+    price_lists = PriceList.objects.annotate(**_ROW_COUNTERS)
     if state.status == "activas":
         price_lists = price_lists.filter(is_active=True)
     elif state.status == "inactivas":
@@ -307,8 +350,8 @@ def _admin_list_queryset(state: PriceListListState) -> QuerySet[PriceList]:
     return price_lists.order_by("name", "pk")
 
 
-def _detail_queryset() -> QuerySet[PriceList]:
-    """Return the annotated queryset that backs the detail screen.
+def _annotated_price_lists() -> QuerySet[PriceList]:
+    """Return the annotated queryset behind the detail screen and both fragments.
 
     Three numbers, all local counts that the template never computes:
     ``items_count`` (the list's own prices), ``clients_count`` (its assigned
@@ -317,13 +360,13 @@ def _detail_queryset() -> QuerySet[PriceList]:
     The filtered aggregate must still be ``distinct`` because the same row also
     joins ``clients``, whose multiplicity would otherwise inflate it.
 
-    The detail status fragment re-renders the same annotations on a state
-    change (ticket 06), so they live in one place: the screen and its fragment
-    can never disagree about the numbers.
+    The state toggle re-renders a fragment of this same shape (``scope=detail``)
+    and the row fragment it swaps back in the table carries the two row
+    counters, so they live in one place: the page, its swapped fragment and the
+    screen that replaces it can never disagree about a number or a badge.
     """
     return PriceList.objects.annotate(
-        items_count=Count("items", distinct=True),
-        clients_count=Count("clients", distinct=True),
+        **_ROW_COUNTERS,
         active_priced_count=Count(
             "items", filter=Q(items__product__is_active=True), distinct=True
         ),
@@ -429,7 +472,7 @@ class PriceListDetailView(View):
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
         """Render the detail page for ``pk``."""
         user = cast(User, request.user)
-        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
         can_update = has_permission(user, "price_lists.update")
         can_toggle = has_permission(user, "price_lists.delete")
         return render(
@@ -591,7 +634,7 @@ class PriceListUpdateView(View):
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
         """Render the edit form preloaded with the list's current values."""
-        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
         return self._render(
             request,
             price_list,
@@ -600,7 +643,7 @@ class PriceListUpdateView(View):
 
     def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
         """Persist the edit through ``update_pricelist``, or re-render inline."""
-        price_list = get_object_or_404(_detail_queryset(), pk=pk)
+        price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
         form = PriceListForm(request.POST)
         if not form.is_valid():
             return self._render(request, price_list, form)
@@ -957,34 +1000,175 @@ class PriceListManageItemsView(View):
         return render(request, "pricing/_price_list_item_row.html", {"row": row})
 
 
+def _state_change_flash(action: str, was_active: bool, is_active: bool) -> str:
+    """Return the outcome sentence of an accepted state POST.
+
+    Four outcomes, four sentences: a real deactivation, a real reactivation,
+    and the two no-ops the services answer idempotently. Distinguishing them is
+    the point - the Administrator has just confirmed a change, and being told
+    "no hay cambios" after a change that did happen (or the reverse) is exactly
+    the silence this module never accepts.
+
+    Args:
+        action: The accepted direction, ``activate`` or ``deactivate``.
+        was_active: The state the list held before the POST.
+        is_active: The state the list holds after the service call.
+
+    Returns:
+        The Spanish sentence to render next to the swapped fragment.
+    """
+    if was_active == is_active:
+        # The service took the state it was already in and wrote nothing, so
+        # the sentence names the state the list still holds. Deciding the no-op
+        # from the two booleans rather than from the requested direction is what
+        # makes this total: a service that ever returned without mutating still
+        # gets an honest "no hay cambios" instead of a claimed transition.
+        return (
+            PRICE_LIST_ALREADY_ACTIVE_FLASH
+            if is_active
+            else PRICE_LIST_ALREADY_INACTIVE_FLASH
+        )
+    if action == TOGGLE_DEACTIVATE:
+        return PRICE_LIST_DEACTIVATED_FLASH
+    return PRICE_LIST_REACTIVATED_FLASH
+
+
 @method_decorator(PRICE_LIST_TOGGLE_PERMISSION, name="dispatch")
 class PriceListStatusToggleView(View):
     """POST-only activate/deactivate endpoint (ticket 06).
 
-    Placeholder until its own ticket: a permitted POST answers 501 without
-    touching the domain, so the idempotent ``activate_pricelist`` /
-    ``deactivate_pricelist`` services (and their blocking rules for the
-    default list and for lists assigned to Clients) are not engaged yet. Any
-    other method is 405, exactly as the real endpoint will be.
+    Drives the idempotent ``activate_pricelist`` / ``deactivate_pricelist``
+    services - the backend is the barrier, the shared Alpine dialog in the list
+    and detail screens is only the confirmation affordance. ``action=activate|
+    deactivate`` selects the direction and ``scope=list|detail`` selects the
+    fragment swapped back: ``list`` returns a fresh ``<tr>`` for
+    ``#price-list-row-<pk>``, ``detail`` returns the list's status area (badge,
+    state entry and a flash describing what happened, including an explicit
+    "no hay cambios" message for a no-op). Both directions are gated by
+    ``price_lists.delete``, the catalog's soft-deactivation verb.
+
+    The view never touches ``is_active``: the lifecycle and every rule about it
+    stay in the services, which audit a real transition atomically and treat a
+    repeated same-state POST as a write-free no-op. What the view adds is the
+    translation of a *rejection* into something readable: an Administrator who
+    reaches a blocked action anyway (a stale page, a double click, a tampered
+    form) gets the domain's own sentence inside the fragment they are looking
+    at, and the list comes back untouched. That is the one place this module
+    departs from the Products and Clients toggles, whose services cannot refuse
+    a state change: here a silently swallowed refusal would be a table row that
+    looks exactly as it did before.
+
+    Resolution order is deliberate: the list is fetched first, so an unknown
+    UUID is a 404 regardless of ``action``/``scope`` (no "400 for a UUID that
+    does not exist"); the action/scope validation comes after. Responses are
+    bare fragments - never the Application Shell - because this is an
+    intra-page swap (both pages keep ``active_nav = "pricing:admin_list"``).
+    Only ``post`` is declared, so any other method is answered 405 by Django's
+    dispatcher, exactly as the route skeleton fixed it in ticket 01.
     """
 
     def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Answer 501 until the real endpoint lands."""
-        del request, pk
-        return HttpResponse(NOT_IMPLEMENTED, status=501)
+        """Toggle the list's active state and return the swapped fragment."""
+        price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
+        action = request.POST.get("action", "")
+        scope = request.POST.get("scope", "")
+        if action not in VALID_TOGGLE_ACTIONS:
+            return HttpResponseBadRequest(INVALID_TOGGLE_ACTION_RESPONSE)
+        if scope not in VALID_TOGGLE_SCOPES:
+            return HttpResponseBadRequest(INVALID_TOGGLE_SCOPE_RESPONSE)
+
+        user = cast(User, request.user)
+        # Derived, not assumed True: the gate proves the actor holds
+        # ``price_lists.delete``, and a fragment that hardcodes the flag would
+        # silently claim an entry the view never actually authorized.
+        can_toggle = has_permission(user, "price_lists.delete")
+        can_update = has_permission(user, "price_lists.update")
+        was_active = price_list.is_active
+        try:
+            if action == TOGGLE_DEACTIVATE:
+                deactivate_pricelist(price_list, actor=user)
+            else:
+                activate_pricelist(price_list, actor=user)
+            status_flash = _state_change_flash(action, was_active, price_list.is_active)
+        except SnackSalesError as exc:
+            status_flash = str(exc)
+        finally:
+            # Re-read in both outcomes, and this is not redundancy. A refusal
+            # rolled back inside the service, and a success is only trustworthy
+            # as far as the row that was actually committed - the in-memory
+            # instance is the service's to mutate, not a rendering contract. One
+            # re-read keeps the fragment a snapshot of the database, which is
+            # also what the row's annotated counters need.
+            price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
+
+        if scope == TOGGLE_SCOPE_LIST:
+            return render(
+                request,
+                "pricing/_admin_price_list_row.html",
+                {
+                    "price_list": price_list,
+                    # The row's other entries are re-derived from their own
+                    # codenames, so a swap can neither hide nor invent an entry
+                    # the page never showed.
+                    "can_toggle": can_toggle,
+                    "can_update": can_update,
+                    "status_flash": status_flash,
+                },
+            )
+        return render(
+            request,
+            "pricing/_price_list_detail_status.html",
+            {
+                "price_list": price_list,
+                "status_area_id": DETAIL_STATUS_AREA_ID,
+                "can_toggle": can_toggle,
+                # The promotion entry shares the status area (its visibility
+                # depends on the state this swap just changed), so the fragment
+                # must answer for its own gate rather than assume the page's.
+                "can_update": can_update,
+                "status_flash": status_flash,
+            },
+        )
 
 
 @method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
 class PriceListSetDefaultView(View):
     """POST-only "mark as default" endpoint (ticket 06).
 
-    Placeholder until its own ticket: promoting a list follows the update
-    mapping (``price_lists.update`` - no new codename) and ends in a redirect
-    to ``pricing:admin_list``, because the operation is bulk-visible across
-    the list. A permitted POST answers 501 without touching the domain.
+    Delegates to ``set_default_pricelist``, the *only* way the system ever
+    changes which list is the default (FR-028): the previous default loses the
+    flag in the same transaction and both lists are audited, so the system never
+    holds two defaults or none. The verb is ``price_lists.update`` - the same one
+    that edits a list and manages its prices, so no new codename is introduced -
+    and the endpoint answers a redirect rather than a fragment, because a
+    promotion moves the badge and the blocking reasons of two rows across the
+    whole table.
+
+    The redirect target is always ``pricing:admin_list``, never "back to where
+    the Administrator came from": the confirmation is a plain form POST with no
+    notion of its origin, so a single target is the only contract the trigger
+    can rely on, and it is the surface whose badges changed. Success and
+    rejection are reported the same way - a page-level message on that list -
+    so an inactive list (which cannot be promoted, the fallback must stay
+    usable) explains itself instead of appearing to have worked. Promoting the
+    list that is already default is the service's write-free no-op, and the view
+    says "no hay cambios" rather than claiming a promotion that never happened.
     """
 
     def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Answer 501 until the real endpoint lands."""
-        del request, pk
-        return HttpResponse(NOT_IMPLEMENTED, status=501)
+        """Promote the list to default and redirect to the management list."""
+        price_list = get_object_or_404(PriceList, pk=pk)
+        was_default = price_list.is_default
+        try:
+            set_default_pricelist(price_list, actor=cast(User, request.user))
+        except SnackSalesError as exc:
+            messages.error(request, str(exc))
+        else:
+            flash = (
+                PRICE_LIST_ALREADY_DEFAULT_FLASH
+                if was_default
+                else PRICE_LIST_PROMOTED_FLASH
+            )
+            level = messages.info if was_default else messages.success
+            level(request, flash.format(name=price_list.name))
+        return redirect("pricing:admin_list")

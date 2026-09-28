@@ -1,11 +1,25 @@
 {# ── PriceList status area (detail scope) ─────────────────────────────── #}
 {# The fragment the state entry lives in, and the swap target of the       #}
-{# ``scope=detail`` toggle: badge, entry, blocking reasons and - from       #}
-{# ticket 06 - the status flash. The entry itself is the shared fragment,  #}
-{# so this screen and the table row cannot disagree about the rules or the  #}
-{# copy. This is also the reason a state that cannot change shows *why* in  #}
-{# place of the entry it would replace: never a disabled button, never a    #}
-{# tooltip, and both reasons when a default list also has Clients.          #}
+{# ``scope=detail`` toggle: badge, entry, blocking reasons, the promotion  #}
+{# entry and the status flash of the POST that produced it. The state and   #}
+{# promotion entries themselves are the shared fragments, so this screen and #}
+{# the table row cannot disagree about the rules or the copy. This is also  #}
+{# the reason a state that cannot change shows *why* in place of the entry  #}
+{# it would replace: never a disabled button, never a tooltip, and both    #}
+{# reasons when a default list also has Clients.                            #}
+{#                                                                             #}
+{# The promotion entry lives *here* rather than in the header's action      #}
+{# group, and that placement is load-bearing: its visibility depends on     #}
+{# ``is_active``, which is exactly what this swap changes. A deactivation    #}
+{# arriving through this scope would otherwise leave the page offering a    #}
+{# promotion the domain refuses. Everything whose visibility the state can   #}
+{# change must live in the fragment the state re-renders.                    #}
+{#                                                                             #}
+{# ``status_flash`` is empty on a plain GET, and carries the outcome of a    #}
+{# state POST: what changed, that nothing changed, or why the domain refused.#}
+{# It lives inside the fragment because a global message would be invisible   #}
+{# to the swap - and a refusal that left no trace would be the one answer the #}
+{# Administrator cannot act on.                                              #}
 <div id="{{ status_area_id }}" class="flex flex-wrap items-center gap-2">
   {% if price_list.is_active %}
     <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activa</span>
@@ -13,4 +27,8 @@
     <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactiva</span>
   {% endif %}
   {% include "pricing/_price_list_state_entry.html" with scope="detail" swap_target_id=status_area_id %}
+  {% include "pricing/_price_list_promote_trigger.html" %}
+  {% if status_flash %}
+    <span class="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{{ status_flash }}</span>
+  {% endif %}
 </div>

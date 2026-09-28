@@ -7,7 +7,13 @@
 {# predeterminada (update). The two state-changing entries are shared with  #}
 {# the detail screen (ticket 03) so their rules and copy cannot drift:      #}
 {# this row is the ``list`` scope, and its own id is the fragment the       #}
-{# ticket-06 endpoint re-renders.                                          #}
+{# ``pricing:toggle_status`` endpoint re-renders.                            #}
+{#                                                                             #}
+{# ``status_flash`` is empty when the table renders itself and carries the  #}
+{# outcome of a state POST otherwise: what changed, that nothing changed,   #}
+{# or why the domain refused. It sits with the entries because, in a table,  #}
+{# a refusal that re-rendered an identical row would be indistinguishable   #}
+{# from a button that does nothing.                                          #}
 <tr id="price-list-row-{{ price_list.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
   <td class="px-3 py-2">
     <div class="flex flex-wrap items-center gap-2">
@@ -53,6 +59,9 @@
         {% include "pricing/_price_list_state_entry.html" with scope="list" swap_target_id="price-list-row-"|add:row_pk %}
       {% endwith %}
       {% include "pricing/_price_list_promote_trigger.html" %}
+      {% if status_flash %}
+        <span class="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{{ status_flash }}</span>
+      {% endif %}
     </div>
   </td>
 </tr>

@@ -15,10 +15,11 @@ authorized by its own codename: "Gestionar precios" and "Editar lista" and
 codename, three operations), the state toggle by ``price_lists.delete``.
 
 These tests assert over the HTTP seam, i.e. what the browser receives. The state
-and promotion triggers still point at the 501 stubs of ticket 06 - this ticket
-ships no endpoint - and no JavaScript is executed here: what matters is that
-the ``data-confirm-*`` contract reaches the browser, and that no entry is ever
-offered without the dialog it opens.
+and promotion triggers point at the endpoints of ticket 06, whose own behavior
+is covered in ``test_status_toggle_views.py`` and ``test_set_default_views.py``,
+and no JavaScript is executed here: what matters is that the ``data-confirm-*``
+contract reaches the browser, and that no entry is ever offered without the
+dialog it opens.
 
 The test database always contains the one active default list seeded by data
 migration ``0005``, so the quota and default-badge tests remove it first.
@@ -586,9 +587,12 @@ class TestEntriesByPermission:
         )
 
         # Scoped to the status area: this holder legitimately sees the promotion
-        # trigger, which also carries ``data-confirm-open``. What must be absent
-        # is the *state* entry, and only the status area can hold it.
-        assert _trigger_count(_status_area(without)) == 0
+        # trigger, which also carries ``data-confirm-open``, so the assertion
+        # targets the *state* entry specifically rather than counting triggers.
+        # (The promotion entry lives in this area too, so it is re-rendered by
+        # the same ``scope=detail`` swap that changes the state.)
+        assert not _button_labelled(_status_area(without), "Desactivar")
+        assert not _button_labelled(_status_area(without), "Activar")
         assert url not in without
 
         with_permission = _detail(
