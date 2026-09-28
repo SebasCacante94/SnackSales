@@ -607,14 +607,21 @@ def remove_pricelist_item(
         actor: The User performing the removal (audit).
     """
     with transaction.atomic():
+        # ``delete()`` nulls the instance's primary key, so the identity and the
+        # price are captured first. An audit row that cannot name the item it
+        # audited answers neither "who removed this price" nor "from which list",
+        # which is the whole point of keeping the row after the item is gone
+        # (found while ticket 05 wired the grid's removal to this service).
+        entity_id = item.pk
+        old_price = item.price
         item.delete()
         log_action(
             user=actor,
             action=AuditLog.Action.PRICE_CHANGED,
             entity_type=PRICE_LIST_ITEM_ENTITY_TYPE,
-            entity_id=item.pk,
+            entity_id=entity_id,
             field="price",
-            old_value=item.price,
+            old_value=old_price,
             new_value=None,
         )
 

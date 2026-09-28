@@ -250,16 +250,26 @@ class TestPriceListItemAudit:
         )
 
     def test_remove_should_record_price_to_none(self) -> None:
-        """Removing a price records old=price -> None against the removed item."""
+        """Removing a price records old=price -> None against the removed item.
+
+        The removed item's own primary key is the audited entity. ``delete()``
+        nulls the instance's pk, so the service has to capture it first: this
+        assertion pins that the removal row really names the item (filtering on
+        ``item.pk`` after the removal would silently match the ``None`` it just
+        became, and pass even if the service recorded nothing).
+        """
         price_list = _default_pricelist()
         product = ProductFactory()
         item = add_pricelist_item(price_list, product, 2000)
+        item_id = item.pk
         remove_pricelist_item(item, actor=AdminFactory())
         rows = AuditLog.objects.filter(
             action=AuditLog.Action.PRICE_CHANGED,
-            entity_id=item.pk,
+            entity_id=item_id,
             field="price",
+            new_value__isnull=True,
         )
         assert rows.count() == 1
         row = rows.get()
+        assert row.entity_id == item_id
         assert (row.old_value, row.new_value) == ("2000", None)

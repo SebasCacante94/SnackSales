@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+
+{% block title %}Precios de {{ price_list.name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-6xl mx-auto space-y-4">
+    {# ── Header: the list being priced, and a way back ──────────────── #}
+    {# The screen is always inside one list, so the heading names it: a  #}
+    {# price with no list in sight is meaningless (ADR 0009). The state  #}
+    {# badges are the list's own, read straight off the row - an inactive #}
+    {# list stays fully administrable, so it is never a read-only page.   #}
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Precios — {{ price_list.name }}</h2>
+        <div class="mt-1 flex flex-wrap items-center gap-2">
+          {% if price_list.is_default %}
+            <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Predeterminada</span>
+          {% endif %}
+          {% if price_list.is_active %}
+            <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activa</span>
+          {% else %}
+            <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactiva</span>
+          {% endif %}
+          <span class="text-sm text-gray-500">{{ page_obj.paginator.count }} producto{{ page_obj.paginator.count|pluralize:"s" }} en el catálogo</span>
+        </div>
+      </div>
+      <a href="{% url 'pricing:detail' price_list.pk %}"
+         class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        ← Volver al detalle
+      </a>
+    </div>
+
+    {# The input constraint is the domain's own: whole pesos, at least        #}
+    {# MIN_PRICE, handed over by the view. Nothing here says what a product   #}
+    {# without a price in this list will be sold at - that is resolve_price's #}
+    {# decision, taken at sale time, and the grid never makes it.            #}
+    <p class="text-sm text-gray-500">
+      Los precios se ingresan en pesos colombianos enteros, con un mínimo de
+      {{ min_price }} COP.
+    </p>
+
+    {# ── Live search over the catalog (carries the filter, never the page) ── #}
+    {# The grid queries products, not items, so the search is by product    #}
+    {# name or code. The swap replaces only the results region, which keeps  #}
+    {# the input focused and carries the URL forward via hx-push-url.       #}
+    <form method="get" action="{% url 'pricing:manage_items' price_list.pk %}">
+      <input type="hidden" name="include_inactive" value="{{ include_inactive|yesno:'1,0' }}">
+      <input type="search" name="q" value="{{ q }}"
+             placeholder="Buscar producto por nombre o código"
+             class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+             hx-get="{% url 'pricing:manage_items' price_list.pk %}"
+             hx-trigger="input changed delay:300ms"
+             hx-include="closest form"
+             hx-target="#price-list-item-rows"
+             hx-select="#price-list-item-rows"
+             hx-swap="outerHTML"
+             hx-push-url="true">
+    </form>
+
+    {# ── Product filter (applied on explicit submit) ─────────────────── #}
+    {# Deactivated products are hidden by default and can be brought back  #}
+    {# in: their prices stay editable, they are simply no longer offered  #}
+    {# in new sales.                                                         #}
+    <form method="get" action="{% url 'pricing:manage_items' price_list.pk %}"
+          class="flex flex-wrap items-end gap-3">
+      <input type="hidden" name="q" value="{{ q }}">
+      <label class="flex items-center gap-2 text-sm font-medium text-gray-700">
+        <input type="checkbox" name="include_inactive" value="1"
+               {% if include_inactive %}checked{% endif %}
+               class="rounded border-gray-300">
+        Incluir productos inactivos
+      </label>
+      <button type="submit"
+              class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+        Filtrar
+      </button>
+      <a href="{{ clear_url }}"
+         class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Limpiar filtros
+      </a>
+    </form>
+
+    {# ── Results region (surgical HTMX swap target) ─────────────────── #}
+    {# The pagination lives inside the region on purpose: the live search   #}
+    {# replaces the whole region, so the page links it re-renders always   #}
+    {# match the state the swap was made with.                              #}
+    <section id="price-list-item-rows" aria-live="polite">
+      {% if rows %}
+        <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+          <table class="min-w-full text-sm">
+            <thead>
+              {# Fixed ordering by name: no sortable columns, so the header  #}
+              {# never claims an order it cannot change.                     #}
+              <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Código</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Estado</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Precio (COP)</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in rows %}
+                {% include "pricing/_price_list_item_row.html" %}
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        {% if page_obj.paginator.num_pages > 1 %}
+          <nav aria-label="Paginación" class="flex items-center justify-between">
+            {% if previous_url %}
+              <a href="{{ previous_url }}"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                Anterior
+              </a>
+            {% else %}
+              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+            {% endif %}
+
+            <div class="flex items-center gap-1">
+              {% for link in page_links %}
+                {% if link.is_ellipsis %}
+                  <span class="px-2 text-gray-400">...</span>
+                {% elif link.is_current %}
+                  <span aria-current="page"
+                        class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                {% else %}
+                  <a href="{{ link.href }}"
+                     class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                {% endif %}
+              {% endfor %}
+            </div>
+
+            {% if next_url %}
+              <a href="{{ next_url }}"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                Siguiente
+              </a>
+            {% else %}
+              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+            {% endif %}
+          </nav>
+        {% endif %}
+      {% elif catalog_empty %}
+        {# ── No products at all: the grid has nothing to price yet ─────── #}
+        <div class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+          <p class="text-gray-600">Aún no hay productos en el catálogo</p>
+        </div>
+      {% else %}
+        {# ── Products exist, but none match the search or the filter ─── #}
+        {# Two honest ways out: drop the search, and - when the toggle is the  #}
+        {# reason nothing shows - bring the deactivated products back. "Limpiar #}
+        {# filtros" alone would be a dead control in that case.                  #}
+        <div class="rounded-lg border border-amber-300 bg-amber-50 p-12 text-center">
+          <p class="text-amber-800">No hay productos que coincidan</p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <a href="{{ clear_url }}"
+               class="inline-block rounded border border-amber-400 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">
+              Limpiar filtros
+            </a>
+            {% if with_inactive_url %}
+              <a href="{{ with_inactive_url }}"
+                 class="inline-block rounded border border-amber-400 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100">
+                Ver productos inactivos
+              </a>
+            {% endif %}
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+
+  {# ── Shared confirmation dialog (one dialog for every confirmation) ─── #}
+  {# Included unconditionally: this screen is gated by price_lists.update  #}
+  {# on both verbs, so every row that can carry a trigger can also open it, #}
+  {# and the removal trigger's swap target is the row itself.              #}
+  {% include "components/status_modal.html" %}
+{% endblock %}

@@ -8,15 +8,16 @@ invariants and the 5-active quota all stay in ``services.py``, and these
 views only read and render around them.
 
 The ``Gestión de listas de precios`` table (ticket 02), the read-only detail
-screen (ticket 03) and the create/edit forms (ticket 04) are the module's real
-screens so far; the price grid still renders the shared ``pricing/stub.html``
-placeholder and the two POST endpoints answer 501 until their own ticket (06).
+screen (ticket 03), the create/edit forms (ticket 04) and the per-list price
+grid (ticket 05) are the module's real screens; the two POST endpoints of the
+list lifecycle answer 501 until their own ticket (06).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
-from functools import reduce
+from functools import partial, reduce
 from operator import or_
 from typing import Any, cast
 from urllib.parse import urlencode
@@ -26,7 +27,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
@@ -43,10 +44,22 @@ from apps.pricing.exceptions import (
     PriceListMaxActiveError,
     PriceListNameRequiredError,
 )
-from apps.pricing.forms import PriceListForm
-from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
-from apps.pricing.services import create_pricelist, update_pricelist
+from apps.pricing.forms import PriceListForm, PriceListItemForm
+from apps.pricing.models import (
+    MAX_ACTIVE_PRICELISTS,
+    MIN_PRICE,
+    PriceList,
+    PriceListItem,
+)
+from apps.pricing.services import (
+    add_pricelist_item,
+    create_pricelist,
+    remove_pricelist_item,
+    update_pricelist,
+    update_pricelist_item,
+)
 from apps.products.models import Product
+from core.exceptions import SnackSalesError
 
 PRICE_LIST_VIEW_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -76,6 +89,7 @@ NOT_IMPLEMENTED = "Todavía no hay una pantalla para esta operación."
 
 DEFAULT_STATUS = "activas"
 ADMIN_PRICE_LIST_PAGE_SIZE = 10
+PRICE_GRID_PAGE_SIZE = 10
 
 # (value, Spanish label) for the status filter select; "activas" is default.
 ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
@@ -88,11 +102,41 @@ ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
 # Administrator can identify a list by (name and code), per the list contract.
 PRICE_LIST_SEARCH_FIELDS: tuple[str, ...] = ("name", "code")
 
+# The price grid is a Product catalog, so it searches the two fields that
+# identify a *product* - its own name and code - never a price list's.
+PRODUCT_SEARCH_FIELDS: tuple[str, ...] = ("name", "code")
+
 # The id of the detail screen's status fragment. The view owns it because
 # ticket 06 both re-renders that fragment in place (``scope=detail``) and
 # swaps it, so the id is a contract between the page and the endpoint rather
 # than a literal living in two templates.
 DETAIL_STATUS_AREA_ID = "price-list-status-area"
+
+# The two actions a grid row can submit. A missing ``action`` is a save, never a
+# removal: an empty price submission is a no-op, so nothing but the explicit
+# removal may ever delete a price.
+PRICE_ITEM_SAVE_ACTION = "save"
+PRICE_ITEM_REMOVE_ACTION = "remove_price"
+PRICE_ITEM_ACTIONS: tuple[str, ...] = (
+    PRICE_ITEM_SAVE_ACTION,
+    PRICE_ITEM_REMOVE_ACTION,
+)
+
+# Per-row outcome copy, rendered inside the row that caused it and hidden by
+# Alpine after a moment. A grid POST answers with one row, never a page, so a
+# global ``messages`` flash would be invisible to the swap.
+PRICE_SAVED_FLASH = "✓ Precio actualizado"
+PRICE_REMOVED_FLASH = "✓ Precio eliminado"
+
+# A row that names no product, or one of these actions, is not a price edit at
+# all: answering 400 keeps a malformed or tampered submission from looking like
+# a successful save. Not a rendered message - a 400 body is a developer's view.
+INVALID_ROW_RESPONSE = "Fila de precio no válida."
+INVALID_ACTION_RESPONSE = "Acción de fila de precio no válida."
+
+# Truthy spellings of the ``include_inactive`` checkbox, accepted in the query
+# string (the checkbox posts one of them) and by an override on a link.
+INCLUDE_INACTIVE_TRUE: frozenset[str] = frozenset({"1", "true", "on"})
 
 
 def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
@@ -130,23 +174,6 @@ def _status_modal_included(*, can_update: bool, can_toggle: bool) -> bool:
     Both screens ask this one function instead of deciding twice.
     """
     return can_toggle or can_update
-
-
-def _render_stub(request: HttpRequest, page_title: str) -> HttpResponse:
-    """Render the module placeholder inside the Application Shell.
-
-    A single shared placeholder template for every skeleton screen: it keeps
-    the shell contract (sidebar, header, one ``<main>``, ``data-page-title``)
-    true from the first commit, so the later tickets only replace content.
-    """
-    return render(
-        request,
-        "pricing/stub.html",
-        {
-            **_shell_context(request, page_title),
-            "stub_message": NOT_IMPLEMENTED,
-        },
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,11 +221,47 @@ class PriceListListState:
         )
 
 
-def _price_list_token_query(token: str) -> Q:
-    """Return the combined ``icontains`` OR for one token across the fields."""
-    return reduce(
-        or_, (Q(**{f"{field}__icontains": token}) for field in PRICE_LIST_SEARCH_FIELDS)
-    )
+def _token_query(token: str, fields: tuple[str, ...]) -> Q:
+    """Return the combined ``icontains`` OR for one token across ``fields``.
+
+    One definition of the module's token-AND search, shared by the two tabular
+    screens: the list table searches a list's identifying fields and the price
+    grid searches a product's, so the rule lives once and each screen only names
+    its own field set.
+    """
+    return reduce(or_, (Q(**{f"{field}__icontains": token}) for field in fields))
+
+
+def _pagination_links(
+    paginator: Paginator[Any], current_page: int, url: Callable[..., str]
+) -> list[dict[str, Any]]:
+    """Return the template-ready page links of ``paginator``.
+
+    The two tabular screens of the module (the price lists table and the price
+    grid) paginate identically and must both preserve their own query-string
+    state in every link, so the elided range is built once here and each
+    screen passes its own ``state.url`` as the link builder. A "link" is a
+    plain dict the templates only read; the ellipsis marker is flagged instead
+    of being rendered, because a disabled ellipsis is a dead control.
+    """
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            links.append(
+                {
+                    "number": item,
+                    "href": url(page=str(item)),
+                    "is_current": item == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
 
 
 def _parse_admin_list_state(request: HttpRequest) -> PriceListListState:
@@ -240,7 +303,7 @@ def _admin_list_queryset(state: PriceListListState) -> QuerySet[PriceList]:
     elif state.status == "inactivas":
         price_lists = price_lists.filter(is_active=False)
     for token in state.q.split():
-        price_lists = price_lists.filter(_price_list_token_query(token))
+        price_lists = price_lists.filter(_token_query(token, PRICE_LIST_SEARCH_FIELDS))
     return price_lists.order_by("name", "pk")
 
 
@@ -297,28 +360,7 @@ class PriceListAdminListView(View):
         paginator = Paginator(_admin_list_queryset(state), ADMIN_PRICE_LIST_PAGE_SIZE)
         page_obj = paginator.get_page(state.page)
 
-        page_links: list[dict[str, Any]] = []
-        for item in paginator.get_elided_page_range(
-            page_obj.number, on_each_side=1, on_ends=1
-        ):
-            if str(item) == str(paginator.ELLIPSIS):
-                page_links.append(
-                    {
-                        "number": None,
-                        "href": "",
-                        "is_current": False,
-                        "is_ellipsis": True,
-                    }
-                )
-            else:
-                page_links.append(
-                    {
-                        "number": item,
-                        "href": state.url(page=str(item)),
-                        "is_current": item == page_obj.number,
-                        "is_ellipsis": False,
-                    }
-                )
+        page_links = _pagination_links(paginator, page_obj.number, state.url)
 
         can_create = has_permission(user, "price_lists.create")
         can_update = has_permission(user, "price_lists.update")
@@ -597,20 +639,322 @@ class PriceListUpdateView(View):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PriceGridState:
+    """The canonical query-string state of one list's price grid.
+
+    ``q`` (search), ``include_inactive`` and ``page``, with the same
+    query-string-driven contract as the list table: a fresh GET with the same
+    query string restores the same grid, so the screen holds no server-side
+    state. The grid queries the *Product* catalog, not this list's items, so its
+    only filter is whether deactivated products are shown.
+    """
+
+    q: str = ""
+    include_inactive: bool = False
+    page: str = "1"
+
+    def query(self, **overrides: str) -> str:
+        """Return the URL-encoded query string for this state, with overrides.
+
+        Same rules as the list state: an empty ``q`` and a default ``page`` of
+        1 are omitted because a fresh GET restores them, and
+        ``include_inactive`` is serialized only when it is on, so the canonical
+        URL of the unfiltered grid stays the bare one. Dropping ``page`` on an
+        override is what makes a search or filter change reset pagination
+        without the caller having to remember to strip it. The toggle is read
+        through the same truthy spellings the parser accepts, because a link
+        turns it on with a string override.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        parts: list[tuple[str, str]] = []
+        if data["q"]:
+            parts.append(("q", data["q"]))
+        if str(data["include_inactive"]).lower() in INCLUDE_INACTIVE_TRUE:
+            parts.append(("include_inactive", "1"))
+        if data["page"] != "1":
+            parts.append(("page", data["page"]))
+        return urlencode(parts)
+
+    def url(self, pk: UUID, **overrides: str) -> str:
+        """Return the ``pricing:manage_items`` URL of ``pk`` for this state.
+
+        The list is not part of the query state - it is the resource the state
+        qualifies - so it is passed in rather than serialized, which keeps the
+        state a pure description of the grid's own filters.
+        """
+        base = reverse("pricing:manage_items", args=[pk])
+        query = self.query(**overrides)
+        return f"{base}?{query}" if query else base
+
+
+def _parse_price_grid_state(request: HttpRequest) -> PriceGridState:
+    """Build the canonical grid state from a GET query string.
+
+    A non-numeric ``page`` falls back to 1 and any other ``include_inactive``
+    value is false, so a junk parameter is never echoed back into the grid's
+    own links.
+    """
+    get = request.GET
+    page = get.get("page", "1")
+    return PriceGridState(
+        q=get.get("q", "").strip(),
+        include_inactive=get.get("include_inactive", "").lower()
+        in INCLUDE_INACTIVE_TRUE,
+        page=page if page.isdigit() else "1",
+    )
+
+
+def _price_grid_queryset(state: PriceGridState) -> QuerySet[Product]:
+    """Return the filtered, deterministically ordered Product queryset.
+
+    The grid is a catalog of Products with a price column, so this is a
+    ``Product`` query and never a ``PriceListItem`` one: a product without a
+    price in this list is exactly the row the Administrator has to fill in.
+    Ordering is fixed by name with ``pk`` as a tie-breaker, so pagination stays
+    stable and no query parameter can change it - v1 has no column sorting.
+    """
+    products = Product.objects.all()
+    if not state.include_inactive:
+        products = products.filter(is_active=True)
+    for token in state.q.split():
+        products = products.filter(_token_query(token, PRODUCT_SEARCH_FIELDS))
+    return products.order_by("name", "pk")
+
+
+@dataclass(frozen=True, slots=True)
+class PriceRow:
+    """One Product and the price this list holds for it, if any.
+
+    The single presentation-side shape behind every rendering of a grid row, so
+    the page and the POST fragment cannot disagree: a row is a Product (fixed,
+    never swapped) plus its item, the value the input shows, and the row-local
+    feedback of the submission that produced it. ``error`` and ``price_flash``
+    are empty for a plain GET.
+    """
+
+    price_list: PriceList
+    product: Product
+    item: PriceListItem | None
+    price_value: str = ""
+    error: str = ""
+    price_flash: str = ""
+
+
+def _price_grid_rows(
+    price_list: PriceList, products: Iterable[Product]
+) -> list[PriceRow]:
+    """Return one ``PriceRow`` per product, with this list's items resolved.
+
+    The items of the visible page are fetched in a single query and matched by
+    product, so the grid costs one query instead of one per row and the page
+    size stays independent of the catalog size.
+    """
+    product_list = list(products)
+    items = {
+        item.product_id: item
+        for item in PriceListItem.objects.filter(
+            price_list=price_list, product__in=product_list
+        )
+    }
+    rows: list[PriceRow] = []
+    for product in product_list:
+        item = items.get(product.pk)
+        rows.append(
+            PriceRow(
+                price_list=price_list,
+                product=product,
+                item=item,
+                price_value=str(item.price) if item is not None else "",
+            )
+        )
+    return rows
+
+
+def _current_item(price_list: PriceList, product: Product) -> PriceListItem | None:
+    """Return the price this list holds for ``product``, or ``None``.
+
+    The one place the grid asks "does this row have a price?", and it is a
+    *technical dispatch* between the two services the grid already delegates to,
+    never a business rule: the view only learns which of ``add_pricelist_item``
+    and ``update_pricelist_item`` the Administrator's single save gesture maps
+    to. Every rule - integer pesos, ``MIN_PRICE``, list and product state,
+    uniqueness and the ``PRICE_CHANGED`` audit - belongs to those services (or
+    to the unique constraint on ``(price_list, product)``) and is answered by
+    them; none of it is decided here.
+
+    The two statements are not one transaction, and nothing here promises an
+    upsert or a last-write-wins: a concurrent submit that inserts between the
+    read and the call is stopped by the unique constraint and surfaces as
+    ``DuplicatePriceListItemError`` in its own row, which is a correct outcome
+    rather than a lost one.
+    """
+    return PriceListItem.objects.filter(price_list=price_list, product=product).first()
+
+
 @method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
 class PriceListManageItemsView(View):
     """Per-row price grid for one PriceList (ticket 05).
 
-    Placeholder until its own ticket: managing prices requires
-    ``price_lists.update`` (the same verb that promotes a list to default).
-    The grid is not a bulk editor and never resolves the default-list
-    fallback - that is exclusively ``resolve_price``'s job.
+    The module's deep screen and its only writer of ``PriceListItem`` rows, so
+    it is gated by ``price_lists.update`` on *both* verbs: managing prices is
+    the same verb that promotes a list to default, and a POST that only checked
+    ``price_lists.view`` would hand every viewer a write.
+
+    A row is a fixed Product holding a single price, never a bulk editor and
+    never a way to change which product a row edits. The grid is a ``Product``
+    query, so a product without a price here is a row to fill in, not an error,
+    and the grid never resolves or explains the default-list fallback - that is
+    exclusively ``resolve_price``'s job at sale time.
+
+    ``GET`` renders the page; ``POST`` answers with just the submitted row's
+    ``<tr>``, so one row's save or removal never disturbs its neighbours and
+    the grid's search, filter and page survive untouched. Every write goes
+    through the domain services with the requesting Administrator as actor, so
+    each one emits its own ``PRICE_CHANGED`` audit row; a rejected write (a
+    fractional or below-minimum price, a concurrent insert) is reported in the
+    same row, keeping the submitted value, and never navigates.
+
+    An empty price is a no-op rather than a removal: a row that says "no price
+    in this list" must survive an accidental empty submission, so only the
+    confirmed removal action deletes anything.
     """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the price-grid placeholder in the shell."""
-        del pk
-        return _render_stub(request, "Gestionar precios")
+        """Render the filtered, paginated price grid in the Application Shell."""
+        price_list = get_object_or_404(PriceList, pk=pk)
+        state = _parse_price_grid_state(request)
+        paginator = Paginator(_price_grid_queryset(state), PRICE_GRID_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
+        grid_url = partial(state.url, price_list.pk)
+        context = {
+            **_shell_context(request, "Gestionar precios"),
+            "price_list": price_list,
+            "q": state.q,
+            "include_inactive": state.include_inactive,
+            "rows": _price_grid_rows(price_list, list(page_obj.object_list)),
+            "page_obj": page_obj,
+            "page_links": _pagination_links(paginator, page_obj.number, grid_url),
+            "previous_url": (
+                grid_url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                grid_url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
+            "clear_url": reverse("pricing:manage_items", args=[price_list.pk]),
+            "min_price": MIN_PRICE,
+            "catalog_empty": not Product.objects.exists(),
+            # "Limpiar filtros" cannot reveal a product that the toggle hides, so
+            # an empty grid also offers the toggle itself as the way to widen it.
+            "with_inactive_url": (
+                "" if state.include_inactive else grid_url(include_inactive="1")
+            ),
+        }
+        return render(request, "pricing/price_list_manage_items.html", context)
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Apply one row submission and answer with that row alone."""
+        price_list = get_object_or_404(PriceList, pk=pk)
+        action = request.POST.get("action", PRICE_ITEM_SAVE_ACTION)
+        if action not in PRICE_ITEM_ACTIONS:
+            return HttpResponseBadRequest(INVALID_ACTION_RESPONSE)
+        form = PriceListItemForm(request.POST)
+        if not form.is_valid():
+            return HttpResponseBadRequest(INVALID_ROW_RESPONSE)
+        product = get_object_or_404(Product, pk=form.cleaned_data["product_id"])
+        if action == PRICE_ITEM_REMOVE_ACTION:
+            return self._remove(request, price_list, product)
+        return self._save(request, price_list, product, form)
+
+    def _save(
+        self,
+        request: HttpRequest,
+        price_list: PriceList,
+        product: Product,
+        form: PriceListItemForm,
+    ) -> HttpResponse:
+        """Create or update the product's price in this list, then re-render it.
+
+        Which of the two services runs is decided by what the row held, so the
+        Administrator never chooses the operation: a row without a price creates
+        one and a row with a price updates it, and both keep the same URL, the
+        same form and the same audit action. That branch is technical dispatch
+        between the two services, not a rule (see ``_current_item``); an empty
+        submission returns the row untouched - it is the only thing standing
+        between a stray keystroke and a deleted price.
+        """
+        price = cast(str, form.cleaned_data["price"])
+        if not price:
+            return self._row_response(request, price_list, product)
+        item = _current_item(price_list, product)
+        actor = cast(User, request.user)
+        try:
+            if item is None:
+                add_pricelist_item(price_list, product, price, actor=actor)
+            else:
+                update_pricelist_item(item, product=product, price=price, actor=actor)
+        except SnackSalesError as exc:
+            # A rejected write rolled back inside the service, so the row is
+            # re-read from the committed state while the input keeps what was
+            # typed: the Administrator corrects one number instead of retyping
+            # the whole row.
+            return self._row_response(
+                request, price_list, product, price_value=price, error=str(exc)
+            )
+        return self._row_response(
+            request, price_list, product, price_flash=PRICE_SAVED_FLASH
+        )
+
+    def _remove(
+        self, request: HttpRequest, price_list: PriceList, product: Product
+    ) -> HttpResponse:
+        """Remove the product's price from this list, then re-render the row.
+
+        Idempotent: a removal for a product that has no price here changes
+        nothing and audits nothing, mirroring the module's other state changes
+        instead of reporting a failure for a state the grid already shows.
+        """
+        item = _current_item(price_list, product)
+        if item is None:
+            return self._row_response(request, price_list, product)
+        remove_pricelist_item(item, actor=cast(User, request.user))
+        return self._row_response(
+            request, price_list, product, price_flash=PRICE_REMOVED_FLASH
+        )
+
+    def _row_response(
+        self,
+        request: HttpRequest,
+        price_list: PriceList,
+        product: Product,
+        *,
+        price_value: str | None = None,
+        error: str = "",
+        price_flash: str = "",
+    ) -> HttpResponse:
+        """Render one grid row from its committed state plus row-local feedback.
+
+        ``price_value`` is only given to keep a rejected submission on screen;
+        every other path derives the input's value from the stored item, so the
+        row can never show a price the database does not hold.
+        """
+        item = _current_item(price_list, product)
+        if price_value is None:
+            price_value = str(item.price) if item is not None else ""
+        row = PriceRow(
+            price_list=price_list,
+            product=product,
+            item=item,
+            price_value=price_value,
+            error=error,
+            price_flash=price_flash,
+        )
+        return render(request, "pricing/_price_list_item_row.html", {"row": row})
 
 
 @method_decorator(PRICE_LIST_TOGGLE_PERMISSION, name="dispatch")

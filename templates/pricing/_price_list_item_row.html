@@ -1,0 +1,96 @@
+{# ── One Product row of a price grid (ticket 05) ─────────────────────────── #}
+{# A row is a fixed Product holding a single price for this list, never a bulk #}
+{# editor and never a way to change which product the row edits. It is also   #}
+{# the fragment every POST answers with, so its only contract is ``row``: the #}
+{# page and the swap render the same thing from the same shape, and no page    #}
+{# markup is required for a submission to work.                              #}
+{#                                                                             #}
+{# The price column holds the whole transaction: one form per row, with the    #}
+{# product pinned in a hidden field, a single price input and its own save.   #}
+{# Feedback is row-local by construction - the service's rejection message or  #}
+{# the outcome of this very submission - because a swap replaces this row and #}
+{# nothing else; a global flash would be invisible to it.                     #}
+{#                                                                             #}
+{# "Sin precio en esta lista" is a local statement about this list only. The  #}
+{# grid never resolves or explains the default-list fallback: that is         #}
+{# ``resolve_price``'s decision, taken at sale time (ticket 05, row contract). #}
+<tr id="price-list-item-row-{{ row.product.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
+  <td class="px-3 py-2">
+    <span class="font-medium text-gray-900">{{ row.product.name }}</span>
+  </td>
+  <td class="px-3 py-2 text-gray-600">{{ row.product.code|default:"-" }}</td>
+  <td class="px-3 py-2">
+    {% if row.product.is_active %}
+      <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
+    {% else %}
+      {# A deactivated product is no longer offered in new sales, but it still #}
+      {# belongs to this list's history: its price stays editable, so the row  #}
+      {# never hides the product nor refuses to save it.                        #}
+      <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
+    {% endif %}
+  </td>
+  <td class="px-3 py-2">
+    <form method="post"
+          action="{% url 'pricing:manage_items' row.price_list.pk %}"
+          hx-post="{% url 'pricing:manage_items' row.price_list.pk %}"
+          hx-target="#price-list-item-row-{{ row.product.pk }}"
+          hx-swap="outerHTML"
+          class="flex flex-col gap-1">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="save">
+      <input type="hidden" name="product_id" value="{{ row.product.pk }}">
+      <div class="flex items-center gap-2">
+        <input type="text"
+               name="price"
+               value="{{ row.price_value }}"
+               inputmode="numeric"
+               autocomplete="off"
+               aria-label="Precio en pesos de {{ row.product.name }}"
+               class="w-32 rounded border px-3 py-1.5 text-sm {% if row.error %}border-red-400{% else %}border-gray-300{% endif %}">
+        <button type="submit"
+                class="rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+          {% if row.item %}Guardar{% else %}Crear{% endif %}
+        </button>
+      </div>
+      {% if not row.item %}
+        {# The row's own state names the operation: an unpriced row creates, a #}
+        {# priced one updates. The Administrator never picks which service    #}
+        {# runs - the form, the URL and the audit action are the same.        #}
+        <p class="text-xs text-gray-500">Sin precio en esta lista</p>
+      {% endif %}
+      {% if row.error %}
+        <p role="alert" class="text-xs text-red-600">{{ row.error }}</p>
+      {% endif %}
+      {% if row.price_flash %}
+        {# Self-hiding outcome of this submission: the next save or removal  #}
+        {# replaces the whole row, so the confirmation never lingers.        #}
+        <p x-data="{ shown: true }"
+           x-show="shown"
+           x-init="setTimeout(() => shown = false, 2000)"
+           class="text-xs text-green-700">{{ row.price_flash }}</p>
+      {% endif %}
+    </form>
+  </td>
+  <td class="px-3 py-2">
+    {# Only a priced row has something to remove: without a price there is  #}
+    {# nothing to confirm, so offering the entry would be a dead control.    #}
+    {% if row.item %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Quitar precio"
+              data-confirm-entity="{{ row.product.name }}"
+              data-confirm-body="El producto quedará sin precio en esta lista."
+              data-confirm-label="Quitar precio"
+              data-confirm-mode="htmx"
+              data-confirm-method="POST"
+              data-confirm-tone="danger"
+              data-confirm-url="{% url 'pricing:manage_items' row.price_list.pk %}"
+              data-confirm-target="#price-list-item-row-{{ row.product.pk }}"
+              data-confirm-field-action="remove_price"
+              data-confirm-field-product_id="{{ row.product.pk }}"
+              class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
+        Quitar precio
+      </button>
+    {% endif %}
+  </td>
+</tr>

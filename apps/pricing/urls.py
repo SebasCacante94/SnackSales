@@ -9,9 +9,11 @@ third surface to leave Django Admin after Clients (ADR 0007) and Products
 The whole route set lands at once, as the module's guardian (ticket 01), so
 the later tickets (list, detail, create/update, price grid, state/default)
 inherit agreed names and paths instead of re-deriving them. Each screen
-replaces its placeholder in its own ticket - ``admin_list`` (02), ``detail``
-(03) and ``create``/``update`` (04) are live; ``manage_items`` is still a
-placeholder and the two POST endpoints answer 501 until ticket 06.
+replaced its placeholder in its own ticket - ``admin_list`` (02), ``detail``
+(03), ``create``/``update`` (04) and ``manage_items`` (05) are live; the two
+POST endpoints of the list lifecycle still answer 501 until ticket 06.
+``manage_items`` is the only route that answers both verbs: its GET renders the
+grid and its POST applies one row, so a price needs no endpoint of its own.
 """
 
 from django.urls import path

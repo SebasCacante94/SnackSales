@@ -1,11 +1,12 @@
 """Forms for the pricing domain.
 
 Presentation-layer forms for the Administrator "Gestión de listas de precios"
-create and update screens (ticket 04). They validate input *shape* only: the
-"the name must not be blank" rule and the active-quota ceiling are business
-rules owned by ``apps/pricing/services.py``, so the views can attach the
-services' exact messages inline instead of restating the rules here (ADR 0009,
-which keeps ``services.py`` the authority on the POST).
+create/update screens (ticket 04) and for the price grid of a list (ticket 05).
+They validate input *shape* only: the "the name must not be blank" rule, the
+active-quota ceiling and every price rule (integer pesos, ``MIN_PRICE``) are
+business rules owned by ``apps/pricing/services.py``, so the views can attach
+the services' exact messages inline instead of restating the rules here (ADR
+0009, which keeps ``services.py`` the authority on the POST).
 """
 
 from __future__ import annotations
@@ -70,3 +71,32 @@ class PriceListForm(forms.Form):
             }
         ),
     )
+
+
+class PriceListItemForm(forms.Form):
+    """Parser for one submitted grid row of the price grid (ticket 05).
+
+    A row is identified by the ``Product`` it edits, never by a posted price
+    list id: the list comes from the URL the row was rendered on, so a tampered
+    ``price_list_id`` cannot move a price between lists. This form therefore
+    only checks that the row names a product and hands the view the submitted
+    price as a stripped string.
+
+    The price itself is *not* validated here. Integer pesos and ``MIN_PRICE``
+    are domain rules (``normalize_price`` in ``services.py``, mirrored by a
+    database ``CheckConstraint``), so they are answered by
+    ``add_pricelist_item``/``update_pricelist_item`` and rendered inline in the
+    same row. Validating them a second time here would mean two sources of truth
+    for one rule, and this form could not present the service's own message.
+
+    ``price`` is ``required=False`` because an empty submission is a legitimate
+    no-op, not a validation error: the row says "this product has no price in
+    this list" and an empty input must leave that untouched. Only the explicit
+    removal action ever removes a price.
+
+    The form is never rendered, only parsed: the row template renders the row's
+    own input and the service's message, so a widget here would never be read.
+    """
+
+    product_id = forms.UUIDField()
+    price = forms.CharField(label="Precio", required=False, strip=True)
