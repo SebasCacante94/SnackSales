@@ -52,6 +52,14 @@
          return this.department.trim() !== '';
        },
 
+       // The single definition of this half of the cascade being disabled.
+       // The input's disabled attribute, its placeholder and the chevron's
+       // greyed-out colour all ask this one question, so they cannot drift
+       // apart and leave a control that looks enabled but is not.
+       isDisabled(role) {
+         return role === 'municipality' && !this.municipalityAvailable;
+       },
+
        get departmentOptions() {
          return Object.keys(this.catalog).filter((name) => this.matches(name, this.department));
        },
@@ -98,6 +106,34 @@
            return;
          }
          this.highlight = (this.highlight + step + total) % total;
+       },
+
+       navigate(role, step) {
+         // Reopening here matters after Escape or a closing click: the input
+         // still has focus, and arrow keys are expected to bring the list
+         // back rather than silently doing nothing.
+         this.openMenu = role;
+         this.move(step);
+       },
+
+       dismissFromOutside(role) {
+         // A click outside this field must not close a list belonging to the
+         // other half of the cascade. Both wrappers share this one state, so an
+         // unconditional close() here would let the sibling's outside handler
+         // close the menu that this field's own focus had just opened - which
+         // reads as a list that flashes open and vanishes at once.
+         if (this.openMenu !== role) {
+           return;
+         }
+         this.close();
+       },
+
+       toggleFromPointer(role) {
+         // Watch pointerdown, not click. A first click focuses the input,
+         // focus opens the menu, and a click handler would then immediately
+         // close what focus had just opened. pointerdown runs first, so
+         // whether the list was already open is still the real question.
+         this.dismissFromOutside(role);
        },
 
        chooseHighlighted() {

@@ -26,7 +26,14 @@
 {# selected on ``mousedown`` rather than ``click``: mousedown fires before    #}
 {# the input's blur, so the menu cannot close underneath the click. Keyboard   #}
 {# users get the same list through the arrow/Enter/Escape handlers.            #}
-<div class="relative">
+{#                                                                             #}
+{# ``click.outside`` on the wrapper is what dismisses the list without a       #}
+{# selection. It names its own half of the cascade because the sibling        #}
+{# wrapper's handler fires on the same click: a bare close() there would shut  #}
+{# the list this field's focus had just opened. The wrapper holds the label    #}
+{# too, so clicking the label focuses the input without that same click        #}
+{# counting as "outside" and closing it again.                                 #}
+<div class="relative" x-on:click.outside="dismissFromOutside('{{ role }}')">
   <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
     {{ field.label }}
     {% if field.field.required %}
@@ -36,32 +43,56 @@
     {% endif %}
   </label>
 
-  <input type="text"
-         name="{{ field.html_name }}"
-         id="{{ field.id_for_label }}"
-         x-ref="{{ role }}Input"
-         {% if role == "department" %}
-           x-model="department"
-         {% else %}
-           x-model="municipality"
-           x-bind:disabled="!department.trim()"
-         {% endif %}
-         value="{{ field.value|default_if_none:'' }}"
-         autocomplete="off"
-         role="combobox"
-         aria-autocomplete="list"
-         aria-expanded="false"
-         x-bind:aria-expanded="openMenu === '{{ role }}' ? 'true' : 'false'"
-         aria-controls="{{ field.auto_id }}-listbox"
-         x-bind:aria-activedescendant="openMenu === '{{ role }}' && options.length ? '{{ field.auto_id }}-option-' + highlight : null"
-         x-bind:placeholder="'{{ role }}' === 'municipality' && !municipalityAvailable ? 'Selecciona primero el departamento' : '{{ field.field.widget.attrs.placeholder|default:'' }}'"
-         @input="type('{{ role }}')"
-         @focus="openMenu = '{{ role }}'; highlight = 0"
-         @keydown.arrow-down.prevent="move(1)"
-         @keydown.arrow-up.prevent="move(-1)"
-         @keydown.escape.stop="close()"
-         @keydown.enter="if (openMenu === '{{ role }}' && options.length) { $event.preventDefault(); chooseHighlighted() }"
-         class="w-full rounded border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-400">
+  <div class="relative">
+    <input type="text"
+           name="{{ field.html_name }}"
+           id="{{ field.id_for_label }}"
+           x-ref="{{ role }}Input"
+           {% if role == "department" %}
+             x-model="department"
+           {% else %}
+             x-model="municipality"
+             x-bind:disabled="isDisabled('municipality')"
+           {% endif %}
+           value="{{ field.value|default_if_none:'' }}"
+           autocomplete="off"
+           role="combobox"
+           aria-autocomplete="list"
+           aria-expanded="false"
+           x-bind:aria-expanded="openMenu === '{{ role }}' ? 'true' : 'false'"
+           aria-controls="{{ field.auto_id }}-listbox"
+           x-bind:aria-activedescendant="openMenu === '{{ role }}' && options.length ? '{{ field.auto_id }}-option-' + highlight : null"
+           x-bind:placeholder="isDisabled('{{ role }}') ? 'Selecciona primero el departamento' : '{{ field.field.widget.attrs.placeholder|default:'' }}'"
+           @input="type('{{ role }}')"
+           @focus="openMenu = '{{ role }}'; highlight = 0"
+           @pointerdown="toggleFromPointer('{{ role }}')"
+           @keydown.arrow-down.prevent="navigate('{{ role }}', 1)"
+           @keydown.arrow-up.prevent="navigate('{{ role }}', -1)"
+           @keydown.escape.stop="close()"
+           @keydown.enter="if (openMenu === '{{ role }}' && options.length) { $event.preventDefault(); chooseHighlighted() }"
+           class="block w-full rounded border border-gray-300 py-2 pl-3 pr-9 text-sm disabled:bg-gray-100 disabled:text-gray-400">
+
+    {# The affordance saying "this opens a list". Without it the two inputs  #}
+    {# read as plain text fields, which is exactly how they looked before.   #}
+    {# It is decorative (aria-hidden, and pointer-events-none so every click  #}
+    {# reaches the input underneath), the input keeps ``pr-9`` so a long      #}
+    {# municipality never runs underneath it, and its grey follows the same   #}
+    {# ``isDisabled`` question the attribute and the placeholder ask. A       #}
+    {# wrapper holds it because the outer ``relative`` also holds the label,  #}
+    {# and centering against that block would miss the input by its height.  #}
+    <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3"
+          aria-hidden="true">
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
+           stroke-width="1.5" stroke="currentColor"
+           class="h-4 w-4 transition-transform duration-150"
+           x-bind:class="[
+             openMenu === '{{ role }}' ? 'rotate-180' : '',
+             isDisabled('{{ role }}') ? 'text-gray-300' : 'text-gray-400',
+           ]">
+        <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
+      </svg>
+    </span>
+  </div>
 
   <ul id="{{ field.auto_id }}-listbox"
       x-show="openMenu === '{{ role }}'"
