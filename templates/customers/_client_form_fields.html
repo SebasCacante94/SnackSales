@@ -1,18 +1,139 @@
-<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+{# ─ Client form fields, with the cascading location pair ─────────────────── #}
+{# Every Client display field, in form order, on the two-column grid. The     #}
+{# department/municipality pair is the only part with behaviour: both are      #}
+{# rendered by components/territory_combobox.html, which reads the cascade    #}
+{# state declared on the grid below. The state therefore has to live on an    #}
+{# element that wraps both inputs - hence the ``x-data`` on the grid rather   #}
+{# than on either input - and the JSON catalog has to be on the page before   #}
+{# Alpine boots, which is why ``json_script`` precedes the grid.              #}
+{#                                                                             #}
+{# The JSON is the in-memory DIVIPOLA catalog, so the page ships the same     #}
+{# names the server validates against, with no API call and no second copy.   #}
+{# ``normalize``/``matches`` mirror apps/customers/territories.normalize so a #}
+{# typed "medellin" still finds "MEDELLÍN" when filtering. That duplication is #}
+{# presentation-only: it decides which suggestions appear, never whether a    #}
+{# pair is valid, which stays in the service (BR-018).                          #}
+{{ municipalities_by_department|json_script:"divipola-territories" }}
+
+<div class="grid grid-cols-1 gap-4 sm:grid-cols-2"
+     x-data="{
+       catalog: JSON.parse(document.getElementById('divipola-territories').textContent),
+       department: '',
+       municipality: '',
+       pickedDepartment: '',
+       openMenu: null,
+       highlight: 0,
+
+       init() {
+         // Read the rendered inputs instead of interpolating the values into
+         // this expression: a re-rendered POST carries whatever was typed, and
+         // it must never be pasted into a JS string literal.
+         this.department = this.$refs.departmentInput.value;
+         this.municipality = this.$refs.municipalityInput.value;
+         // The pre-filled department is canonical, so the municipality list
+         // restores after a rejected POST. A hand-typed one simply has no
+         // options, and the user may keep typing - the service decides.
+         this.pickedDepartment = this.department;
+       },
+
+       normalize(value) {
+         return String(value ?? '')
+           .toUpperCase()
+           .normalize('NFD')
+           .replace(/[\u0300-\u036f]/g, '')
+           .trim();
+       },
+       matches(candidate, query) {
+         const wanted = this.normalize(query);
+         return wanted === '' || this.normalize(candidate).includes(wanted);
+       },
+
+       get municipalityAvailable() {
+         return this.department.trim() !== '';
+       },
+
+       get departmentOptions() {
+         return Object.keys(this.catalog).filter((name) => this.matches(name, this.department));
+       },
+
+       get municipalityOptions() {
+         return (this.catalog[this.pickedDepartment] || [])
+           .filter((name) => this.matches(name, this.municipality));
+       },
+
+       // Whichever list the open menu belongs to. Every keyboard handler works
+       // through this, so there is only one highlight to keep track of.
+       get options() {
+         return this.openMenu === 'municipality' ? this.municipalityOptions : this.departmentOptions;
+       },
+
+       type(role) {
+         if (role === 'department' && this.department !== this.pickedDepartment) {
+           // The text no longer matches a chosen department, so the
+           // municipality list is no longer trustworthy: drop it rather than
+           // keep a selection that is now guaranteed to be rejected.
+           this.pickedDepartment = '';
+           this.municipality = '';
+         }
+         this.openMenu = role;
+         this.highlight = 0;
+       },
+
+       select(option) {
+         if (this.openMenu === 'municipality') {
+           this.municipality = option;
+         } else {
+           this.department = option;
+           this.pickedDepartment = option;
+           // A new department invalidates any municipality picked for the
+           // previous one, so it is cleared instead of silently becoming wrong.
+           this.municipality = '';
+         }
+         this.close();
+       },
+
+       move(step) {
+         const total = this.options.length;
+         if (!total) {
+           return;
+         }
+         this.highlight = (this.highlight + step + total) % total;
+       },
+
+       chooseHighlighted() {
+         const option = this.options[this.highlight];
+         if (option) {
+           this.select(option);
+         }
+       },
+
+       close() {
+         this.openMenu = null;
+         this.highlight = 0;
+       },
+     }">
   {% for field in form %}
     <div {% if field.name == "address" or field.name == "contact_info" or field.name == "price_list" %}class="sm:col-span-2"{% endif %}>
-      <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
-        {{ field.label }}
-        {% if field.field.required or field.name in required_name_fields %}
-          <span class="text-red-600" aria-hidden="true">*</span>
-        {% else %}
-          <span class="font-normal text-gray-400">(opcional)</span>
-        {% endif %}
-      </label>
-      <div class="mt-1">{{ field }}</div>
-      {% for error in field.errors %}
-        <p class="mt-1 text-xs text-red-600">{{ error }}</p>
-      {% endfor %}
+      {% if field.name == "department" %}
+        {% include "components/territory_combobox.html" with field=field role="department" %}
+      {% elif field.name == "municipality" %}
+        {% include "components/territory_combobox.html" with field=field role="municipality" %}
+      {% else %}
+        <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+          {{ field.label }}
+          {% if field.field.required or field.name in required_name_fields %}
+            <span class="text-red-600" aria-hidden="true">*</span>
+          {% else %}
+            <span class="font-normal text-gray-400">(opcional)</span>
+          {% endif %}
+        </label>
+        <div class="mt-1">{{ field }}</div>
+      {% endif %}
+      {% if field.name != "department" and field.name != "municipality" %}
+        {% for error in field.errors %}
+          <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+        {% endfor %}
+      {% endif %}
     </div>
   {% endfor %}
 </div>

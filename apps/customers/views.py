@@ -44,6 +44,7 @@ from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidLocationError,
     InvalidNitError,
     InvalidPhoneError,
 )
@@ -57,6 +58,7 @@ from apps.customers.services import (
     get_default_pricelist,
     update_client,
 )
+from apps.customers.territories import MUNICIPALITIES_BY_DEPARTMENT
 from apps.pricing.models import PriceList
 
 CLIENT_LIST_PERMISSION: list[ViewDecorator] = [
@@ -519,6 +521,19 @@ def _client_form_initial(client: Client) -> dict[str, Any]:
     return {field: getattr(client, field) for field in _CLIENT_FORM_FIELDS}
 
 
+def _territory_context() -> dict[str, Any]:
+    """Return the template context the cascading location inputs need.
+
+    The in-memory DIVIPOLA catalog is passed whole, as a
+    ``{department: [municipalities]}`` mapping, and the template serializes it
+    into the page with ``json_script`` for the Department -> Municipality
+    cascade. Handing the mapping over is deliberately a plain read: deciding
+    *whether* a pair is valid stays in ``_resolved_location``, and the browser
+    only ever uses this data to narrow a list of suggestions.
+    """
+    return {"municipalities_by_department": MUNICIPALITIES_BY_DEPARTMENT}
+
+
 def _attach_name_errors(form: ClientCreateForm, exc: ClientNameRequiredError) -> None:
     """Route the service's name error onto the name fields that are blank.
 
@@ -614,6 +629,8 @@ class AdminClientUpdateView(View):
             form.add_error("nit", str(exc))
         except InvalidPhoneError as exc:
             form.add_error("phone", str(exc))
+        except InvalidLocationError as exc:
+            form.add_error(exc.field, str(exc))
         else:
             messages.success(request, "Cliente actualizado correctamente.")
             return redirect("customers:detail", pk=client.pk)
@@ -638,6 +655,7 @@ class AdminClientUpdateView(View):
                 # The form is the single presentation-side record of which
                 # fields the domain requires; validation lives in the service.
                 "required_name_fields": form.required_name_fields,
+                **_territory_context(),
             },
         )
 
@@ -709,6 +727,8 @@ class AdminClientCreateView(View):
             form.add_error("nit", str(exc))
         except InvalidPhoneError as exc:
             form.add_error("phone", str(exc))
+        except InvalidLocationError as exc:
+            form.add_error(exc.field, str(exc))
         else:
             messages.success(request, "Cliente creado correctamente.")
             return redirect("customers:detail", pk=client.pk)
@@ -738,6 +758,7 @@ class AdminClientCreateView(View):
                 # fields the domain requires; validation lives in the service.
                 "required_name_fields": form.required_name_fields,
                 "default_pricelist_error": default_pricelist_error,
+                **_territory_context(),
             },
         )
 

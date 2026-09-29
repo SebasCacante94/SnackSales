@@ -40,6 +40,18 @@ _Avoid_: customer, comprador, negocio
 Número telefónico del Client. Opcional; cuando se proporciona, debe ser un número colombiano válido según el plan de numeración. Concepto distinto de ContactInfo.
 _Avoid_: teléfono, número de contacto, contacto
 
+**Department**:
+Departamento de Colombia en el que está ubicado el Client. Opcional, pero si se informa el Municipio es obligatorio. Sus nombres provienen del catálogo DIVIPOLA y se almacenan con la grafía del catálogo. No es un libre texto.
+_Avoid_: departamento (traducción en código), estado, provincia
+
+**Municipality**:
+Municipio de Colombia en el que está ubicado el Client. Opcional, pero exige un Department: el par completo debe existir en el catálogo DIVIPOLA, y hay nombres de municipio repetidos en varios departamentos (por ejemplo `LA UNIÓN`), por lo que el municipio nunca se resuelve solo. Se almacena con la grafía del catálogo. No es un libre texto.
+_Avoid_: municipio (traducción en código), ciudad, pueblo, localidad
+
+**DIVIPOLA**:
+Catálogo oficial de departamentos y municipios de Colombia (Datos Abiertos Colombia, DNP), cargado en memoria al iniciar el proceso desde `apps/customers/data/divipola.csv`. Fuente única de verdad para Department y Municipality: 1.122 registros, 33 departamentos. No es tabla de base de datos ni se consulta por API.
+_Avoid_: catálogo de municipios, lista de ciudades
+
 **ContactInfo**:
 Información de contacto libre del Client (texto, opcional). Nunca se interpreta ni se valida como número telefónico. Concepto distinto de Phone.
 _Avoid_: info de contacto, campo de contacto
@@ -139,3 +151,5 @@ _Avoid_: listado de productos, gestor de productos
 - Explicitly granting a permission clears any standing revoke; restoring removes both the direct grant and the revoke.
 - A non-superuser Administrator can never revoke their own `users.permissions` (management would strand the account).
 - A Client's NIT and phone are optional; when provided, each must be valid (NIT: correct verification digit; phone: valid Colombian number). An invalid value rejects the save; there is no "save with warning".
+- A Client's Department and Municipality are optional but not independent: a Municipality requires a Department, and the pair must exist in DIVIPOLA. Both are stored with the catalog's own spelling.
+- A Municipality is never resolved on its own; 67 municipality names in DIVIPOLA belong to more than one Department.

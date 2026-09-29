@@ -92,6 +92,7 @@ class TestUpdateClientAudit:
             phone="3000000000",
             code="CL-001",
             municipality="Medellín",
+            department="Antioquia",
             actor=administrator,
         )
         rows = list(
@@ -100,14 +101,21 @@ class TestUpdateClientAudit:
             ).order_by("field")
         )
         by_field = {row.field: row for row in rows}
-        assert set(by_field) == {"business_name", "phone", "code", "municipality"}
+        assert set(by_field) == {
+            "business_name",
+            "phone",
+            "code",
+            "municipality",
+            "department",
+        }
         assert by_field["business_name"].user_id == administrator.pk
         assert by_field["business_name"].old_value == old_business_name
         # Serialized before/after snapshots disagree for the four edited fields.
         assert by_field["business_name"].new_value == "Tienda Renombrada"
         assert by_field["phone"].new_value == "+573000000000"
         assert by_field["code"].new_value == "CL-001"
-        assert by_field["municipality"].new_value == "Medellín"
+        assert by_field["municipality"].new_value == "MEDELLÍN"
+        assert by_field["department"].new_value == "ANTIOQUIA"
 
     def test_update_when_nothing_changed_should_emit_no_rows(self) -> None:
         """Re-submitting identical values writes no audit rows."""

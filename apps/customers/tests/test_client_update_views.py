@@ -298,7 +298,8 @@ class TestUpdateSuccess:
         client = ClientFactory(
             business_name="Tienda Aurora",
             phone="3001234567",
-            municipality="Medellín",
+            municipality="MEDELLÍN",
+            department="ANTIOQUIA",
         )
 
         _login(_admin_with("customers.update")).post(
@@ -307,14 +308,16 @@ class TestUpdateSuccess:
                 client,
                 business_name="Tienda Renovada",
                 phone="3007654321",
-                municipality="Bogotá",
+                municipality="MANIZALES",
+                department="CALDAS",
             ),
         )
 
         client.refresh_from_db()
         assert client.business_name == "Tienda Renovada"
         assert client.phone == "+573007654321"
-        assert client.municipality == "Bogotá"
+        assert client.municipality == "MANIZALES"
+        assert client.department == "CALDAS"
 
     def test_inactive_client_display_fields_can_be_updated(self) -> None:
         client = ClientFactory(is_active=False, phone="3001234567")
@@ -372,7 +375,11 @@ class TestGranularAudit:
             business_name="Tienda Aurora",
             code="CLI-100",
             phone="3001234567",
-            municipality="Medellín",
+            # A valid canonical pair: the POST mirrors the Client's current
+            # values, so a half-populated location would be rejected by BR-018
+            # and none of the edits would land.
+            municipality="MEDELLÍN",
+            department="ANTIOQUIA",
         )
         admin = _admin_with("customers.update")
 
@@ -391,7 +398,11 @@ class TestGranularAudit:
         assert {row.field for row in rows} == {"business_name", "code", "phone"}
 
     def test_unchanged_fields_emit_no_rows(self) -> None:
-        client = ClientFactory(business_name="Tienda Aurora", municipality="Medellín")
+        client = ClientFactory(
+            business_name="Tienda Aurora",
+            municipality="MEDELLÍN",
+            department="ANTIOQUIA",
+        )
 
         _login(_admin_with("customers.update")).post(
             _update_url(client.pk), _update_data(client, phone="3007654321")

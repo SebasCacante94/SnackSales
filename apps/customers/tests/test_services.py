@@ -7,6 +7,7 @@ from apps.customers.exceptions import (
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidLocationError,
     InvalidNitError,
     InvalidPhoneError,
 )
@@ -53,8 +54,10 @@ class TestCreateClient:
         assert client.code == "CL001"
         assert client.phone == "+573001234567"
         assert client.address == "Calle 123"
-        assert client.municipality == "Medellín"
-        assert client.department == "Antioquia"
+        # Typed in mixed case; the service stores the catalog's own spelling,
+        # so a Client row always matches DIVIPOLA (BR-018).
+        assert client.municipality == "MEDELLÍN"
+        assert client.department == "ANTIOQUIA"
         assert client.contact_info == "Juan Pérez"
         assert client.nit == "9001234568"
         assert client.price_list == default_pricelist
@@ -246,8 +249,8 @@ class TestDeactivateClient:
         assert client.code == "CL001"
         assert client.phone == "+573001234567"
         assert client.address == "Calle 123"
-        assert client.municipality == "Medellín"
-        assert client.department == "Antioquia"
+        assert client.municipality == "MEDELLÍN"
+        assert client.department == "ANTIOQUIA"
         assert client.contact_info == "Juan Pérez"
         assert client.nit == "9001234568"
         assert client.price_list == default_pricelist
@@ -363,7 +366,7 @@ class TestUpdateClient:
             code="CL002",
             phone="3007654321",
             address="Carrera 456",
-            municipality="Bogotá",
+            municipality="Zipaquirá",
             department="Cundinamarca",
             contact_info="María García",
             nit="900765432-6",
@@ -376,8 +379,8 @@ class TestUpdateClient:
         assert updated.code == "CL002"
         assert updated.phone == "+573007654321"
         assert updated.address == "Carrera 456"
-        assert updated.municipality == "Bogotá"
-        assert updated.department == "Cundinamarca"
+        assert updated.municipality == "ZIPAQUIRÁ"
+        assert updated.department == "CUNDINAMARCA"
         assert updated.contact_info == "María García"
         assert updated.nit == "9007654326"
         # price_list unchanged
@@ -774,3 +777,217 @@ class TestClientContactValidation:
             price_list=default_pricelist,
         )
         assert client.contact_info == "300 123 4567"
+
+
+@pytest.mark.django_db
+class TestLocationBr018:
+    """BR-018: the optional department/municipality pair, in the service.
+
+    Both fields are optional but not independent. The service is the authority
+    for all four combinations, so these tests never touch a form or a template.
+    """
+
+    @staticmethod
+    def _names() -> dict[str, str]:
+        return {
+            "business_name": "Tienda",
+            "first_name": "Juan",
+            "first_last_name": "Pérez",
+        }
+
+    def test_both_blank_is_allowed(self, default_pricelist: PriceList) -> None:
+        client = create_client(**self._names(), price_list=default_pricelist)
+
+        assert client.department == ""
+        assert client.municipality == ""
+
+    def test_department_only_is_allowed(self, default_pricelist: PriceList) -> None:
+        client = create_client(
+            **self._names(), department="ANTIOQUIA", price_list=default_pricelist
+        )
+
+        assert client.department == "ANTIOQUIA"
+        assert client.municipality == ""
+
+    def test_whitespace_only_counts_as_blank(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """A value of only spaces is indistinguishable from an empty one."""
+        client = create_client(
+            **self._names(),
+            department="   ",
+            municipality="\t",
+            price_list=default_pricelist,
+        )
+
+        assert client.department == ""
+        assert client.municipality == ""
+
+    def test_municipality_without_department_is_rejected(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """The same name can belong to four departments, so a bare municipality
+        is meaningless rather than merely incomplete."""
+        with pytest.raises(InvalidLocationError) as caught:
+            create_client(
+                **self._names(),
+                municipality="MEDELLÍN",
+                price_list=default_pricelist,
+            )
+
+        assert caught.value.field == "municipality"
+        assert "departamento" in str(caught.value)
+        assert Client.objects.count() == 0
+
+    def test_unknown_department_is_rejected(self, default_pricelist: PriceList) -> None:
+        with pytest.raises(InvalidLocationError) as caught:
+            create_client(
+                **self._names(), department="ANTIOQUIAYA", price_list=default_pricelist
+            )
+
+        assert caught.value.field == "department"
+        assert "no existe" in str(caught.value)
+        assert Client.objects.count() == 0
+
+    def test_municipality_from_another_department_is_rejected(
+        self, default_pricelist: PriceList
+    ) -> None:
+        with pytest.raises(InvalidLocationError) as caught:
+            create_client(
+                **self._names(),
+                department="CUNDINAMARCA",
+                municipality="MEDELLÍN",
+                price_list=default_pricelist,
+            )
+
+        assert caught.value.field == "municipality"
+        assert "no pertenece" in str(caught.value)
+        assert Client.objects.count() == 0
+
+    def test_invented_municipality_is_rejected(
+        self, default_pricelist: PriceList
+    ) -> None:
+        with pytest.raises(InvalidLocationError):
+            create_client(
+                **self._names(),
+                department="ANTIOQUIA",
+                municipality="GOTHAM",
+                price_list=default_pricelist,
+            )
+
+        assert Client.objects.count() == 0
+
+    def test_valid_pair_is_stored_in_the_catalog_spelling(
+        self, default_pricelist: PriceList
+    ) -> None:
+        client = create_client(
+            **self._names(),
+            department="antioquia",
+            municipality="medellin",
+            price_list=default_pricelist,
+        )
+
+        assert client.department == "ANTIOQUIA"
+        assert client.municipality == "MEDELLÍN"
+
+    def test_the_same_name_resolves_per_department(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """``ARMENIA`` is a real municipality in two different departments, so
+        the pair is what carries the meaning, never the name on its own."""
+        antioquia = create_client(
+            **self._names(),
+            department="ANTIOQUIA",
+            municipality="ARMENIA",
+            price_list=default_pricelist,
+        )
+        quindio = create_client(
+            **self._names(),
+            department="QUINDÍO",
+            municipality="armenia",
+            price_list=default_pricelist,
+        )
+
+        assert antioquia.municipality == "ARMENIA"
+        assert quindio.municipality == "ARMENIA"
+
+        with pytest.raises(InvalidLocationError) as caught:
+            create_client(
+                **self._names(),
+                department="CALDAS",
+                municipality="ARMENIA",
+                price_list=default_pricelist,
+            )
+        assert caught.value.field == "municipality"
+
+    def test_bogota_keeps_its_own_punctuation(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """The Distrito is a department of its own and its name contains a
+        comma, which must survive verbatim."""
+        client = create_client(
+            **self._names(),
+            department="BOGOTÁ, D.C.",
+            municipality="BOGOTÁ, D.C.",
+            price_list=default_pricelist,
+        )
+
+        assert client.department == "BOGOTÁ, D.C."
+        assert client.municipality == "BOGOTÁ, D.C."
+
+    def test_update_rejects_an_invalid_pair_and_persists_nothing(
+        self, default_pricelist: PriceList
+    ) -> None:
+        client = create_client(
+            **self._names(),
+            department="ANTIOQUIA",
+            municipality="MEDELLÍN",
+            price_list=default_pricelist,
+        )
+
+        with pytest.raises(InvalidLocationError):
+            update_client(
+                client,
+                business_name="Tienda Renombrada",
+                first_name="Juan",
+                first_last_name="Pérez",
+                municipality="MEDELLÍN",
+            )
+
+        client.refresh_from_db()
+        assert client.business_name == "Tienda", "the rejected write must roll back"
+
+    def test_update_canonicalizes_the_pair(self, default_pricelist: PriceList) -> None:
+        client = create_client(**self._names(), price_list=default_pricelist)
+
+        update_client(
+            client,
+            business_name="Tienda",
+            first_name="Juan",
+            first_last_name="Pérez",
+            department="  caldas  ",
+            municipality="manizales",
+        )
+
+        client.refresh_from_db()
+        assert client.department == "CALDAS"
+        assert client.municipality == "MANIZALES"
+
+    def test_update_can_clear_the_location(self, default_pricelist: PriceList) -> None:
+        client = create_client(
+            **self._names(),
+            department="ANTIOQUIA",
+            municipality="MEDELLÍN",
+            price_list=default_pricelist,
+        )
+
+        update_client(
+            client,
+            business_name="Tienda",
+            first_name="Juan",
+            first_last_name="Pérez",
+        )
+
+        client.refresh_from_db()
+        assert client.department == ""
+        assert client.municipality == ""

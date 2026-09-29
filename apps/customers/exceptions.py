@@ -6,6 +6,9 @@ NIT_INVALID_MESSAGE = (
     "El NIT ingresado no es válido. Verifica el dígito de verificación."
 )
 PHONE_INVALID_MESSAGE = "El teléfono ingresado no es un número colombiano válido."
+MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE = (
+    "Si informas el municipio, también debes seleccionar el departamento."
+)
 
 
 class InvalidNitError(SnackSalesError):
@@ -34,6 +37,34 @@ class InvalidPhoneError(SnackSalesError):
     def __init__(self) -> None:
         """Initialize with the canonical, user-facing message."""
         super().__init__(PHONE_INVALID_MESSAGE)
+
+
+class InvalidLocationError(SnackSalesError):
+    """Raised when a Client's department/municipality pair breaks BR-018.
+
+    Both fields are optional, but they are not independent: a municipality is
+    meaningless without its department, and both must exist in the DIVIPOLA
+    catalog with the municipality actually belonging to the department. The
+    three ways to break that are distinct failures with distinct fixes, so the
+    message is composed where the failure is detected and carried here.
+
+    The rejected field is data rather than a type distinction: all three
+    failures are the same kind of rejection, and what a caller needs in order
+    to render the message is *where* the Administrator has to fix it. Carrying
+    ``field`` lets every surface attach the error inline without re-deciding
+    which field is at fault.
+    """
+
+    def __init__(self, message: str, *, field: str) -> None:
+        """Initialize with the message to show and the field it belongs to.
+
+        Args:
+            message: The user-facing explanation of what is wrong.
+            field: The form field to attach the error to, either
+                ``"department"`` or ``"municipality"``.
+        """
+        self.field = field
+        super().__init__(message)
 
 
 class ClientNameRequiredError(SnackSalesError):

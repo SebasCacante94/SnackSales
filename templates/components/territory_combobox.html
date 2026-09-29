@@ -1,0 +1,91 @@
+{# ─ Department/Municipality cascading combobox (one input) ──────────────── #}
+{# Renders ONE of the two cascading location inputs, not the pair: the pair's #}
+{# shared Alpine state lives on the grid in                                     #}
+{# templates/customers/_client_form_fields.html, which renders this partial   #}
+{# twice, so the two inputs can read each other without a global store.       #}
+{#                                                                             #}
+{# A combobox, not a <select>: the DIVIPOLA catalog has 33 departments and up #}
+{# to 125 municipalities, so the user needs to type to narrow the list, and   #}
+{# a native <select> cannot filter. The text stays editable on purpose - a   #}
+{# rejected POST, or a user with JavaScript disabled, must still be able to  #}
+{# type a location and get a real validation answer from the server instead   #}
+{# of a silently empty field. The service (BR-018) is the only authority on   #}
+{# whether a pair is valid; this component only suggests and filters.         #}
+{#                                                                             #}
+{# Parameters:                                                                 #}
+{# - field: the form's BoundField for this input. Supplies the label, the     #}
+{#   input id and the current value (so a re-rendered POST keeps what was      #}
+{#   typed).                                                                    #}
+{# - role: "department" or "municipality". Selects which half of the cascade   #}
+{#   state this input binds to. It is the only thing that differs between the  #}
+{#   two calls; the markup below is shared.                                     #}
+{#                                                                             #}
+{# ARIA follows the combobox pattern: the input is ``role="combobox"`` and     #}
+{# owns ``aria-expanded``/``aria-controls``/``aria-activedescendant``; the     #}
+{# popup is ``role="listbox"`` and each row ``role="option"``. Options are     #}
+{# selected on ``mousedown`` rather than ``click``: mousedown fires before    #}
+{# the input's blur, so the menu cannot close underneath the click. Keyboard   #}
+{# users get the same list through the arrow/Enter/Escape handlers.            #}
+<div class="relative">
+  <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">
+    {{ field.label }}
+    {% if field.field.required %}
+      <span class="text-red-600" aria-hidden="true">*</span>
+    {% else %}
+      <span class="font-normal text-gray-400">(opcional)</span>
+    {% endif %}
+  </label>
+
+  <input type="text"
+         name="{{ field.html_name }}"
+         id="{{ field.id_for_label }}"
+         x-ref="{{ role }}Input"
+         {% if role == "department" %}
+           x-model="department"
+         {% else %}
+           x-model="municipality"
+           x-bind:disabled="!department.trim()"
+         {% endif %}
+         value="{{ field.value|default_if_none:'' }}"
+         autocomplete="off"
+         role="combobox"
+         aria-autocomplete="list"
+         aria-expanded="false"
+         x-bind:aria-expanded="openMenu === '{{ role }}' ? 'true' : 'false'"
+         aria-controls="{{ field.auto_id }}-listbox"
+         x-bind:aria-activedescendant="openMenu === '{{ role }}' && options.length ? '{{ field.auto_id }}-option-' + highlight : null"
+         x-bind:placeholder="'{{ role }}' === 'municipality' && !municipalityAvailable ? 'Selecciona primero el departamento' : '{{ field.field.widget.attrs.placeholder|default:'' }}'"
+         @input="type('{{ role }}')"
+         @focus="openMenu = '{{ role }}'; highlight = 0"
+         @keydown.arrow-down.prevent="move(1)"
+         @keydown.arrow-up.prevent="move(-1)"
+         @keydown.escape.stop="close()"
+         @keydown.enter="if (openMenu === '{{ role }}' && options.length) { $event.preventDefault(); chooseHighlighted() }"
+         class="w-full rounded border border-gray-300 px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-400">
+
+  <ul id="{{ field.auto_id }}-listbox"
+      x-show="openMenu === '{{ role }}'"
+      x-cloak
+      role="listbox"
+      aria-label="{{ field.label }}"
+      class="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded border border-gray-300 bg-white py-1 shadow-lg">
+    <template x-for="(option, index) in options" x-bind:key="option">
+      <li x-bind:id="'{{ field.auto_id }}-option-' + index"
+          role="option"
+          x-bind:aria-selected="index === highlight ? 'true' : 'false'"
+          x-on:mousedown.prevent="select(option)"
+          x-bind:class="index === highlight ? 'bg-blue-50 text-blue-900' : 'text-gray-700'"
+          class="cursor-pointer px-3 py-2 text-sm">
+        <span x-text="option"></span>
+      </li>
+    </template>
+    <li x-show="!options.length"
+        class="px-3 py-2 text-sm text-gray-400">
+      Sin coincidencias
+    </li>
+  </ul>
+
+  {% for error in field.errors %}
+    <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+  {% endfor %}
+</div>

@@ -352,8 +352,10 @@ class TestClientAdminHttp:
         assert client.second_last_name == "López"
         assert client.code == "CL-001"
         assert client.phone == "+573000000000"
-        assert client.municipality == "Medellín"
-        assert client.department == "Antioquia"
+        # Typed in mixed case; the service stores the catalog's own spelling
+        # (BR-018), which is what the field must round-trip to.
+        assert client.municipality == "MEDELLÍN"
+        assert client.department == "ANTIOQUIA"
 
     def test_change_invalid_phone_should_render_form_error(
         self, default_pricelist: PriceList
@@ -373,6 +375,81 @@ class TestClientAdminHttp:
         assert PHONE_INVALID_MESSAGE.encode("utf-8") in response.content
         client.refresh_from_db()
         assert client.phone == ""
+
+    def test_change_municipality_without_department_should_render_form_error(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """The Admin writes through the same services, so BR-018 applies here
+        too: a bare municipality is rejected with an error, not a 500."""
+        client = create_client(
+            business_name="Tienda",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        client_obj = self._login()
+        url = reverse("admin:customers_client_change", args=[str(client.pk)])
+
+        response = client_obj.post(
+            url,
+            _client_form_data(municipality="MEDELLÍN", price_list=default_pricelist),
+        )
+
+        assert response.status_code == 200
+        assert "también debes seleccionar el departamento".encode() in response.content
+        client.refresh_from_db()
+        assert client.municipality == ""
+
+    def test_change_cross_department_pair_should_render_form_error(
+        self, default_pricelist: PriceList
+    ) -> None:
+        """A municipality that exists, but not in the chosen department, is
+        rejected: the pair is what must be valid."""
+        client = create_client(
+            business_name="Tienda",
+            first_name="Juan",
+            first_last_name="Pérez",
+            price_list=default_pricelist,
+        )
+        client_obj = self._login()
+        url = reverse("admin:customers_client_change", args=[str(client.pk)])
+
+        response = client_obj.post(
+            url,
+            _client_form_data(
+                department="CUNDINAMARCA",
+                municipality="MEDELLÍN",
+                price_list=default_pricelist,
+            ),
+        )
+
+        assert response.status_code == 200
+        assert b"no pertenece al departamento" in response.content
+        client.refresh_from_db()
+        assert client.department == ""
+        assert client.municipality == ""
+
+    def test_add_with_valid_pair_should_store_the_catalog_spelling(
+        self, default_pricelist: PriceList
+    ) -> None:
+        client_obj = self._login()
+
+        response = client_obj.post(
+            reverse("admin:customers_client_add"),
+            _client_form_data(
+                business_name="Tienda Nueva",
+                first_name="Ana",
+                first_last_name="Ruiz",
+                department="antioquia",
+                municipality="medellin",
+                price_list=default_pricelist,
+            ),
+        )
+
+        assert response.status_code in (200, 302)
+        client = Client.objects.get()
+        assert client.department == "ANTIOQUIA"
+        assert client.municipality == "MEDELLÍN"
 
     def test_add_with_blank_required_name_should_render_form_error(
         self, default_pricelist: PriceList

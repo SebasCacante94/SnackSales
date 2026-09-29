@@ -326,6 +326,7 @@ BR-014  Una lista de precios asignada a uno o más clientes no puede desactivars
 BR-015  En ningún momento pueden existir más de 5 listas de precios activas (la lista predeterminada cuenta dentro del cupo); el límite se garantiza incluso ante creación o reactivación concurrente.
 BR-016  Una lista de precios desactivada puede reactivarse si hay cupo disponible; las listas inactivas no consumen cupo.
 BR-017  El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (dígito de verificación correcto para el NIT, número colombiano válido para el teléfono). Un valor inválido rechaza el guardado; no existe modo de "guardar con advertencia".
+BR-018  El departamento y el municipio de un Cliente son opcionales, pero no independientes: si se informa el municipio, el departamento es obligatorio; ambos deben existir en el catálogo DIVIPOLA y el municipio debe pertenecer al departamento informado. Un valor inválido rechaza el guardado. Ambos se almacenan con la grafía del catálogo.
 ```
 
 ---
@@ -392,6 +393,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una lista de precios asignada a clientes no puede desactivarse; sus clientes nunca se reasignan automáticamente.
 - No pueden existir más de 5 listas de precios activas a la vez (la predeterminada cuenta dentro del cupo).
 - El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (BR-017). El NIT se almacena normalizado, solo con dígitos, y el teléfono se almacena en formato E.164.
+- El departamento y el municipio de un Cliente son opcionales, pero el municipio exige departamento y el par debe existir en el catálogo DIVIPOLA (BR-018). Ambos se almacenan con la grafía del catálogo.
 
 ---
 

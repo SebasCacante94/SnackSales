@@ -153,15 +153,6 @@ class ClientCreateForm(forms.Form):
             }
         ),
     )
-    municipality = forms.CharField(
-        label="Municipio",
-        max_length=100,
-        strip=True,
-        required=False,
-        widget=forms.TextInput(
-            attrs={"class": _INPUT_CLASS, "placeholder": "Municipio (opcional)"}
-        ),
-    )
     department = forms.CharField(
         label="Departamento",
         max_length=100,
@@ -169,6 +160,15 @@ class ClientCreateForm(forms.Form):
         required=False,
         widget=forms.TextInput(
             attrs={"class": _INPUT_CLASS, "placeholder": "Departamento (opcional)"}
+        ),
+    )
+    municipality = forms.CharField(
+        label="Municipio",
+        max_length=100,
+        strip=True,
+        required=False,
+        widget=forms.TextInput(
+            attrs={"class": _INPUT_CLASS, "placeholder": "Municipio (opcional)"}
         ),
     )
     contact_info = forms.CharField(

@@ -10,17 +10,23 @@ confirmation message. Domain rejection re-renders the same page preserving
 the entered data - never a bare error or a 500.
 """
 
+import json
 import re
 from typing import cast
 
 import pytest
+from django.http import HttpResponse
 from django.test import Client as DjangoTestClient
 from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
-from apps.customers.exceptions import NIT_INVALID_MESSAGE, PHONE_INVALID_MESSAGE
+from apps.customers.exceptions import (
+    MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE,
+    NIT_INVALID_MESSAGE,
+    PHONE_INVALID_MESSAGE,
+)
 from apps.customers.models import Client
 from apps.customers.tests.test_admin_list_views import _admin_with, _login
 from apps.pricing.models import PriceList
@@ -460,3 +466,158 @@ class TestContactFieldValidation:
         created = Client.objects.get()
         assert created.phone == "+573007654321"
         assert created.nit == "9001234568"
+
+
+def _page_html(response: HttpResponse) -> str:
+    """Return the response body as text."""
+    return response.content.decode()
+
+
+_DIVIPOLA_PAYLOAD_RE = re.compile(
+    r'<script[^>]*id="divipola-territories"[^>]*>(.*?)</script>', re.DOTALL
+)
+
+
+def _catalog_from_page(html: str) -> dict[str, list[str]]:
+    """Return the catalog the page ships, decoded the way a browser decodes it.
+
+    ``json_script`` escapes non-ASCII and HTML-significant characters as
+    ``\\uXXXX``, so the raw markup holds ``BOGOT\\u00c1, D.C.`` where the
+    browser's ``JSON.parse`` yields ``BOGOTÁ, D.C.``. Parsing here instead of
+    matching escaped text keeps the assertion on what the cascade will actually
+    receive.
+    """
+    match = _DIVIPOLA_PAYLOAD_RE.search(html)
+    assert match is not None, "the page must ship the catalog for the cascade"
+    return cast(dict[str, list[str]], json.loads(match.group(1)))
+
+
+class TestLocationCascadeFromCreateScreen:
+    """The cascading location inputs, exercised through /clientes/nuevo/.
+
+    This is the functional proof for T04, so every assertion goes through the
+    real create screen: the GET renders what the browser will run, and the POST
+    is the one the form actually submits. What the cascade *does* in a browser
+    (filter the municipality list as the department is picked) has no DOM here,
+    so the filtering is pinned where it is decided - the in-memory catalog the
+    page ships - and the ARIA/keyboard wiring that drives it is asserted from
+    the same HTML a browser would receive.
+    """
+
+    def test_create_url_is_the_new_client_screen(self) -> None:
+        assert _create_url() == "/clientes/nuevo/"
+
+    def test_get_renders_the_cascade_off_the_in_memory_catalog(self) -> None:
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        # The whole catalog travels with the page: no request, no API.
+        assert 'id="divipola-territories"' in html
+        catalog = _catalog_from_page(html)
+        assert sum(len(municipalities) for municipalities in catalog.values()) == 1122
+        assert catalog["BOGOTÁ, D.C."] == ["BOGOTÁ, D.C."]
+        assert "MEDELLÍN" in catalog["ANTIOQUIA"]
+        assert "ZIPAQUIRÁ" in catalog["CUNDINAMARCA"]
+
+    def test_get_offers_every_department_as_a_suggestion(self) -> None:
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        assert "catalog: JSON.parse(" in html
+        catalog = _catalog_from_page(html)
+        assert len(catalog) == 33
+        for department in ("ANTIOQUIA", "CUNDINAMARCA", "QUINDÍO", "VICHADA"):
+            assert department in catalog
+
+    def test_both_inputs_are_comboboxes_wired_to_one_cascade(self) -> None:
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        assert 'role="combobox"' in html
+        assert html.count('role="combobox"') == 2, "one combobox per location field"
+        assert 'name="department"' in html
+        assert 'name="municipality"' in html
+        # The municipality list is derived from the chosen department, not from
+        # a flat list: same name, two different option sets.
+        assert "municipalityOptions" in html
+        assert "this.catalog[this.pickedDepartment]" in html
+        # Typing in the department drops a municipality picked for the old one.
+        assert "this.municipality = ''" in html
+
+    def test_municipality_is_unavailable_until_a_department_is_chosen(self) -> None:
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        assert 'x-bind:disabled="!department.trim()"' in html
+        assert "Selecciona primero el departamento" in html
+
+    def test_department_is_offered_before_municipality(self) -> None:
+        """A cascade that lists the dependent field first is not a cascade."""
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        assert html.index('name="department"') < html.index('name="municipality"')
+
+    def test_submitting_a_valid_pair_persists_the_catalog_spelling(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).post(
+            _create_url(),
+            _create_data(department="antioquia", municipality="medellin"),
+        )
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert created.department == "ANTIOQUIA"
+        assert created.municipality == "MEDELLÍN"
+
+    def test_submitting_a_municipality_without_a_department_is_rejected(
+        self,
+    ) -> None:
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(), _create_data(municipality="MEDELLÍN")
+        )
+        html = _page_html(response)
+
+        assert response.status_code == 200
+        assert MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE in html
+        assert "Traceback" not in html
+        assert not Client.objects.exists()
+
+    def test_submitting_a_cross_department_municipality_is_rejected(self) -> None:
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(),
+            _create_data(department="CUNDINAMARCA", municipality="MEDELLÍN"),
+        )
+        html = _page_html(response)
+
+        assert response.status_code == 200
+        assert "no pertenece al departamento" in html
+        assert not Client.objects.exists()
+
+    def test_submitting_an_unknown_department_is_rejected(self) -> None:
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(), _create_data(department="ANTIOQUIAYA")
+        )
+        html = _page_html(response)
+
+        assert response.status_code == 200
+        assert "no existe en el catálogo DIVIPOLA" in html
+        assert not Client.objects.exists()
+
+    def test_rejected_post_keeps_both_typed_values_for_correction(self) -> None:
+        """The combobox values are re-rendered, so a rejected POST does not
+        wipe what the Administrator picked."""
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(),
+            _create_data(department="CUNDINAMARCA", municipality="MEDELLÍN"),
+        )
+        html = _page_html(response)
+
+        assert 'value="CUNDINAMARCA"' in html
+        assert 'value="MEDELLÍN"' in html
+
+    def test_department_only_submits_without_a_municipality(self) -> None:
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(), _create_data(department="VICHADA")
+        )
+
+        assert response.status_code == 302
+        created = Client.objects.get()
+        assert created.department == "VICHADA"
+        assert created.municipality == ""

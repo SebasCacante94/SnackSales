@@ -437,7 +437,11 @@ class TestAdminSaleReceipt:
             first_last_name="García",
             second_last_name="López",
             address="Calle 45 #12-34",
-            municipality="Bogotá",
+            # Bogotá D.C. is a department that is also its own single
+            # municipality; the pair must exist in DIVIPOLA (BR-018), and the
+            # service stores the catalog's spelling.
+            department="BOGOTÁ, D.C.",
+            municipality="BOGOTÁ, D.C.",
             contact_info="310-1234567",
             price_list=_default_pricelist(),
         )
@@ -453,7 +457,7 @@ class TestAdminSaleReceipt:
         assert "Tienda Completa" in content
         assert "María Elena García López" in content
         assert "Calle 45 #12-34" in content
-        assert "Bogotá" in content
+        assert "BOGOTÁ, D.C." in content
         assert "310-1234567" in content
 
     def test_receipt_shows_line_items(self) -> None:

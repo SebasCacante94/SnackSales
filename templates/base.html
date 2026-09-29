@@ -8,6 +8,14 @@
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {% include "components/alpine.html" with focus=True %}
   <style>
+    /* Alpine hides ``x-cloak`` elements as soon as it boots, but nothing hides
+       them before that, so without this rule every ``x-show`` element is
+       painted for one frame and the page visibly flashes. Alpine's own docs
+       require the rule; it is declared here because the CDN Tailwind build
+       has no equivalent utility. */
+    [x-cloak] {
+      display: none !important;
+    }
     @media print {
       .shell-sidebar,
       .shell-header,

@@ -4,11 +4,13 @@ Services in this module handle client lifecycle operations such as
 creation, deactivation, and price list assignment. They enforce the
 business rules defined in docs/PRD.md Section 8 (including BR-017: an
 optional NIT must carry a valid verification digit and an optional phone
-must be a valid Colombian number, both normalized before persisting) and
-emit the audit trail for every sensitive operation: CLIENT_CREATED,
-CLIENT_UPDATED, CLIENT_DEACTIVATED, CLIENT_ACTIVATED, and
-CLIENT_PRICELIST_CHANGED (``docs/spec-mvp.md`` user story 69). Each
-audited write happens in the same transaction as its AuditLog row.
+must be a valid Colombian number, both normalized before persisting, and
+BR-018: the optional department/municipality pair must match the DIVIPOLA
+catalog, likewise persisted in its own spelling) and emit the audit trail
+for every sensitive operation: CLIENT_CREATED, CLIENT_UPDATED,
+CLIENT_DEACTIVATED, CLIENT_ACTIVATED, and CLIENT_PRICELIST_CHANGED
+(``docs/spec-mvp.md`` user story 69). Each audited write happens in the
+same transaction as its AuditLog row.
 """
 
 from __future__ import annotations
@@ -20,13 +22,19 @@ from apps.accounts.models import User
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.customers.exceptions import (
+    MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE,
     ClientNameRequiredError,
     DefaultPriceListNotFoundError,
     InactivePriceListError,
+    InvalidLocationError,
     InvalidNitError,
     InvalidPhoneError,
 )
 from apps.customers.models import Client
+from apps.customers.territories import (
+    canonical_department,
+    canonical_municipality,
+)
 from apps.customers.validators import (
     normalize_nit,
     normalize_phone,
@@ -68,6 +76,73 @@ def _normalized_contact_fields(nit: str, phone: str) -> tuple[str, str]:
     except ValidationError as exc:
         raise InvalidPhoneError() from exc
     return normalize_nit(nit), normalize_phone(phone)
+
+
+def _resolved_location(department: str, municipality: str) -> tuple[str, str]:
+    """Resolve a department/municipality pair against the DIVIPOLA catalog.
+
+    Enforces BR-018. Both fields are optional, but not independent:
+
+    - both blank is a Client with no known location, which is allowed;
+    - a department alone must still exist in the catalog;
+    - a municipality alone is meaningless, because the same name belongs to
+      up to four different departments, so it is rejected;
+    - both present must exist, and the municipality must belong to that
+      department.
+
+    The pair comes back in the catalog's own spelling, which is what gets
+    persisted, so a Client's row always matches the catalog instead of
+    carrying whatever casing or accents the Administrator typed.
+
+    Args:
+        department: The department as typed (may be blank).
+        municipality: The municipality as typed (may be blank).
+
+    Returns:
+        The ``(department, municipality)`` pair with each value in its
+        canonical catalog spelling, both ``""`` when the pair was blank.
+
+    Raises:
+        InvalidLocationError: If the pair is not a valid combination in the
+            catalog. The exception's ``field`` names the input the
+            Administrator has to fix.
+    """
+    department_name = department.strip()
+    municipality_name = municipality.strip()
+
+    if not municipality_name:
+        if not department_name:
+            return "", ""
+        canonical = canonical_department(department_name)
+        if canonical is None:
+            raise InvalidLocationError(
+                f"El departamento '{department_name}' no existe en el "
+                f"catálogo DIVIPOLA.",
+                field="department",
+            )
+        return canonical, ""
+
+    if not department_name:
+        raise InvalidLocationError(
+            MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE, field="municipality"
+        )
+
+    canonical_department_name = canonical_department(department_name)
+    if canonical_department_name is None:
+        raise InvalidLocationError(
+            f"El departamento '{department_name}' no existe en el catálogo DIVIPOLA.",
+            field="department",
+        )
+    canonical_municipality_name = canonical_municipality(
+        canonical_department_name, municipality_name
+    )
+    if canonical_municipality_name is None:
+        raise InvalidLocationError(
+            f"El municipio '{municipality_name}' no pertenece al departamento "
+            f"'{canonical_department_name}'.",
+            field="municipality",
+        )
+    return canonical_department_name, canonical_municipality_name
 
 
 def get_default_pricelist() -> PriceList | None:
@@ -117,8 +192,12 @@ def create_client(
         phone: Optional phone number; must be a valid Colombian number and
             is persisted normalized to E.164 (BR-017).
         address: Optional physical address.
-        municipality: Optional municipality.
-        department: Optional department.
+        municipality: Optional municipality; see ``department`` for the
+            BR-018 rules that apply to the pair.
+        department: Optional department. Both are optional, but a municipality
+            requires a department, and the pair must exist in the DIVIPOLA
+            catalog. Both are persisted in the catalog's own spelling
+            (BR-018).
         contact_info: Optional additional contact information.
         nit: Optional NIT (tax ID); must carry a valid verification digit
             and is persisted normalized to bare digits (BR-017).
@@ -138,6 +217,8 @@ def create_client(
             check (BR-017).
         InvalidPhoneError: If the provided phone is not a valid Colombian
             number (BR-017).
+        InvalidLocationError: If the department/municipality pair is not
+            valid in the DIVIPOLA catalog (BR-018).
     """
     stripped_business_name = business_name.strip()
     stripped_first_name = first_name.strip()
@@ -155,6 +236,9 @@ def create_client(
             raise DefaultPriceListNotFoundError()
 
     normalized_nit, normalized_phone = _normalized_contact_fields(nit, phone)
+    resolved_department, resolved_municipality = _resolved_location(
+        department, municipality
+    )
 
     client = Client(
         business_name=stripped_business_name,
@@ -165,8 +249,8 @@ def create_client(
         code=code.strip(),
         phone=normalized_phone,
         address=address.strip(),
-        municipality=municipality.strip(),
-        department=department.strip(),
+        municipality=resolved_municipality,
+        department=resolved_department,
         contact_info=contact_info.strip(),
         nit=normalized_nit,
         is_active=True,
@@ -268,9 +352,10 @@ def update_client(
 ) -> Client:
     """Update a Client's display fields through the service.
 
-    Editing a Client has no business rules beyond the non-blank name
-    invariant shared with creation. This function is the service seam for
-    admin writes so audit wiring lives here, not in the admin: each field
+    Editing a Client enforces the same rules as creation: the non-blank name
+    invariant, the optional-but-valid NIT/phone (BR-017) and the optional
+    department/municipality pair (BR-018). This function is the service seam
+    for admin writes so audit wiring lives here, not in the admin: each field
     that actually changed is recorded as a separate CLIENT_UPDATED row.
 
     The price_list is intentionally not changed here; price list
@@ -287,8 +372,12 @@ def update_client(
         phone: The new phone number; must be a valid Colombian number and
             is persisted normalized to E.164 (BR-017).
         address: The new address.
-        municipality: The new municipality.
-        department: The new department.
+        municipality: The new municipality; see ``department`` for the
+            BR-018 rules that apply to the pair.
+        department: The new department. Both are optional, but a municipality
+            requires a department, and the pair must exist in the DIVIPOLA
+            catalog. Both are persisted in the catalog's own spelling
+            (BR-018).
         contact_info: The new contact info.
         nit: The new NIT; must carry a valid verification digit and is
             persisted normalized to bare digits (BR-017).
@@ -304,6 +393,8 @@ def update_client(
             check (BR-017).
         InvalidPhoneError: If the provided phone is not a valid Colombian
             number (BR-017).
+        InvalidLocationError: If the department/municipality pair is not
+            valid in the DIVIPOLA catalog (BR-018).
     """
     stripped_business_name = business_name.strip()
     stripped_first_name = first_name.strip()
@@ -316,6 +407,9 @@ def update_client(
         raise ClientNameRequiredError()
 
     normalized_nit, normalized_phone = _normalized_contact_fields(nit, phone)
+    resolved_department, resolved_municipality = _resolved_location(
+        department, municipality
+    )
 
     updated_fields = [
         "business_name",
@@ -340,8 +434,8 @@ def update_client(
         "code": code.strip(),
         "phone": normalized_phone,
         "address": address.strip(),
-        "municipality": municipality.strip(),
-        "department": department.strip(),
+        "municipality": resolved_municipality,
+        "department": resolved_department,
         "contact_info": contact_info.strip(),
         "nit": normalized_nit,
     }
