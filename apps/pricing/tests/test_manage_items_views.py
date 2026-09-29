@@ -806,6 +806,39 @@ class TestRemovePrice:
         assert "hx-confirm" not in content
         assert "window.confirm" not in content
 
+    def test_dialog_stays_available_when_the_grid_has_no_priced_row(self) -> None:
+        """The include is unconditional here, and that is the safe direction.
+
+        Unlike the list and the detail screen - where the dialog follows a
+        permission - this one follows neither a permission nor a row: the screen
+        is gated by ``price_lists.update`` on both verbs, so every row that can
+        carry a removal trigger can also open the dialog. A grid whose rows
+        happen to carry none (empty catalog, or a search that matches nothing)
+        therefore still ships the dialog: an unused dialog is inert, while a
+        dialog gated on the current page contents would go missing the moment a
+        search brought a priced row back - a dead button, the direction that is
+        never acceptable.
+        """
+        Product.objects.all().delete()
+        price_list = PriceListFactory()
+
+        content = _grid_page(price_list, "price_lists.update")
+
+        assert NO_PRICE_NOTICE not in content
+        assert content.count('id="status-modal"') == 1
+
+    def test_every_removal_trigger_can_open_the_included_dialog(self) -> None:
+        products = [ProductFactory() for _ in range(3)]
+        price_list = PriceListFactory()
+        for product in products:
+            PriceListItemFactory(price_list=price_list, product=product)
+
+        content = _grid_page(price_list, "price_lists.update")
+
+        assert content.count('id="status-modal"') == 1
+        for product in products:
+            assert "data-confirm-open" in _row_markup(content, product)
+
     def test_remove_should_delete_the_item_and_audit_it(
         self, administrador: User
     ) -> None:

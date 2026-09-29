@@ -6,8 +6,9 @@
 {# Ver (view), Editar (update), Desactivar/Activar (delete), Marcar como   #}
 {# predeterminada (update). The two state-changing entries are shared with  #}
 {# the detail screen (ticket 03) so their rules and copy cannot drift:      #}
-{# this row is the ``list`` scope, and its own id is the fragment the       #}
-{# ``pricing:toggle_status`` endpoint re-renders.                            #}
+{# this row is the ``list`` scope, named by the view through ``toggle_scope``#}
+{# - the same constant ``VALID_TOGGLE_SCOPES`` is built from - and its own id #}
+{# is the fragment the ``pricing:toggle_status`` endpoint re-renders.       #}
 {#                                                                             #}
 {# ``status_flash`` is empty when the table renders itself and carries the  #}
 {# outcome of a state POST otherwise: what changed, that nothing changed,   #}
@@ -56,7 +57,7 @@
       {# ``UUID``; without the cast it silently yields an empty target, so the #}
       {# cast is load-bearing, not decoration.                                  #}
       {% with row_pk=price_list.pk|stringformat:"s" %}
-        {% include "pricing/_price_list_state_entry.html" with scope="list" swap_target_id="price-list-row-"|add:row_pk %}
+        {% include "pricing/_price_list_state_entry.html" with scope=toggle_scope swap_target_id="price-list-row-"|add:row_pk %}
       {% endwith %}
       {% include "pricing/_price_list_promote_trigger.html" %}
       {% if status_flash %}

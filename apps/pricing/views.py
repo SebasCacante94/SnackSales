@@ -123,6 +123,16 @@ DETAIL_STATUS_AREA_ID = "price-list-status-area"
 TOGGLE_ACTIVATE = "activate"
 TOGGLE_DEACTIVATE = "deactivate"
 VALID_TOGGLE_ACTIONS: tuple[str, ...] = (TOGGLE_ACTIVATE, TOGGLE_DEACTIVATE)
+
+# The scope a *surface* sends is handed to its fragment from here, never spelled
+# out in a template. Two reasons, and both are the same reason: the value is
+# validated against the whitelist below on the POST, so a literal living in a
+# partial would be a second source of truth that can only drift into a 400; and
+# the view already knows which surface it is rendering, so it owns the value
+# exactly as it owns ``DETAIL_STATUS_AREA_ID`` for the fragment's id. The
+# per-row ``action`` deliberately stays a literal in the fragment instead: that
+# one is derived from the *list's* state (active or not), not from the screen,
+# so the view would have to duplicate a domain fact to send it.
 TOGGLE_SCOPE_LIST = "list"
 TOGGLE_SCOPE_DETAIL = "detail"
 VALID_TOGGLE_SCOPES: tuple[str, ...] = (TOGGLE_SCOPE_LIST, TOGGLE_SCOPE_DETAIL)
@@ -434,6 +444,7 @@ class PriceListAdminListView(View):
             "can_create": can_create,
             "can_update": can_update,
             "can_toggle": can_toggle,
+            "toggle_scope": TOGGLE_SCOPE_LIST,
             "show_status_modal": _status_modal_included(
                 can_update=can_update, can_toggle=can_toggle
             ),
@@ -492,6 +503,7 @@ class PriceListDetailView(View):
                 "status_area_id": DETAIL_STATUS_AREA_ID,
                 "can_update": can_update,
                 "can_toggle": can_toggle,
+                "toggle_scope": TOGGLE_SCOPE_DETAIL,
                 "show_status_modal": _status_modal_included(
                     can_update=can_update, can_toggle=can_toggle
                 ),
@@ -1113,6 +1125,10 @@ class PriceListStatusToggleView(View):
                     "can_toggle": can_toggle,
                     "can_update": can_update,
                     "status_flash": status_flash,
+                    # The fragment is the table row, so it announces the same
+                    # scope the page it replaces did - from the constant, for
+                    # the same reason the page does.
+                    "toggle_scope": TOGGLE_SCOPE_LIST,
                 },
             )
         return render(
@@ -1127,6 +1143,7 @@ class PriceListStatusToggleView(View):
                 # must answer for its own gate rather than assume the page's.
                 "can_update": can_update,
                 "status_flash": status_flash,
+                "toggle_scope": TOGGLE_SCOPE_DETAIL,
             },
         )
 

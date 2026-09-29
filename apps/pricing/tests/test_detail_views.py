@@ -44,6 +44,11 @@ from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
 from apps.pricing.tests.factories import PriceListFactory, PriceListItemFactory
 from apps.pricing.tests.http_auth import _admin_with, _login
+from apps.pricing.views import (
+    TOGGLE_DEACTIVATE,
+    TOGGLE_SCOPE_DETAIL,
+    VALID_TOGGLE_SCOPES,
+)
 from apps.products.tests.factories import ProductFactory
 
 pytestmark = pytest.mark.django_db
@@ -877,6 +882,33 @@ class TestTriggerContract:
 
         assert "dejará de serlo" in trigger
         assert "no se modificarán" in trigger
+
+    def test_rendered_scope_is_a_value_the_endpoint_accepts(self) -> None:
+        """The status area's scope must be one the toggle endpoint whitelists.
+
+        The scope is handed to the fragment by the view (its own
+        ``toggle_scope``), not spelled out in the template, so the value the
+        trigger posts is the same constant ``VALID_TOGGLE_SCOPES`` is built
+        from. Extracting it from the markup and posting it back is what proves
+        the two ends agree: a literal that drifted from the whitelist would
+        answer 400 here instead of silently 400-ing in the browser.
+        """
+        price_list = PriceListFactory(name="Lista Libre")
+        admin = _admin_with("price_lists.view", "price_lists.delete")
+
+        area = _status_area(
+            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+        )
+        scope = _attribute(area, "data-confirm-field-scope")
+
+        assert scope is not None
+        assert scope == TOGGLE_SCOPE_DETAIL
+        assert scope in VALID_TOGGLE_SCOPES
+        response = _login(admin).post(
+            reverse("pricing:toggle_status", args=[price_list.pk]),
+            {"action": TOGGLE_DEACTIVATE, "scope": scope},
+        )
+        assert response.status_code == 200
 
 
 class TestSharedConfirmationModal:

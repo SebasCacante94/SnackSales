@@ -23,6 +23,7 @@ another app, and factories live in the app that owns the model (AGENTS.md
 section 11).
 """
 
+import re
 from typing import cast
 
 import pytest
@@ -35,6 +36,11 @@ from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import MAX_ACTIVE_PRICELISTS, PriceList
 from apps.pricing.tests.factories import PriceListFactory, PriceListItemFactory
 from apps.pricing.tests.http_auth import _admin_with, _login
+from apps.pricing.views import (
+    TOGGLE_DEACTIVATE,
+    TOGGLE_SCOPE_LIST,
+    VALID_TOGGLE_SCOPES,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -83,6 +89,16 @@ def _compact(markup: str) -> str:
     indented.
     """
     return "".join(markup.split())
+
+
+def _trigger_count(markup: str) -> int:
+    """How many elements in ``markup`` actually carry ``data-confirm-open``.
+
+    A plain substring check is wrong once the shared dialog is on the page: its
+    own script contains the literal ``[data-confirm-open]`` selector, so it
+    would count the dialog's JavaScript as if it were a trigger.
+    """
+    return len(re.findall(r"<[a-zA-Z][^>]*\sdata-confirm-open[\s>]", markup))
 
 
 def _list_with_items(price_list: PriceList, count: int) -> PriceList:
@@ -871,6 +887,9 @@ class TestSharedConfirmationModal:
         content = _login(_admin_with("price_lists.view")).get(reverse(LIST_URL)).content
 
         assert 'id="status-modal"' not in content.decode()
+        # The other half of the same contract: a dialog is only ever left out
+        # when no trigger could open it, so a reader never gets a dead button.
+        assert _trigger_count(content.decode()) == 0
 
     def test_modal_is_present_with_price_lists_delete(self) -> None:
         PriceListFactory(name="Lista Visible")
@@ -894,6 +913,29 @@ class TestSharedConfirmationModal:
         )
 
         assert "Marcar como predeterminada" in content
+        assert 'id="status-modal"' in content
+
+    def test_dialog_may_remain_inert_when_this_table_has_no_trigger(self) -> None:
+        """Inclusion follows the permission, not the rows' state.
+
+        The same resolution the detail screen takes: whether a given row can
+        render a trigger also depends on the blocking rules (the default list,
+        Clients assigned), and mirroring those in the view would duplicate domain
+        decisions in the presentation layer. A default-only table therefore gets
+        a dialog no row opens - inert, which is the only safe direction to err
+        in; a trigger without a dialog would be a dead button.
+        """
+        _without_seeded_default()
+        PriceListFactory(is_default=True)
+
+        content = (
+            _login(_admin_with("price_lists.view", "price_lists.update"))
+            .get(reverse(LIST_URL))
+            .content.decode()
+        )
+
+        # The default list can neither be deactivated nor promoted.
+        assert _trigger_count(content) == 0
         assert 'id="status-modal"' in content
 
     def test_page_uses_no_second_confirmation_mechanism(self) -> None:
@@ -1002,6 +1044,31 @@ class TestTriggerContract:
         assert body is not None
         assert "dejará de serlo" in body
         assert "no se modificarán" in body
+
+    def test_rendered_scope_is_a_value_the_endpoint_accepts(self) -> None:
+        """The row's scope must be one the toggle endpoint whitelists.
+
+        The scope is handed to the fragment by the view (its own
+        ``toggle_scope``), not spelled out in the template, so the value the
+        trigger posts is the same constant ``VALID_TOGGLE_SCOPES`` is built
+        from. Extracting it from the markup and posting it back is what proves
+        the two ends agree: a literal that drifted from the whitelist would
+        answer 400 here instead of silently 400-ing in the browser.
+        """
+        price_list = PriceListFactory(name="Lista Libre")
+        admin = _admin_with("price_lists.view", "price_lists.delete")
+
+        row = _row(_login(admin).get(reverse(LIST_URL)).content.decode(), price_list)
+        scope = _attribute(row, "data-confirm-field-scope")
+
+        assert scope is not None
+        assert scope == TOGGLE_SCOPE_LIST
+        assert scope in VALID_TOGGLE_SCOPES
+        response = _login(admin).post(
+            reverse("pricing:toggle_status", args=[price_list.pk]),
+            {"action": TOGGLE_DEACTIVATE, "scope": scope},
+        )
+        assert response.status_code == 200
 
 
 def _attribute(markup: str, attribute: str) -> str | None:

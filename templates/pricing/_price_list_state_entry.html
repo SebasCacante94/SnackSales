@@ -13,7 +13,9 @@
 {#   renders, which differs per screen (the row id vs. the detail status      #}
 {#   area);                                                                   #}
 {# - ``scope``: which screen asked, so the endpoint knows which fragment to   #}
-{#   answer with.                                                             #}
+{#   answer with. The caller forwards its own ``toggle_scope``, the module     #}
+{#   constant that ``VALID_TOGGLE_SCOPES`` is built from - the literal is not #}
+{#   repeated here, because the POST would answer 400 if the two ever drifted.#}
 {#                                                                             #}
 {# The rules themselves are UX-preventive mirrors: the service is the        #}
 {# authority (spec-mvp, row rules). The default list is untouchable (BR-013)  #}

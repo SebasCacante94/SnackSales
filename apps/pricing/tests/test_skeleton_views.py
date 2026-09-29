@@ -76,6 +76,20 @@ _RESOLVED_PK_ROUTES = frozenset(
 )
 
 _ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
+_PAGE_TITLE_RE = re.compile(r'<main id="main-content"[^>]*\sdata-page-title="([^"]*)"')
+
+# The section title each screen must announce in the shell header. The value is
+# what the view hands the shell as ``page_title``; ``base.html`` writes it into
+# ``data-page-title`` and Alpine syncs ``#page-title`` from it, so a view that
+# forgets it does not fail visibly - the header silently reads "SnackSales".
+# Asserting the exact value per screen is what turns that into a red test.
+_EXPECTED_PAGE_TITLES: dict[str, str] = {
+    "admin_list": "Gestión de listas de precios",
+    "detail": "Detalle de lista de precios",
+    "create": "Crear lista de precios",
+    "update": "Editar lista de precios",
+    "manage_items": "Gestionar precios",
+}
 
 _ROUTES_BY_NAME = {route.name: route for route in _PAGE_VIEWS + _POST_ENDPOINTS}
 
@@ -169,6 +183,26 @@ class TestPageViewsInShell:
         assert match is not None
         assert match.group(1) == _ACTIVE_NAV
         assert "data-page-title=" in html
+
+    @pytest.mark.parametrize("route", _PAGE_VIEWS)
+    def test_page_announces_its_own_section_title(
+        self, route: _Route, administrador: User
+    ) -> None:
+        """Each of the five screens declares its own ``data-page-title``.
+
+        A page view supplies the value as ``page_title``; the Application Shell
+        renders it on ``<main>`` and Alpine copies it into the header, so every
+        screen of the module inherits the same declaration. This pins the value
+        per surface rather than the attribute's mere presence, which is what
+        catches a view that stops passing ``page_title`` and leaves the header
+        reading the bare product name.
+        """
+        response = _login(administrador).get(_url(route))
+
+        assert response.status_code == 200
+        match = _PAGE_TITLE_RE.search(response.content.decode())
+        assert match is not None
+        assert match.group(1) == _EXPECTED_PAGE_TITLES[route.name]
 
 
 class TestPageGates:

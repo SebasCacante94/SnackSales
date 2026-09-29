@@ -321,7 +321,9 @@ class TestCreateQuotaFull:
         content = _login(admin).get(_create_url()).content.decode()
 
         assert "disabled" in _submit_tag(content, "Crear lista")
-        assert "agotada" in content
+        # The exact phrase the spec's quota contract quotes: "at 5/5 the create
+        # screen shows 'cupo agotado' and disables the submit preventively".
+        assert "cupo agotado" in content
         assert "Desactiva una lista antes de crear otra" in content
 
     def test_full_quota_screen_offers_no_inactive_bypass(self) -> None:

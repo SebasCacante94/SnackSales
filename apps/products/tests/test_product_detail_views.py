@@ -396,3 +396,24 @@ class TestProductDetailSharedModal:
         assert f'data-confirm-url="{toggle_url}"' in content
         assert 'data-confirm-target="#product-status-area"' in content
         assert content.count(":hx-post") == 1
+
+    def test_detail_ships_exactly_one_shared_dialog_and_no_second_mechanism(
+        self,
+    ) -> None:
+        """The status fragment offers a trigger, so the page must ship the dialog.
+
+        ``_product_detail_status.html`` is shared by the page and by the
+        ``scope=detail`` swap, and it renders the Activar/Desactivar trigger
+        under the same ``products.delete`` gate that decides whether the page
+        includes the dialog - so a trigger can never arrive without one. This
+        pins both halves of that: one instance, no native confirmation
+        reintroduced, and no second copy of the dialog for this screen.
+        """
+        admin = _admin_with("products.view", "products.delete")
+        product = ProductFactory(name="Producto Modal")
+
+        content = _login(admin).get(_detail_url(product.pk)).content.decode()
+
+        assert content.count('id="status-modal"') == 1
+        assert "hx-confirm" not in content
+        assert "window.confirm" not in content
