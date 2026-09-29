@@ -262,7 +262,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
   2. El sistema valida credenciales y crea una sesión.
 - **Flujos alternativos:**
   - El usuario solicita recuperación de contraseña mediante correo electrónico con enlace de restablecimiento.
-- **Errores:** Credenciales inválidas → el sistema deniega el acceso. Cuenta desactivada → el sistema deniega el acceso e informa el motivo.
+- **Errores:** Credenciales inválidas → el sistema deniega el acceso. Cuenta desactivada → el sistema deniega el acceso. En ambos casos el mensaje es **idéntico e genérico** ("Correo o contraseña incorrectos."): el formulario de inicio de sesión no debe permitir descubrir qué correos están registrados ni si una cuenta existe pero está desactivada. Que la cuenta permanezca desactivada se comunica al Usuario por el canal administrativo, no por un mensaje differentiated en el login.
 - **Postcondiciones:** El usuario queda autenticado con una sesión activa, o recibe instrucciones para restablecer su contraseña.
 
 ---
@@ -560,8 +560,12 @@ When el vendedor intenta iniciar una nueva venta
 Then ese producto ya no aparece como disponible, pero las ventas históricas que ya lo incluían permanecen inalteradas
 
 Given un usuario con la cuenta desactivada por el administrador
-When intenta iniciar sesión
-Then el sistema deniega el acceso e informa que la cuenta está inactiva
+When intenta iniciar sesión con la contraseña correcta
+Then el sistema deniega el acceso con el mismo mensaje genérico que ante unas credenciales inválidas, sin revelar que la cuenta existe pero está inactiva
+
+Given un usuario con la cuenta desactivada por el administrador
+When intenta iniciar sesión con la contraseña incorrecta
+Then el sistema deniega el acceso con ese mismo mensaje genérico, sin distinguir el motivo del fallo
 
 Given un administrador que modifica el precio de un producto en una lista
 When existe una venta previa ya registrada con ese producto

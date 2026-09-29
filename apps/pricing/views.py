@@ -203,28 +203,6 @@ def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
     }
 
 
-def _status_modal_included(*, can_update: bool, can_toggle: bool) -> bool:
-    """Whether a screen must include the shared confirmation dialog.
-
-    Decided by permission, not by the list's state: the ticket's rule
-    "include the dialog with ``price_lists.delete``" contradicts its own "no
-    dead buttons", because the promotion trigger is gated by
-    ``price_lists.update`` - including the dialog only with ``delete`` would
-    leave a "Marcar como predeterminada" button with no dialog to open. Ticket
-    02 took the same resolution for the table.
-
-    Deliberately *not* refined per list: whether a given list can actually
-    render a trigger also depends on the blocking rules (default list, Clients
-    assigned), and mirroring those in the view would duplicate domain decisions
-    in the presentation layer and let the two disagree. A viewer who can mutate
-    a module may therefore get a dialog no trigger opens - inert, and the only
-    safe direction to err in; a trigger with no dialog is a dead button.
-
-    Both screens ask this one function instead of deciding twice.
-    """
-    return can_toggle or can_update
-
-
 @dataclass(frozen=True, slots=True)
 class PriceListListState:
     """The canonical query-string state of the price-list administration table.
@@ -445,9 +423,6 @@ class PriceListAdminListView(View):
             "can_update": can_update,
             "can_toggle": can_toggle,
             "toggle_scope": TOGGLE_SCOPE_LIST,
-            "show_status_modal": _status_modal_included(
-                can_update=can_update, can_toggle=can_toggle
-            ),
         }
         return render(request, "pricing/admin_price_list.html", context)
 
@@ -504,9 +479,6 @@ class PriceListDetailView(View):
                 "can_update": can_update,
                 "can_toggle": can_toggle,
                 "toggle_scope": TOGGLE_SCOPE_DETAIL,
-                "show_status_modal": _status_modal_included(
-                    can_update=can_update, can_toggle=can_toggle
-                ),
             },
         )
 

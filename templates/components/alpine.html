@@ -1,0 +1,17 @@
+{# ── Alpine (CDN) ─────────────────────────────────────────────────────────── #}
+{# Single place that defines the Alpine runtime, so the load order between    #}
+{# the core and its plugins can never drift: the Focus plugin is emitted      #}
+{# first (see components/alpine_focus.html for why the order is load-bearing),#}
+{# then the core.                                                            #}
+{#                                                                             #}
+{# Usage:                                                                      #}
+{#   {% include "components/alpine.html" with focus=True %}  -> core + Focus    #}
+{#   {% include "components/alpine.html" with focus=False %} -> core only        #}
+{# The shell needs the Focus plugin (the shared modal traps focus); the        #}
+{# standalone login page has no dialog, so it needs the core only.             #}
+{#                                                                             #}
+{# ``focus`` is passed explicitly on purpose: an include inherits the parent    #}
+{# context, so an omitted value would silently mean "no plugin" and the modal's#}
+{# ``x-trap`` would stop working with nothing to show for it.                   #}
+{% if focus %}{% include "components/alpine_focus.html" %}{% endif %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>

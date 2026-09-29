@@ -1,0 +1,15 @@
+{# ── Alpine Focus plugin (CDN) ────────────────────────────────────────────── #}
+{# MUST be included before components/alpine.html. Alpine's CDN build ends   #}
+{# with ``queueMicrotask(() => Alpine.start())`` and ``start()`` dispatches  #}
+{# ``alpine:init``; the Focus plugin registers itself on that event. Two      #}
+{# ``defer`` scripts in the wrong order therefore let ``start()`` run - and   #}
+{# fire ``alpine:init`` - before the plugin is loaded, so ``x-trap`` would    #}
+{# silently never register. Alpine's docs state the same requirement.        #}
+{#                                                                             #}
+{# Kept as its own file so the load order is visible in the markup instead of #}
+{# being a convention someone reorders later. The version range matches the   #}
+{# core's so both always resolve to the same 3.x release.                     #}
+{#}
+{# Only needed where a focus trap is trapped (the shell). The standalone      #}
+{# login page has no dialog, so it includes alpine.html with ``focus=False``. #}
+<script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/focus@3.x.x/dist/cdn.min.js"></script>

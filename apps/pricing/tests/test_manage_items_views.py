@@ -701,7 +701,7 @@ class TestRejectedPrices:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "al menos 50 pesos" in content
+        assert "Precio mínimo: " in content
         assert not PriceListItem.objects.exists()
 
     def test_minimum_price_should_be_accepted(self) -> None:

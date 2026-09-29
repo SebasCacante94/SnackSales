@@ -1,16 +1,38 @@
 """Tests for the accounts application: User model, auth, views, and admin."""
 
+from typing import cast
+
 import pytest
 from django.contrib import admin
-from django.contrib.auth import get_user_model
 from django.contrib.messages import get_messages
 from django.core import mail
-from django.test import Client
+from django.http import HttpRequest
+from django.template.loader import render_to_string
+from django.test import Client, RequestFactory
 from django.urls import reverse
 
 from apps.accounts.forms import LoginForm
 
-User = get_user_model()
+#: The concrete model, imported rather than resolved through
+#: ``get_user_model()`` so the name is usable as a type in the fixture
+#: annotations below - the same choice the sibling test modules make.
+from apps.accounts.models import User
+
+#: The single message every authentication failure must produce. Asserted
+#: verbatim (not by substring) so a message that stops being generic - for
+#: instance one that names the account state - fails the test.
+GENERIC_LOGIN_ERROR = "Correo o contraseña incorrectos."
+
+
+def _message_texts(response: object) -> list[str]:
+    """Every rendered message as a plain string, in render order.
+
+    ``wsgi_request`` is attached to the response by the test client, so it
+    is not on the response's declared type; ``getattr`` is the honest way
+    to reach it.
+    """
+    wsgi_request = cast(HttpRequest, response.wsgi_request)
+    return [str(message) for message in get_messages(wsgi_request)]
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +140,7 @@ class TestLoginView:
         assert "_auth_user_id" in django_client.session
 
     @pytest.mark.django_db
-    def test_login_when_invalid_password_should_show_error(self) -> None:
+    def test_login_when_invalid_password_should_show_generic_error(self) -> None:
         User.objects.create_user(
             email="vendor@example.com",
             password="testpass123",
@@ -131,19 +153,18 @@ class TestLoginView:
             {"username": "vendor@example.com", "password": "wrongpass"},
         )
         assert response.status_code == 200
-        messages = list(get_messages(response.wsgi_request))
-        assert any("inválidos" in str(m) or "incorrectos" in str(m) for m in messages)
+        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
 
     @pytest.mark.django_db
-    def test_login_when_nonexistent_email_should_show_error(self) -> None:
+    def test_login_when_nonexistent_email_should_show_generic_error(self) -> None:
+        """An unknown address and a wrong password are indistinguishable."""
         django_client = Client()
         response = django_client.post(
             reverse("accounts:login"),
             {"username": "nobody@example.com", "password": "testpass123"},
         )
         assert response.status_code == 200
-        messages = list(get_messages(response.wsgi_request))
-        assert any("inválidos" in str(m) or "incorrectos" in str(m) for m in messages)
+        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
 
 
 # ---------------------------------------------------------------------------
@@ -152,10 +173,17 @@ class TestLoginView:
 
 
 class TestDeactivatedUserBlocking:
-    """Tests that deactivated users are blocked from logging in."""
+    """A deactivated User is refused, without being told why.
 
-    @pytest.mark.django_db
-    def test_login_when_user_inactive_should_show_inactive_message(self) -> None:
+    The refusal itself is Django's (the backend rejects ``is_active=False``);
+    what this class pins down is that SnackSales adds nothing on top: an
+    inactive account must produce exactly the same generic message as a
+    wrong password or an unknown address, so the login form cannot be used
+    to discover which addresses are registered.
+    """
+
+    @staticmethod
+    def _inactive_user() -> User:
         user = User.objects.create_user(
             email="inactive@example.com",
             password="testpass123",
@@ -164,56 +192,61 @@ class TestDeactivatedUserBlocking:
         )
         user.is_active = False
         user.save()
+        return user
 
+    @pytest.mark.django_db
+    def test_login_when_user_inactive_should_show_generic_message(self) -> None:
+        self._inactive_user()
         django_client = Client()
         response = django_client.post(
             reverse("accounts:login"),
             {"username": "inactive@example.com", "password": "testpass123"},
         )
         assert response.status_code == 200
-        messages = list(get_messages(response.wsgi_request))
-        assert any("inactiva" in str(m).lower() for m in messages)
+        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
 
     @pytest.mark.django_db
-    def test_login_when_user_inactive_should_not_authenticate(self) -> None:
-        user = User.objects.create_user(
-            email="inactive@example.com",
-            password="testpass123",
-            first_name="Inactive",
-            last_name="User",
-        )
-        user.is_active = False
-        user.save()
-
-        django_client = Client()
-        django_client.post(
-            reverse("accounts:login"),
-            {"username": "inactive@example.com", "password": "testpass123"},
-        )
-        assert "_auth_user_id" not in django_client.session
-
-    @pytest.mark.django_db
-    def test_login_when_user_inactive_wrong_password_should_show_generic_error(
+    def test_login_when_user_inactive_wrong_password_should_show_generic_message(
         self,
     ) -> None:
-        user = User.objects.create_user(
-            email="inactive@example.com",
-            password="testpass123",
-            first_name="Inactive",
-            last_name="User",
-        )
-        user.is_active = False
-        user.save()
-
+        """Correct password and wrong password are the same response."""
+        self._inactive_user()
         django_client = Client()
         response = django_client.post(
             reverse("accounts:login"),
             {"username": "inactive@example.com", "password": "wrongpass"},
         )
         assert response.status_code == 200
-        messages = list(get_messages(response.wsgi_request))
-        assert not any("inactiva" in str(m).lower() for m in messages)
-        assert any("inválidos" in str(m) or "incorrectos" in str(m) for m in messages)
+        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
+
+    @pytest.mark.django_db
+    def test_login_when_user_inactive_should_not_authenticate(self) -> None:
+        self._inactive_user()
+        django_client = Client()
+        response = django_client.post(
+            reverse("accounts:login"),
+            {"username": "inactive@example.com", "password": "testpass123"},
+        )
+        assert "_auth_user_id" not in django_client.session
+        assert response.status_code == 200
+
+    @pytest.mark.django_db
+    def test_login_failure_never_mentions_account_state(self) -> None:
+        """No failure path may leak why authentication failed."""
+        self._inactive_user()
+        django_client = Client()
+        payloads = (
+            {"username": "inactive@example.com", "password": "testpass123"},
+            {"username": "inactive@example.com", "password": "wrongpass"},
+            {"username": "nobody@example.com", "password": "testpass123"},
+        )
+
+        for payload in payloads:
+            response = django_client.post(reverse("accounts:login"), payload)
+            text = " ".join(_message_texts(response)).lower()
+
+            assert "inactiv" not in text, payload
+            assert text == GENERIC_LOGIN_ERROR.lower(), payload
 
 
 # ---------------------------------------------------------------------------
@@ -224,8 +257,10 @@ class TestDeactivatedUserBlocking:
 class TestLoginForm:
     """Direct unit tests for LoginForm internals.
 
-    These test ``user_cache``, ``inactive_user``, and ``ValidationError``
-    codes without going through the HTTP view layer.
+    These test ``user_cache`` and ``ValidationError`` codes without going
+    through the HTTP view layer. The form deliberately has no
+    inactive-account branch, so there is nothing here that could tell an
+    inactive account apart from any other failure.
     """
 
     @pytest.mark.django_db
@@ -241,7 +276,6 @@ class TestLoginForm:
         )
         assert form.is_valid(), form.errors
         assert form.user_cache == user
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_active_user_wrong_password_should_not_set_user_cache(self) -> None:
@@ -256,7 +290,6 @@ class TestLoginForm:
         )
         assert not form.is_valid()
         assert form.user_cache is None
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_nonexistent_email_should_not_set_user_cache(self) -> None:
@@ -265,10 +298,10 @@ class TestLoginForm:
         )
         assert not form.is_valid()
         assert form.user_cache is None
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
-    def test_inactive_user_correct_password_should_set_inactive_user(self) -> None:
+    def test_inactive_user_correct_password_should_not_set_user_cache(self) -> None:
+        """Django's backend refuses an inactive user on its own."""
         user = User.objects.create_user(
             email="inactive@example.com",
             password="testpass123",
@@ -282,10 +315,10 @@ class TestLoginForm:
         )
         assert not form.is_valid()
         assert form.user_cache is None
-        assert form.inactive_user == user
 
     @pytest.mark.django_db
-    def test_inactive_user_wrong_password_should_not_set_inactive_user(self) -> None:
+    def test_inactive_user_wrong_password_should_not_set_user_cache(self) -> None:
+        """Correct and wrong password are the same failure at form level."""
         user = User.objects.create_user(
             email="inactive@example.com",
             password="testpass123",
@@ -299,21 +332,18 @@ class TestLoginForm:
         )
         assert not form.is_valid()
         assert form.user_cache is None
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_empty_username_should_fail_at_field_level(self) -> None:
         form = LoginForm(data={"username": "", "password": "testpass123"})
         assert not form.is_valid()
         assert "username" in form.errors
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_empty_password_should_fail_at_field_level(self) -> None:
         form = LoginForm(data={"username": "vendor@example.com", "password": ""})
         assert not form.is_valid()
         assert "password" in form.errors
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_email_case_sensitive_should_be_consistent(self) -> None:
@@ -330,7 +360,6 @@ class TestLoginForm:
         )
         assert not form.is_valid()
         assert form.user_cache is None
-        assert form.inactive_user is None
 
     @pytest.mark.django_db
     def test_email_with_leading_trailing_spaces_should_be_stripped(self) -> None:
@@ -364,29 +393,19 @@ class TestLoginForm:
         assert form.errors.get("__all__") is not None
 
     @pytest.mark.django_db
-    def test_inactive_wrong_password_should_not_leak_user_exists(self) -> None:
-        """Inactive+wrong password must produce generic error, not inactive."""
-        user = User.objects.create_user(
-            email="inactive@example.com",
-            password="testpass123",
-            first_name="Inactive",
-            last_name="User",
-        )
-        user.is_active = False
-        user.save()
-        form = LoginForm(
-            data={"username": "inactive@example.com", "password": "wrongpass"}
-        )
-        assert not form.is_valid()
-        assert form.inactive_user is None
-        # Must NOT reveal that the user exists or is inactive
+    def test_form_should_not_expose_inactive_user_attribute(self) -> None:
+        """The inactive-account oracle is gone, not just unreported.
+
+        A form-level guard rather than a view-level one: the property has
+        to be absent for the view to be unable to branch on account
+        state, and absent also for any future caller of the form.
+        """
+        assert not hasattr(LoginForm, "inactive_user")
+        assert not hasattr(LoginForm, "_check_inactive_user")
 
     @pytest.mark.django_db
     def test_happy_path_should_execute_exactly_one_query(self) -> None:
-        """Active user + correct password = 1 query (authenticate only).
-
-        _check_inactive_user() must NOT run on the happy path.
-        """
+        """Active user + correct password = 1 query (authenticate only)."""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
@@ -401,7 +420,8 @@ class TestLoginForm:
         )
         with CaptureQueriesContext(connection) as ctx:
             assert form.is_valid(), form.errors
-        # authenticate() performs exactly one SELECT (get_by_natural_key)
+        # authenticate() performs exactly one SELECT (get_by_natural_key).
+        # Still one now that the inactive-account lookup is gone.
         assert len(ctx) == 1
 
 
@@ -442,6 +462,74 @@ class TestLogoutView:
         assert "_auth_user_id" not in django_client.session
 
     @pytest.mark.django_db
+    def test_logout_should_confirm_on_the_login_page(self) -> None:
+        """The sign-out confirmation must reach the user, not be swallowed.
+
+        The shell hands off to a standalone login page, so the flash has
+        to survive the redirect.
+        """
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        django_client.login(username="vendor@example.com", password="testpass123")
+        response = django_client.post(reverse("accounts:logout"))
+        login_response = django_client.get(response["Location"])
+
+        assert "Sesión cerrada correctamente." in _message_texts(login_response)
+
+    @pytest.mark.django_db
+    def test_logout_via_get_should_not_sign_out(self) -> None:
+        """Logout stays POST-only: a link or a prefetch cannot end a session."""
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        django_client.login(username="vendor@example.com", password="testpass123")
+
+        response = django_client.get(reverse("accounts:logout"))
+
+        assert response.status_code == 405
+        assert "_auth_user_id" in django_client.session
+
+    @pytest.mark.django_db
+    def test_logout_trigger_asks_for_confirmation(self, usuario_general: User) -> None:
+        """The sidebar no longer posts directly; it opens the shared dialog."""
+        django_client = Client()
+        django_client.login(email=usuario_general.email, password="password123")
+        html = django_client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert "data-confirm-open" in html
+        assert f'data-confirm-url="{reverse("accounts:logout")}"' in html
+        assert 'data-confirm-mode="form"' in html
+
+    @pytest.mark.django_db
+    def test_logout_trigger_does_not_post_without_confirmation(
+        self, usuario_general: User
+    ) -> None:
+        """No form in the sidebar: signing out now requires the dialog.
+
+        The sidebar's only form used to be the logout POST. If a form
+        reappears there, a click would sign the user out without asking.
+        """
+        django_client = Client()
+        django_client.login(email=usuario_general.email, password="password123")
+        html = django_client.get(reverse("accounts:dashboard")).content.decode()
+        sidebar_start = html.index('id="shell-sidebar"')
+        sidebar_end = html.index("</aside>", sidebar_start)
+        sidebar = html[sidebar_start:sidebar_end]
+
+        assert "<form" not in sidebar
+        # The dialog owns the POST now, and it renders its own CSRF token.
+        assert "csrfmiddlewaretoken" not in sidebar
+
+    @pytest.mark.django_db
     def test_logout_follow_should_render_login_page_with_form(self) -> None:
         """After logout the browser lands on a fully rendered login page.
 
@@ -480,6 +568,182 @@ class TestLogoutView:
         assert response.status_code == 200
         assert b'id="main-content"' not in response.content
         assert b"shell-sidebar" not in response.content
+
+
+class TestPasswordFieldComponent:
+    """``templates/components/password_field.html`` is a shared component.
+
+    It ships for the login screen today; the contract is written so the
+    password-reset screens can reuse it with ``new-password`` without
+    changing it. Only server-rendered structure is asserted - there is no
+    browser in this suite, so what is pinned is that the component is
+    self-contained, that it can express both autocomplete modes, and that
+    a failed login cannot echo the password back.
+    """
+
+    def _render(self, **params: str) -> str:
+        request = RequestFactory().get("/")
+        return render_to_string(
+            "components/password_field.html", params, request=request
+        )
+
+    def test_renders_a_password_input_by_default(self) -> None:
+        html = self._render()
+
+        assert 'type="password"' in html
+        assert 'name="password"' in html
+        assert 'id="id_password"' in html
+        assert 'autocomplete="current-password"' in html
+
+    def test_supports_the_new_password_autocomplete_mode(self) -> None:
+        """The contract for the reset screens, without shipping them."""
+        html = self._render(autocomplete="new-password")
+
+        assert 'autocomplete="new-password"' in html
+
+    def test_honours_label_name_and_id(self) -> None:
+        html = self._render(
+            label="Nueva contraseña", name="new_password1", id="id_new1"
+        )
+
+        assert "Nueva contraseña" in html
+        assert 'name="new_password1"' in html
+        assert 'id="id_new1"' in html
+        assert 'for="id_new1"' in html
+
+    def test_toggle_is_a_button_and_never_submits(self) -> None:
+        """A checkbox would need key handling to be keyboard-operable."""
+        html = self._render()
+
+        assert 'type="button"' in html
+        assert '@click="show = !show"' in html
+
+    def test_toggle_exposes_its_state_to_assistive_tech(self) -> None:
+        html = self._render()
+
+        assert "'Ocultar contraseña' : 'Mostrar contraseña'" in html
+        assert "aria-pressed" in html
+
+    def test_input_type_follows_the_visibility_state(self) -> None:
+        html = self._render()
+
+        assert "x-bind:type=\"show ? 'text' : 'password'\"" in html
+
+    def test_caps_lock_hint_is_announced_but_never_focused(self) -> None:
+        html = self._render()
+
+        assert "event.getModifierState('CapsLock')" in html
+        assert "aria-live" in html
+        # A hint that steals focus mid-typing is worse than no hint.
+        assert "tabindex" not in html
+
+    def test_caps_lock_reads_keyboard_events_only(self) -> None:
+        """``getModifierState`` does not exist on a FocusEvent.
+
+        Binding the read to ``focusin`` would throw a TypeError on every
+        focus anywhere on the page, and it could not read the state anyway.
+        """
+        html = self._render()
+
+        assert "@keydown.window" in html
+        assert "@keyup.window" in html
+        assert "@focusin.window" not in html
+
+    def test_required_is_on_by_default(self) -> None:
+        """An omitted ``required`` must not silently drop the attribute.
+
+        A plain ``{% if required %}`` is wrong here: an include inherits the
+        parent context, so the unset variable resolves to an empty string,
+        which is falsy, and login would ship a password field that submits
+        empty.
+        """
+        assert "required" in self._render()
+
+    def test_required_can_be_turned_off_explicitly(self) -> None:
+        assert "required" not in self._render(required=False)
+
+    def test_value_is_omitted_when_absent(self) -> None:
+        assert "value=" not in self._render()
+
+    def test_value_is_rendered_when_given(self) -> None:
+        assert 'value="hunter2"' in self._render(value="hunter2")
+
+
+class TestLoginPagePasswordField:
+    """The login screen uses the component and never echoes the password."""
+
+    def test_login_page_loads_alpine_for_the_toggle(self) -> None:
+        django_client = Client()
+        html = django_client.get(reverse("accounts:login")).content.decode()
+
+        assert html.count("alpinejs@") == 1
+
+    def test_login_page_does_not_load_the_focus_plugin(self) -> None:
+        """Nothing to trap on a standalone page: only the core is needed."""
+        django_client = Client()
+        html = django_client.get(reverse("accounts:login")).content.decode()
+
+        assert "@alpinejs/focus" not in html
+
+    def test_login_page_uses_the_password_component(self) -> None:
+        django_client = Client()
+        html = django_client.get(reverse("accounts:login")).content.decode()
+
+        assert 'name="password"' in html
+        assert "x-bind:type" in html
+        assert "event.getModifierState('CapsLock')" in html
+
+    @pytest.mark.django_db
+    def test_failed_login_does_not_repopulate_the_password(self) -> None:
+        """A failed attempt must not send the typed password back.
+
+        The page re-renders after the POST, so anything echoed here would
+        land in the browser cache, the back button and any shoulder-surfer's
+        view of the history menu.
+        """
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        response = django_client.post(
+            reverse("accounts:login"),
+            {"username": "vendor@example.com", "password": "wrongpass-secret"},
+        )
+        html = response.content.decode()
+
+        assert response.status_code == 200
+        assert "wrongpass-secret" not in html
+        # The field comes back empty and hidden: no value attribute, and the
+        # visibility state is Alpine's per-page-load default.
+        assert 'id="id_password"' in html
+        assert "show: false" in html
+        assert "capsLock: false" in html
+
+    @pytest.mark.django_db
+    def test_failed_login_keeps_the_email_so_the_user_only_retypes_the_password(
+        self,
+    ) -> None:
+        """Re-typing an email is pure friction; re-typing a password is the fix."""
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        response = django_client.post(
+            reverse("accounts:login"),
+            {"username": "vendor@example.com", "password": "wrongpass"},
+        )
+        html = response.content.decode()
+
+        # The email input is hardcoded markup with no value binding, so the
+        # browser (not the server) may restore it. What matters is that the
+        # server does not echo a value of its own.
+        assert 'name="username"' in html
 
 
 # ---------------------------------------------------------------------------

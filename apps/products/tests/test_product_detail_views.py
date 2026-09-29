@@ -27,6 +27,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import _admin_with, _login
+from tests.markup import confirm_trigger_count, page_body
 
 pytestmark = pytest.mark.django_db
 
@@ -297,9 +298,13 @@ class TestProductDetailNoPrices:
 
         response = _login(admin).get(_detail_url(product.pk))
         content = response.content.decode()
+        # Scoped to the screen itself: the shell legitimately contains "$"
+        # inside the dialog's Alpine code, so a whole-page scan would no
+        # longer say anything about prices.
+        screen = page_body(content)
 
-        assert "Precio" not in content
-        assert "$" not in content
+        assert "Precio" not in screen
+        assert "$" not in screen
 
 
 class TestProductDetailActions:
@@ -367,23 +372,28 @@ class TestProductDetailNavigation:
 
 
 class TestProductDetailSharedModal:
-    """The shared confirmation modal is present exactly when toggle is allowed."""
+    """The shell always ships one dialog; the screen gates the triggers.
 
-    def test_detail_renders_shared_modal_only_with_permission(self) -> None:
+    The dialog moved into ``templates/base.html`` and is no longer included
+    per screen, so the invariant is now trigger-gated: a destructive entry
+    appears exactly when ``products.delete`` is held, and never otherwise.
+    """
+
+    def test_detail_renders_no_trigger_without_permission(self) -> None:
         product = ProductFactory(name="Producto Modal")
         url = _detail_url(product.pk)
 
         without = _login(_admin_with("products.view")).get(url).content.decode()
-        assert 'id="status-modal"' not in without
-        assert "data-confirm-open" not in without
+        assert confirm_trigger_count(without) == 0
 
         with_permission = (
             _login(_admin_with("products.view", "products.delete"))
             .get(url)
             .content.decode()
         )
-        assert 'id="status-modal"' in with_permission
-        assert "data-confirm-open" in with_permission
+        assert confirm_trigger_count(with_permission) > 0
+        # The dialog is the shell's, so it is there either way.
+        assert without.count('id="status-modal"') == 1
 
     def test_detail_toggle_entry_targets_status_area_and_url(self) -> None:
         admin = _admin_with("products.view", "products.delete")

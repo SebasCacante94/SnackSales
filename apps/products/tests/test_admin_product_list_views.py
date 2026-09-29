@@ -21,6 +21,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import _admin_with, _login
+from tests.markup import confirm_trigger_count
 
 pytestmark = pytest.mark.django_db
 
@@ -417,12 +418,12 @@ class TestCardActions:
         without = _login(_admin_with("products.view")).get(
             reverse("products:admin_list")
         )
-        assert "data-confirm-open" not in without.content.decode()
+        assert confirm_trigger_count(without.content.decode()) == 0
 
         with_permission = _login(_admin_with("products.view", "products.delete")).get(
             reverse("products:admin_list")
         )
-        assert "data-confirm-open" in with_permission.content.decode()
+        assert confirm_trigger_count(with_permission.content.decode()) == 1
 
     def test_toggle_button_carries_confirm_data_scope_and_url(self) -> None:
         """The card trigger carries the whole operation (ADR 0009)."""

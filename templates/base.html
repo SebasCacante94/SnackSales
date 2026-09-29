@@ -6,7 +6,7 @@
   <title>{% block title %}SnackSales{% endblock %}</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  {% include "components/alpine.html" with focus=True %}
   <style>
     @media print {
       .shell-sidebar,
@@ -143,5 +143,14 @@
       {% block content %}{% endblock %}
     </main>
   </div>
+
+  {# ── Shared confirmation modal ────────────────────────────────────────── #}
+  {# Rendered once per full page load and deliberately OUTSIDE #main-content: #}
+  {# the shell boosts navigation with hx-select="#main-content", so a modal    #}
+  {# living inside that element would be filtered out of (and replaced by)    #}
+  {# every HTMX navigation. As a direct child of <body> it survives swaps, and #}
+  {# because <body> is the x-data host, the Focus plugin's .inert modifier    #}
+  {# still marks every sibling of the dialog.                                  #}
+  {% include "components/status_modal.html" %}
 </body>
 </html>

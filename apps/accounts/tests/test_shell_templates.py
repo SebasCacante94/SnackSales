@@ -138,11 +138,43 @@ class TestBaseHtmlStructure:
         assert html.count("htmx.org") == 1
 
     def test_alpine_script_loaded_once(self, usuario_general: User) -> None:
+        """One Alpine core, loaded once.
+
+        Counted as ``alpinejs@`` rather than ``alpinejs`` so the Focus
+        plugin's own URL (``@alpinejs/focus@...``) cannot inflate the
+        total and hide a duplicated core.
+        """
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert html.count("alpinejs") == 1
+        assert html.count("alpinejs@") == 1
+
+    def test_alpine_focus_plugin_loaded_once(self, usuario_general: User) -> None:
+        """The shared modal traps focus, which needs Alpine's Focus plugin."""
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert html.count("@alpinejs/focus") == 1
+
+    def test_alpine_focus_plugin_loads_before_alpine_core(
+        self, usuario_general: User
+    ) -> None:
+        """Order is load-bearing, so it is asserted rather than assumed.
+
+        Alpine's CDN build ends in ``queueMicrotask(() => Alpine.start())``
+        and ``start()`` dispatches ``alpine:init``; the Focus plugin
+        registers itself on that event. Loaded after the core, its listener
+        is registered too late and ``x-trap`` silently never works.
+        """
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        focus_index = html.index("@alpinejs/focus")
+        core_index = html.index("alpinejs@")
+        assert focus_index < core_index
 
     def test_main_has_data_page_title(self, usuario_general: User) -> None:
         client = Client()
@@ -326,33 +358,52 @@ class TestIconFallback:
         assert "<circle" in html
 
 
-class TestLogoutForm:
-    """Logout form submits POST to accounts:logout, outside HTMX boost."""
+class TestLogoutTrigger:
+    """Sign-out is a trigger on the shared modal, not a form in the sidebar.
 
-    def test_logout_form_present(self, usuario_general: User) -> None:
+    The POST itself is unchanged and still belongs to ``LogoutView``: the
+    dialog's ``mode="form"`` path renders a native ``hx-boost="false"`` form
+    that ends in the PRG redirect, so the shell still never intercepts it.
+    """
+
+    def test_logout_trigger_present(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
         assert reverse("accounts:logout") in html
-        assert 'method="post"' in html
-        assert "csrfmiddlewaretoken" in html
+        assert "data-confirm-open" in html
+        assert 'data-confirm-mode="form"' in html
         assert "Cerrar sesión" in html
 
-    def test_logout_form_disables_hx_boost(self, usuario_general: User) -> None:
+    def test_logout_trigger_asks_before_signing_out(
+        self, usuario_general: User
+    ) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert f'data-confirm-url="{reverse("accounts:logout")}"' in html
+        assert 'data-confirm-body="Se cerrará tu sesión en este dispositivo."' in html
+        # Signing out is incidental, so Cancel starts focused and the
+        # confirm button is not styled as destructive.
+        assert 'data-confirm-initial-focus="cancel"' in html
+        assert "data-confirm-guard-submit" in html
+
+    def test_logout_submit_opts_out_of_htmx_boost(self, usuario_general: User) -> None:
         """Logout must not be treated as shell HTMX navigation.
 
         With ``hx-boost`` enabled on ``<body>``, a POST to ``accounts:logout``
         (which redirects to the standalone ``/login/`` page that has no
         ``#main-content``) would make HTMX swap in an empty fragment and
-        leave the browser on a blank screen. ``hx-boost="false"`` on the form
-        restores a plain full-page POST so login renders normally.
+        leave the browser on a blank screen. The modal's native form carries
+        ``hx-boost="false"`` so login renders normally.
         """
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert f'action="{reverse("accounts:logout")}" hx-boost="false"' in html
+        assert 'hx-boost="false"' in html
 
 
 class TestAdminShellBoundary:

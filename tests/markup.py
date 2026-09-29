@@ -1,0 +1,64 @@
+"""Helpers for asserting on a screen's own markup.
+
+The Application Shell (``templates/base.html``) wraps every screen with
+chrome the screen's tests do not own: the sidebar, the header, and the
+shared confirmation dialog. Those pieces make whole-page substring
+assertions unreliable in two ways that both bit us in practice:
+
+* ``data-confirm-open`` now appears once for the sidebar's logout trigger
+  and once in the dialog's own JavaScript, so a bare ``"data-confirm-open"
+  not in html`` can no longer tell you whether *this screen* offers a
+  destructive action.
+* The dialog's Alpine code contains ``$event``/``$nextTick``, so
+  ``"$" not in html`` no longer means "no peso amount on the screen".
+
+Slicing ``#main-content`` out first scopes an assertion to the screen
+under test. It is also the element HTMX swaps, so it is exactly the
+region a boosted navigation replaces.
+"""
+
+from __future__ import annotations
+
+import re
+
+_MAIN_OPEN_RE = re.compile(r'<main\b[^>]*\bid="main-content"[^>]*>', re.DOTALL)
+_MAIN_CLOSE = "</main>"
+
+#: Matches an element that really carries the marker attribute. A plain
+#: substring search cannot be used because the dialog's own script and the
+#: ``[data-confirm-open]`` selector inside it are not triggers.
+_TRIGGER_RE = re.compile(r"<[a-zA-Z][^>]*\sdata-confirm-open[\s>]", re.DOTALL)
+
+
+def page_body(markup: str) -> str:
+    """Return the ``#main-content`` region of a rendered page.
+
+    Args:
+        markup: A full rendered page, as returned by ``response.content``.
+
+    Returns:
+        The markup between the opening ``<main>`` and its closing tag, with
+        the shell's sidebar, header and dialog excluded.
+
+    Raises:
+        AssertionError: If the markup has no ``#main-content`` element, which
+            means the caller is not looking at a full shell page.
+    """
+    open_match = _MAIN_OPEN_RE.search(markup)
+    assert open_match is not None, "no #main-content element in the markup"
+    start = open_match.end()
+    close = markup.find(_MAIN_CLOSE, start)
+    assert close != -1, "#main-content is never closed"
+    return markup[start:close]
+
+
+def confirm_trigger_count(markup: str) -> int:
+    """Count the confirmation triggers a screen itself renders.
+
+    Counted within ``#main-content`` only, so the sidebar's logout trigger
+    and the dialog's own markup never inflate the total. The shell's
+    triggers are asserted in ``apps/accounts/tests``; this answers the
+    different question a screen's tests ask - "does *this* screen offer a
+    destructive action, and only when the permission allows it?".
+    """
+    return len(_TRIGGER_RE.findall(page_body(markup)))

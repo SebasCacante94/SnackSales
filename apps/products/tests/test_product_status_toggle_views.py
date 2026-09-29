@@ -29,6 +29,7 @@ from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import PASSWORD, _admin_with, _login
 from apps.sales.tests.factories import ReceiptFactory, SaleFactory, SaleItemFactory
+from tests.markup import confirm_trigger_count
 
 pytestmark = pytest.mark.django_db
 
@@ -481,23 +482,28 @@ class TestCsrf:
 
 
 class TestSharedModal:
-    """The one shared modal is present exactly when the toggle is allowed."""
+    """The shell always ships one dialog; the screen gates the triggers.
 
-    def test_list_renders_shared_modal_only_with_permission(self) -> None:
+    The dialog moved into ``templates/base.html`` and is no longer included
+    per screen, so the invariant is now trigger-gated: a destructive entry
+    appears exactly when ``products.delete`` is held, and never otherwise.
+    """
+
+    def test_list_renders_no_trigger_without_permission(self) -> None:
         ProductFactory(name="Producto Modal")
         url = reverse("products:admin_list")
 
         without = _login(_admin_with("products.view")).get(url).content.decode()
-        assert 'id="status-modal"' not in without
-        assert "data-confirm-open" not in without
+        assert confirm_trigger_count(without) == 0
 
         with_permission = (
             _login(_admin_with("products.view", "products.delete"))
             .get(url)
             .content.decode()
         )
-        assert 'id="status-modal"' in with_permission
-        assert "data-confirm-open" in with_permission
+        assert confirm_trigger_count(with_permission) > 0
+        # The dialog is the shell's, so it is there either way.
+        assert without.count('id="status-modal"') == 1
 
     def test_list_modal_texts_mention_historical_sales_not_affected(self) -> None:
         admin = _admin_with("products.view", "products.delete")

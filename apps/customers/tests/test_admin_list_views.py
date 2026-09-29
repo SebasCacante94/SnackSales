@@ -20,6 +20,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.tests.factories import PriceListFactory
+from tests.markup import confirm_trigger_count
 
 PASSWORD = "password123"
 
@@ -556,12 +557,12 @@ class TestRowActions:
         without = _login(_admin_with("customers.view")).get(
             reverse("customers:admin_list")
         )
-        assert "data-confirm-open" not in without.content.decode()
+        assert confirm_trigger_count(without.content.decode()) == 0
 
         with_permission = _login(_admin_with("customers.view", "customers.delete")).get(
             reverse("customers:admin_list")
         )
-        assert "data-confirm-open" in with_permission.content.decode()
+        assert confirm_trigger_count(with_permission.content.decode()) == 1
 
 
 class TestShellIntegration:

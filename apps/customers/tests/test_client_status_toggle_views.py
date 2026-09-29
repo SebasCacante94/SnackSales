@@ -33,6 +33,7 @@ from apps.customers.tests.test_admin_list_views import (
 )
 from apps.sales.models import Sale
 from apps.sales.tests.factories import ReceiptFactory, SaleFactory, SaleItemFactory
+from tests.markup import confirm_trigger_count
 
 pytestmark = pytest.mark.django_db
 
@@ -493,31 +494,35 @@ class TestCsrf:
 
 
 class TestSharedModal:
-    """The one shared modal is present exactly when the toggle is allowed."""
+    """The shell always ships one dialog; the screen gates the triggers.
 
-    def test_list_renders_shared_modal_only_with_permission(self) -> None:
+    The dialog moved into ``templates/base.html`` and is no longer included
+    per screen, so the invariant is now trigger-gated: a destructive entry
+    appears exactly when ``customers.delete`` is held, and never otherwise.
+    """
+
+    def test_list_renders_no_trigger_without_permission(self) -> None:
         ClientFactory(business_name="Tienda Modal")
         url = reverse("customers:admin_list")
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
-        assert 'id="status-modal"' not in without
-        assert "data-confirm-open" not in without
+        assert confirm_trigger_count(without) == 0
 
         with_permission = (
             _login(_admin_with("customers.view", "customers.delete"))
             .get(url)
             .content.decode()
         )
-        assert 'id="status-modal"' in with_permission
-        assert "data-confirm-open" in with_permission
+        assert confirm_trigger_count(with_permission) > 0
+        # The dialog is the shell's, so it is there either way.
+        assert without.count('id="status-modal"') == 1
 
-    def test_detail_renders_shared_modal_only_with_permission(self) -> None:
+    def test_detail_renders_no_trigger_without_permission(self) -> None:
         client_obj = ClientFactory(business_name="Tienda Modal")
         url = reverse("customers:detail", args=[client_obj.pk])
 
         without = _login(_admin_with("customers.view")).get(url).content.decode()
-        assert 'id="status-modal"' not in without
-        assert "data-confirm-open" not in without
+        assert confirm_trigger_count(without) == 0
         assert "Activo" in without
 
         with_permission = (
@@ -525,8 +530,7 @@ class TestSharedModal:
             .get(url)
             .content.decode()
         )
-        assert 'id="status-modal"' in with_permission
-        assert "data-confirm-open" in with_permission
+        assert confirm_trigger_count(with_permission) > 0
 
     def test_toggle_entries_carry_scope_and_toggle_url(self) -> None:
         admin = _admin_with("customers.view", "customers.delete")

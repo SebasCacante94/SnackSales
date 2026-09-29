@@ -90,19 +90,33 @@
   {# ── Logout + Toggle ─────────────────────────────────────────── #}
   <div class="border-t border-gray-200 p-2 shrink-0 space-y-1">
     {# Logout #}
-    <form method="post" action="{% url 'accounts:logout' %}" hx-boost="false">
-      {% csrf_token %}
-      <button type="submit"
-              title="Cerrar sesión"
-              aria-label="Cerrar sesión"
-              class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors whitespace-nowrap"
-              :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
-        <span class="shrink-0">
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9"/></svg>
-        </span>
-        <span x-show="!collapsed || windowWidth < 1024">Cerrar sesión</span>
-      </button>
-    </form>
+    {# Confirmation is a trigger on the shared modal (rendered once by        #}
+    {# base.html), not a second dialog: mode="form" posts to the real          #}
+    {# LogoutView and ends in a PRG redirect. Logout has always been POST     #}
+    {# only, so this changes nothing about the request itself - it only asks   #}
+    {# first. guard-submit keeps a double click from logging out twice;       #}
+    {# initial-focus="cancel" puts the safe action under the caret, since     #}
+    {# signing out is incidental rather than intended.                         #}
+    <button type="button"
+            data-confirm-open
+            data-confirm-title="Cerrar sesión"
+            data-confirm-body="Se cerrará tu sesión en este dispositivo."
+            data-confirm-label="Cerrar sesión"
+            data-confirm-cancel="Cancelar"
+            data-confirm-initial-focus="cancel"
+            data-confirm-guard-submit
+            data-confirm-mode="form"
+            data-confirm-method="POST"
+            data-confirm-url="{% url 'accounts:logout' %}"
+            title="Cerrar sesión"
+            aria-label="Cerrar sesión"
+            class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors whitespace-nowrap"
+            :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
+      <span class="shrink-0">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9"/></svg>
+      </span>
+      <span x-show="!collapsed || windowWidth < 1024">Cerrar sesión</span>
+    </button>
 
     {# Desktop toggle #}
     <button

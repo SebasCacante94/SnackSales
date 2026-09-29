@@ -23,7 +23,6 @@ another app, and factories live in the app that owns the model (AGENTS.md
 section 11).
 """
 
-import re
 from typing import cast
 
 import pytest
@@ -41,6 +40,7 @@ from apps.pricing.views import (
     TOGGLE_SCOPE_LIST,
     VALID_TOGGLE_SCOPES,
 )
+from tests.markup import confirm_trigger_count
 
 pytestmark = pytest.mark.django_db
 
@@ -92,13 +92,13 @@ def _compact(markup: str) -> str:
 
 
 def _trigger_count(markup: str) -> int:
-    """How many elements in ``markup`` actually carry ``data-confirm-open``.
+    """How many confirmation triggers this screen itself renders.
 
-    A plain substring check is wrong once the shared dialog is on the page: its
-    own script contains the literal ``[data-confirm-open]`` selector, so it
-    would count the dialog's JavaScript as if it were a trigger.
+    Delegated to the shared helper so the sidebar's logout trigger - which
+    lives in the shell, outside ``#main-content`` - is never mistaken for
+    a price-list action.
     """
-    return len(re.findall(r"<[a-zA-Z][^>]*\sdata-confirm-open[\s>]", markup))
+    return confirm_trigger_count(markup)
 
 
 def _list_with_items(price_list: PriceList, count: int) -> PriceList:
@@ -823,14 +823,14 @@ class TestRowEntriesByPermission:
         url = reverse("pricing:admin_list")
 
         without = _login(_admin_with("price_lists.view")).get(url).content.decode()
-        assert "data-confirm-open" not in without
+        assert _trigger_count(without) == 0
 
         with_permission = (
             _login(_admin_with("price_lists.view", "price_lists.delete"))
             .get(url)
             .content.decode()
         )
-        assert "data-confirm-open" in with_permission
+        assert _trigger_count(with_permission) == 1
 
     def test_promotion_trigger_requires_price_lists_update(self) -> None:
         PriceListFactory(name="Lista Libre")
@@ -879,17 +879,26 @@ class TestRowEntriesByPermission:
 
 
 class TestSharedConfirmationModal:
-    """The dialog is included once, and only when a trigger can be rendered."""
+    """The shell always ships one dialog; the screen gates the triggers.
 
-    def test_modal_is_absent_without_any_state_or_promotion_permission(self) -> None:
+    Ownership moved to the Application Shell: the dialog is included once
+    by ``templates/base.html`` and is no longer conditional on this screen
+    rendering a trigger. So the invariant that matters here is no longer
+    "the dialog is absent" but "a trigger appears exactly when the
+    permission and the row's state allow one" - a trigger the page cannot
+    open is a dead button, and a trigger the page hides behind no
+    permission is a privilege leak.
+    """
+
+    def test_no_trigger_without_any_state_or_promotion_permission(self) -> None:
         PriceListFactory(name="Lista Visible")
 
         content = _login(_admin_with("price_lists.view")).get(reverse(LIST_URL)).content
 
-        assert 'id="status-modal"' not in content.decode()
-        # The other half of the same contract: a dialog is only ever left out
-        # when no trigger could open it, so a reader never gets a dead button.
         assert _trigger_count(content.decode()) == 0
+        # The dialog still ships, because the shell - not this screen -
+        # owns it. It simply has nothing to open it here.
+        assert 'id="status-modal"' in content.decode()
 
     def test_modal_is_present_with_price_lists_delete(self) -> None:
         PriceListFactory(name="Lista Visible")
@@ -901,9 +910,16 @@ class TestSharedConfirmationModal:
         )
 
         assert 'id="status-modal"' in content
+        assert _trigger_count(content) > 0
 
     def test_promotion_trigger_never_appears_without_its_dialog(self) -> None:
-        """An entry that opens a dialog the page does not include is a dead button."""
+        """A trigger the shell's dialog cannot open would be a dead button.
+
+        Guaranteed structurally now: the dialog is rendered by the shell, so
+        the page can no longer ship a trigger and forget the dialog. Asserted
+        anyway, because the two live in different templates and a future
+        edit could break the pairing without failing anything else.
+        """
         PriceListFactory(name="Lista Visible")
 
         content = (
@@ -915,15 +931,14 @@ class TestSharedConfirmationModal:
         assert "Marcar como predeterminada" in content
         assert 'id="status-modal"' in content
 
-    def test_dialog_may_remain_inert_when_this_table_has_no_trigger(self) -> None:
-        """Inclusion follows the permission, not the rows' state.
+    def test_a_default_only_table_renders_no_trigger(self) -> None:
+        """Trigger presence follows the row's state, not the dialog.
 
-        The same resolution the detail screen takes: whether a given row can
-        render a trigger also depends on the blocking rules (the default list,
-        Clients assigned), and mirroring those in the view would duplicate domain
-        decisions in the presentation layer. A default-only table therefore gets
-        a dialog no row opens - inert, which is the only safe direction to err
-        in; a trigger without a dialog would be a dead button.
+        Whether a given row can render a trigger also depends on the blocking
+        rules (the default list, Clients assigned), and mirroring those in
+        the view would duplicate domain decisions in the presentation layer.
+        A default-only table therefore renders no trigger; the dialog is
+        present anyway and simply idle.
         """
         _without_seeded_default()
         PriceListFactory(is_default=True)

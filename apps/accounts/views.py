@@ -79,8 +79,10 @@ def _group_states_by_section(
 class LoginView(auth_views.LoginView):
     """Email-based login view.
 
-    Authenticates users with email + password. Deactivated users see
-    a clear error message (``"Su cuenta está inactiva"``).
+    Authenticates users with email + password. Every authentication
+    failure - unknown email, wrong password, deactivated account -
+    reports the same generic message, so the response never reveals
+    whether an address corresponds to an account.
     """
 
     form_class = LoginForm
@@ -92,20 +94,14 @@ class LoginView(auth_views.LoginView):
         return reverse_lazy("accounts:dashboard")  # type: ignore[return-value]
 
     def form_invalid(self, form: AuthenticationForm) -> HttpResponse:
-        """Handle invalid login form with appropriate error messages."""
-        from django.contrib import messages
+        """Report every authentication failure identically.
 
-        assert isinstance(form, LoginForm)
-        if form.inactive_user is not None:
-            messages.error(
-                self.request,
-                "Su cuenta está inactiva. Contacte al administrador.",
-            )
-        else:
-            messages.error(
-                self.request,
-                "Correo electrónico o contraseña inválidos.",
-            )
+        One message for all failure modes on purpose. Django's
+        authentication backend already refuses an inactive user, so
+        branching here to say "your account is deactivated" would only
+        add a way to enumerate which addresses are registered.
+        """
+        messages.error(self.request, "Correo o contraseña incorrectos.")
         return super().form_invalid(form)
 
 
@@ -113,6 +109,19 @@ class LogoutView(auth_views.LogoutView):
     """Logout view that redirects to the login page."""
 
     next_page = reverse_lazy("accounts:login")  # type: ignore[assignment]
+
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        """Sign out, then confirm it on the page the redirect lands on.
+
+        Overrides ``post`` rather than ``form_valid`` because Django's
+        ``LogoutView`` is a plain ``TemplateView``: it authenticates out
+        and redirects, with no form involved. The message is added
+        *after* ``super().post()`` on purpose - ``auth_logout`` flushes
+        the session, so a message added first would be discarded with it.
+        """
+        response = super().post(request, *args, **kwargs)
+        messages.success(request, "Sesión cerrada correctamente.")
+        return response
 
 
 class PasswordResetView(auth_views.PasswordResetView):

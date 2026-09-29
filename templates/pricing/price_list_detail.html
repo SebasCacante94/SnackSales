@@ -113,10 +113,4 @@
       {% endif %}
     </div>
   </div>
-
-  {# ── Shared confirmation dialog (generalized in ADR 0009) ──────────── #}
-  {# Included once, and only when at least one trigger can be rendered.    #}
-  {% if show_status_modal %}
-    {% include "components/status_modal.html" %}
-  {% endif %}
 {% endblock %}

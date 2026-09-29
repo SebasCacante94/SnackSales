@@ -805,16 +805,59 @@ introduces them.
   `title`, `entity` (shown emphasized), `body` (the consequence sentence,
   which must not repeat the entity name), `label`, `cancel` (default
   "Cancelar"), `url`, `method` (default `POST`), `mode` (`htmx` | `form`),
-  `target` (selector swapped in htmx mode) and `tone` (`danger` | `primary`,
-  default not destructive). Any number of `data-confirm-field-<name>`
-  attributes become hidden POST fields named `<name>`. Two submit modes live
-  in that one dialog: `hx-post` + `hx-swap="outerHTML"` for fragment swaps
-  (closing on a 200), and a native `method`/`action` form with
-  `hx-boost="false"` for operations that end in a PRG redirect. One text set
-  per trigger, not two variants switched by state - a state change re-renders
-  the fragment carrying the trigger. Copy is inserted with `x-text`, never
-  `x-html`; `hx-confirm` and `window.confirm` are banned everywhere. Do not
-  add a second modal, and do not reintroduce include-time parameters.
+  `target` (selector swapped in htmx mode), `tone` (`danger` | `primary`,
+  default not destructive), `icon` (optional, `danger` | `info`, default none)
+  and `initial-focus` (`confirm` | `cancel`, default `confirm`). Any number of
+  `data-confirm-field-<name>` attributes become hidden POST fields named
+  `<name>`. Two submit modes live in that one dialog: `hx-post` +
+  `hx-swap="outerHTML"` for fragment swaps (closing on a 200), and a native
+  `method`/`action` form with `hx-boost="false"` for operations that end in a
+  PRG redirect. One text set per trigger, not two variants switched by state -
+  a state change re-renders the fragment carrying the trigger. Copy is inserted
+  with `x-text`, never `x-html`; `hx-confirm` and `window.confirm` are banned
+  everywhere. Do not add a second modal, and do not reintroduce include-time
+  parameters. `icon` is matched against a fixed in-component allowlist before
+  rendering, so a trigger can never inject markup through it.
+- **The confirmation dialog is rendered once, by the Application Shell.**
+  `templates/base.html` includes it **outside** `#main-content`, because the
+  shell's boosted `hx-select="#main-content"` navigation filters that element
+  out of every response and would otherwise destroy a dialog mid-interaction.
+  A screen must therefore **not** include the component itself, and must not
+  pass a `show_status_modal`-style flag: the dialog is always present, and what
+  a permission gates is the **trigger**, not the dialog. Consequently, tests
+  assert trigger presence per screen - use
+  `tests.markup.confirm_trigger_count(markup)` (and `page_body(markup)` for
+  other screen-scoped assertions), never a bare `"data-confirm-open" in html`,
+  because the sidebar's sign-out trigger and the dialog's own script both make
+  that substring meaningless.
+- **Focus management in the dialog** is deliberate and load-bearing. The
+  dialog carries `x-trap.inert.noscroll` so Tab stays inside it, the rest of
+  the page is hidden from assistive technology, and the background stops
+  scrolling; the backdrop is `backdrop-blur-sm`. It also carries
+  **`.noautofocus`**, without which the plugin's own `initialFocus` would pick
+  the first `[autofocus]` in DOM order - the hidden button of the *other*
+  submit mode - and focus would land on an invisible control. The component
+  therefore focuses the button itself, chosen from `initial-focus` **and** the
+  active `mode`. The Focus plugin is loaded by the shell via
+  `templates/components/alpine.html` and must precede the Alpine core (see
+  below); the standalone login page includes the core only, because it has no
+  dialog to trap.
+- **Double-submit guard is opt-in** (`data-confirm-guard-submit`, read with
+  `hasAttribute`, so it is never a `dataset.*` lookup). When present, the
+  confirm button disables itself on the form's `submit` event - not on a
+  button `click`, which would miss a repeated `Enter` in a text field. Only
+  sign-out opts in today: the 11 state-change triggers keep their current
+  behavior untouched, and a session-ending POST must be sent once.
+- **Alpine is loaded through partials, not per page.**
+  `templates/components/alpine_focus.html` (the `@alpinejs/focus` plugin) is
+  included *before* `templates/components/alpine.html` (the core), because the
+  core auto-starts on a microtask and dispatches `alpine:init`; anything
+  registering an Alpine plugin must already be on the page by then. The shell
+  passes `focus=True` explicitly rather than relying on the include's inherited
+  context - an omitted value silently means "no plugin" and would break
+  `x-trap` with nothing to show for it. The standalone login page passes
+  `focus=False`. Both scripts are CDN pins, deferred, loaded once in
+  `base.html`.
 - **Tailwind toolchain (deliberate dev/prod split):** in development, use
   the **Tailwind Play CDN** (`cdn.tailwindcss.com`) - no build step, no
   Node.js, instant iteration, appropriate while the product hasn't

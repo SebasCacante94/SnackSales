@@ -1,11 +1,13 @@
 {# ── Shared confirmation modal (generic; ADR 0009) ─────────────────────── #}
 {# One Alpine-controlled overlay for every confirmation in the system:     #}
 {# activate/deactivate a Client, Product or PriceList, remove a price,     #}
-{# promote a list to default. It owns the dialog and the mechanics only;    #}
-{# the operation lives entirely on the trigger element, so a second,        #}
-{# equivalent modal can never be needed. Included once per page by surfaces #}
-{# that have at least one trigger, usually gated on the relevant            #}
-{# permission.                                                              #}
+{# promote a list to default, sign out. It owns the dialog and the         #}
+{# mechanics only; the operation lives entirely on the trigger element, so  #}
+{# a second, equivalent modal can never be needed.                          #}
+{#                                                                          #}
+{# Included ONCE by templates/base.html, outside ``#main-content`` so the   #}
+{# shell's boosted ``hx-select="#main-content"`` navigation cannot filter   #}
+{# it out of the response or replace it.                                    #}
 {#                                                                          #}
 {# Trigger contract (presence-based data-confirm-open marks the trigger):   #}
 {# - data-confirm-title:     dialog heading                                #}
@@ -22,6 +24,22 @@
 {#                            (default "this")                             #}
 {# - data-confirm-tone:      "danger" for a destructive confirm,           #}
 {#                            "primary" otherwise (default)                #}
+{# - data-confirm-icon:      optional icon above the heading. One of       #}
+{#                            "danger" (exclamation) or "info" (circle).  #}
+{#                            Anything else, or omitting it, renders no    #}
+{#                            icon - the default, which is what the 11     #}
+{#                            state-change triggers rely on.               #}
+{# - data-confirm-initial-focus: "confirm" (default) or "cancel" - which    #}
+{#                            button receives focus when the dialog opens. #}
+{#                            "cancel" is the safe choice for sign-out.    #}
+{# - data-confirm-guard-submit: presence enables the double-submit guard    #}
+{#                            for THIS trigger only, so a destructive or   #}
+{#                            session-ending POST is sent once. Opt-in on   #}
+{#                            purpose: the 11 state-change triggers keep   #}
+{#                            their current behavior untouched. The guard  #}
+{#                            fires on the form's submit event, not on a  #}
+{#                            button click, so it also covers a repeated  #}
+{#                            Enter key.                                    #}
 {# - data-confirm-field-<name>: repeatable; each becomes a hidden POST      #}
 {#                            field named <name>                           #}
 <div
@@ -32,6 +50,7 @@
     mode: 'htmx',
     method: 'POST',
     tone: 'primary',
+    icon: '',
     url: '',
     target: 'this',
     title: '',
@@ -39,12 +58,19 @@
     body: '',
     label: '',
     cancel: 'Cancelar',
+    initialFocus: 'confirm',
+    guardSubmit: false,
+    submitting: false,
     fields: [],
     openFor(trigger) {
       if (!trigger) return;
       this.mode = trigger.dataset.confirmMode || 'htmx';
       this.method = (trigger.dataset.confirmMethod || 'POST').toUpperCase();
       this.tone = trigger.dataset.confirmTone || 'primary';
+      // An allowlist, not a passthrough: the value selects one of the
+      // icons rendered below, so a trigger can never inject markup.
+      const requestedIcon = trigger.dataset.confirmIcon || '';
+      this.icon = ['danger', 'info'].includes(requestedIcon) ? requestedIcon : '';
       this.url = trigger.dataset.confirmUrl || '';
       this.target = trigger.dataset.confirmTarget || 'this';
       this.title = trigger.dataset.confirmTitle || '';
@@ -52,6 +78,9 @@
       this.body = trigger.dataset.confirmBody || '';
       this.label = trigger.dataset.confirmLabel || 'Confirmar';
       this.cancel = trigger.dataset.confirmCancel || 'Cancelar';
+      this.initialFocus = trigger.dataset.confirmInitialFocus || 'confirm';
+      this.guardSubmit = trigger.hasAttribute('data-confirm-guard-submit');
+      this.submitting = false;
       this.fields = Array.from(trigger.attributes)
         .filter((attribute) => attribute.name.startsWith('data-confirm-field-'))
         .map((attribute) => ({
@@ -64,7 +93,15 @@
         // so re-init now that the URL and target are set (htmx 2 re-binds the
         // element on change). The whole overlay is cheap to re-process.
         if (window.htmx) { htmx.process(this.$el); }
-        const focusTarget = this.mode === 'form' ? this.$refs.confirmForm : this.$refs.confirm;
+        // x-trap carries .noautofocus on purpose: its own initialFocus reads
+        // the first [autofocus] in DOM order, which is the Cancel button of
+        // the *other* mode when x-show has hidden it - exactly the sign-out
+        // case, where the form-mode buttons are the visible ones. Deciding the
+        // target here keeps the choice per trigger and mode-aware.
+        const cancelFirst = this.initialFocus === 'cancel';
+        const focusTarget = cancelFirst
+          ? (this.mode === 'form' ? this.$refs.cancelForm : this.$refs.cancel)
+          : (this.mode === 'form' ? this.$refs.confirmForm : this.$refs.confirm);
         if (focusTarget) { focusTarget.focus(); }
       });
     },
@@ -78,18 +115,44 @@
   @click.document="openFor($event.target.closest('[data-confirm-open]'))"
   @keydown.escape.window="open = false"
 >
-  <div class="fixed inset-0 bg-black/50" @click="close()" aria-hidden="true"></div>
+  <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" @click="close()" aria-hidden="true"></div>
 
+  {# x-trap keeps Tab inside the dialog, returns focus to the trigger on close #}
+  {# (the Focus plugin records document.activeElement at activation) and, via #}
+  {# the .inert/.noscroll modifiers, hides the rest of the page from assistive #}
+  {# technology and stops the background from scrolling. Both modifiers only #}
+  {# set aria-hidden / overflow, so the backdrop click and Escape keep closing #}
+  {# the dialog exactly as before. #}
   <div
     role="dialog"
     aria-modal="true"
     aria-labelledby="status-modal-title"
     class="relative z-10 mx-4 w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
     x-show="open"
+    x-trap.inert.noscroll.noautofocus="open"
     x-transition:enter="transition ease-out duration-150"
     x-transition:enter-start="opacity-0 scale-95"
     x-transition:enter-end="opacity-100 scale-100"
   >
+    {# Optional, trigger-selected. Rendered from a fixed set via x-if so no #}
+    {# trigger-supplied string ever reaches the DOM as markup. #}
+    <div x-show="icon" x-cloak class="mb-3 flex">
+      <template x-if="icon === 'danger'">
+        <span class="flex h-10 w-10 items-center justify-center rounded-full bg-red-100">
+          <svg class="h-6 w-6 text-red-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.008v.008H12v-.008Z"/>
+          </svg>
+        </span>
+      </template>
+      <template x-if="icon === 'info'">
+        <span class="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100">
+          <svg class="h-6 w-6 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>
+          </svg>
+        </span>
+      </template>
+    </div>
+
     <h2 id="status-modal-title" class="text-lg font-semibold text-gray-900" x-text="title"></h2>
     <p class="mt-2 text-sm font-medium text-gray-900" x-show="entity" x-text="entity"></p>
     <p class="mt-2 text-sm text-gray-600" x-text="body"></p>
@@ -101,6 +164,7 @@
       :hx-target="target"
       hx-swap="outerHTML"
       hx-select="unset"
+      @submit="if (guardSubmit) { submitting = true; }"
       @htmx:after-request="
         if ($event.detail.successful && $event.detail.xhr.status === 200) { close(); }
       "
@@ -111,14 +175,16 @@
         <input type="hidden" :name="field.name" :value="field.value">
       </template>
       <button type="button"
+              x-ref="cancel"
               @click="close()"
               class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               x-text="cancel">
       </button>
       <button type="submit"
               x-ref="confirm"
-              class="rounded px-4 py-2 text-sm font-semibold text-white"
+              class="rounded px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
               :class="tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'"
+              :disabled="guardSubmit && submitting"
               x-text="label">
       </button>
     </form>
@@ -130,6 +196,7 @@
       hx-boost="false"
       :action="url"
       :method="method"
+      @submit="if (guardSubmit) { submitting = true; }"
       class="mt-5 flex justify-end gap-2"
     >
       {% csrf_token %}
@@ -137,14 +204,16 @@
         <input type="hidden" :name="field.name" :value="field.value">
       </template>
       <button type="button"
+              x-ref="cancelForm"
               @click="close()"
               class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               x-text="cancel">
       </button>
       <button type="submit"
               x-ref="confirmForm"
-              class="rounded px-4 py-2 text-sm font-semibold text-white"
+              class="rounded px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
               :class="tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'"
+              :disabled="guardSubmit && submitting"
               x-text="label">
       </button>
     </form>

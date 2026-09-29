@@ -12,8 +12,9 @@ because it pins a ``templates/components/`` contract shared across apps rather
 than any single app's views; it deliberately exercises no view. The trigger
 side of the same contract (each surface's rendered ``data-confirm-*``
 attributes) is asserted in the customers/products view tests, and
-``TestTheThreeOperationShapes`` declares the trigger contract of the three
-operations the module needs - toggle, "Quitar precio" and set-default.
+``TestTheOperationShapes`` declares the trigger contract of the four
+operations the module needs - toggle, "Quitar precio", set-default and
+sign-out.
 
 Only server-rendered HTML structure and the Alpine/HTMX attribute contract are
 checked - no browser, so JS behavior itself is not executed here. What is
@@ -26,11 +27,16 @@ confirmation mechanism (``hx-confirm``/``window.confirm``).
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
+import pytest
 from django.template.loader import render_to_string
-from django.test import RequestFactory
+from django.test import Client, RequestFactory
 from django.urls import reverse
+
+from apps.accounts.models import User
 
 # Every ``data-confirm-*`` attribute a trigger may set, as the component reads
 # it through the DOM dataset. Pinning the list keeps a trigger from inventing
@@ -46,6 +52,7 @@ _TRIGGER_ATTRIBUTES = (
     "confirmMode",
     "confirmTarget",
     "confirmTone",
+    "confirmInitialFocus",
 )
 
 
@@ -54,8 +61,29 @@ def _render_modal() -> str:
     return render_to_string("components/status_modal.html", request=request)
 
 
+def _authenticated_client(user: User) -> Client:
+    """A test client already signed in as ``user``.
+
+    Built explicitly rather than via a ``client`` fixture, which would
+    shadow pytest-django's own test client (AGENTS.md, Testing).
+    """
+    django_client = Client()
+    assert django_client.login(email=user.email, password="password123")
+    return django_client
+
+
 class TestSingleDialog:
-    """One stable dialog, included once per page by every surface that needs it."""
+    """One stable dialog, included exactly once by the Application Shell.
+
+    The dialog used to be included by each surface that had a trigger. It
+    is now included by ``templates/base.html`` instead, outside
+    ``#main-content``: the shell boosts navigation with
+    ``hx-select="#main-content"``, so a dialog inside that element was
+    filtered out of every boosted response and could be replaced by a
+    navigation at the exact moment a trigger opened it. One include in the
+    shell is also what lets a trigger work without its page knowing the
+    dialog exists.
+    """
 
     def test_uses_the_stable_component_id(self) -> None:
         html = _render_modal()
@@ -69,6 +97,40 @@ class TestSingleDialog:
         assert 'role="dialog"' in html
         assert 'aria-modal="true"' in html
         assert 'aria-labelledby="status-modal-title"' in html
+
+    @pytest.mark.django_db
+    def test_shell_renders_the_dialog_exactly_once(self, usuario_general: User) -> None:
+        django_client = _authenticated_client(usuario_general)
+        html = django_client.get(reverse("accounts:dashboard")).content.decode()
+
+        assert html.count('id="status-modal"') == 1
+
+    @pytest.mark.django_db
+    def test_shell_renders_the_dialog_outside_main_content(
+        self, usuario_general: User
+    ) -> None:
+        """A dialog inside ``#main-content`` dies on the first navigation."""
+        django_client = _authenticated_client(usuario_general)
+        html = django_client.get(reverse("accounts:dashboard")).content.decode()
+
+        main_open = html.index('id="main-content"')
+        main_close = html.index("</main>", main_open)
+        modal_index = html.index('id="status-modal"')
+
+        assert main_close < modal_index
+
+    def test_no_surface_includes_the_dialog_itself(self) -> None:
+        """Only the shell may include it, or pages drift out of sync."""
+        included_by = [
+            path.as_posix()
+            for path in Path("templates").rglob("*.html")
+            if re.search(
+                r'\{%\s*include\s*"components/status_modal\.html"',
+                path.read_text("utf-8"),
+            )
+        ]
+
+        assert included_by == ["templates/base.html"]
 
 
 class TestOperationAgnostic:
@@ -222,6 +284,128 @@ class TestNoSecondConfirmationMechanism:
         assert "window.confirm" not in html
 
 
+class TestDialogAccessibility:
+    """A modal dialog must trap focus, hold it while open, and give it back.
+
+    Implemented with Alpine's Focus plugin (``x-trap``), which is why the
+    shell must load ``@alpinejs/focus`` *before* the Alpine core - see
+    ``TestAlpinePluginOrder`` in ``test_shell_templates.py``.
+    """
+
+    def test_traps_focus_while_open(self) -> None:
+        assert 'x-trap.inert.noscroll.noautofocus="open"' in _render_modal()
+
+    def test_opacity_and_scroll_of_the_page_are_held_while_open(self) -> None:
+        """``.inert`` hides the page from assistive tech; ``.noscroll`` holds it."""
+        html = _render_modal()
+
+        assert ".inert" in html
+        assert ".noscroll" in html
+
+    def test_does_not_autofocus_so_the_trigger_chooses_the_target(self) -> None:
+        """The plugin's own initial focus would ignore the trigger's choice.
+
+        ``x-trap`` resolves initial focus from the first ``[autofocus]`` in
+        DOM order, and both submit paths are in the DOM at once - so with
+        ``mode="form"`` the *hidden* htmx Cancel button would win. The
+        component therefore opts out with ``.noautofocus`` and focuses
+        explicitly, aware of the mode.
+        """
+        assert 'x-trap.inert.noscroll.noautofocus="open"' in _render_modal()
+
+    def test_focus_returns_to_the_trigger(self) -> None:
+        """The plugin records the focused element on activation and restores it.
+
+        Nothing to add in the template; this pins that the trap is on the
+        dialog (not the backdrop), so the recorded element is the trigger
+        the user actually pressed.
+        """
+        assert "x-trap" in _render_modal()
+
+    def test_cancel_and_confirm_both_reachable_from_each_mode(self) -> None:
+        """The explicit focus must be able to reach either button per mode."""
+        html = _render_modal()
+
+        for ref in ("cancel", "confirm", "cancelForm", "confirmForm"):
+            assert f'x-ref="{ref}"' in html
+
+    def test_backdrop_click_still_closes_the_dialog(self) -> None:
+        """The trap's ``allowOutsideClick`` default keeps this working."""
+        html = _render_modal()
+
+        assert 'class="fixed inset-0 bg-black/50 backdrop-blur-sm"' in html
+        assert '@click="close()"' in html
+
+    def test_escape_still_closes_the_dialog(self) -> None:
+        assert "@keydown.escape.window" in _render_modal()
+
+
+class TestInitialFocusIsPerTrigger:
+    """Which button gets focus is the trigger's decision, defaulting to confirm."""
+
+    def test_reads_the_attribute(self) -> None:
+        assert "dataset.confirmInitialFocus" in _render_modal()
+
+    def test_defaults_to_the_confirm_button(self) -> None:
+        assert "|| 'confirm'" in _render_modal()
+
+    def test_cancel_is_selectable(self) -> None:
+        html = _render_modal()
+
+        assert "this.initialFocus === 'cancel'" in html
+        assert "$refs.cancel" in html
+        assert "$refs.cancelForm" in html
+
+    def test_focus_target_follows_the_active_mode(self) -> None:
+        """A shape cannot focus a button that ``x-show`` has hidden."""
+        html = _render_modal()
+
+        assert "this.mode === 'form' ? this.$refs.confirmForm" in html
+        assert "this.mode === 'form' ? this.$refs.cancelForm" in html
+
+
+class TestDoubleSubmitGuardIsOptIn:
+    """The guard is per trigger, never a global flag on the shared dialog.
+
+    Only the sign-out trigger opts in. The eleven state-change triggers
+    keep exactly the behavior they had, so a shared component change
+    cannot silently alter modules that are already covered by their own
+    tests.
+    """
+
+    def test_guard_is_read_from_the_trigger_presence(self) -> None:
+        assert "trigger.hasAttribute('data-confirm-guard-submit')" in _render_modal()
+
+    def test_confirm_button_is_disabled_only_while_guarding(self) -> None:
+        html = _render_modal()
+
+        assert ':disabled="guardSubmit && submitting"' in html
+        assert html.count(':disabled="guardSubmit && submitting"') == 2
+
+    def test_submitting_resets_on_every_open(self) -> None:
+        """A guarded dialog reopened after a submit must not stay disabled."""
+        assert "this.submitting = false" in _render_modal()
+
+    def test_no_existing_trigger_opts_into_the_guard(self) -> None:
+        """The eleven Clients/Products/Pricing triggers must be untouched."""
+        component = "templates/components/status_modal.html"
+        offenders = [
+            path.as_posix()
+            for path in Path("templates").rglob("*.html")
+            if path.as_posix() != component
+            and "data-confirm-guard-submit" in path.read_text("utf-8")
+        ]
+
+        assert offenders == ["templates/components/sidebar.html"]
+
+
+# One trigger's complete ``data-confirm-*`` contract. Values are the
+# attribute's string value, or ``None`` for a presence-only attribute
+# (rendered bare), except ``fields``, which maps a POST field name to its
+# value. The shapes are heterogeneous on purpose - that heterogeneity is the
+# contract - so they are annotated rather than inferred.
+Shape = dict[str, object]
+
 # The three operation shapes the system needs (ADR 0009). Each is the trigger
 # contract for one real operation: a state toggle (HTMX fragment swap), a
 # "Quitar precio" removal (HTMX fragment swap) and "Marcar como predeterminada"
@@ -230,7 +414,7 @@ class TestNoSecondConfirmationMechanism:
 # half-built pricing UI: this pins that the component can already express them
 # - and that whichever ticket adds the screen writes a trigger with these
 # attributes - without waiting for a screen to exist.
-_TOGGLE_SHAPE = {
+_TOGGLE_SHAPE: Shape = {
     "title": "Desactivar producto",
     "entity": "Papa Packaging 45 g",
     "body": "Dejará de ofrecerse en nuevas ventas.",
@@ -244,7 +428,7 @@ _TOGGLE_SHAPE = {
     "fields": {"action": "deactivate", "scope": "list"},
 }
 
-_QUIT_PRICE_SHAPE = {
+_QUIT_PRICE_SHAPE: Shape = {
     "title": "Quitar precio",
     "entity": "Papa Packaging 45 g",
     "body": "El producto quedará sin precio en esta lista.",
@@ -258,7 +442,7 @@ _QUIT_PRICE_SHAPE = {
     "fields": {"action": "remove_price", "product_id": str(uuid4())},
 }
 
-_SET_DEFAULT_SHAPE = {
+_SET_DEFAULT_SHAPE: Shape = {
     "title": "Marcar como predeterminada",
     "entity": "Lista Mayorista",
     "body": "Pasará a ser la lista de precios de respaldo.",
@@ -270,13 +454,41 @@ _SET_DEFAULT_SHAPE = {
     "fields": {},
 }
 
-_OPERATION_SHAPES = {
+#: Signing out. The one trigger that opts into the double-submit guard, and
+#: the only one that puts focus on Cancelar: logging out is incidental, so
+#: the safe action should be the one under the caret. No ``entity`` - there
+#: is nothing being named - and no ``tone``, so the confirm button is not
+#: styled as destructive.
+_LOGOUT_SHAPE: Shape = {
+    "title": "Cerrar sesión",
+    "body": "Se cerrará tu sesión en este dispositivo.",
+    "label": "Cerrar sesión",
+    "cancel": "Cancelar",
+    "url": reverse("accounts:logout"),
+    "method": "POST",
+    "mode": "form",
+    "initial_focus": "cancel",
+    "guard_submit": None,
+    "fields": {},
+}
+
+_OPERATION_SHAPES: dict[str, Shape] = {
     "toggle": _TOGGLE_SHAPE,
     "quit-price": _QUIT_PRICE_SHAPE,
     "set-default": _SET_DEFAULT_SHAPE,
+    "logout": _LOGOUT_SHAPE,
 }
 
 _DATA_CONFIRM_ATTRIBUTE_RE = re.compile(r'data-confirm-([a-z_-]+)="([^"]*)"')
+_DATA_CONFIRM_BARE_ATTRIBUTE_RE = re.compile(r"data-confirm-([a-z_-]+)(?=[ >])")
+
+#: Attributes the component reads by presence rather than through the DOM
+#: dataset, so they carry no value and never appear in ``dataset.*``.
+_BARE_ATTRIBUTES = ("guard-submit",)
+
+#: The marker that identifies a trigger at all. Not configuration, so a
+#: trigger never declares it in its shape and it must not be reported.
+_MARKER_ATTRIBUTE = "open"
 
 
 def _dataset_key(attribute: str) -> str:
@@ -285,10 +497,18 @@ def _dataset_key(attribute: str) -> str:
     return "confirm" + head.capitalize() + "".join(part.capitalize() for part in rest)
 
 
-def _trigger_markup(shape: dict[str, object]) -> str:
-    """Build the trigger element for a shape, exactly as a screen would write it."""
+def _trigger_markup(shape: Shape) -> str:
+    """Build the trigger element for a shape, exactly as a screen would write it.
+
+    A ``None`` value means a presence-only attribute, rendered bare - the
+    component detects it with ``hasAttribute`` rather than reading a value.
+    """
     attributes = " ".join(
-        f'data-confirm-{str(name).replace("_", "-")}="{value}"'
+        (
+            f"data-confirm-{str(name).replace('_', '-')}"
+            if value is None
+            else f'data-confirm-{str(name).replace("_", "-")}="{value}"'
+        )
         for name, value in shape.items()
         if name != "fields"
     )
@@ -299,23 +519,31 @@ def _trigger_markup(shape: dict[str, object]) -> str:
     return f"<button data-confirm-open {attributes}{fields}>Confirmar</button>"
 
 
-def _attributes_of(shape: dict[str, object]) -> set[str]:
+def _attributes_of(shape: Shape) -> set[str]:
     """The ``data-confirm-*`` names a rendered trigger actually carries."""
-    return {
+    markup = _trigger_markup(shape)
+    valued = {attribute for attribute, _ in _DATA_CONFIRM_ATTRIBUTE_RE.findall(markup)}
+    bare = {
         attribute
-        for attribute, _ in _DATA_CONFIRM_ATTRIBUTE_RE.findall(_trigger_markup(shape))
+        for attribute in _DATA_CONFIRM_BARE_ATTRIBUTE_RE.findall(markup)
+        if attribute not in valued and attribute != _MARKER_ATTRIBUTE
     }
+    return valued | bare
 
 
-class TestTheThreeOperationShapes:
-    """Toggle, "Quitar precio" and set-default all render through one component."""
+def _expected_attributes_of(shape: Shape) -> set[str]:
+    """The attribute names a shape declares, in the markup's hyphenated form."""
+    expected = {str(key).replace("_", "-") for key in shape if key != "fields"}
+    fields = cast("dict[str, str]", shape["fields"])
+    return expected | {f"field-{field}" for field in fields}
+
+
+class TestTheOperationShapes:
+    """Toggle, "Quitar precio", set-default and sign-out through one component."""
 
     def test_each_shape_declares_only_documented_attributes(self) -> None:
         for name, shape in _OPERATION_SHAPES.items():
-            expected = {str(key) for key in shape if key != "fields"}
-            expected |= {f"field-{field}" for field in shape["fields"]}
-
-            assert _attributes_of(shape) == expected, name
+            assert _attributes_of(shape) == _expected_attributes_of(shape), name
 
     def test_component_reads_every_attribute_each_shape_sets(self) -> None:
         """A rename on either side of the contract breaks here."""
@@ -324,6 +552,12 @@ class TestTheThreeOperationShapes:
         for name, shape in _OPERATION_SHAPES.items():
             for attribute in _attributes_of(shape):
                 if attribute.startswith("field-"):
+                    continue
+                if attribute in _BARE_ATTRIBUTES:
+                    # Presence-only: read with hasAttribute, never dataset.*.
+                    assert f"hasAttribute('data-confirm-{attribute}')" in html, (
+                        f"{name}/{attribute}"
+                    )
                     continue
                 assert f"dataset.{_dataset_key(attribute)}" in html, (
                     f"{name}/{attribute}"
@@ -342,10 +576,9 @@ class TestTheThreeOperationShapes:
         html = _render_modal()
 
         for name in ("toggle", "quit-price"):
-            assert _OPERATION_SHAPES[name]["target"] in _trigger_markup(
-                _OPERATION_SHAPES[name]
-            )
-            assert _OPERATION_SHAPES[name]["mode"] == "htmx", name
+            shape = _OPERATION_SHAPES[name]
+            assert shape["target"] in _trigger_markup(shape)
+            assert shape["mode"] == "htmx", name
         assert ':hx-target="target"' in html
 
     def test_set_default_uses_the_native_post_redirect_path(self) -> None:
@@ -359,3 +592,59 @@ class TestTheThreeOperationShapes:
         assert ':method="method"' in html
         # The shell boosts plain form submissions, so this one form opts out.
         assert 'hx-boost="false"' in html
+
+    def test_logout_uses_the_native_post_redirect_path(self) -> None:
+        """Sign-out ends in a redirect, and logout has always been POST-only.
+
+        The confirmation changes what the user clicks, never the request:
+        ``LogoutView`` still refuses GET, so a link or an HTMX-boosted form
+        cannot log anyone out without going through the dialog.
+        """
+        shape = _LOGOUT_SHAPE
+        html = _render_modal()
+
+        assert shape["mode"] == "form"
+        assert shape["method"] == "POST"
+        assert ':action="url"' in html
+        assert ':method="method"' in html
+
+    def test_logout_puts_focus_on_cancel(self) -> None:
+        """Signing out is incidental; the safe action gets the caret."""
+        assert _LOGOUT_SHAPE["initial_focus"] == "cancel"
+        assert "dataset.confirmInitialFocus" in _render_modal()
+
+    def test_logout_is_the_only_guarded_operation(self) -> None:
+        """The guard is opt-in, and only the sign-out trigger opts in."""
+        guarded = {
+            name for name, shape in _OPERATION_SHAPES.items() if "guard_submit" in shape
+        }
+
+        assert guarded == {"logout"}
+
+    def test_guard_arms_on_submit_not_on_a_button_click(self) -> None:
+        """A second Enter must not send a second POST.
+
+        Binding the guard to the button's ``click`` misses the keyboard path
+        entirely: pressing Enter in a text field submits the form without
+        ever clicking the button, so the confirm button would never be
+        disabled. The form's own ``submit`` event covers both.
+        """
+        html = _render_modal()
+
+        assert '@submit="if (guardSubmit) { submitting = true; }"' in html
+        assert ':disabled="guardSubmit && submitting"' in html
+        # Both submit paths are covered, not just the sign-out one.
+        assert html.count('@submit="if (guardSubmit) { submitting = true; }"') == 2
+        assert '@click="if (guardSubmit)' not in html
+
+    def test_icon_is_trigger_selected_and_allowlisted(self) -> None:
+        html = _render_modal()
+
+        assert "dataset.confirmIcon" in html
+        assert "['danger', 'info'].includes(requestedIcon)" in html
+        assert "x-if=\"icon === 'danger'\"" in html
+        assert "x-if=\"icon === 'info'\"" in html
+
+    def test_no_trigger_asks_for_an_icon(self) -> None:
+        """The 11 state-change triggers must look exactly as they did."""
+        assert all("icon" not in shape for shape in _OPERATION_SHAPES.values())

@@ -170,10 +170,4 @@
       {% endif %}
     </section>
   </div>
-
-  {# ── Shared confirmation dialog (one dialog for every confirmation) ─── #}
-  {# Included unconditionally: this screen is gated by price_lists.update  #}
-  {# on both verbs, so every row that can carry a trigger can also open it, #}
-  {# and the removal trigger's swap target is the row itself.              #}
-  {% include "components/status_modal.html" %}
 {% endblock %}

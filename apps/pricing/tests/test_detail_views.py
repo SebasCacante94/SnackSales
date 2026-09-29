@@ -50,6 +50,7 @@ from apps.pricing.views import (
     VALID_TOGGLE_SCOPES,
 )
 from apps.products.tests.factories import ProductFactory
+from tests.markup import confirm_trigger_count, page_body
 
 pytestmark = pytest.mark.django_db
 
@@ -118,13 +119,12 @@ def _button_labelled(markup: str, label: str) -> bool:
 
 
 def _trigger_count(markup: str) -> int:
-    """How many elements in ``markup`` actually carry ``data-confirm-open``.
+    """How many confirmation triggers this screen itself renders.
 
-    A plain substring check is wrong here: the shared dialog's own script
-    contains the literal ``[data-confirm-open]`` selector, so it would count the
-    dialog's JavaScript as if it were a trigger.
+    Delegated to the shared helper so the sidebar's logout trigger, which
+    lives in the shell outside ``#main-content``, is not counted here.
     """
-    return len(re.findall(r"<[a-zA-Z][^>]*\sdata-confirm-open[\s>]", markup))
+    return confirm_trigger_count(markup)
 
 
 def _trigger(markup: str, title: str) -> str:
@@ -379,13 +379,17 @@ class TestGeneralInformation:
         item = PriceListItemFactory(price=4321)
 
         content = _detail("price_lists.view", price_list=item.price_list)
+        # Scoped to the screen itself: the shell legitimately contains "$"
+        # inside the dialog's Alpine code, so a whole-page scan would no
+        # longer say anything about prices.
+        screen = page_body(content)
 
-        assert "1 producto con precio" in content
-        assert "4321" not in content
+        assert "1 producto con precio" in screen
+        assert "4321" not in screen
         # Neither a peso amount nor any thousands separator: the value must not
         # reach the page in any formatting, not just as its bare digits.
-        assert "4.321" not in content
-        assert "$" not in content
+        assert "4.321" not in screen
+        assert "$" not in screen
 
 
 class TestQuotaIndicator:
@@ -912,27 +916,28 @@ class TestTriggerContract:
 
 
 class TestSharedConfirmationModal:
-    """The dialog is included once, and never behind a dead button.
+    """The shell always ships one dialog; the screen gates the triggers.
 
-    The ticket asks for the dialog to be included with ``price_lists.delete``
-    and, in the same line, for no dead buttons; those two conflict, because the
-    promotion trigger is gated by ``price_lists.update``. The resolution (taken
-    by ticket 02 for the table) is to include the dialog whenever the viewer
-    holds either mutation codename - so these tests pin the resolution, not the
-    literal wording.
+    The dialog used to be included per screen, conditionally on the viewer
+    holding a mutation codename. It now lives in ``templates/base.html``,
+    unconditionally, so the question this class answers changed: not "is the
+    dialog here" but "does a trigger appear exactly when the permission and
+    the list's state allow one".
     """
 
-    def test_modal_is_absent_for_a_read_only_reader(self) -> None:
+    def test_no_trigger_for_a_read_only_reader(self) -> None:
         content = _detail("price_lists.view")
 
-        assert 'id="status-modal"' not in content
         assert _trigger_count(content) == 0
+        # Shipped by the shell regardless; here it has nothing to open.
+        assert 'id="status-modal"' in content
 
     def test_modal_is_present_with_price_lists_delete(self) -> None:
         content = _detail("price_lists.view", "price_lists.delete")
 
         assert 'id="status-modal"' in content
         assert content.count('id="status-modal"') == 1
+        assert _trigger_count(content) > 0
 
     def test_modal_is_present_with_price_lists_update_alone(self) -> None:
         content = _detail("price_lists.view", "price_lists.update")
@@ -941,14 +946,18 @@ class TestSharedConfirmationModal:
         assert content.count('id="status-modal"') == 1
 
     def test_promotion_trigger_never_appears_without_its_dialog(self) -> None:
-        """An entry that opens a dialog the page does not include is a dead button."""
+        """A trigger the shell's dialog cannot open would be a dead button.
+
+        Structurally guaranteed now that the shell owns the dialog; pinned
+        anyway because the two live in different templates.
+        """
         content = _detail("price_lists.view", "price_lists.update")
 
         assert "Marcar como predeterminada" in content
         assert 'id="status-modal"' in content
 
-    def test_dialog_may_remain_inert_when_this_list_has_no_trigger(self) -> None:
-        """Inclusion follows the permission, not the list's state.
+    def test_a_default_list_renders_no_trigger(self) -> None:
+        """Trigger presence follows the list's state, not the dialog.
 
         Whether *this* list can render a trigger also depends on the blocking
         rules, and deciding that in the view would duplicate domain rules and
