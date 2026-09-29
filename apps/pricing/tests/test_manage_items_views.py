@@ -469,6 +469,24 @@ class TestRowSemantics:
         assert f'value="{product.pk}"' in row
         assert f'hx-target="#price-list-item-row-{product.pk}"' in row
 
+    def test_row_form_does_not_inherit_the_shell_select(self) -> None:
+        """The row's own swap must not be filtered by the shell's ``hx-select``.
+
+        The Application Shell boosts every request with
+        ``hx-select="#main-content"`` so a navigation swaps the main region
+        instead of the whole document. A row swap answers with a bare ``<tr>``,
+        which contains no ``#main-content`` at all: an inherited select would
+        match nothing and swap the row *away* - a vanishing row that looks like
+        the save went through, whether it did or not. The row therefore states
+        its own selection, the same disinheritance the shared dialog uses.
+        """
+        product = ProductFactory()
+        price_list = PriceListFactory()
+
+        content = _grid_page(price_list, "price_lists.update")
+
+        assert 'hx-select="unset"' in _row_markup(content, product)
+
     def test_row_shows_the_current_price(self) -> None:
         product = ProductFactory()
         price_list = PriceListFactory()
@@ -728,6 +746,43 @@ class TestRejectedPrices:
         assert "<tr" in content
         assert str(other.pk) not in content
         assert "alert" not in content.split("<tr")[0]
+
+    def test_rejected_row_survives_the_swap_on_both_paths(self) -> None:
+        """Neither an accepted nor a rejected save may empty the swap.
+
+        The two paths answer with the same shape - one ``<tr>`` - so the thing
+        that decides whether the row stays on screen is not which branch ran
+        but whether the fragment the browser receives is still selectable. This
+        pins that: the response *is* the row, and it carries no
+        ``#main-content``, which is exactly the condition under which an
+        inherited ``hx-select`` would have filtered it to nothing and taken the
+        row off the screen (see ``test_row_form_does_not_inherit_the_shell_select``).
+        """
+        price_list = PriceListFactory()
+        product = ProductFactory()
+
+        rejected = _post_row(_admin_http(), price_list, product=product, price="30")
+        rejected_row = rejected.content.decode()
+
+        assert rejected.status_code == 200
+        assert f'<tr id="price-list-item-row-{product.pk}"' in rejected_row
+        assert "#main-content" not in rejected_row
+        assert "Sin precio en esta lista" in rejected_row
+        assert 'value="30"' in rejected_row
+        assert 'role="alert"' in rejected_row
+        assert not PriceListItem.objects.exists()
+
+        # Correcting the number on the very same row then succeeds, and the row
+        # that comes back is still the whole fragment.
+        accepted = _post_row(_admin_http(), price_list, product=product, price="50")
+        accepted_row = accepted.content.decode()
+
+        assert accepted.status_code == 200
+        assert f'<tr id="price-list-item-row-{product.pk}"' in accepted_row
+        assert "#main-content" not in accepted_row
+        assert 'value="50"' in accepted_row
+        assert "alert" not in accepted_row
+        assert PriceListItem.objects.get().price == 50
 
     def test_duplicate_price_should_be_reported_in_the_row(
         self, monkeypatch: pytest.MonkeyPatch

@@ -91,8 +91,8 @@ class PriceBelowMinimumError(SnackSalesError):
     def __init__(self, price: object, minimum: object) -> None:
         """Initialize with the offending and minimum values for context."""
         super().__init__(
-            f"El precio debe ser de al menos {minimum} pesos (COP) enteros. "
-            f"Se recibió: {price}."
+            f"Precio mínimo: {minimum} COP.\n"
+            f"Recibido: {price}."
         )
 
 

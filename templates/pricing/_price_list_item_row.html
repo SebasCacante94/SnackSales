@@ -35,6 +35,13 @@
           hx-post="{% url 'pricing:manage_items' row.price_list.pk %}"
           hx-target="#price-list-item-row-{{ row.product.pk }}"
           hx-swap="outerHTML"
+          {# The shell boosts every request with ``hx-select="#main-content"``  #}
+          {# (base.html), so an inherited select would filter this row's own   #}
+          {# response - a bare ``<tr>`` with no ``#main-content`` inside it -   #}
+          {# down to nothing and swap the row away, success and rejection      #}
+          {# alike. ``unset`` keeps the whole fragment, which is the row.      #}
+          {# Same reason ``components/status_modal.html`` disinherits it.       #}
+          hx-select="unset"
           class="flex flex-col gap-1">
       {% csrf_token %}
       <input type="hidden" name="action" value="save">
