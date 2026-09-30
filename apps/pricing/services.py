@@ -712,6 +712,32 @@ def listing_for_client(
     return [(product, price_by_id[product.pk]) for product in queryset]
 
 
+def resolve_price_or_none(client: Client, product: Product) -> int | None:
+    """Return the price ``product`` carries for ``client``, or None.
+
+    A presentation-friendly variant of ``resolve_price``: instead of
+    raising ``UnresolvablePriceError`` it returns None, so a view can
+    decide "offer it at this price or not at all" without catching the
+    domain exception itself. The rule is exactly the same - Client list
+    first, default list as fallback (FR-015 / BR-006). ``None`` also
+    covers an inactive Product, mirroring ``is_product_available_for_client``.
+
+    Args:
+        client: The Client buying the Product.
+        product: The Product being vetted.
+
+    Returns:
+        The resolved price in whole COP, or None when the Product has no
+        resolvable price for the Client (or is deactivated).
+    """
+    if not product.is_active:
+        return None
+    try:
+        return resolve_price(client, product)
+    except UnresolvablePriceError:
+        return None
+
+
 def is_product_available_for_client(
     client: Client,
     product: Product,

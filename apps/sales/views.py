@@ -31,7 +31,6 @@ from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
     is_product_available_for_client,
     listing_for_client,
-    resolve_price,
 )
 from apps.products.models import Product
 from apps.sales.exceptions import (
@@ -57,10 +56,14 @@ from apps.sales.models import Sale
 from apps.sales.services import (
     SaleItemInput,
     SaleItemUpdate,
+    addable_products_for_sale,
     cancel_sale,
+    current_price_for,
     is_administrator,
     modify_sale,
     register_sale,
+    require_active_client,
+    sale_cart_summary_for,
 )
 
 SALES_VIEW_PERMISSION: list[ViewDecorator] = [
@@ -195,11 +198,13 @@ def _clear_cart(request: HttpRequest) -> None:
 def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     """Build a display-ready summary of the session cart.
 
-    Resolves each carted Product's current price for the selected Client
-    through the pricing service (``resolve_price``) and computes subtotals
-    and the running total for the Vendor screen. This is a thin
-    presentation read over already-resolved prices; the authoritative price
-    is frozen by ``register_sale`` at confirmation time.
+    Reads the selected Client from the session cart and hands the carted
+    items to ``sale_cart_summary_for`` (the sales service), which resolves
+    each Product's current price through the pricing service and classifies
+    the sellable vs. unavailable lines. This view owns only the session
+    read and the Client lookup - never a price resolution or an
+    availability decision. The authoritative price is frozen by
+    ``register_sale`` at confirmation time.
 
     Returns:
         A summary dict or None when there is no cart or no selected Client.
@@ -212,54 +217,12 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     except (Client.DoesNotExist, ValueError):
         _clear_cart(request)
         return None
-
-    cart_item_ids = [pid for pid in cart.get("items", {}) if pid is not None]
-    products_by_id: dict[str, Product] = {}
-    if cart_item_ids:
-        try:
-            valid_ids = [uuid.UUID(pid) for pid in cart_item_ids]
-        except ValueError:
-            valid_ids = []
-        if valid_ids:
-            products_by_id = {
-                str(p.pk): p for p in Product.objects.filter(pk__in=valid_ids)
-            }
-
-    lines: list[_CartLineView] = []
-    unavailable: list[Product] = []
-    total = 0
-    for product_id, quantity in cart.get("items", {}).items():
-        product = products_by_id.get(product_id)
-        if product is None:
-            continue
-        if not product.is_active:
-            unavailable.append(product)
-            continue
-        try:
-            unit_price = resolve_price(client, product)
-        except UnresolvablePriceError:
-            # Product is no longer sellable for this client (price removed).
-            # It is not shown in the running total, but it is tracked as
-            # unavailable so confirmation can be blocked with a clear message
-            # rather than silently dropping the line from the registered Sale
-            # (BR-006 / US 40).
-            unavailable.append(product)
-            continue
-        subtotal = unit_price * quantity
-        total += subtotal
-        lines.append(
-            {
-                "product": product,
-                "quantity": quantity,
-                "unit_price": unit_price,
-                "subtotal": subtotal,
-            }
-        )
+    summary = sale_cart_summary_for(client, cart.get("items", {}))
     return {
         "client": client,
-        "lines": lines,
-        "total": total,
-        "unavailable": unavailable,
+        "lines": summary["lines"],
+        "total": summary["total"],
+        "unavailable": summary["unavailable"],
     }
 
 
@@ -394,7 +357,9 @@ class VendorSelectClientView(View):
     def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Process the client selection."""
         client = get_object_or_404(Client, pk=pk)
-        if not client.is_active:
+        try:
+            require_active_client(client)
+        except InactiveClientError:
             messages.error(
                 request,
                 "Este cliente está desactivado y no puede recibir ventas.",
@@ -652,28 +617,13 @@ def _addable_products(
 ) -> list[tuple[Product, int]]:
     """Return the Products that may be added to a Sale being modified.
 
-    Only currently active Products with a resolvable price for the Sale's
-    Client that are not already on the Sale may be newly added (ticket 09
-    US 43-44); the pricing service already filters inactive and unpriced
-    Products, so this only removes the ones already present. ``exclude``
-    further drops products the Vendor has already added in this editing
-    session so they are not offered twice.
-
-    Args:
-        sale: The Sale being modified (its original lines are preserved).
-        search: Optional Product name substring filter.
-        exclude: Optional set of Product UUIDs already added in this edit.
-
-    Returns:
-        A list of ``(Product, price)`` pairs, ordered by Product name.
+    Thin presentation wrapper: the "may be added" rule - active, priced for
+    the Sale's Client, not already on the Sale, not already added in this
+    edit - lives in ``addable_products_for_sale`` (the sales service). The
+    modify screen and its search fragment call this so both render the exact
+    same set the service would accept at submission.
     """
-    in_sale = set(sale.items.values_list("product_id", flat=True))
-    withheld = exclude or set()
-    return [
-        (product, price)
-        for product, price in listing_for_client(sale.client, search=search)
-        if product.pk not in in_sale and product.pk not in withheld
-    ]
+    return addable_products_for_sale(sale, search=search, exclude=exclude)
 
 
 def _added_product_rows(
@@ -684,9 +634,12 @@ def _added_product_rows(
 
     Turns the form's ``added_products`` shape (list of ``{"product_pk":
     uuid.UUID, "quantity": int}``) into rows carrying the persisted Product
-    instance and its current price, so the modify page can re-render the
-    Vendor's selections (with running total intact) after a failed
-    submission; the added lines are otherwise client-side only.
+    instance and its current price for the Sale's Client, so the modify page
+    can re-render the Vendor's selections (with running total intact) after
+    a failed submission; the added lines are otherwise client-side only.
+    The price decision - current price or "no longer priced" - comes from
+    ``current_price_for`` (the service), never from a view re-running
+    ``resolve_price``.
 
     Args:
         sale: The Sale being modified (its Client prices the additions).
@@ -707,11 +660,14 @@ def _added_product_rows(
         product = products.get(str(entry["product_pk"]))
         if product is None:
             continue
-        try:
-            price = resolve_price(sale.client, product)
-        except UnresolvablePriceError:
-            price = 0
-        rows.append({"product": product, "quantity": entry["quantity"], "price": price})
+        price = current_price_for(sale.client, product)
+        rows.append(
+            {
+                "product": product,
+                "quantity": entry["quantity"],
+                "price": price or 0,
+            }
+        )
     return rows
 
 

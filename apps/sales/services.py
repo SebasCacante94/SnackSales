@@ -43,6 +43,7 @@ later display (ADR 0010).
 
 from __future__ import annotations
 
+import uuid
 from typing import TypedDict
 
 from django.db import IntegrityError, transaction
@@ -53,7 +54,11 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.customers.models import Client
-from apps.pricing.services import resolve_price
+from apps.pricing.services import (
+    listing_for_client,
+    resolve_price,
+    resolve_price_or_none,
+)
 from apps.products.models import Product
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
@@ -107,6 +112,167 @@ class SaleItemUpdate(TypedDict):
     item: SaleItem | None
     product: Product | None
     quantity: int
+
+
+class SaleCartLine(TypedDict):
+    """A display line of the in-progress sale cart.
+
+    Business data the sale screen shows: the carted Product, its quantity,
+    its current resolved price for the Client, and the line subtotal. The
+    price and totals are computed here (from the pricing service), never
+    re-derived by a view or template.
+    """
+
+    product: Product
+    quantity: int
+    unit_price: int
+    subtotal: int
+
+
+class SaleCartSummary(TypedDict):
+    """The resolved state of the in-progress sale cart.
+
+    ``lines`` holds every carted Product that is still sellable for the
+    Client, with its current price and subtotal; ``total`` is their sum.
+    ``unavailable`` holds the carted Products that are no longer sellable
+    (deactivated or unpriced for the Client) so the confirm step can block
+    the sale with a clear message instead of silently dropping a line
+    (BR-006 / US 40).
+    """
+
+    lines: list[SaleCartLine]
+    total: int
+    unavailable: list[Product]
+
+
+def sale_cart_summary_for(client: Client, items: dict[str, int]) -> SaleCartSummary:
+    """Resolve the in-progress cart for a Client into a display-ready summary.
+
+    This is the business read behind ``sales:create`` and its fragments: for
+    each carted Product it decides, through the pricing service, whether the
+    Product is still sellable for the Client and at what current price, then
+    computes subtotals and the running total. Product availability and price
+    resolution are pricing domain rules and are delegated here; a view must
+    not re-run ``resolve_price`` or re-classify inactive products itself.
+
+    Products whose carted id no longer resolves to a persisted Product (a
+    Product deleted after being carted, or a malformed session value) are
+    skipped: there is nothing to offer or block.
+
+    Args:
+        client: The Client selected for the in-progress sale. Its assigned
+            PriceList prices the cart (default list as fallback).
+        items: The cart mapping of ``product_id`` (as string) to quantity.
+
+    Returns:
+        A ``SaleCartSummary`` with the sellable lines, the running total, and
+        the list of unavailable Products that block confirmation.
+    """
+    product_ids = [pid for pid in items if pid is not None]
+    try:
+        parsed_ids = [uuid.UUID(pid) for pid in product_ids]
+    except ValueError:
+        parsed_ids = []
+    products_by_id: dict[uuid.UUID, Product] = {}
+    if parsed_ids:
+        products_by_id = {p.pk: p for p in Product.objects.filter(pk__in=parsed_ids)}
+
+    lines: list[SaleCartLine] = []
+    unavailable: list[Product] = []
+    total = 0
+    for product_id, quantity in items.items():
+        if product_id is None:
+            continue
+        try:
+            product = products_by_id.get(uuid.UUID(product_id))
+        except ValueError:
+            continue
+        if product is None:
+            continue
+        unit_price = resolve_price_or_none(client, product)
+        if unit_price is None:
+            unavailable.append(product)
+            continue
+        subtotal = unit_price * quantity
+        total += subtotal
+        lines.append(
+            {
+                "product": product,
+                "quantity": quantity,
+                "unit_price": unit_price,
+                "subtotal": subtotal,
+            }
+        )
+    return {"lines": lines, "total": total, "unavailable": unavailable}
+
+
+def require_active_client(client: Client) -> None:
+    """Raise unless ``client`` is active and may receive a sale.
+
+    Only an active Client may be selected for, or keep, a sale (BR-002 /
+    spec-mvp US 28). ``register_sale`` re-validates the Client under its row
+    lock at confirmation time; this is the lighter check the selection step
+    uses so an inactive Client is not even offered to the Vendor.
+
+    Args:
+        client: The Client being checked.
+
+    Raises:
+        InactiveClientError: If ``client.is_active`` is False.
+    """
+    if not client.is_active:
+        raise InactiveClientError(client.display_name)
+
+
+def addable_products_for_sale(
+    sale: Sale,
+    *,
+    search: str = "",
+    exclude: set[uuid.UUID] | None = None,
+) -> list[tuple[Product, int]]:
+    """Return the Products that may be newly added to a Sale being modified.
+
+    Only currently active Products with a resolvable price for the Sale's
+    Client that are not already on the Sale may be newly added (ticket 09
+    US 43-44). ``exclude`` further drops Products the Vendor has already
+    added in this editing session so they are not offered twice. The
+    availability and price decisions come from ``listing_for_client``; this
+    only applies the "not already present / not already added" rule.
+
+    Args:
+        sale: The Sale being modified (its original lines are preserved).
+        search: Optional Product name substring filter.
+        exclude: Optional set of Product UUIDs already added in this edit.
+
+    Returns:
+        A list of ``(Product, price)`` pairs, ordered by Product name.
+    """
+    in_sale = set(sale.items.values_list("product_id", flat=True))
+    withheld = exclude or set()
+    return [
+        (product, price)
+        for product, price in listing_for_client(sale.client, search=search)
+        if product.pk not in in_sale and product.pk not in withheld
+    ]
+
+
+def current_price_for(client: Client, product: Product) -> int | None:
+    """Return the price ``product`` currently carries for ``client``, or None.
+
+    A read wrapper over the pricing service for the modify page: a Product
+    that has since lost its resolvable price for the Sale's Client (or was
+    deactivated) contributes no price, so the row can be shown as
+    non-priced rather than crashing the render. None means "no longer
+    sellable", which ``modify_sale`` will reject anyway if it is submitted.
+
+    Args:
+        client: The Sale's Client (prices the additions).
+        product: The Product being priced.
+
+    Returns:
+        The current price in whole COP, or None when unresolvable.
+    """
+    return resolve_price_or_none(client, product)
 
 
 def is_administrator(user: User) -> bool:

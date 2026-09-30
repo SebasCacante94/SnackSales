@@ -23,7 +23,7 @@ from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
-from apps.pricing.models import DEFAULT_PRICELIST_NAME, PriceList
+from apps.pricing.models import DEFAULT_PRICELIST_NAME, PriceList, PriceListItem
 from apps.pricing.services import (
     add_pricelist_item,
     create_pricelist,
@@ -47,7 +47,13 @@ from apps.sales.models import (
     Sale,
     SaleItem,
 )
-from apps.sales.services import register_sale
+from apps.sales.services import (
+    addable_products_for_sale,
+    current_price_for,
+    register_sale,
+    require_active_client,
+    sale_cart_summary_for,
+)
 
 
 def _default_pricelist() -> PriceList:
@@ -447,7 +453,14 @@ class TestRegisterSaleFrozenData:
     def test_register_should_freeze_client_and_vendor_identifiers(self) -> None:
         """Client and vendor identifying data is copied onto the Sale."""
         vendor = VendorFactory(first_name="Ana", last_name="Restrepo")
-        client = ClientFactory(business_name="Donde Pepe", nit="900123456-7")
+        client = ClientFactory(
+            business_name="Donde Pepe",
+            nit="900123456-7",
+            address="Calle 10 #20-30",
+            department="Antioquia",
+            municipality="Medellín",
+            phone="+573001112233",
+        )
         product = ProductFactory(name="Papas Limón", code="PAP-LIM")
         add_pricelist_item(client.price_list, product, 1500)
 
@@ -459,10 +472,35 @@ class TestRegisterSaleFrozenData:
 
         assert sale.client_business_name == "Donde Pepe"
         assert sale.client_nit == "900123456-7"
+        assert sale.client_address == "Calle 10 #20-30"
+        assert sale.client_department == "Antioquia"
+        assert sale.client_municipality == "Medellín"
+        assert sale.client_phone == "+573001112233"
         assert sale.vendor_full_name == "Ana Restrepo"
         item = sale.items.get()
         assert item.product_name == "Papas Limón"
         assert item.product_code == "PAP-LIM"
+
+    def test_register_should_survive_later_client_relocation(self) -> None:
+        """Moving the Client afterwards does not rewrite the frozen location."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory(department="Antioquia", municipality="Medellín")
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = register_sale(
+            actor=vendor,
+            client=client_obj,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        relocated = Client.objects.get(pk=client_obj.pk)
+        relocated.department = "Cundinamarca"
+        relocated.municipality = "Bogotá D.C."
+        relocated.save(update_fields=["department", "municipality"])
+
+        sale.refresh_from_db()
+        assert sale.client_department == "Antioquia"
+        assert sale.client_municipality == "Medellín"
 
     def test_register_should_survive_later_client_rename(self) -> None:
         """Renaming the Client afterwards does not rewrite the frozen copy."""
@@ -757,3 +795,159 @@ class TestReceiptNumberConcurrency:
                 client.delete()
             vendor.delete()
             product.delete()
+
+
+@pytest.mark.django_db
+class TestSaleCartSummaryFor:
+    """The cart summary delegates price/availability decisions to services."""
+
+    def test_should_resolve_prices_and_total(self) -> None:
+        """Sellable lines carry the current price, subtotal, and running total."""
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        summary = sale_cart_summary_for(client, {str(product.pk): 2})
+
+        assert len(summary["lines"]) == 1
+        line = summary["lines"][0]
+        assert line["product"].pk == product.pk
+        assert line["quantity"] == 2
+        assert line["unit_price"] == 1500
+        assert line["subtotal"] == 3000
+        assert summary["total"] == 3000
+        assert summary["unavailable"] == []
+
+    def test_should_flag_deactivated_product_as_unavailable(self) -> None:
+        """A carted Product deactivated after being added is not priced."""
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        product.is_active = False
+        product.save(update_fields=["is_active"])
+
+        summary = sale_cart_summary_for(client, {str(product.pk): 1})
+
+        assert summary["lines"] == []
+        assert summary["total"] == 0
+        assert summary["unavailable"] == [product]
+
+    def test_should_flag_unpriced_product_as_unavailable(self) -> None:
+        """A carted Product whose price disappears is not priced (BR-006)."""
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        PriceListItem.objects.filter(
+            price_list=client.price_list, product=product
+        ).delete()
+
+        summary = sale_cart_summary_for(client, {str(product.pk): 1})
+
+        assert summary["lines"] == []
+        assert summary["total"] == 0
+        assert summary["unavailable"] == [product]
+
+    def test_should_skip_unknown_product_ids(self) -> None:
+        """A carted id that resolves to no Product contributes nothing."""
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        summary = sale_cart_summary_for(
+            client, {str(product.pk): 1, "00000000-0000-0000-0000-000000000000": 5}
+        )
+
+        assert len(summary["lines"]) == 1
+        assert summary["unavailable"] == []
+
+
+@pytest.mark.django_db
+class TestRequireActiveClient:
+    """A deactivated Client may not be selected for a sale (US 28)."""
+
+    def test_should_accept_active_client(self) -> None:
+        """An active Client passes the check."""
+        require_active_client(ClientFactory())
+        # no exception raised
+
+    def test_should_reject_inactive_client(self) -> None:
+        """A deactivated Client raises InactiveClientError."""
+        client = ClientFactory(is_active=False)
+        with pytest.raises(InactiveClientError):
+            require_active_client(client)
+
+
+@pytest.mark.django_db
+class TestAddableProductsForSale:
+    """Products on the Sale and already-added ones are not offered (US 43-44)."""
+
+    def test_should_exclude_products_already_on_the_sale(self) -> None:
+        """A Product already in the Sale is never offered for re-addition."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        on_sale = ProductFactory(name="Papas Limón")
+        free = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client.price_list, on_sale, 1500)
+        add_pricelist_item(client.price_list, free, 1800)
+        sale = register_sale(
+            actor=vendor, client=client, items=[{"product": on_sale, "quantity": 1}]
+        )
+
+        addable = addable_products_for_sale(sale)
+
+        assert [p.name for p, _ in addable] == ["Papas BBQ"]
+
+    def test_should_respect_exclude_set(self) -> None:
+        """Products already added in this edit session are not offered twice."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client.price_list, first, 1500)
+        add_pricelist_item(client.price_list, second, 1800)
+        sale = register_sale(
+            actor=vendor, client=client, items=[{"product": first, "quantity": 1}]
+        )
+
+        addable = addable_products_for_sale(sale, exclude={second.pk})
+
+        assert addable == []
+
+    def test_should_filter_by_search_term(self) -> None:
+        """The substring search narrows the offered products."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Chocoramo")
+        add_pricelist_item(client.price_list, first, 1500)
+        add_pricelist_item(client.price_list, second, 2000)
+        sale = register_sale(
+            actor=vendor, client=client, items=[{"product": first, "quantity": 1}]
+        )
+
+        addable = addable_products_for_sale(sale, search="choco")
+
+        assert [p.name for p, _ in addable] == ["Chocoramo"]
+
+
+@pytest.mark.django_db
+class TestCurrentPriceFor:
+    """The modify-page price read returns None instead of raising."""
+
+    def test_should_return_resolved_price(self) -> None:
+        """A priced Product returns its current COP price."""
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        assert current_price_for(client, product) == 1500
+
+    def test_should_return_none_when_unpriced(self) -> None:
+        """A Product without a resolvable price returns None, not an error."""
+        client = ClientFactory()
+        product = ProductFactory()
+        PriceListItem.objects.filter(
+            price_list=client.price_list, product=product
+        ).delete()
+
+        assert current_price_for(client, product) is None

@@ -17,12 +17,15 @@ carries an optimistic-concurrency check: a submission made against a
 edit.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 from django.contrib.auth.models import Group
+from django.db import connections
 
 from apps.accounts.models import User
+from apps.accounts.permissions import sync_permission_catalog
 from apps.accounts.tests.factories import (
     AdminFactory,
     UserFactory,
@@ -50,7 +53,13 @@ from apps.sales.exceptions import (
     SaleOperationNotPermittedError,
     SaleVersionConflictError,
 )
-from apps.sales.models import MAX_ITEM_QUANTITY, Receipt, Sale, SaleItem
+from apps.sales.models import (
+    MAX_ITEM_QUANTITY,
+    Receipt,
+    ReceiptSequence,
+    Sale,
+    SaleItem,
+)
 from apps.sales.services import (
     ADMINISTRATOR_GROUP_NAME,
     cancel_sale,
@@ -963,6 +972,129 @@ class TestModifySaleVersion:
         )
 
         assert sale.status == Sale.Status.MODIFIED
+
+
+class TestConcurrentModifyVersionConflict:
+    """Two real concurrent modifications cannot both win on one version.
+
+    The sequential test above proves the guard rejects a *stale* version; this
+    one proves the guard also holds when the two submissions are genuinely
+    simultaneous, which is the case the row lock exists for. Uses the real
+    test database transactionally (``transaction=True``) so each worker thread
+    reaches PostgreSQL on its own connection and ``SELECT ... FOR UPDATE``
+    really serializes them.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_concurrent_modifications_on_same_version_should_accept_one(
+        self,
+    ) -> None:
+        """Exactly one writer lands; the other is refused as a version conflict."""
+        Sale.objects.all().delete()
+        ReceiptSequence.objects.all().delete()
+        # TransactionTestCase flushes the whole DB after each ``transaction=True``
+        # test, so the migration-seeded Groups may be gone by the time this test
+        # runs (order-dependent). Re-seed conservatively, like the pricing quota
+        # tests do for the default PriceList, so the Vendor's ``sales.update``
+        # grant never depends on prior-collection luck.
+        sync_permission_catalog()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product1 = ProductFactory()
+        product2 = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(product1, 2, 1500), (product2, 1, 2000)],
+        )
+        starting_version = sale.version
+        # Both screens read the same version and change a different line, so
+        # whichever loses must be a genuine lost-update, not a no-op. The
+        # original quantities are what the canvas of the rejection preserves.
+        targets = [
+            {"product": product1, "quantity": 3},
+            {"product": product2, "quantity": 5},
+        ]
+        original_quantities = {
+            product1.pk: 2,
+            product2.pk: 1,
+        }
+
+        def modify(index: int) -> None:
+            connections.close_all()
+            try:
+                target = targets[index]
+                other = targets[1 - index]
+                item = SaleItem.objects.get(sale=sale, product=target["product"])
+                other_item = SaleItem.objects.get(sale=sale, product=other["product"])
+                # The service takes the full target state: every surviving
+                # line is present, with only ``index``'s quantity changed.
+                modify_sale(
+                    sale=Sale.objects.get(pk=sale.pk),
+                    actor=vendor,
+                    items=[
+                        {"item": item, "product": None, "quantity": target["quantity"]},
+                        {
+                            "item": other_item,
+                            "product": None,
+                            "quantity": original_quantities[other["product"].pk],
+                        },
+                    ],
+                    expected_version=starting_version,
+                )
+            finally:
+                connections.close_all()
+
+        errors: list[BaseException] = []
+        accepted: list[int] = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(modify, index) for index in (0, 1)]
+            for _index, future in enumerate(futures):
+                try:
+                    future.result(timeout=60)
+                except SaleVersionConflictError as exc:
+                    errors.append(exc)
+                else:
+                    accepted.append(_index)
+
+        try:
+            assert len(accepted) == 1, "exactly one writer may land"
+            assert len(errors) == 1, "the loser must be refused, not merged"
+            conflict = errors[0]
+            assert isinstance(conflict, SaleVersionConflictError)
+            assert conflict.expected == starting_version
+            assert conflict.current == starting_version + 1
+
+            # No silent loss: the winner's line kept its new quantity and the
+            # line the loser edited was left exactly as the winner left it.
+            stored = Sale.objects.get(pk=sale.pk)
+            assert stored.version == starting_version + 1
+            assert SaleItem.objects.count() == 2
+            winner_index = accepted[0]
+            loser_index = 1 - accepted[0]
+            winner_target = targets[winner_index]
+            loser_target = targets[loser_index]
+            assert (
+                SaleItem.objects.get(
+                    sale=sale, product=winner_target["product"]
+                ).quantity
+                == winner_target["quantity"]
+            )
+            # The loser's line never changed: it keeps its original quantity,
+            # proving the lost update was refused rather than merged.
+            assert (
+                SaleItem.objects.get(
+                    sale=sale, product=loser_target["product"]
+                ).quantity
+                == original_quantities[loser_target["product"].pk]
+            )
+        finally:
+            Sale.objects.all().delete()
+            ReceiptSequence.objects.all().delete()
+            client.delete()
+            vendor.delete()
+            product1.delete()
+            product2.delete()
 
 
 @pytest.mark.django_db
