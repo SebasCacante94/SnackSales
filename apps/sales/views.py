@@ -320,20 +320,20 @@ class VendorSaleCreateView(View):
     When no Client is selected yet it shows the client search; once a Client
     is selected (held in the session cart) it shows the Client's sellable
     Products with resolved prices, the running cart, and the confirm action.
-    All in-page updates are driven by HTMX fragments; this view renders the
-    full page on a plain request and returns a fragment on an HTMX request.
+    In-page updates are driven by HTMX fragments targeting named elements of
+    this page, not by re-requesting this view.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the vendor sale registration screen."""
+        """Render the vendor sale registration screen.
+
+        Always a full page, including for a boosted HTMX request: the shell
+        navigates with ``hx-select="#main-content"``, so returning a bare
+        fragment here would empty the page and freeze the header on the
+        previous tab's title. Nothing in the templates requests this URL as
+        a fragment - the in-page updates target the other views of the flow.
+        """
         summary = _cart_summary(request)
-        template = (
-            "sales/partials/sale_workspace.html"
-            if summary is not None
-            else "sales/partials/client_search.html"
-        )
-        if _is_htmx(request):
-            return render(request, template, self._context(request, summary))
         ctx = self._context(request, summary)
         ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
         return render(request, "sales/create.html", ctx)

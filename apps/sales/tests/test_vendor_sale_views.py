@@ -113,6 +113,26 @@ class TestSaleCreateRequiresPermission:
         assert response.status_code == 200
         assert "Selecciona un cliente" in response.content.decode()
 
+    def test_boosted_request_still_returns_a_full_page(self) -> None:
+        """Sidebar navigation is a boosted HTMX GET and must get a full page.
+
+        The shell boosts navigation with ``hx-select="#main-content"``, so a
+        response without that element empties the page and leaves the header
+        showing the previous tab's title until a manual refresh.
+        """
+        client = _login_vendor()
+
+        response = client.get(
+            reverse("sales:create"),
+            HTTP_HX_REQUEST="true",
+            HTTP_HX_BOOSTED="true",
+        )
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert 'id="main-content"' in body
+        assert 'data-page-title="Registrar venta"' in body
+
 
 class TestClientSearch:
     """Client search shows only active Clients with relevant details."""
