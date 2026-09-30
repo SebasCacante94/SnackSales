@@ -90,7 +90,7 @@ class TestUserPermissionsViewRender:
         return client, cast(User, target)
 
     def test_page_should_render_catalog_sections_and_rows(self) -> None:
-        """All six sections and 21 catalog rows are present."""
+        """All six sections and 22 catalog rows are present."""
         client, target = self._granted_view()
         response = client.get(
             reverse("accounts:user_permissions", args=[str(target.pk)])
@@ -105,7 +105,7 @@ class TestUserPermissionsViewRender:
             "Auditoría",
         ):
             assert title in content
-        assert content.count('<input type="hidden" name="permission"') == 21
+        assert content.count('<input type="hidden" name="permission"') == 22
         assert target.get_full_name() in content
         assert "Otorgar" in content
 

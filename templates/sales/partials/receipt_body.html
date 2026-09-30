@@ -4,6 +4,9 @@
       {% if show_bad %}
       <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
       {% endif %}
+      {% if sale.status == sale.Status.CANCELLED %}
+      <p class="mt-1 inline-block bg-red-100 text-red-800 text-xs font-medium px-3 py-1 rounded-full">Venta anulada</p>
+      {% endif %}
     </div>
 
     <div class="border-b pb-4 mb-4 text-sm">
@@ -18,35 +21,45 @@
     </div>
 
     <div class="border-b pb-4 mb-4 text-sm">
-      <div class="flex justify-between">
+      <div class="flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Negocio:</span>
-        <span class="text-gray-900">{{ sale.client.business_name }}</span>
+        <span class="text-gray-900 text-right">{{ sale.client_business_name }}</span>
       </div>
-      <div class="flex justify-between">
+      {% if sale.client_full_name %}
+      <div class="flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Contacto:</span>
-        <span class="text-gray-900">{{ sale.client.full_name }}</span>
+        <span class="text-gray-900 text-right">{{ sale.client_full_name }}</span>
       </div>
-      {% if sale.client.address %}
-      <div class="flex justify-between">
+      {% endif %}
+      {% if sale.client_nit %}
+      <div class="flex justify-between gap-4">
+        <span class="font-semibold text-gray-500">NIT:</span>
+        <span class="text-gray-900">{{ sale.client_nit }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client_address %}
+      <div class="flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Direcci&oacute;n:</span>
-        <span class="text-gray-900">{{ sale.client.address }}</span>
+        <span class="text-gray-900 text-right">{{ sale.client_address }}</span>
       </div>
       {% endif %}
-      {% if sale.client.municipality %}
-      <div class="flex justify-between">
+      {% if sale.client_municipality %}
+      <div class="flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Municipio:</span>
-        <span class="text-gray-900">{{ sale.client.municipality }}</span>
+        <span class="text-gray-900 text-right">
+          {{ sale.client_municipality }}{% if sale.client_department %} - {{ sale.client_department }}{% endif %}
+        </span>
       </div>
       {% endif %}
-      {% if sale.client.contact_info %}
-      <div class="flex justify-between">
-        <span class="font-semibold text-gray-500">Info de contacto:</span>
-        <span class="text-gray-900">{{ sale.client.contact_info }}</span>
+      {% if sale.client_phone %}
+      <div class="flex justify-between gap-4">
+        <span class="font-semibold text-gray-500">Tel&eacute;fono:</span>
+        <span class="text-gray-900">{{ sale.client_phone }}</span>
       </div>
       {% endif %}
-      <div class="flex justify-between">
+      <div class="flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Vendedor:</span>
-        <span class="text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</span>
+        <span class="text-gray-900 text-right">{{ sale.vendor_full_name }}</span>
       </div>
     </div>
 
@@ -60,9 +73,12 @@
         </tr>
       </thead>
       <tbody>
-        {% for item in sale.items.all %}
+        {% for item in sale.items.all|dictsort:"product_name" %}
         <tr class="border-b">
-          <td class="py-2">{{ item.product.name }}</td>
+          <td class="py-2">
+            {{ item.product_name }}
+            {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
+          </td>
           <td class="text-right py-2">{{ item.quantity }}</td>
           <td class="text-right py-2">${{ item.unit_price|floatformat:0 }}</td>
           <td class="text-right py-2">${{ item.subtotal|floatformat:0 }}</td>
@@ -75,3 +91,18 @@
       <span>Total</span>
       <span>${{ sale.total|floatformat:0 }}</span>
     </div>
+
+    {% if sale.status == sale.Status.CANCELLED %}
+    <div class="mt-4 border-t pt-4 text-sm">
+      <div class="flex justify-between gap-4">
+        <span class="font-semibold text-gray-500">Anulaci&oacute;n:</span>
+        <span class="text-gray-900 text-right">{{ sale.get_cancel_reason_display }}</span>
+      </div>
+      {% if sale.cancel_notes %}
+      <div class="mt-1 flex justify-between gap-4">
+        <span class="font-semibold text-gray-500">Nota:</span>
+        <span class="text-gray-900 text-right">{{ sale.cancel_notes }}</span>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}

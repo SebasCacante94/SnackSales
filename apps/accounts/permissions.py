@@ -82,7 +82,8 @@ CATALOG_MODEL_LABELS = {
 PERMISSION_CATALOG: tuple[tuple[str, str], ...] = (
     ("sales.create", "Registrar ventas"),
     ("sales.view", "Ver ventas"),
-    ("sales.cancel", "Cancelar ventas"),
+    ("sales.update", "Modificar ventas"),
+    ("sales.cancel", "Anular ventas"),
     ("customers.view", "Ver clientes"),
     ("customers.create", "Crear clientes"),
     ("customers.update", "Editar clientes"),
@@ -107,8 +108,21 @@ CATALOG_CODENAMES = frozenset(codename for codename, _name in PERMISSION_CATALOG
 
 _PERMISSION_NAMES = dict(PERMISSION_CATALOG)
 
+#: The base grant set of the ``Usuario general`` group. ``sales.update`` and
+#: ``sales.cancel`` are included because FR-020 already promises a Vendor the
+#: ability to modify or cancel their own Sales; gating those actions on a
+#: codename the base group does not hold would silently remove a capability
+#: the PRD already grants. Adding them here is what keeps the permission
+#: split honest rather than a silent regression.
 DEFAULT_GROUP_PERMISSIONS = frozenset(
-    {"sales.create", "sales.view", "customers.view", "products.view"}
+    {
+        "sales.create",
+        "sales.view",
+        "sales.update",
+        "sales.cancel",
+        "customers.view",
+        "products.view",
+    }
 )
 
 

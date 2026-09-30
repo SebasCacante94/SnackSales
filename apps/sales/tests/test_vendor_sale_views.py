@@ -15,13 +15,17 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.audit.models import AuditLog
 from apps.customers.models import Client
+from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import add_pricelist_item
+from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Receipt, Sale
+from apps.sales.views import SESSION_CART_KEY
 
 pytestmark = pytest.mark.django_db
 
@@ -61,7 +65,7 @@ class TestSaleCreateRequiresPermission:
 
     def test_vendor_without_permission_gets_403(self) -> None:
         """A user without sales.create cannot access the sale flow."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
         response = client.get(reverse("sales:create"))
@@ -349,12 +353,86 @@ class TestConfirmSale:
         assert sale.items.count() == 1
         assert sale.receipt is not None
         assert sale.receipt.number.startswith(f"{sale.created_at.year}-")
-        assert sale.receipt.html_content != ""
+        assert sale.payment_method == Sale.PaymentMethod.CASH
+        assert sale.items.get().product_name == "Papas Limón"
 
         created_page = client.get(response["Location"])
         content = created_page.content.decode()
         assert sale.receipt.number in content
         assert "Venta registrada" in content
+
+    def test_confirm_reuses_the_cart_idempotency_key(self) -> None:
+        """A repeated confirmation does not register a second sale."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+        cart_key = client.session[SESSION_CART_KEY]["idempotency_key"]
+        assert cart_key
+
+        first = client.post(reverse("sales:confirm"))
+        assert first.status_code == 302
+        sale = Sale.objects.get(vendor__email=VENDOR_EMAIL)
+        assert sale.idempotency_key == cart_key
+
+        # Retrying the same confirmation (double tap, refresh) after the cart
+        # is gone must not resurrect the sale: the key is retired with it.
+        second = client.post(reverse("sales:confirm"))
+        assert second.status_code == 302
+        assert Sale.objects.count() == 1
+        assert Receipt.objects.count() == 1
+        assert (
+            AuditLog.objects.filter(action=AuditLog.Action.SALE_REGISTERED).count() == 1
+        )
+
+    def test_confirm_retires_the_cart_after_a_deactivated_client(self) -> None:
+        """A blocked confirmation drops the cart, key included.
+
+        The Vendor has to pick another Client, and the discarded cart must not
+        leave a live key behind that a later cart could inherit.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+
+        deactivate_client(client_obj)
+        response = client.post(reverse("sales:confirm"))
+        assert response.status_code == 302
+        assert not Sale.objects.exists()
+        assert SESSION_CART_KEY not in client.session
+
+    def test_confirm_keeps_the_key_when_the_price_cannot_be_resolved(self) -> None:
+        """A recoverable failure keeps the cart, so the retry still dedupes."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+        cart_key = client.session[SESSION_CART_KEY]["idempotency_key"]
+
+        PriceListItem.objects.filter(
+            price_list=client_obj.price_list, product=product
+        ).delete()
+
+        response = client.post(reverse("sales:confirm"))
+        assert response.status_code == 302
+        assert not Sale.objects.exists()
+        assert client.session[SESSION_CART_KEY]["idempotency_key"] == cart_key
 
     def test_confirm_shows_empty_cart_error_without_items(self) -> None:
         """Confirming with an empty cart is rejected with a clear message."""
@@ -471,10 +549,10 @@ class TestUnresolvablePriceErrorAtConfirm:
         assert "Papas Limón" in content
         assert "precio" in content.lower()
 
-    def test_receipt_has_html_content_after_confirmation(self) -> None:
-        """After confirmation the Receipt has a non-empty html_content snapshot."""
+    def test_receipt_is_rendered_from_frozen_data_at_read_time(self) -> None:
+        """No HTML is stored; the receipt is rendered from the frozen copies."""
         client_obj = ClientFactory(price_list=_default_pricelist())
-        product = ProductFactory(name="Papas Limón")
+        product = ProductFactory(name="Papas Limón", code="PAP-LIM")
         add_pricelist_item(client_obj.price_list, product, 1500)
         client = _login_vendor()
         client.post(reverse("sales:select_client", args=[client_obj.pk]))
@@ -486,10 +564,36 @@ class TestUnresolvablePriceErrorAtConfirm:
         client.post(reverse("sales:confirm"))
 
         sale = Sale.objects.get(vendor__email=VENDOR_EMAIL)
-        receipt = sale.receipt
-        assert receipt.html_content != ""
-        assert receipt.number in receipt.html_content
-        assert "Papas Limón" in receipt.html_content
+        assert not hasattr(sale.receipt, "html_content")
+        assert sale.items.get().product_name == "Papas Limón"
+
+        receipt_page = client.get(reverse("sales:created", args=[sale.pk]))
+        content = receipt_page.content.decode()
+        assert sale.receipt.number in content
+        assert "Papas Limón" in content
+
+    def test_receipt_keeps_the_frozen_product_name_after_a_rename(self) -> None:
+        """A product renamed after the sale does not rewrite the issued receipt."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón", code="PAP-LIM")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        )
+        client.post(reverse("sales:confirm"))
+        sale = Sale.objects.get(vendor__email=VENDOR_EMAIL)
+
+        renamed = Product.objects.get(pk=product.pk)
+        renamed.name = "Papas Original"
+        renamed.save(update_fields=["name"])
+
+        receipt_page = client.get(reverse("sales:created", args=[sale.pk]))
+        content = receipt_page.content.decode()
+        assert "Papas Limón" in content
+        assert "Papas Original" not in content
 
 
 class TestChangeClient:

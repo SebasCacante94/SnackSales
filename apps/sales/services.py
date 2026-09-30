@@ -12,27 +12,44 @@ per-year ``ReceiptSequence`` row under ``SELECT ... FOR UPDATE``, so
 concurrent registrations never produce duplicate or out-of-order numbers
 even though they are merged server-side.
 
+Three concurrency controls coexist here, and they solve different problems:
+
+* ``SELECT ... FOR UPDATE`` on the Sale row serializes concurrent writers on
+  the same sale and lets the cancelled-state re-check happen under the lock.
+* ``Sale.version`` detects a *stale screen*: the editing form sends the
+  version it read, and a submission based on stale data is rejected instead
+  of silently overwriting someone else's change.
+* ``Sale.idempotency_key`` with a database unique constraint makes a
+  repeated confirmation return the already-created Sale instead of
+  registering a second one.
+
 Modification (``modify_sale``) edits quantities on existing SaleItems (their
-unit_price stays frozen at registration value, BR-005) and adds new lines
-priced with the current resolution rules; original items are never removed,
-status moves to ``modified`` (ADR 0005). Cancellation (``cancel_sale``)
-moves a Sale to ``cancelled``; both are read-only from then on. Ownership is
+unit_price stays frozen at registration value, BR-005), removes lines the
+Vendor no longer wants, and adds new lines priced with the current resolution
+rules; status moves to ``modified`` (ADR 0005) only on a real change.
+Cancellation (``cancel_sale``) moves a Sale to ``cancelled`` with a reason
+from a closed vocabulary; from then on it is read-only. Ownership is
 enforced here, not merely in the UI: a Vendor may only modify/cancel sales
 they registered (BR-007), while an Administrator may act on any sale
-(FR-021). Both operations lock the Sale row with ``SELECT ... FOR UPDATE``
-so concurrent modification and cancellation serialize on the same row.
+(FR-021). Both operations also require the matching catalog codename
+(``sales.update`` / ``sales.cancel``), so a caller reaching the service
+without the permission is denied at the call.
+
+All money is whole Colombian pesos as ``int`` end to end (BR-011): no
+``Decimal``, no float, no rounding. Frozen identifying data is captured here
+too, because this is the transaction that creates the rows the Receipt will
+later display (ADR 0010).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from decimal import Decimal
 from typing import TypedDict
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.customers.models import Client
@@ -40,18 +57,29 @@ from apps.pricing.services import resolve_price
 from apps.products.models import Product
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
-    CannotRemoveExistingSaleItemError,
     EmptySaleItemsError,
     InactiveClientError,
     InactiveProductForSaleError,
+    InvalidCancellationReasonError,
     InvalidQuantityError,
     ProductAlreadyInSaleError,
+    QuantityAboveMaximumError,
     SaleNotOwnedByVendorError,
+    SaleOperationNotPermittedError,
+    SaleVersionConflictError,
 )
-from apps.sales.models import Receipt, ReceiptSequence, Sale, SaleItem
+from apps.sales.models import (
+    MAX_ITEM_QUANTITY,
+    Receipt,
+    ReceiptSequence,
+    Sale,
+    SaleItem,
+)
 
 ADMINISTRATOR_GROUP_NAME = "Administrador"
 SALE_ENTITY_TYPE = "sales.sale"
+SALE_UPDATE_CODENAME = "sales.update"
+SALE_CANCEL_CODENAME = "sales.cancel"
 
 
 class SaleItemInput(TypedDict):
@@ -106,12 +134,16 @@ def is_administrator(user: User) -> bool:
 def _validate_quantities(
     items: list[SaleItemInput] | list[SaleItemUpdate],
 ) -> None:
-    """Reject empty item lists and non-positive integer quantities.
+    """Reject empty item lists and out-of-range integer quantities.
 
     Shared by ``register_sale`` and ``modify_sale``: a Sale without lines
-    has no economic meaning, and a line quantity must be a positive whole
-    number. Bool is rejected despite being an ``int`` subclass (it would
-    otherwise slip through as the value 0/1).
+    has no economic meaning, and a line quantity must be a whole number
+    between 1 and ``MAX_ITEM_QUANTITY``. Bool is rejected despite being an
+    ``int`` subclass (it would otherwise slip through as the value 0/1).
+
+    The floor of 1 is additionally a database ``CheckConstraint``; the
+    ceiling is a business rule owned here only, and deliberately not a
+    constraint (see ``apps.sales.models.MAX_ITEM_QUANTITY``).
 
     Args:
         items: The item entries whose ``quantity`` values are being checked.
@@ -119,6 +151,7 @@ def _validate_quantities(
     Raises:
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any entry's quantity is not a positive int.
+        QuantityAboveMaximumError: If any entry's quantity exceeds the cap.
     """
     if not items:
         raise EmptySaleItemsError()
@@ -126,6 +159,66 @@ def _validate_quantities(
         quantity = entry["quantity"]
         if type(quantity) is not int or quantity < 1:
             raise InvalidQuantityError(quantity)
+        if quantity > MAX_ITEM_QUANTITY:
+            raise QuantityAboveMaximumError(quantity)
+
+
+def _require_permission(actor: User, codename: str) -> None:
+    """Raise unless ``actor`` effectively holds ``codename``.
+
+    Views gate each screen with ``require_catalog_permission``, but the
+    service is the authority: a caller that reaches ``modify_sale`` or
+    ``cancel_sale`` without the catalog codename is denied at the call, not
+    merely because the UI happened to omit the button (AGENTS.md, Section 15).
+
+    Args:
+        actor: The acting User.
+        codename: The catalog codename the operation requires.
+
+    Raises:
+        SaleOperationNotPermittedError: If ``actor`` does not hold it.
+    """
+    if not has_permission(actor, codename):
+        raise SaleOperationNotPermittedError(codename)
+
+
+def _client_snapshot(client: Client) -> dict[str, str]:
+    """Return the frozen Client values the Receipt displays (ADR 0010).
+
+    ``full_name`` is snapshotted as the composed string rather than as its
+    four parts, because the Receipt shows the composed value and the parts
+    are an implementation detail of ``Client``'s name structure.
+    ``department`` and ``municipality`` are copied as the DIVIPOLA strings
+    already stored on ``Client`` - the catalogue is a CSV loaded at process
+    start, not a table to relate to.
+
+    Args:
+        client: The Client the sale is for.
+
+    Returns:
+        Keyword arguments for ``Sale.objects.create`` / ``update``.
+    """
+    return {
+        "client_business_name": client.business_name,
+        "client_full_name": client.full_name,
+        "client_nit": client.nit,
+        "client_address": client.address,
+        "client_department": client.department,
+        "client_municipality": client.municipality,
+        "client_phone": client.phone,
+    }
+
+
+def _product_snapshot(product: Product) -> dict[str, str]:
+    """Return the frozen Product values the Receipt displays (ADR 0010).
+
+    Args:
+        product: The Product on the line being created.
+
+    Returns:
+        Keyword arguments for ``SaleItem.objects.create``.
+    """
+    return {"product_name": product.name, "product_code": product.code}
 
 
 def register_sale(
@@ -133,7 +226,7 @@ def register_sale(
     actor: User,
     client: Client,
     items: list[SaleItemInput],
-    render_snapshot: Callable[..., str] | None = None,
+    idempotency_key: str | None = None,
 ) -> Sale:
     """Register a confirmed Sale with its items and Receipt atomically.
 
@@ -145,21 +238,29 @@ def register_sale(
     ADR 0003), so a failure anywhere rolls everything back and never burns
     a receipt number.
 
+    Prices are resolved *here*, not from whatever the screen showed. If a
+    price changed, or a Product was deactivated, or it lost its resolvable
+    price between the cart being filled and the confirmation, the operation
+    fails and the Vendor is told to review - the sale is never registered
+    with a stale price. Price lists are never locked while a cart is being
+    assembled; the re-resolution is the safeguard, not a long-held lock.
+
     The Client is re-validated as active here, at confirmation time, not
     just at selection time; the read locks the row so a concurrent
     deactivation cannot slip between the check and the sale commit.
 
-    The rendered receipt HTML is a Presentation-layer concern (services
-    never render templates), so the caller supplies ``render_snapshot``: a
-    callable that receives the persisted ``Sale`` instance and returns the
-    rendered HTML string.  The callable is invoked inside the same
-    transaction; if it raises, the entire operation rolls back - Sale,
-    SaleItems, Receipt, and receipt sequence number.
+    The identifying data the Receipt displays is frozen onto the Sale and
+    its SaleItems in this same transaction (ADR 0010), so a later edit to a
+    Client or Product can never rewrite an issued receipt.
 
-    The ``actor`` parameter follows the service-layer convention for audit
-    attribution: the acting Vendor is recorded as the AuditLog ``user`` and
-    also becomes the ``vendor`` on the Sale (since a Sale must have a
-    registering Vendor, BR-007).
+    ``idempotency_key`` makes a repeated confirmation safe. The Sale Cart
+    owns the key and reuses it across retries; a submit that arrives with a
+    key that already produced a Sale returns that Sale instead of
+    registering a second one, so a double tap or a retried request cannot
+    consume a second receipt number. A key is only accepted back to its own
+    actor - presenting another Vendor's key yields no access to their sale.
+    Concurrent submissions with the same key are serialized by the unique
+    constraint, and the loser reads back the winner's Sale.
 
     Args:
         actor: The Vendor registering the sale (also recorded as the Sale's vendor).
@@ -167,37 +268,69 @@ def register_sale(
         items: The requested product lines. A Product may appear at most
             once per Sale (DB ``unique_sale_product``); a duplicate raises
             ``IntegrityError``.
-        render_snapshot: A callable ``(sale: Sale) -> str`` that renders
-            the Receipt HTML snapshot.  Called inside the atomic block after
-            the Receipt is created.  If ``None``, the Receipt is created
-            with an empty ``html_content`` (legacy fallback).
+        idempotency_key: Key identifying this confirmation attempt, unique in
+            the database. ``None`` skips the replay guard, which is what
+            direct service callers and tests use.
 
     Returns:
-        The newly created, already-persisted Sale (with items and receipt).
+        The newly created, already-persisted Sale (with items and receipt),
+        or the previously created Sale when ``idempotency_key`` was replayed.
 
     Raises:
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any item quantity is not a positive int.
+        QuantityAboveMaximumError: If any quantity exceeds the per-line cap.
         InactiveClientError: If ``client`` is deactivated at confirmation
             time.
+        InactiveProductForSaleError: If a Product was deactivated between
+            filling the cart and confirming.
+        SaleNotOwnedByVendorError: If ``idempotency_key`` belongs to a Sale
+            registered by another user.
         UnresolvablePriceError: If any product has no price in the Client's
             list or the default list (BR-006).
         IntegrityError: If a product appears more than once in ``items``.
     """
     _validate_quantities(items)
 
+    if idempotency_key is not None:
+        replayed = _find_replayed_sale(actor, idempotency_key)
+        if replayed is not None:
+            return replayed
+
     with transaction.atomic():
         current_client = Client.objects.select_for_update().get(pk=client.pk)
         if not current_client.is_active:
             raise InactiveClientError(current_client.display_name)
 
-        sale = Sale.objects.create(client=current_client, vendor=actor)
-        total = Decimal("0")
+        try:
+            with transaction.atomic():
+                sale = Sale.objects.create(
+                    client=current_client,
+                    vendor=actor,
+                    payment_method=Sale.PaymentMethod.CASH,
+                    idempotency_key=idempotency_key,
+                    vendor_full_name=actor.get_full_name(),
+                    **_client_snapshot(current_client),
+                )
+        except IntegrityError:
+            if idempotency_key is None:
+                raise
+            # A concurrent confirmation with the same key won the race. The
+            # savepoint rolled the failed INSERT back, so this transaction is
+            # still usable and can read the committed winner.
+            replayed = _find_replayed_sale(actor, idempotency_key)
+            if replayed is None:
+                raise
+            return replayed
+
+        total = 0
         for entry in items:
             product = entry["product"]
             quantity = entry["quantity"]
+            if not product.is_active:
+                raise InactiveProductForSaleError(product.name)
             unit_price = resolve_price(current_client, product)
-            subtotal = Decimal(unit_price) * quantity
+            subtotal = unit_price * quantity
             total += subtotal
             SaleItem.objects.create(
                 sale=sale,
@@ -205,20 +338,14 @@ def register_sale(
                 quantity=quantity,
                 unit_price=unit_price,
                 subtotal=subtotal,
+                **_product_snapshot(product),
             )
         sale.total = total
         sale.save(update_fields=["total"])
 
         year = timezone.localtime(sale.created_at).year
         number = _next_receipt_number(year)
-        receipt = Receipt.objects.create(
-            sale=sale,
-            number=number,
-            html_content="",
-        )
-        if render_snapshot is not None:
-            receipt.html_content = render_snapshot(sale)
-            receipt.save(update_fields=["html_content"])
+        Receipt.objects.create(sale=sale, number=number)
         log_action(
             user=actor,
             action=AuditLog.Action.SALE_REGISTERED,
@@ -226,6 +353,42 @@ def register_sale(
             entity_id=sale.pk,
         )
     return sale
+
+
+def _find_replayed_sale(actor: User, idempotency_key: str) -> Sale | None:
+    """Return the Sale ``idempotency_key`` already produced, if any.
+
+    A key is minted into a Vendor's own Sale Cart, so it is strictly bound to
+    the actor who created it: presenting another Vendor's key never hands
+    back their Sale, not even to an Administrator. An Administrator can
+    already reach any Sale through the detail views, so letting the replay
+    guard become a second path into someone else's confirmation would only
+    widen the surface for no benefit.
+
+    Args:
+        actor: The User re-submitting the confirmation.
+        idempotency_key: The key carried by the submission.
+
+    Returns:
+        The existing Sale for this ``actor`` and key, or ``None`` when the
+        key is unused.
+
+    Raises:
+        SaleNotOwnedByVendorError: If the key exists but belongs to another
+            Vendor.
+    """
+    existing = (
+        Sale.objects.filter(idempotency_key=idempotency_key)
+        .select_related("receipt")
+        .first()
+    )
+    if existing is None:
+        return None
+    if existing.vendor_id != actor.pk:
+        raise SaleNotOwnedByVendorError(
+            str(existing.pk), actor.get_full_name() or actor.email
+        )
+    return existing
 
 
 def _lock_and_consume(year: int) -> ReceiptSequence:
@@ -305,23 +468,37 @@ def modify_sale(
     sale: Sale,
     actor: User,
     items: list[SaleItemUpdate],
+    expected_version: int | None = None,
 ) -> Sale:
     """Modify an existing Sale in place (mutable lifecycle, ADR 0005).
 
-    The target state of the Sale is given as ``items``: every persisted
-    SaleItem must be present (original items are preserved - only their
-    quantity may change, frozen ``unit_price`` never recalculates, BR-005),
-    and Products may be added anew. New lines are priced at modification
-    time via ``resolve_price`` with the current rules, so they reflect the
-    price list as it is now, not as it was at registration. A previously
-    deactivated Product already in the Sale stays as historical content and
-    cannot be removed; an inactive Product cannot be newly added.
+    The target state of the Sale is given as ``items``: existing SaleItems
+    keep their frozen ``unit_price`` (BR-005) and may have their quantity
+    changed, lines the Vendor no longer wants are removed, and Products may
+    be added anew. New lines are priced at modification time via
+    ``resolve_price`` with the current rules, so they reflect the price list
+    as it is now, not as it was at registration.
+
+    Removal is allowed but not to the point of emptiness: a Sale with no
+    lines has no economic meaning, so the target must keep at least one.
+    A previously deactivated Product already in the Sale stays available as
+    historical content - it can be reduced or removed, but not increased or
+    re-added after removal, because that would be a new sale of a product
+    that is no longer offered.
 
     The operation locks the Sale row for update, so a concurrent cancel or
     second modification serializes on the same row instead of clobbering
-    each other, and recomputes the total from the resulting lines. On a
-    genuine change the status moves to ``modified``; submitting the identical
-    state is a no-op that leaves the status untouched.
+    each other, and recomputes the total from the resulting lines in whole
+    pesos. On a genuine change the status moves to ``modified`` and
+    ``version`` is incremented; submitting the identical state is a no-op
+    that leaves both untouched, so a double submit cannot manufacture a
+    change or an audit row.
+
+    ``expected_version`` is the optimistic-concurrency guard: the editing
+    screen passes the ``version`` it read. If the stored version has moved
+    on, this submission is based on data that no longer exists and is
+    rejected rather than merged - silently overwriting would destroy the
+    other edit. ``None`` skips the check for direct service callers.
 
     The Receipt is not regenerated: it is the immutable snapshot of the
     registered Sale (ADR 0003) and is intentionally left as the original
@@ -334,26 +511,33 @@ def modify_sale(
             use ``product``. A Product may appear at most once per Sale, so
             a ``product`` that collides with an already-present line raises
             ``ProductAlreadyInSaleError``.
+        expected_version: The ``Sale.version`` the caller read, or ``None``
+            to skip the stale-screen check.
 
     Returns:
-        The modified, refreshed Sale (``status`` is ``modified`` when a
-        change was applied, unchanged otherwise).
+        The modified, refreshed Sale (``status`` is ``modified`` and
+        ``version`` incremented when a change was applied, unchanged
+        otherwise).
 
     Raises:
+        SaleOperationNotPermittedError: If ``actor`` does not effectively
+            hold ``sales.update``.
         SaleNotOwnedByVendorError: If ``actor`` is not the registering
             Vendor and not an Administrator (BR-007 / FR-021).
         CannotModifyCancelledSaleError: If the Sale is already cancelled.
-        CannotRemoveExistingSaleItemError: If the target omits an original
-            SaleItem (only new lines may be removed).
+        SaleVersionConflictError: If ``expected_version`` does not match the
+            stored version.
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any item quantity is not a positive int.
-        InactiveProductForSaleError: If a new line uses a deactivated
-            Product.
+        QuantityAboveMaximumError: If any quantity exceeds the per-line cap.
+        InactiveProductForSaleError: If a new line, or an increase of an
+            existing line, uses a deactivated Product.
         ProductAlreadyInSaleError: If a new ``product`` is already on the
             Sale.
         UnresolvablePriceError: If a new Product has no price for the
             Sale's Client (BR-006).
     """
+    _require_permission(actor, SALE_UPDATE_CODENAME)
     _enforce_ownership(sale, actor)
     _validate_quantities(items)
 
@@ -361,6 +545,8 @@ def modify_sale(
         locked: Sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if locked.status == Sale.Status.CANCELLED:
             raise CannotModifyCancelledSaleError()
+        if expected_version is not None and expected_version != locked.version:
+            raise SaleVersionConflictError(expected_version, locked.version)
 
         existing_items = {
             item.pk: item for item in locked.items.select_related("product").all()
@@ -369,17 +555,29 @@ def modify_sale(
         target_item_pks = {
             entry["item"].pk for entry in items if entry["item"] is not None
         }
-        removed = set(existing_items) - target_item_pks
-        if removed:
-            raise CannotRemoveExistingSaleItemError()
-
         changed = False
-        new_total = Decimal("0")
+        for item_pk in set(existing_items) - target_item_pks:
+            removed_item = existing_items[item_pk]
+            log_action(
+                user=actor,
+                action=AuditLog.Action.SALE_MODIFIED,
+                entity_type=SALE_ENTITY_TYPE,
+                entity_id=sale.pk,
+                field=f"item.{removed_item.product_id}.removed",
+                old_value=removed_item.quantity,
+                new_value=None,
+            )
+            removed_item.delete()
+            changed = True
+
+        new_total = 0
         for entry in items:
             if entry["item"] is not None:
                 item = existing_items[entry["item"].pk]
                 quantity = entry["quantity"]
                 if item.quantity != quantity:
+                    if not item.product.is_active and quantity > item.quantity:
+                        raise InactiveProductForSaleError(item.product.name)
                     old_quantity = item.quantity
                     item.quantity = quantity
                     item.subtotal = item.unit_price * quantity
@@ -404,14 +602,15 @@ def modify_sale(
                     raise ProductAlreadyInSaleError(product.name)
                 quantity = entry["quantity"]
                 unit_price = resolve_price(locked.client, product)
-                subtotal = Decimal(unit_price) * quantity
+                subtotal = unit_price * quantity
                 new_total += subtotal
-                _new_item: SaleItem = SaleItem.objects.create(
+                SaleItem.objects.create(
                     sale=locked,
                     product=product,
                     quantity=quantity,
                     unit_price=unit_price,
                     subtotal=subtotal,
+                    **_product_snapshot(product),
                 )
                 changed = True
                 log_action(
@@ -438,15 +637,23 @@ def modify_sale(
 
         locked.total = new_total
         locked.status = Sale.Status.MODIFIED
-        locked.save(update_fields=["total", "status"])
+        locked.version += 1
+        locked.save(update_fields=["total", "status", "version"])
     # Mutate the caller's object in place so callers holding the pre-lock
     # instance (e.g. a view's loaded model) observe the persisted state.
-    sale.status = Sale.Status.MODIFIED
-    sale.total = new_total
+    sale.status = locked.status
+    sale.total = locked.total
+    sale.version = locked.version
     return sale
 
 
-def cancel_sale(*, sale: Sale, actor: User) -> Sale:
+def cancel_sale(
+    *,
+    sale: Sale,
+    actor: User,
+    reason: str,
+    notes: str = "",
+) -> Sale:
     """Cancel a Sale, moving it to the read-only ``cancelled`` state.
 
     A cancellation is a status change only: the Sale, its items, and its
@@ -454,36 +661,93 @@ def cancel_sale(*, sale: Sale, actor: User) -> Sale:
     receipt number is never reused, ADR 0003). Cancelling an already
     cancelled Sale is a no-op (idempotent), so a double submit cannot raise.
 
+    A reason from a closed vocabulary is mandatory, and ``otro``
+    additionally requires a note: a cancellation nobody can explain is not
+    auditable, and the reason is what makes a later review of the numbers
+    possible. The rule is enforced here, not only in the form, because the
+    service is the authority.
+
     The Sale row is locked for update so a concurrent modification or second
-    cancellation cannot race past this call.
+    cancellation cannot race past this call, and the reason is validated
+    under that lock. No ``expected_version`` is required: cancellation is not
+    an edit of a stale form but a deliberate state change, and the locked
+    re-read of the current status is what protects it.
 
     Args:
         sale: The persisted Sale being cancelled.
         actor: The User performing the cancellation.
+        reason: One of ``Sale.CancellationReason``'s values.
+        notes: Free-text explanation. Required when ``reason`` is ``otro``,
+            ignored otherwise.
 
     Returns:
         The cancelled Sale.
 
     Raises:
+        SaleOperationNotPermittedError: If ``actor`` does not effectively
+            hold ``sales.cancel``.
         SaleNotOwnedByVendorError: If ``actor`` is not the registering
             Vendor and not an Administrator (BR-007 / FR-021).
+        InvalidCancellationReasonError: If ``reason`` is outside the closed
+            vocabulary or ``otro`` carries no note.
     """
+    _require_permission(actor, SALE_CANCEL_CODENAME)
     _enforce_ownership(sale, actor)
 
     with transaction.atomic():
         locked: Sale = Sale.objects.select_for_update().get(pk=sale.pk)
-        if locked.status != Sale.Status.CANCELLED:
-            previous_status = locked.status
-            locked.status = Sale.Status.CANCELLED
-            locked.save(update_fields=["status"])
+        if locked.status == Sale.Status.CANCELLED:
+            sale.status = Sale.Status.CANCELLED
+            return sale
+        if reason not in locked.CancellationReason.values:
+            raise InvalidCancellationReasonError()
+        clean_notes = notes.strip()
+        if reason == Sale.CancellationReason.OTHER and not clean_notes:
+            raise InvalidCancellationReasonError()
+
+        previous_status = locked.status
+        locked.status = Sale.Status.CANCELLED
+        locked.cancel_reason = reason
+        locked.cancel_notes = clean_notes
+        locked.version += 1
+        locked.save(
+            update_fields=[
+                "status",
+                "cancel_reason",
+                "cancel_notes",
+                "version",
+            ]
+        )
+        log_action(
+            user=actor,
+            action=AuditLog.Action.SALE_CANCELLED,
+            entity_type=SALE_ENTITY_TYPE,
+            entity_id=sale.pk,
+            field="status",
+            old_value=previous_status,
+            new_value=Sale.Status.CANCELLED,
+        )
+        log_action(
+            user=actor,
+            action=AuditLog.Action.SALE_CANCELLED,
+            entity_type=SALE_ENTITY_TYPE,
+            entity_id=sale.pk,
+            field="cancel_reason",
+            old_value=None,
+            new_value=reason,
+        )
+        if clean_notes:
             log_action(
                 user=actor,
                 action=AuditLog.Action.SALE_CANCELLED,
                 entity_type=SALE_ENTITY_TYPE,
                 entity_id=sale.pk,
-                field="status",
-                old_value=previous_status,
-                new_value=Sale.Status.CANCELLED,
+                field="cancel_notes",
+                old_value=None,
+                new_value=clean_notes,
             )
-    sale.status = Sale.Status.CANCELLED
+    sale.status = locked.status
+    sale.cancel_reason = locked.cancel_reason
+    sale.cancel_notes = locked.cancel_notes
+    sale.version = locked.version
     return sale

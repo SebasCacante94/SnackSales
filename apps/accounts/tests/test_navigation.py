@@ -24,7 +24,7 @@ from apps.accounts.permissions import (
     DEFAULT_GROUP_NAME,
     set_user_permission,
 )
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -54,10 +54,13 @@ class TestOperationalNav:
             "products.view",
         ]
 
-    def test_vendor_without_permissions_sees_nothing(self) -> None:
-        vendor = VendorFactory()
+    def test_user_without_permissions_sees_nothing(self) -> None:
+        # A plain UserFactory, not a VendorFactory: the base group grants the
+        # operational codenames, so the Vendor factory can no longer express
+        # "a user with no catalog permission at all".
+        user = UserFactory()
 
-        assert nav_items_for(vendor, OPERATIONAL_NAV) == []
+        assert nav_items_for(user, OPERATIONAL_NAV) == []
 
 
 class TestAdminModuleNav:
@@ -74,7 +77,11 @@ class TestAdminModuleNav:
         ]
 
     def test_vendor_without_permissions_sees_no_admin_modules(self) -> None:
-        assert nav_items_for(VendorFactory(), ADMIN_MODULE_NAV) == []
+        # A plain UserFactory: the base group grants customers.view,
+        # products.view and sales.view, so a real Vendor does see three module
+        # items (asserted separately below). This case is "no permission at
+        # all", which only a group-less user expresses.
+        assert nav_items_for(UserFactory(), ADMIN_MODULE_NAV) == []
 
     def test_listas_de_precios_module_card_still_points_to_admin(self) -> None:
         """The dashboard grid keeps the Admin changelist; the shell item is the

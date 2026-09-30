@@ -133,7 +133,9 @@ Services must remain unaware of HTTP, templates, and rendering. Nothing
 in this codebase currently requires a service to trigger a presentation
 concern mid-transaction (Receipt generation, ADR 0003, only persists a
 row atomically - the HTML itself renders later, at read time, via a
-normal view). If a future requirement genuinely needs a service to
+normal view, reading the frozen `Sale`/`SaleItem` values per ADR 0010;
+there is no `Receipt.html_content` column and no `render_snapshot`
+callable). If a future requirement genuinely needs a service to
 invoke a presentation-layer concern to preserve a transaction boundary,
 inject a narrowly-typed callable at the call site rather than importing
 Django's template engine or HttpResponse into the service module - but
@@ -315,7 +317,33 @@ executable checks in services, not as comments:
   the model level (`on_delete` protection, non-nullable FK) and at creation
   time in the service (default list assigned if none given).
 - `SaleItem.unit_price` is frozen at creation and never recalculated from
-  `PriceListItem` after the fact (BR-005).
+  `PriceListItem` after the fact (BR-005). On a modification, existing lines
+  keep their frozen price and only newly added lines are priced at the
+  current price (BR-024).
+- A `Sale` freezes the data the Receipt displays at creation time (FR-033 /
+  BR-019, ADR 0010): client business name, full name, NIT, address,
+  department, municipality, phone, vendor full name, and per line the
+  product name and code. Those copies are read-only for the life of the
+  Sale - renaming, deactivating or cancelling the source entity never
+  rewrites them. There is deliberately no `contact_info` and no PriceList
+  snapshot: nothing displays them.
+- All money on `Sale`/`SaleItem` is integer COP; fractional pesos are
+  rejected, never rounded (BR-021). Line quantities are `1..999`
+  (`MAX_ITEM_QUANTITY`, BR-022).
+- Registering a `Sale` is idempotent (BR-020): `Sale.idempotency_key` is
+  nullable and unique, minted when the session cart is persisted, reused on
+  every retry of the same confirmation, and discarded when the cart is
+  cleared. A retry returns the existing Sale - it never consumes a second
+  receipt number. The replay lookup is scoped to the original actor, so a
+  key is never a way to read another user's Sale, and changing the selected
+  `Client` mints a new key. The concurrent case is resolved with a nested
+  `transaction.atomic()` savepoint: on `IntegrityError` only the savepoint
+  rolls back, then the winning Sale is read.
+- `Sale.version` starts at 1 and increments on every accepted modification.
+  `modify_sale(..., expected_version=...)` compares the target state against
+  the row locked `SELECT ... FOR UPDATE` and raises
+  `SaleVersionConflictError` if another modification landed first (BR-025);
+  re-submitting an unchanged form does not bump it.
 - A `Sale` cannot exist without a `Client`.
 - A `Product` with no resolvable price for a given `Client` must not be
   offered in that `Client`'s sale flow - this is a `pricing` service
@@ -463,7 +491,7 @@ For the custom (non-Admin) views, keep them disciplined:
   `Permission` entries with explicit codenames, per `docs/spec-mvp.md`:
 
   ```
-  sales.create, sales.view, sales.cancel
+  sales.create, sales.view, sales.update, sales.cancel
   customers.view, customers.create, customers.update, customers.delete
   products.view, products.create, products.update, products.delete
   price_lists.view, price_lists.create, price_lists.update, price_lists.delete
@@ -622,7 +650,11 @@ treat these as non-negotiable coverage, not aspirational:
 2. Sale creation: atomic creation of `Sale` + `SaleItem`s + `Receipt` +
    `ReceiptSequence` increment, all-or-nothing.
 3. Sale modification: only active `Product`s addable; inactive `Product`s
-   already present remain; status transitions correctly.
+   already present remain (reducible/removable, never re-addable); frozen
+   prices preserved on surviving lines, current price on new ones; the
+   Client is immutable; at least one line always remains; `version`
+   increments only on a real change; a stale `expected_version` is
+   rejected; status transitions correctly.
 4. Permission enforcement: a `Vendor` cannot reach Administrator-only
    views/Admin pages, cannot modify another `Vendor`'s `Sale`.
 5. `AuditLog` generation: correct records for each auditable operation
@@ -636,6 +668,15 @@ treat these as non-negotiable coverage, not aspirational:
    including a real concurrent race at the quota edge that must yield exactly
    one winner (`docs/spec-mvp.md`, Testing Decisions; exercises the
    `pg_advisory_xact_lock` from BR-015).
+8. Sale registration idempotency: a sequential retry returns the existing
+   `Sale` and consumes no second receipt number, and a genuinely concurrent
+   pair of confirmations produces exactly one `Sale` (BR-020; exercises the
+   unique constraint plus the nested savepoint). The replay lookup must
+   stay actor-scoped: another user's key is not a way to read the `Sale`.
+9. Cancellation rules (BR-023): a closed-list reason is required, `otro`
+   demands notes, a cancelled `Sale` is read-only everywhere, and the
+   `SALE_CANCELLED` audit rows land in the same transaction as the status
+   change.
 
 ---
 

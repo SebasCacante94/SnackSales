@@ -13,7 +13,7 @@ from django import forms
 
 from apps.accounts.models import User
 from apps.customers.models import Client
-from apps.sales.models import Sale, SaleItem
+from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleItem
 
 
 class ClientSearchForm(forms.Form):
@@ -65,50 +65,74 @@ class SaleLineForm(forms.Form):
     """Form validating a single cart line submission shape.
 
     Validates that ``product`` is a valid UUID and ``quantity`` is a
-    positive integer. It does not enforce business rules: whether the
-    Product is active or has a resolvable price for the selected Client is
-    decided in the view via the pricing service, and the final write is
-    delegated to ``register_sale``.
+    positive integer within the per-line cap. It does not enforce business
+    rules: whether the Product is active or has a resolvable price for the
+    selected Client is decided in the view via the pricing service, and the
+    final write is delegated to ``register_sale``.
     """
 
     product = forms.UUIDField()
     quantity = forms.IntegerField(
         min_value=1,
+        max_value=MAX_ITEM_QUANTITY,
         initial=1,
-        widget=forms.NumberInput(attrs={"min": "1"}),
+        widget=forms.NumberInput(
+            attrs={"min": "1", "max": str(MAX_ITEM_QUANTITY), "inputmode": "numeric"},
+        ),
     )
 
 
 class ModifySaleForm(forms.Form):
     """Form validating the target state of a Sale being modified.
 
-    Lays out one quantity field per existing (original) SaleItem so the
-    Vendor can edit how many units each keeps, with the unit_price frozen
-    at registration value (BR-005). New lines are submitted as
-    ``new_qty_<product_pk>`` inputs built client-side and associated with
-    the form via the HTML ``form`` attribute; their prices are resolved at
-    modification time by the service. Only input shape is validated here
-    (positive ints, well-formed product UUIDs); whether a Product may be
-    added and the resulting Sale state are decisions left to
-    ``modify_sale``.
+    Lays out one quantity field and one "remove" checkbox per existing
+    SaleItem so the Vendor can edit how many units each keeps (the
+    ``unit_price`` stays frozen at registration value, BR-005) or drop a line
+    they no longer want. New lines are submitted as ``new_qty_<product_pk>``
+    inputs built client-side and associated with the form via the HTML
+    ``form`` attribute; their prices are resolved at modification time by the
+    service. Only input shape is validated here (positive ints within the
+    cap, well-formed product UUIDs, a Sale that keeps at least one line);
+    whether a Product may be added and the resulting Sale state are
+    decisions left to ``modify_sale``.
+
+    The hidden ``version`` field carries the ``Sale.version`` this screen
+    read. It is echoed back verbatim so ``modify_sale`` can reject a
+    submission made against a state that has since changed, instead of
+    silently overwriting the other edit.
     """
 
+    version = forms.IntegerField(
+        min_value=1,
+        widget=forms.HiddenInput,
+    )
+
     def __init__(self, sale: Sale, *args: Any, **kwargs: Any) -> None:
-        """Declare one quantity field per existing SaleItem."""
+        """Declare one quantity field and one remove checkbox per SaleItem."""
         super().__init__(*args, **kwargs)
         self.sale = sale
         self.existing_items = list(sale.items.select_related("product").all())
+        self.fields["version"].initial = sale.version
         for item in self.existing_items:
             self.fields[self._item_field_name(item)] = forms.IntegerField(
                 min_value=1,
+                max_value=MAX_ITEM_QUANTITY,
                 label=f"{item.product.name} (cantidad)",
                 initial=item.quantity,
                 widget=forms.NumberInput(
                     attrs={
                         "min": "1",
+                        "max": str(MAX_ITEM_QUANTITY),
                         "inputmode": "numeric",
                         "data-line-qty": "",
                     }
+                ),
+            )
+            self.fields[self._remove_field_name(item)] = forms.BooleanField(
+                required=False,
+                label=f"Quitar {item.product.name} de la venta",
+                widget=forms.CheckboxInput(
+                    attrs={"class": "sr-only peer", "data-line-remove": ""},
                 ),
             )
 
@@ -117,8 +141,34 @@ class ModifySaleForm(forms.Form):
         """Return the field name for an existing SaleItem's quantity."""
         return f"item_qty_{item.pk}"
 
+    @staticmethod
+    def _remove_field_name(item: SaleItem) -> str:
+        """Return the field name for an existing SaleItem's remove checkbox."""
+        return f"remove_item_{item.pk}"
+
+    def is_removed(self, item: SaleItem) -> bool:
+        """Return whether the submission marked ``item`` for removal.
+
+        Always ``False`` for an unbound form (a freshly rendered screen marks
+        nothing yet), so the initial render can use the same predicate as a
+        re-render after a failed submission.
+        """
+        cleaned = getattr(self, "cleaned_data", None) or {}
+        return bool(cleaned.get(self._remove_field_name(item)))
+
+    @property
+    def removed_items(self) -> list[SaleItem]:
+        """Return the existing SaleItems this submission drops."""
+        return [item for item in self.existing_items if self.is_removed(item)]
+
+    @property
+    def kept_items(self) -> list[SaleItem]:
+        """Return the existing SaleItems this submission does not remove."""
+        removed_pks = {item.pk for item in self.removed_items}
+        return [item for item in self.existing_items if item.pk not in removed_pks]
+
     def clean(self) -> dict[str, Any]:
-        """Validate submitted quantities and harvest the added product lines."""
+        """Validate quantities, harvest added lines, and reject an empty target."""
         cleaned = super().clean() or {}
 
         added: list[dict[str, Any]] = []
@@ -149,9 +199,69 @@ class ModifySaleForm(forms.Form):
                     "La cantidad de cada producto agregado debe ser al menos 1.",
                 )
                 continue
+            if quantity > MAX_ITEM_QUANTITY:
+                self.add_error(
+                    None,
+                    "La cantidad de cada producto agregado no puede superar "
+                    f"{MAX_ITEM_QUANTITY} unidades.",
+                )
+                continue
             added.append({"product_pk": product_pk, "quantity": quantity})
 
         cleaned["added_products"] = added
+        if (
+            not any(
+                not cleaned.get(self._remove_field_name(item))
+                for item in self.existing_items
+            )
+            and not added
+        ):
+            self.add_error(
+                None,
+                "La venta debe conservar al menos un producto.",
+            )
+        return cleaned
+
+
+class CancelSaleForm(forms.Form):
+    """Form collecting why a Sale is being cancelled (US 48).
+
+    A cancellation nobody can explain is not auditable, so a reason from the
+    closed ``Sale.CancellationReason`` vocabulary is mandatory, and ``otro``
+    additionally requires a note. The form makes the requirement visible
+    before submission; ``cancel_sale`` re-checks it under the row lock
+    because the service is the authority, not this shape check.
+    """
+
+    reason = forms.ChoiceField(
+        label="Motivo de la anulación",
+        choices=Sale.CancellationReason.choices,
+        widget=forms.RadioSelect,
+    )
+    notes = forms.CharField(
+        required=False,
+        label="Nota",
+        max_length=500,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 3,
+                "placeholder": "Explique brevemente qué ocurrió...",
+            }
+        ),
+        help_text="Obligatoria cuando el motivo es «otro».",
+    )
+
+    def clean(self) -> dict[str, Any]:
+        """Require a note when the reason is ``otro``."""
+        cleaned = super().clean() or {}
+        if (
+            cleaned.get("reason") == Sale.CancellationReason.OTHER
+            and not (cleaned.get("notes") or "").strip()
+        ):
+            self.add_error(
+                "notes",
+                "Escribe una nota que explique el motivo de la anulación.",
+            )
         return cleaned
 
 

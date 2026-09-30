@@ -71,20 +71,36 @@ _Avoid_: precio de lista, entrada de precio
 ### Sales
 
 **Sale**:
-Transacción registrada por un Vendor para un Client. Tiene estados: `active`, `modified`, `cancelled`. Se crea inmediatamente como `active` (sin borradores). El número de comprobante se genera atómicamente al crearla. El precio unitario de cada línea queda congelado al momento de la venta.
+Transacción registrada por un Vendor para un Client. Tiene estados: `active`, `modified`, `cancelled`. Se crea inmediatamente como `active` (sin borradores). El número de comprobante se genera atómicamente al crearla. El precio unitario de cada línea queda congelado al momento de la venta. Su Cliente es inmutable una vez registrada: para vender a otro Cliente se anula y se registra una nueva.
 _Avoid_: venta, factur
 
 **SaleItem**:
-Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (congelado) y subtotal. Los productos inactivos permanecen intactos en el historial.
+Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (congelado) y subtotal. Los productos inactivos permanecen intactos en el historial. Una línea recién agregada mediante modificación congela el Product en ese momento.
 _Avoid_: detalle de venta, línea de venta
 
 **Receipt**:
-Documento digital interno generado automáticamente al confirmar una Sale. Es HTML renderizado (Django Template), accesible por URL, optimizado para pantalla e impresión. Número secuencial inmutable por año (YYYY-NNNNN). Se crea en la misma transacción atómica que la Sale.
+Documento digital interno generado automáticamente al confirmar una Sale. Se renderiza al leerlo, desde los Frozen Data de la venta, y es accesible por URL, optimizado para pantalla e impresión. Solo persiste su identidad: número secuencial inmutable por año (YYYY-NNNNN) y fecha de generación. Se crea en la misma transacción atómica que la Sale.
 _Avoid_: comprobante, factura
 
 **ReceiptSequence**:
 Control de secuencia de números de comprobante por año. Una fila por año con `last_number`. Se usa `SELECT ... FOR UPDATE` para seguridad ante concurrencia.
 _Avoid_: secuencia, numeración
+
+**Frozen Data**:
+Copia de los datos identificativos que el comprobante necesita, capturada en la Sale o SaleItem en la misma transacción que la crea y nunca actualizada después. Cubre el nombre comercial y el nombre completo del cliente, su NIT, dirección, departamento, municipio y teléfono, el nombre completo del vendedor, y el nombre y código del producto de cada línea. Las claves foráneas originales se conservan para reportes y relaciones. Define qué es un comprobante, y por eso se decide campo por campo y no "todo lo que el maestro tenga".
+_Avoid_: desnormalización, copia, caché, datos vivos
+
+**Cancellation Reason**:
+Motivo por el que una Sale pasa a `cancelled`. Es uno de un vocabulario cerrado (`error_al_registrar`, `venta_duplicada`, `cliente_rechazo`, `otro`) y cuando es `otro` la nota es obligatoria. Se registra en la Sale y en el AuditLog, porque una anulación sin motivo explicable no es auditable. Cancelar no borra: la venta, sus líneas, su total y su número de comprobante sobreviven.
+_Avoid_: motivo de borrado, razón de eliminación, estado
+
+**Sale Version**:
+Número entero de la Sale que comienza en 1 y que el cliente de unmodified indica como la versión sobre la que está trabajando. Se incrementa solo ante un cambio real. Detecta que la pantalla quedó obsoleta, que es un problema distinto del que resuelve el bloqueo de fila: el bloqueo serializa escritores, la versión avisa que lo que se vio ya no es lo que hay. Una anulación es terminal y deliberada, por lo que no exige versión.
+_Avoid_: concurrencia optimista, lock, revisión
+
+**Sale Cart**:
+Estado efímero del vendedor mientras arma una venta: el cliente seleccionado y las líneas con su cantidad. Vive en la sesión de Django, no existe modelo Draft ni persistencia permanente, y se pierde al cerrar el navegador. Lleva una clave de idempotencia que se invalida al confirmar, de modo que un reenvío no registre dos veces la misma venta.
+_Avoid_: borrador, venta sin confirmar, carrito local
 
 ### Operations
 
@@ -138,9 +154,18 @@ _Avoid_: listado de productos, gestor de productos
 
 - A Client always has exactly one PriceList assigned (never null).
 - The unit_price in a SaleItem is frozen at the moment of sale; it does not change if PriceLists are modified later.
+- The identifying data a Receipt displays is Frozen Data: later changes to a Client, Vendor or Product never alter an already-issued Receipt (ADR 0010).
+- A Receipt is rendered when it is requested, never stored as pre-rendered HTML.
+- Money is whole Colombian pesos end to end; no amount anywhere carries cents.
+- A Sale's Client is immutable after registration; changing Client means cancelling and registering a new Sale.
+- A Sale always has at least one SaleItem; removing the last line is a cancellation, not a modification.
+- A modification never changes a line's unit_price, and never increases the quantity of a Product that has since been deactivated.
+- A modification that changes nothing is not a change: it does not move the status, does not increment the Sale Version, and writes no AuditLog.
+- Cancelling is terminal and read-only for everyone, and never deletes the Sale, its items, its total or its receipt number.
 - A Sale cannot be created without an associated Client.
 - A Product without a resolvable price (neither in the Client's list nor in the default list) cannot be included in a Sale for that Client.
-- A Vendor can only modify or cancel Sales where they are the registered vendor.
+- A Vendor can only modify or cancel Sales where they are the registered vendor; an Administrator may act on any Sale.
+- A quantity is between 1 and 999; 1 is a data-integrity floor enforced by the database, 999 is a business rule enforced by the service.
 - Deactivating a Product or Client preserves all historical Sale data intact.
 - The default PriceList is always active and can never be deactivated or deleted; it stops being default only by explicit promotion through set_default_pricelist.
 - A PriceList assigned to one or more Clients cannot be deactivated; Clients are never reassigned automatically.

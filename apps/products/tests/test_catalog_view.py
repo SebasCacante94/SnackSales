@@ -15,7 +15,7 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.permissions import DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import VendorFactory
+from apps.accounts.tests.factories import UserFactory, VendorFactory
 from apps.products.tests.factories import ProductFactory
 
 PASSWORD = "password123"
@@ -46,7 +46,10 @@ class TestProductCatalogView:
         assert "Papas Inactivas" not in content
 
     def test_vendor_without_products_view_is_forbidden(self) -> None:
-        vendor = VendorFactory()
+        # A plain User, not a VendorFactory one: the base group grants
+        # products.view, so the Vendor factory can no longer express "a user
+        # who may not read the Products".
+        vendor = UserFactory()
 
         http = Client()
         assert http.login(email=vendor.email, password=PASSWORD)

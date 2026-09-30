@@ -8,6 +8,7 @@
       var total = 0;
       var rows = document.querySelectorAll('.js-sale-line');
       for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-removed') === '1') continue;
         var price = parseFloat(rows[i].getAttribute('data-price')) || 0;
         var input = rows[i].querySelector('[data-line-qty]');
         var qty = input ? parseInt(input.value, 10) : 0;
@@ -16,6 +17,24 @@
       }
       var el = document.getElementById('modify-total');
       if (el) el.textContent = '$' + total;
+    }
+
+    // A line marked for removal is not deleted from the DOM: the server has
+    // to see the checkbox to know the Vendor's intent, and the line must stay
+    // visible (struck through) so the change is reviewable before saving. It
+    // is only excluded from the running total, which is what the confirmation
+    // will actually charge.
+    function toggleRemovedRow(checkbox) {
+      var row = checkbox.closest('.js-sale-line');
+      if (!row) return;
+      if (checkbox.checked) {
+        row.setAttribute('data-removed', '1');
+        row.classList.add('bg-red-50');
+      } else {
+        row.removeAttribute('data-removed');
+        row.classList.remove('bg-red-50');
+      }
+      recalcModifyTotal();
     }
 
     function addModifyLine(pk, name, price) {
@@ -32,7 +51,7 @@
           '<p class="text-sm text-gray-500">$' + price + ' c/u &middot; nuevo</p>' +
         '</div>' +
         '<label class="text-sm text-gray-500">Cant.</label>' +
-        '<input type="number" name="new_qty_' + pk + '" value="1" min="1"' +
+        '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
           ' form="modify-form" data-line-qty' +
           ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
         '<button type="button" onclick="removeModifyLine(this)"' +
@@ -47,6 +66,9 @@
       recalcModifyTotal();
     }
 
+    document.addEventListener('change', function (e) {
+      if (e.target && e.target.matches('[data-line-remove]')) toggleRemovedRow(e.target);
+    });
     document.addEventListener('input', function (e) {
       if (e.target && e.target.matches('[data-line-qty]')) recalcModifyTotal();
     });
@@ -67,6 +89,9 @@
 
     <form id="modify-form" method="post" action="{% url 'sales:modify' sale.pk %}" class="mb-4">
       {% csrf_token %}
+      {# The version this screen read; the service rejects the save if the
+         sale changed underneath. Hidden, never edited. #}
+      {{ version_field }}
       {% if form.non_field_errors %}
       <div class="mb-4">
         {% for error in form.non_field_errors %}
@@ -78,11 +103,17 @@
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
         <div class="px-4 py-3">
           <h3 class="text-sm font-semibold text-gray-700">Productos de la venta</h3>
-          <p class="text-xs text-gray-500">El precio unitario queda congelado; solo cambia la cantidad.</p>
+          <p class="text-xs text-gray-500">El precio unitario queda congelado; solo cambia la cantidad. Puedes quitar líneas, pero la venta debe conservar al menos un producto.</p>
         </div>
         {% for row in existing_rows %}
-        <div class="js-sale-line flex items-center gap-3 px-4 py-3" data-price="{{ row.item.unit_price }}">
-          <div class="flex-1 min-w-0">
+        <div class="js-sale-line flex items-center gap-3 px-4 py-3{% if row.is_removed %} bg-red-50{% endif %}"
+             data-price="{{ row.item.unit_price }}"
+             {% if row.is_removed %}data-removed="1"{% endif %}>
+          {# The checkbox, not a DOM removal, is the removal intent: the
+              server has to read it, and the line stays visible so the Vendor
+              can undo the choice before saving. #}
+          {{ row.remove_field }}
+          <div class="flex-1 min-w-0 peer-checked:line-through peer-checked:text-gray-400">
             <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
             <p class="text-sm text-gray-500">${{ row.item.unit_price|floatformat:0 }} c/u</p>
             {% if row.field.errors %}
@@ -91,6 +122,8 @@
           </div>
           <label for="{{ row.field.id_for_label }}" class="text-sm text-gray-500">Cant.</label>
           {{ row.field }}
+          <label for="{{ row.remove_field.id_for_label }}"
+                 class="text-sm text-red-600 hover:underline px-2 py-2 cursor-pointer select-none">Quitar</label>
         </div>
         {% endfor %}
 
@@ -102,7 +135,7 @@
           </div>
           <label class="text-sm text-gray-500">Cant.</label>
           <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
-                 min="1" form="modify-form" data-line-qty
+                 min="1" max="999" form="modify-form" data-line-qty
                  class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">
           <button type="button" onclick="removeModifyLine(this)"
                   class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>

@@ -15,7 +15,7 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.permissions import DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import VendorFactory
+from apps.accounts.tests.factories import UserFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 
 PASSWORD = "password123"
@@ -59,7 +59,10 @@ class TestClientListView:
         assert "Tienda Del Grupo" in response.content.decode()
 
     def test_vendor_without_customers_view_is_forbidden(self) -> None:
-        vendor = VendorFactory()
+        # A plain User, not a VendorFactory one: the base group grants
+        # customers.view, so the Vendor factory can no longer express "a user
+        # who may not read the Clients".
+        vendor = UserFactory()
 
         http = Client()
         assert http.login(email=vendor.email, password=PASSWORD)
@@ -75,8 +78,14 @@ class TestClientListView:
         assert "login" in response["Location"]
 
     def test_quick_sale_button_shown_only_with_sales_create(self) -> None:
+        # Granted one codename at a time on a plain User, so the two halves of
+        # the permission gate are tested independently: customers.view alone
+        # must not surface the quick-sale button.
         customer = ClientFactory(business_name="Tienda Mixta")
-        vendor = _vendor_with("customers.view")
+        vendor = UserFactory()
+        vendor.user_permissions.add(
+            *Permission.objects.filter(codename="customers.view")
+        )
 
         http = Client()
         assert http.login(email=vendor.email, password=PASSWORD)

@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block title %}Anular venta - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-md mx-auto pb-8">
+    <div class="flex items-center justify-between mb-4">
+      <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+      <div>
+        {% include "components/sale_status_badge.html" %}
+      </div>
+    </div>
+
+    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 text-sm">
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Cliente:</span>
+        <span class="text-gray-900">{{ sale.client.display_name }}</span>
+      </div>
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Fecha:</span>
+        <span class="text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</span>
+      </div>
+      <div class="flex justify-between">
+        <span class="text-gray-500">Total:</span>
+        <span class="text-gray-900">${{ sale.total|floatformat:0 }}</span>
+      </div>
+    </div>
+
+    {# The reason is required and the sale is irreversible, so this screen is
+       the confirmation, not a "yes/no" popup: the Vendor states what happened
+       and the record keeps it. #}
+    <form method="post" action="{% url 'sales:cancel' sale.pk %}" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+      {% csrf_token %}
+
+      {% if form.non_field_errors %}
+      <div class="mb-4">
+        {% for error in form.non_field_errors %}
+          <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700 mb-2">{{ error }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <p class="text-sm text-gray-700 mb-3">
+        Al anular, la venta queda en solo lectura y no se puede deshacer. El
+        comprobante y su n&uacute;mero se conservan.
+      </p>
+
+      <fieldset class="mb-4">
+        <legend class="block text-sm font-medium text-gray-700 mb-2">{{ form.reason.label }}</legend>
+        <div class="space-y-2">
+          {% for radio in form.reason %}
+          <label for="{{ radio.id_for_label }}"
+                 class="flex items-center gap-3 px-4 py-3 border rounded-lg cursor-pointer {% if radio.data.selected %}border-blue-500 bg-blue-50{% else %}border-gray-200{% endif %}">
+            {{ radio.tag }}
+            <span class="text-base text-gray-900">{{ radio.choice_label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        {% if form.reason.errors %}
+        <div class="mt-2">
+          {% for error in form.reason.errors %}
+            <p class="text-xs text-red-600">{{ error }}</p>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </fieldset>
+
+      <div class="mb-4">
+        <label for="{{ form.notes.id_for_label }}" class="block text-sm font-medium text-gray-700 mb-1">{{ form.notes.label }}</label>
+        {{ form.notes }}
+        <p class="text-xs text-gray-500 mt-1">{{ form.notes.help_text }}</p>
+        {% if form.notes.errors %}
+        <div class="mt-2">
+          {% for error in form.notes.errors %}
+            <p class="text-xs text-red-600">{{ error }}</p>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="flex gap-2">
+        <a href="{% url 'sales:detail' sale.pk %}"
+           class="flex-1 text-center bg-gray-100 text-gray-700 px-4 py-4 rounded-lg text-base font-medium active:bg-gray-200">
+          Volver
+        </a>
+        <button type="submit"
+                class="flex-1 bg-red-600 text-white px-4 py-4 rounded-lg text-base font-semibold active:bg-red-700">
+          Anular venta
+        </button>
+      </div>
+    </form>
+  </div>
+{% endblock %}

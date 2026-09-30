@@ -40,6 +40,7 @@ from apps.audit.models import AuditLog
 EXPECTED_CATALOG = (
     "sales.create",
     "sales.view",
+    "sales.update",
     "sales.cancel",
     "customers.view",
     "customers.create",
@@ -88,20 +89,35 @@ class TestPermissionCatalog:
     """The catalog is the closed set of codenames defined in code."""
 
     def test_catalog_should_match_spec_codenames(self) -> None:
-        """The 21 codenames match the spec-mvp permission catalog exactly."""
+        """The 22 codenames match the spec-mvp permission catalog exactly."""
         assert [codename for codename, _name in PERMISSION_CATALOG] == list(
             EXPECTED_CATALOG
         )
-        assert len(CATALOG_CODENAMES) == 21
+        assert len(CATALOG_CODENAMES) == 22
 
     def test_catalog_codenames_should_be_unique(self) -> None:
         """No codename appears twice in the declared catalog."""
         assert len(set(CATALOG_CODENAMES)) == len(CATALOG_CODENAMES)
 
-    def test_default_group_should_hold_the_base_four(self) -> None:
-        """Usuario general is exactly the vendor base set."""
+    def test_default_group_should_hold_the_vendor_base_set(self) -> None:
+        """Usuario general is exactly the vendor base set.
+
+        A Vendor may create, view, update and cancel their own Sales, plus read
+        the Clients and Products those Sales need. ``sales.update`` and
+        ``sales.cancel`` are part of that set: FR-020 already promises the
+        Vendor those actions, and the services enforce them as final guards.
+        """
         assert (
-            frozenset({"sales.create", "sales.view", "customers.view", "products.view"})
+            frozenset(
+                {
+                    "sales.create",
+                    "sales.view",
+                    "sales.update",
+                    "sales.cancel",
+                    "customers.view",
+                    "products.view",
+                }
+            )
             == DEFAULT_GROUP_PERMISSIONS
         )
 
@@ -113,7 +129,7 @@ class TestSyncPermissionCatalog:
     def test_sync_should_create_every_catalog_permission(self) -> None:
         """One Permission row per catalog codename, with a Spanish name."""
         rows = Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-        assert rows.count() == 21
+        assert rows.count() == 22
         for codename, name in PERMISSION_CATALOG:
             assert rows.get(codename=codename).name == name
 
@@ -125,13 +141,13 @@ class TestSyncPermissionCatalog:
     def test_sync_should_grant_every_catalog_permission_to_administrador(
         self,
     ) -> None:
-        """The Administrador group holds all 21 catalog permissions."""
+        """The Administrador group holds all 22 catalog permissions."""
         group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
         granted = set(group.permissions.values_list("codename", flat=True))
         assert granted == set(CATALOG_CODENAMES)
 
-    def test_sync_should_grant_base_four_to_usuario_general(self) -> None:
-        """The Usuario general group holds exactly the base four."""
+    def test_sync_should_grant_the_base_set_to_usuario_general(self) -> None:
+        """The Usuario general group holds exactly the vendor base set."""
         group = Group.objects.get(name=DEFAULT_GROUP_NAME)
         granted = set(group.permissions.values_list("codename", flat=True))
         assert granted == set(DEFAULT_GROUP_PERMISSIONS)
@@ -169,23 +185,27 @@ class TestSyncPermissionCatalog:
 class TestEffectivePermissions:
     """Effective = (Groups union direct grants) minus revoke overrides."""
 
-    def test_usuario_general_should_hold_base_four(self) -> None:
-        """A Usuario general member effectively holds exactly the base four."""
+    def test_usuario_general_should_hold_the_base_set(self) -> None:
+        """A Usuario general member effectively holds exactly the base set."""
         user = UserFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
         assert get_effective_permissions(user) == set(DEFAULT_GROUP_PERMISSIONS)
 
     def test_administrador_should_hold_every_catalog_permission(self) -> None:
-        """An Administrador member effectively holds all 21."""
+        """An Administrador member effectively holds all 22."""
         user = _administrator_user()
         assert get_effective_permissions(user) == set(CATALOG_CODENAMES)
 
     def test_effective_should_union_group_and_direct_grants(self) -> None:
-        """Group plus a direct grant for a permission outside the group."""
+        """Group plus a direct grant for a permission outside the group.
+
+        ``users.create`` is outside the vendor base set, so granting it on top
+        of the Group is what makes it a union rather than a duplicate.
+        """
         user = UserFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
-        set_user_permission(user, "sales.cancel", grant=True, actor=AdminFactory())
-        expected = set(DEFAULT_GROUP_PERMISSIONS) | {"sales.cancel"}
+        set_user_permission(user, "users.create", grant=True, actor=AdminFactory())
+        expected = set(DEFAULT_GROUP_PERMISSIONS) | {"users.create"}
         assert get_effective_permissions(user) == expected
 
     def test_revoke_override_should_beat_group_grant(self) -> None:

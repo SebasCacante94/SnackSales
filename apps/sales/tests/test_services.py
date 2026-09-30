@@ -11,7 +11,6 @@ invalid item input).
 
 import datetime
 import threading
-from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +18,8 @@ from django.db import IntegrityError, connections
 from django.utils import timezone
 
 from apps.accounts.tests.factories import VendorFactory
+from apps.audit.models import AuditLog
+from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
@@ -28,13 +29,24 @@ from apps.pricing.services import (
     create_pricelist,
     update_pricelist_item,
 )
+from apps.products.models import Product
+from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
     EmptySaleItemsError,
     InactiveClientError,
+    InactiveProductForSaleError,
     InvalidQuantityError,
+    QuantityAboveMaximumError,
+    SaleNotOwnedByVendorError,
 )
-from apps.sales.models import Receipt, ReceiptSequence, Sale, SaleItem
+from apps.sales.models import (
+    MAX_ITEM_QUANTITY,
+    Receipt,
+    ReceiptSequence,
+    Sale,
+    SaleItem,
+)
 from apps.sales.services import register_sale
 
 
@@ -92,28 +104,26 @@ class TestRegisterSale:
                 {"product": chip1, "quantity": 2},
                 {"product": chip2, "quantity": 1},
             ],
-            render_snapshot=lambda _s: "<p>comprobante</p>",
         )
 
         assert Sale.objects.count() == 1
         assert sale.status == Sale.Status.ACTIVE
         assert sale.client_id == client.pk
         assert sale.vendor_id == vendor.pk
-        assert sale.total == Decimal("5000")
+        assert sale.total == 5000
 
         by_product = {item.product_id: item for item in sale.items.all()}
         assert set(by_product) == {chip1.pk, chip2.pk}
         assert by_product[chip1.pk].quantity == 2
-        assert by_product[chip1.pk].unit_price == Decimal("1500")
-        assert by_product[chip1.pk].subtotal == Decimal("3000")
+        assert by_product[chip1.pk].unit_price == 1500
+        assert by_product[chip1.pk].subtotal == 3000
         assert by_product[chip2.pk].quantity == 1
-        assert by_product[chip2.pk].unit_price == Decimal("2000")
-        assert by_product[chip2.pk].subtotal == Decimal("2000")
+        assert by_product[chip2.pk].unit_price == 2000
+        assert by_product[chip2.pk].subtotal == 2000
 
         receipt = sale.receipt
         assert receipt.sale_id == sale.pk
         assert receipt.number == f"{year}-00001"
-        assert receipt.html_content == "<p>comprobante</p>"
         assert ReceiptSequence.objects.get(year=year).last_number == 1
 
     def test_register_should_use_client_pricelist_over_default(self) -> None:
@@ -132,7 +142,7 @@ class TestRegisterSale:
         )
 
         item = SaleItem.objects.get(sale=sale, product=product)
-        assert item.unit_price == Decimal("1500")
+        assert item.unit_price == 1500
 
     def test_register_should_fallback_to_default_pricelist_price(self) -> None:
         """A product missing from the Client's list prices from the default."""
@@ -149,7 +159,7 @@ class TestRegisterSale:
         )
 
         item = SaleItem.objects.get(sale=sale, product=product)
-        assert item.unit_price == Decimal("2000")
+        assert item.unit_price == 2000
 
     def test_register_should_freeze_unit_price_after_pricelist_change(
         self,
@@ -167,11 +177,11 @@ class TestRegisterSale:
         )
 
         sale_item = SaleItem.objects.get(sale=sale, product=product)
-        assert sale_item.unit_price == Decimal("1500")
+        assert sale_item.unit_price == 1500
 
         update_pricelist_item(item_row, product=product, price=1800)
         sale_item.refresh_from_db()
-        assert sale_item.unit_price == Decimal("1500")
+        assert sale_item.unit_price == 1500
 
     def test_register_should_generate_sequential_receipt_numbers(self) -> None:
         """Each registration consumes the next number for the current year."""
@@ -303,6 +313,38 @@ class TestRegisterSale:
         assert not Sale.objects.exists()
         assert not ReceiptSequence.objects.exists()
 
+    def test_register_when_quantity_above_maximum_should_raise(self) -> None:
+        """A line above the per-line cap is rejected before any write."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with pytest.raises(QuantityAboveMaximumError):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": MAX_ITEM_QUANTITY + 1}],
+            )
+
+        assert not Sale.objects.exists()
+        assert not ReceiptSequence.objects.exists()
+
+    def test_register_when_quantity_at_maximum_should_succeed(self) -> None:
+        """The cap is an inclusive bound, not an exclusive one."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        sale = register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": MAX_ITEM_QUANTITY}],
+        )
+
+        assert sale.total == 1500 * MAX_ITEM_QUANTITY
+
     def test_register_when_items_empty_should_raise_and_persist_nothing(
         self,
     ) -> None:
@@ -342,25 +384,49 @@ class TestRegisterSale:
 class TestRegisterSaleAtomicity:
     """Atomicity guarantees: if anything fails mid-operation, nothing persists."""
 
-    def test_snapshot_failure_rolls_back_everything(self) -> None:
-        """A render_snapshot failure rolls back Sale, SaleItems, Receipt, and
-        receipt sequence number — nothing is left in the database.
+    def test_register_should_reject_deactivated_product(self) -> None:
+        """A Product deactivated between cart and confirmation blocks the sale.
+
+        Prices are re-resolved inside the transaction, and the Product is
+        re-checked there too, so a sale is never registered with a product the
+        business has retired.
         """
-
-        def _explode(_sale: Sale) -> str:
-            raise RuntimeError("rendering boom")
-
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
+        deactivate_product(product)
 
-        with pytest.raises(RuntimeError, match="rendering boom"):
+        with pytest.raises(InactiveProductForSaleError):
             register_sale(
                 actor=vendor,
                 client=client,
-                items=[{"product": product, "quantity": 2}],
-                render_snapshot=_explode,
+                items=[{"product": product, "quantity": 1}],
+            )
+
+        assert not Sale.objects.exists()
+
+    def test_failure_after_partial_writes_rolls_back_everything(self) -> None:
+        """A failure on a later line rolls back the earlier ones and the receipt.
+
+        The second product is left without a price, so resolution raises after
+        the first line was already inserted. Nothing may survive: not the
+        Sale, not the first SaleItem, and not a burned receipt number.
+        """
+        vendor = VendorFactory()
+        client = ClientFactory()
+        priced = ProductFactory()
+        unpriced = ProductFactory()
+        add_pricelist_item(client.price_list, priced, 1500)
+
+        with pytest.raises(UnresolvablePriceError):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[
+                    {"product": priced, "quantity": 2},
+                    {"product": unpriced, "quantity": 1},
+                ],
             )
 
         assert not Sale.objects.exists()
@@ -368,30 +434,258 @@ class TestRegisterSaleAtomicity:
         assert not Receipt.objects.exists()
         assert not ReceiptSequence.objects.exists()
 
-    def test_callable_receives_the_persisted_sale(self) -> None:
-        """The render_snapshot callable receives the persisted Sale and is
-        called inside the atomic block."""
-        captured_sales: list[Sale] = []
 
-        def _capture(sale: Sale) -> str:
-            captured_sales.append(sale)
-            return "<p>ok</p>"
+@pytest.mark.django_db
+class TestRegisterSaleFrozenData:
+    """The Receipt's identifying data is captured at registration (ADR 0010).
 
-        vendor = VendorFactory()
-        client = ClientFactory()
-        product = ProductFactory()
+    A later edit to the Client or the Product must not rewrite an issued
+    receipt, so the values the document shows are frozen on the rows the
+    transaction creates.
+    """
+
+    def test_register_should_freeze_client_and_vendor_identifiers(self) -> None:
+        """Client and vendor identifying data is copied onto the Sale."""
+        vendor = VendorFactory(first_name="Ana", last_name="Restrepo")
+        client = ClientFactory(business_name="Donde Pepe", nit="900123456-7")
+        product = ProductFactory(name="Papas Limón", code="PAP-LIM")
         add_pricelist_item(client.price_list, product, 1500)
 
         sale = register_sale(
             actor=vendor,
             client=client,
-            items=[{"product": product, "quantity": 1}],
-            render_snapshot=_capture,
+            items=[{"product": product, "quantity": 2}],
         )
 
-        assert len(captured_sales) == 1
-        assert captured_sales[0].pk == sale.pk
-        assert sale.receipt.html_content == "<p>ok</p>"
+        assert sale.client_business_name == "Donde Pepe"
+        assert sale.client_nit == "900123456-7"
+        assert sale.vendor_full_name == "Ana Restrepo"
+        item = sale.items.get()
+        assert item.product_name == "Papas Limón"
+        assert item.product_code == "PAP-LIM"
+
+    def test_register_should_survive_later_client_rename(self) -> None:
+        """Renaming the Client afterwards does not rewrite the frozen copy."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory(business_name="Donde Pepe")
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = register_sale(
+            actor=vendor,
+            client=client_obj,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        renamed = Client.objects.get(pk=client_obj.pk)
+        renamed.business_name = "Donde Jose"
+        renamed.save(update_fields=["business_name"])
+
+        sale.refresh_from_db()
+        assert sale.client_business_name == "Donde Pepe"
+        assert sale.client.display_name == "Donde Jose"
+
+    def test_register_should_survive_later_product_rename(self) -> None:
+        """Renaming the Product afterwards does not rewrite the frozen copy."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón", code="PAP-LIM")
+        add_pricelist_item(client.price_list, product, 1500)
+        sale = register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        renamed = Product.objects.get(pk=product.pk)
+        renamed.name = "Papas Original"
+        renamed.save(update_fields=["name"])
+
+        sale.refresh_from_db()
+        assert sale.items.get().product_name == "Papas Limón"
+
+    def test_register_should_not_store_a_price_list_snapshot(self) -> None:
+        """No PriceList copy is frozen: the requirement does not ask for one.
+
+        The receipt does not display a price list, and nothing else needs it,
+        so storing one would be a snapshot with no consumer.
+        """
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        sale = register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        assert not hasattr(sale, "price_list")
+
+
+@pytest.mark.django_db
+class TestRegisterSaleIdempotency:
+    """A repeated confirmation returns the first Sale instead of a second one."""
+
+    def test_replay_should_return_the_same_sale(self) -> None:
+        """Re-submitting the same key yields the original Sale."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items = [{"product": product, "quantity": 2}]
+
+        first = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="key-1"
+        )
+        second = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="key-1"
+        )
+
+        assert second.pk == first.pk
+        assert Sale.objects.count() == 1
+        assert Receipt.objects.count() == 1
+        assert SaleItem.objects.count() == 1
+        assert (
+            AuditLog.objects.filter(action=AuditLog.Action.SALE_REGISTERED).count() == 1
+        )
+
+    def test_replay_should_not_consume_a_second_receipt_number(self) -> None:
+        """The sequence is untouched by a replay: no number is ever burned."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items = [{"product": product, "quantity": 1}]
+
+        register_sale(actor=vendor, client=client, items=items, idempotency_key="key-1")
+        register_sale(actor=vendor, client=client, items=items, idempotency_key="key-1")
+
+        year = _current_year()
+        assert ReceiptSequence.objects.get(year=year).last_number == 1
+        assert Receipt.objects.get().number == f"{year}-00001"
+
+    def test_replay_should_reject_another_vendors_key(self) -> None:
+        """A key is only ever honoured for the actor who created it."""
+        vendor = VendorFactory()
+        other_vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items = [{"product": product, "quantity": 1}]
+        first = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="key-1"
+        )
+
+        with pytest.raises(SaleNotOwnedByVendorError):
+            register_sale(
+                actor=other_vendor,
+                client=client,
+                items=items,
+                idempotency_key="key-1",
+            )
+
+        assert Sale.objects.count() == 1
+        assert first.vendor_id == vendor.pk
+
+    def test_different_keys_should_create_different_sales(self) -> None:
+        """Distinct confirmations are distinct Sales: the key is not a lock."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items = [{"product": product, "quantity": 1}]
+
+        first = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="key-1"
+        )
+        second = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="key-2"
+        )
+
+        assert first.pk != second.pk
+        assert Sale.objects.count() == 2
+
+    def test_register_without_key_should_always_create_a_sale(self) -> None:
+        """``None`` skips the replay guard for direct service callers."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items = [{"product": product, "quantity": 1}]
+
+        register_sale(actor=vendor, client=client, items=items)
+        register_sale(actor=vendor, client=client, items=items)
+
+        assert Sale.objects.count() == 2
+
+
+class TestRegisterSaleIdempotencyConcurrency:
+    """Two racing confirmations with one key must register exactly one Sale.
+
+    Uses the real test database transactionally (``transaction=True``) so each
+    worker thread talks to PostgreSQL over its own connection. The unique
+    constraint on ``Sale.idempotency_key`` is the arbiter: the loser of the
+    race catches its ``IntegrityError`` inside a savepoint and reads back the
+    winner's Sale instead of registering a second one.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_concurrent_same_key_should_register_exactly_one_sale(self) -> None:
+        """A double-tapped confirmation does not duplicate the sale."""
+        Sale.objects.all().delete()
+        ReceiptSequence.objects.all().delete()
+        default = _ensure_default_pricelist()
+        vendor = VendorFactory()
+        client = ClientFactory(price_list=default)
+        product = ProductFactory()
+        add_pricelist_item(default, product, 1500)
+
+        count = 2
+        barrier = threading.Barrier(count)
+        thread_errors: list[BaseException] = []
+        sale_ids: list[object] = []
+
+        def register() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                sale = register_sale(
+                    actor=vendor,
+                    client=client,
+                    items=[{"product": product, "quantity": 1}],
+                    idempotency_key="race-key",
+                )
+                sale_ids.append(sale.pk)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                thread_errors.append(exc)
+            finally:
+                connections.close_all()
+
+        try:
+            threads = [threading.Thread(target=register) for _ in range(count)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=60)
+
+            assert not thread_errors
+            assert not any(thread.is_alive() for thread in threads)
+            assert len(set(sale_ids)) == 1, "both calls must see the same Sale"
+            assert Sale.objects.count() == 1
+            assert SaleItem.objects.count() == 1
+            assert Receipt.objects.count() == 1
+            assert (
+                AuditLog.objects.filter(action=AuditLog.Action.SALE_REGISTERED).count()
+                == 1
+            )
+            year = _current_year()
+            assert ReceiptSequence.objects.get(year=year).last_number == 1
+        finally:
+            Sale.objects.all().delete()
+            ReceiptSequence.objects.all().delete()
+            client.delete()
+            vendor.delete()
+            product.delete()
 
 
 class TestReceiptNumberConcurrency:

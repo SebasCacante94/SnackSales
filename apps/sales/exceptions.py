@@ -1,5 +1,6 @@
 """Domain exceptions for the sales domain."""
 
+from apps.sales.models import MAX_ITEM_QUANTITY
 from core.exceptions import SnackSalesError
 
 
@@ -51,22 +52,79 @@ class CannotModifyCancelledSaleError(SnackSalesError):
         )
 
 
-class CannotRemoveExistingSaleItemError(SnackSalesError):
-    """Raised when a sale modification drops an original SaleItem.
+class QuantityAboveMaximumError(SnackSalesError):
+    """Raised when a line item quantity exceeds the per-line maximum.
 
-    When modifying a Sale, existing (original) SaleItems are preserved: the
-    Vendor may edit their quantities or add new lines, but never remove an
-    item that was part of the registered Sale (ticket 09). The target state
-    must therefore contain every persisted item; the service rejects any
-    target that omits one, regardless of what the UI offered. The message
-    is user-facing so it is written in Spanish.
+    A single line is capped at ``MAX_ITEM_QUANTITY`` units. Unlike the floor
+    of 1, which is a data-integrity invariant backed by a database
+    ``CheckConstraint``, the ceiling is a business rule and is owned by the
+    service alone. The message is user-facing so it is written in Spanish.
+    """
+
+    def __init__(self, quantity: int) -> None:
+        """Initialize with the offending quantity and the allowed maximum."""
+        self.quantity = quantity
+        self.maximum = MAX_ITEM_QUANTITY
+        super().__init__(
+            f"La cantidad de un producto en la venta no puede superar "
+            f"{MAX_ITEM_QUANTITY} unidades. Se recibió: {quantity}."
+        )
+
+
+class SaleVersionConflictError(SnackSalesError):
+    """Raised when a modification is submitted against a stale version.
+
+    ``modify_sale`` receives the ``Sale.version`` the editing screen read. If
+    the stored version has moved on, someone else already changed the sale
+    and this submission is based on data that no longer exists. The write is
+    rejected rather than merged, because a silent overwrite would destroy
+    their change. This is a different problem from the ``SELECT ... FOR
+    UPDATE`` row lock: the lock serializes concurrent writers, the version
+    detects a stale screen.
+    """
+
+    def __init__(self, expected: int, current: int) -> None:
+        """Initialize with the submitted and the stored version."""
+        self.expected = expected
+        self.current = current
+        super().__init__(
+            "Esta venta fue modificada por otra persona; recarga para ver los "
+            "cambios antes de volver a editarla."
+        )
+
+
+class SaleOperationNotPermittedError(SnackSalesError):
+    """Raised when an actor lacks the catalog permission for a sale write.
+
+    Views already gate each screen on the permission catalog
+    (``require_catalog_permission``), but the service is the authority: a
+    caller reaching ``modify_sale`` or ``cancel_sale`` without the catalog
+    codename is denied at the call, not merely because the UI happened to
+    omit the button (AGENTS.md, Section 10/15). The message is user-facing so
+    it is written in Spanish.
+    """
+
+    def __init__(self, codename: str) -> None:
+        """Initialize with the catalog codename the actor is missing."""
+        self.codename = codename
+        super().__init__("No tiene permiso para realizar esta operación.")
+
+
+class InvalidCancellationReasonError(SnackSalesError):
+    """Raised when a cancellation reason is missing or inconsistent.
+
+    A cancellation that cannot be explained is not auditable, so a reason
+    from the closed vocabulary is mandatory, and ``otro`` additionally
+    requires a note explaining it. ``cancel_sale`` is the final authority for
+    this rule regardless of what the form validated. The message is
+    user-facing so it is written in Spanish.
     """
 
     def __init__(self) -> None:
         """Initialize with a descriptive, user-facing message."""
         super().__init__(
-            "No se pueden eliminar productos de la venta original; solo puede "
-            "cambiar cantidades o agregar productos nuevos."
+            "Debe indicar un motivo de anulación y, si es «otro», una nota "
+            "que lo explique."
         )
 
 

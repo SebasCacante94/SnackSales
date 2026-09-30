@@ -17,7 +17,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 from apps.customers.models import Client as ClientModel
 from apps.customers.services import create_client
 from apps.customers.tests.factories import ClientFactory
@@ -63,7 +63,6 @@ def _make_sale(
         actor=actor,
         client=client,
         items=[{"product": product, "quantity": quantity}],
-        render_snapshot=lambda _s: "<p>comprobante</p>",
     )
 
 
@@ -80,7 +79,7 @@ class TestAdminSalesListRequiresPermission:
 
     def test_list_returns_403_when_user_lacks_permission(self) -> None:
         """A user without sales.view cannot access the list."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = Client()
         client.login(email="noperm@example.com", password=ADMIN_PASSWORD)
         response = client.get(reverse("sales:admin_sales_list"))
@@ -363,7 +362,7 @@ class TestAdminSaleDetail:
 
     def test_detail_requires_permission(self) -> None:
         """A user without sales.view gets 403."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         vendor = VendorFactory()
         client_obj = ClientFactory()
         product = ProductFactory()
@@ -428,7 +427,7 @@ class TestAdminSaleReceipt:
         assert f"{vendor.first_name} {vendor.last_name}" in content
 
     def test_receipt_shows_full_client_details(self) -> None:
-        """Receipt shows business name, full name, address, municipality, contact."""
+        """Receipt shows business name, full name, address, municipality, phone."""
         vendor = VendorFactory()
         client_obj = create_client(
             business_name="Tienda Completa",
@@ -442,7 +441,7 @@ class TestAdminSaleReceipt:
             # service stores the catalog's spelling.
             department="BOGOTÁ, D.C.",
             municipality="BOGOTÁ, D.C.",
-            contact_info="310-1234567",
+            phone="3101234567",
             price_list=_default_pricelist(),
         )
         product = ProductFactory()
@@ -458,7 +457,34 @@ class TestAdminSaleReceipt:
         assert "María Elena García López" in content
         assert "Calle 45 #12-34" in content
         assert "BOGOTÁ, D.C." in content
-        assert "310-1234567" in content
+        assert "3101234567" in content
+
+    def test_receipt_should_not_show_free_text_contact_info(self) -> None:
+        """``contact_info`` is not snapshotted, so it is never printed (ADR 0010).
+
+        The receipt shows the validated ``phone`` instead: free-text contact
+        details are user-facing data that can change after the sale, and a
+        frozen copy of them would be data the business never asked to keep.
+        """
+        vendor = VendorFactory()
+        client_obj = create_client(
+            business_name="Tienda Contacto",
+            first_name="Rosa",
+            first_last_name="Pineda",
+            contact_info="Preguntar por Doña Rosa en la esquina",
+            price_list=_default_pricelist(),
+        )
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 2000)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=1)
+
+        client = _login_admin()
+        response = client.get(
+            reverse("sales:admin_sale_receipt", args=[sale.pk]),
+        )
+        content = response.content.decode()
+        assert "Preguntar por Doña Rosa" not in content
+        assert not hasattr(sale, "client_contact_info")
 
     def test_receipt_shows_line_items(self) -> None:
         """Receipt displays product name, quantity, unit price, subtotal."""
@@ -494,7 +520,7 @@ class TestAdminSaleReceipt:
 
     def test_receipt_requires_permission(self) -> None:
         """A user without sales.view gets 403."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         vendor = VendorFactory()
         client_obj = ClientFactory()
         product = ProductFactory()

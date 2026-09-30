@@ -1,24 +1,33 @@
 """Tests for the sales modification and cancellation services.
 
 ``modify_sale`` applies a target state to an existing Sale in place
-(ADR 0005): original SaleItems are preserved (only their quantity may
-change - the frozen unit_price never recalculates, BR-005), new lines are
-priced at modification time with the current resolution rules, and the
-status moves to ``modified`` only on a genuine change. ``cancel_sale`` is
-a status-only, idempotent transition that leaves items and Receipt
-untouched. Both enforce ownership in the service layer (BR-007 / FR-021):
-a Vendor may only act on their own Sales unless they hold Administrator
-powers.
+(ADR 0005): existing SaleItems keep their frozen ``unit_price`` and may have
+their quantity changed (BR-005), lines the Vendor no longer wants are
+removed, new lines are priced at modification time with the current
+resolution rules, and the status moves to ``modified`` only on a genuine
+change. ``cancel_sale`` is a status-only, idempotent transition that requires
+a reason and leaves items and Receipt untouched.
+
+Both enforce, in the service layer rather than in the UI, that the actor
+effectively holds the catalog codename for the operation (``sales.update`` /
+``sales.cancel``) and that a Vendor may only act on their own Sales unless
+they hold Administrator powers (BR-007 / FR-021). ``modify_sale`` also
+carries an optimistic-concurrency check: a submission made against a
+``version`` that has moved on is rejected instead of overwriting the other
+edit.
 """
 
-from decimal import Decimal
 from typing import Any
 
 import pytest
 from django.contrib.auth.models import Group
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
@@ -32,12 +41,16 @@ from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
-    CannotRemoveExistingSaleItemError,
+    EmptySaleItemsError,
     InactiveProductForSaleError,
+    InvalidCancellationReasonError,
     ProductAlreadyInSaleError,
+    QuantityAboveMaximumError,
     SaleNotOwnedByVendorError,
+    SaleOperationNotPermittedError,
+    SaleVersionConflictError,
 )
-from apps.sales.models import Receipt, Sale, SaleItem
+from apps.sales.models import MAX_ITEM_QUANTITY, Receipt, Sale, SaleItem
 from apps.sales.services import (
     ADMINISTRATOR_GROUP_NAME,
     cancel_sale,
@@ -77,7 +90,6 @@ def _register_active_sale(
             {"product": product, "quantity": quantity}
             for product, quantity, _price in lines
         ],
-        render_snapshot=lambda _sale: "<p>receipt</p>",
     )
 
 
@@ -128,7 +140,9 @@ class TestCancelSale:
         )
         assert sale.status == Sale.Status.ACTIVE
 
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         assert sale.status == Sale.Status.CANCELLED
 
@@ -140,9 +154,13 @@ class TestCancelSale:
         sale = _register_active_sale(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
-        again = cancel_sale(sale=sale, actor=vendor)
+        again = cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         assert again.status == Sale.Status.CANCELLED
 
@@ -157,7 +175,11 @@ class TestCancelSale:
         )
 
         with pytest.raises(SaleNotOwnedByVendorError):
-            cancel_sale(sale=sale, actor=other_vendor)
+            cancel_sale(
+                sale=sale,
+                actor=other_vendor,
+                reason=Sale.CancellationReason.VENTA_DUPLICADA,
+            )
 
         assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
 
@@ -171,7 +193,9 @@ class TestCancelSale:
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
-        cancel_sale(sale=sale, actor=admin)
+        cancel_sale(
+            sale=sale, actor=admin, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         assert sale.status == Sale.Status.CANCELLED
 
@@ -188,7 +212,9 @@ class TestCancelSale:
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
-        cancel_sale(sale=sale, actor=group_admin)
+        cancel_sale(
+            sale=sale, actor=group_admin, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         assert sale.status == Sale.Status.CANCELLED
 
@@ -203,12 +229,14 @@ class TestCancelSale:
         item = SaleItem.objects.get(sale=sale, product=product)
         receipt = Receipt.objects.get(sale=sale)
 
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         item.refresh_from_db()
         receipt.refresh_from_db()
         assert item.quantity == 2
-        assert item.unit_price == Decimal("1500")
+        assert item.unit_price == 1500
         assert Receipt.objects.filter(sale=sale).exists()
 
     def test_cancel_should_set_status_to_cancelled_for_modified_sale(self) -> None:
@@ -228,7 +256,9 @@ class TestCancelSale:
         sale.refresh_from_db()
         assert sale.status == Sale.Status.MODIFIED
 
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         assert sale.status == Sale.Status.CANCELLED
         assert SaleItem.objects.filter(sale=sale).count() == 1
@@ -276,7 +306,7 @@ class TestModifySaleOwnership:
         )
 
         assert sale.status == Sale.Status.MODIFIED
-        assert sale.total == Decimal("4500")
+        assert sale.total == 4500
 
 
 @pytest.mark.django_db
@@ -298,7 +328,7 @@ class TestModifySaleLifecycle:
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
         item2 = SaleItem.objects.get(sale=sale, product=product2)
-        assert sale.total == Decimal("5000")
+        assert sale.total == 5000
 
         sale = modify_sale(
             sale=sale,
@@ -310,7 +340,7 @@ class TestModifySaleLifecycle:
         )
 
         assert sale.status == Sale.Status.MODIFIED
-        assert sale.total == Decimal("6500")
+        assert sale.total == 6500
 
     def test_modify_should_not_change_status_when_nothing_changed(self) -> None:
         """Submitting the identical state leaves status and total untouched."""
@@ -329,7 +359,7 @@ class TestModifySaleLifecycle:
         )
 
         assert sale.status == Sale.Status.ACTIVE
-        assert sale.total == Decimal("3000")
+        assert sale.total == 3000
 
     def test_modify_should_freeze_original_unit_price(self) -> None:
         """Edited lines keep their frozen registration price (BR-005)."""
@@ -349,8 +379,8 @@ class TestModifySaleLifecycle:
 
         updated = SaleItem.objects.get(sale=sale, product=product)
         assert updated.quantity == 5
-        assert updated.unit_price == Decimal("1500")
-        assert updated.subtotal == Decimal("7500")
+        assert updated.unit_price == 1500
+        assert updated.subtotal == 7500
 
     def test_modify_should_add_new_product_with_current_price(self) -> None:
         """A new line is priced at modification time and the total recomputes."""
@@ -374,10 +404,10 @@ class TestModifySaleLifecycle:
         )
 
         assert sale.status == Sale.Status.MODIFIED
-        assert sale.total == Decimal("5000")
+        assert sale.total == 5000
         new_item = SaleItem.objects.get(sale=sale, product=product2)
         assert new_item.quantity == 1
-        assert new_item.unit_price == Decimal("2000")
+        assert new_item.unit_price == 2000
 
     def test_modify_should_reject_adding_inactive_product(self) -> None:
         """A deactivated Product cannot be newly added to a Sale."""
@@ -407,11 +437,12 @@ class TestModifySaleLifecycle:
     def test_modify_should_keep_inactive_product_already_in_sale_editable(
         self,
     ) -> None:
-        """A deactivated Product already on the Sale stays as historical content.
+        """A deactivated Product already on the Sale can still be reduced.
 
-        The inactive-product rule only restricts newly added lines: a Product
-        that was part of the registered Sale remains editable (its quantity
-        can change) even after deactivation, per ticket 09 / US 45.
+        The inactive-product rule restricts *new* volume of a product that is
+        no longer offered: increasing its line would be selling more of
+        something the business retired. Reducing an existing line, or
+        removing it, is cleanup of an existing commitment, so it is allowed.
         """
         vendor = VendorFactory()
         client = ClientFactory()
@@ -425,14 +456,60 @@ class TestModifySaleLifecycle:
         sale = modify_sale(
             sale=sale,
             actor=vendor,
-            items=[{"item": item, "product": None, "quantity": 4}],
+            items=[{"item": item, "product": None, "quantity": 1}],
         )
 
         assert sale.status == Sale.Status.MODIFIED
-        assert sale.total == Decimal("6000")
+        assert sale.total == 1500
         updated = SaleItem.objects.get(sale=sale, product=product)
-        assert updated.quantity == 4
-        assert updated.unit_price == Decimal("1500")
+        assert updated.quantity == 1
+        assert updated.unit_price == 1500
+
+    def test_modify_should_reject_increasing_inactive_product_already_in_sale(
+        self,
+    ) -> None:
+        """Increasing the line of a deactivated Product is refused (no new sales)."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        deactivate_product(product)
+
+        with pytest.raises(InactiveProductForSaleError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item, "product": None, "quantity": 4}],
+            )
+
+        assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
+        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+
+    def test_modify_should_remove_inactive_product_line(self) -> None:
+        """A deactivated Product's line can be dropped entirely from the Sale."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product1 = ProductFactory()
+        product2 = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(product1, 2, 1500), (product2, 1, 2000)],
+        )
+        item1 = SaleItem.objects.get(sale=sale, product=product1)
+        deactivate_product(product2)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item1, "product": None, "quantity": 2}],
+        )
+
+        assert sale.total == 3000
+        assert not SaleItem.objects.filter(sale=sale, product=product2).exists()
 
     def test_modify_should_reject_adding_product_already_in_sale(self) -> None:
         """A Product already on the Sale cannot be added as a new line."""
@@ -456,8 +533,8 @@ class TestModifySaleLifecycle:
 
         assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
 
-    def test_modify_should_reject_removing_original_item(self) -> None:
-        """Dropping an original SaleItem from the target state is rejected."""
+    def test_modify_should_remove_line_when_omitted_from_target(self) -> None:
+        """A line dropped from the target state is deleted and the total recomputes."""
         vendor = VendorFactory()
         client = ClientFactory()
         product1 = ProductFactory()
@@ -469,14 +546,31 @@ class TestModifySaleLifecycle:
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
 
-        with pytest.raises(CannotRemoveExistingSaleItemError):
-            modify_sale(
-                sale=sale,
-                actor=vendor,
-                items=[{"item": item1, "product": None, "quantity": 2}],
-            )
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item1, "product": None, "quantity": 2}],
+        )
 
-        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        assert not SaleItem.objects.filter(sale=sale, product=product2).exists()
+        assert SaleItem.objects.filter(sale=sale, product=product1).exists()
+
+    def test_modify_should_reject_when_target_has_no_lines(self) -> None:
+        """A Sale with no lines has no economic meaning, so the target is rejected."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+
+        with pytest.raises(EmptySaleItemsError):
+            modify_sale(sale=sale, actor=vendor, items=[])
+
+        assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
+        assert sale.status == Sale.Status.ACTIVE
 
     def test_modify_should_reject_cancelled_sale(self) -> None:
         """A cancelled Sale is read-only and cannot be modified."""
@@ -487,7 +581,9 @@ class TestModifySaleLifecycle:
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale, actor=vendor, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
 
         with pytest.raises(CannotModifyCancelledSaleError):
             modify_sale(
@@ -520,7 +616,7 @@ class TestModifySaleNoOp:
         )
 
         assert result.status == Sale.Status.ACTIVE
-        assert result.total == Decimal("3000")
+        assert result.total == 3000
         assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
 
 
@@ -551,14 +647,14 @@ class TestModifySaleAtomicity:
             ],
         )
 
-        assert sale.total == Decimal("8500")
+        assert sale.total == 8500
         refreshed = Sale.objects.get(pk=sale.pk)
         computed = sum(
             (item.unit_price * item.quantity for item in refreshed.items.all()),
-            Decimal("0"),
+            0,
         )
         assert refreshed.total == computed
-        assert refreshed.total == Decimal("8500")
+        assert refreshed.total == 8500
 
     def test_modify_should_rollback_on_failure_mid_modification(self) -> None:
         """A failure after partial writes rolls back everything inside the atomic block.
@@ -591,9 +687,9 @@ class TestModifySaleAtomicity:
 
         item_a.refresh_from_db()
         assert item_a.quantity == 2
-        assert item_a.subtotal == Decimal("3000")
+        assert item_a.subtotal == 3000
         sale.refresh_from_db()
-        assert sale.total == Decimal("3000")
+        assert sale.total == 3000
         assert sale.status == Sale.Status.ACTIVE
         assert not SaleItem.objects.filter(sale=sale, product=product_c).exists()
 
@@ -628,8 +724,8 @@ class TestModifySalePriceResolution:
         )
 
         new_item = SaleItem.objects.get(sale=sale, product=product2)
-        assert new_item.unit_price == Decimal("2000")
-        assert sale.total == Decimal("5000")
+        assert new_item.unit_price == 2000
+        assert sale.total == 5000
 
     def test_modify_should_reject_when_new_product_has_no_price(self) -> None:
         """A Product without a resolvable price cannot be added (BR-006)."""
@@ -698,10 +794,339 @@ class TestModifySalePriceResolution:
         assert sale.status == Sale.Status.MODIFIED
         updated_a = SaleItem.objects.get(sale=sale, product=product_a)
         new_b = SaleItem.objects.get(sale=sale, product=product_b)
-        assert updated_a.unit_price == Decimal("1000"), "Existing line frozen"
+        assert updated_a.unit_price == 1000, "Existing line frozen"
         assert updated_a.quantity == 4
-        assert updated_a.subtotal == Decimal("4000")
-        assert new_b.unit_price == Decimal("2000"), "New line uses current price"
+        assert updated_a.subtotal == 4000
+        assert new_b.unit_price == 2000, "New line uses current price"
         assert new_b.quantity == 1
-        assert new_b.subtotal == Decimal("2000")
-        assert sale.total == Decimal("6000")
+        assert new_b.subtotal == 2000
+        assert sale.total == 6000
+
+
+@pytest.mark.django_db
+class TestModifySalePermissions:
+    """The catalog codename is the authority, not the visibility of a button."""
+
+    def test_modify_should_reject_when_actor_lacks_sales_update(self) -> None:
+        """A User without ``sales.update`` is denied at the service call."""
+        vendor = VendorFactory()
+        outsider = UserFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        outsider.groups.clear()
+
+        with pytest.raises(SaleOperationNotPermittedError) as excinfo:
+            modify_sale(
+                sale=sale,
+                actor=outsider,
+                items=[{"item": item, "product": None, "quantity": 3}],
+            )
+
+        assert excinfo.value.codename == "sales.update"
+        assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
+
+    def test_modify_should_allow_owner_holding_sales_update(self) -> None:
+        """The base ``Usuario general`` grant is enough for a Vendor to edit."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 3}],
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+
+
+@pytest.mark.django_db
+class TestModifySaleVersion:
+    """``expected_version`` rejects a save made against a stale screen."""
+
+    def test_modify_should_increment_version_on_real_change(self) -> None:
+        """A genuine change bumps the version so other screens notice."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        assert sale.version == 1
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 3}],
+        )
+
+        assert sale.version == 2
+        assert Sale.objects.get(pk=sale.pk).version == 2
+
+    def test_modify_should_not_increment_version_when_nothing_changed(self) -> None:
+        """A no-op must not look like a change to a concurrent screen."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 2}],
+        )
+
+        assert sale.version == 1
+
+    def test_modify_should_reject_when_expected_version_is_stale(self) -> None:
+        """A submission built on an old screen is refused, not merged."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product1 = ProductFactory()
+        product2 = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(product1, 2, 1500), (product2, 1, 2000)],
+        )
+        item1 = SaleItem.objects.get(sale=sale, product=product1)
+        item2 = SaleItem.objects.get(sale=sale, product=product2)
+        stale_version = sale.version
+        # Someone else edits first.
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[
+                {"item": item1, "product": None, "quantity": 3},
+                {"item": item2, "product": None, "quantity": 1},
+            ],
+        )
+
+        with pytest.raises(SaleVersionConflictError) as excinfo:
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item2, "product": None, "quantity": 4}],
+                expected_version=stale_version,
+            )
+
+        assert excinfo.value.expected == stale_version
+        assert excinfo.value.current == 2
+        assert SaleItem.objects.get(sale=sale, product=product2).quantity == 1
+
+    def test_modify_should_accept_when_expected_version_matches(self) -> None:
+        """The same version the screen read is accepted."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 3}],
+            expected_version=sale.version,
+        )
+
+        assert sale.version == 2
+
+    def test_modify_should_skip_version_check_when_not_provided(self) -> None:
+        """``None`` keeps direct service callers (tests, scripts) simple."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 4}],
+            expected_version=None,
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+
+
+@pytest.mark.django_db
+class TestQuantityCeiling:
+    """The per-line cap is a business rule owned by the service."""
+
+    def test_modify_should_reject_quantity_above_maximum(self) -> None:
+        """A line above ``MAX_ITEM_QUANTITY`` is refused with the cap stated."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        with pytest.raises(QuantityAboveMaximumError) as excinfo:
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[
+                    {"item": item, "product": None, "quantity": MAX_ITEM_QUANTITY + 1}
+                ],
+            )
+
+        assert excinfo.value.maximum == MAX_ITEM_QUANTITY
+        assert SaleItem.objects.get(sale=sale, product=product).quantity == 1
+
+    def test_modify_should_accept_quantity_at_maximum(self) -> None:
+        """The cap itself is a legal quantity, not an exclusive bound."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": MAX_ITEM_QUANTITY}],
+        )
+
+        assert sale.total == 1500 * MAX_ITEM_QUANTITY
+
+
+@pytest.mark.django_db
+class TestCancelSaleReason:
+    """A cancellation records why, and ``otro`` needs an explanation."""
+
+    def test_cancel_should_store_reason_and_notes(self) -> None:
+        """Reason and note are persisted on the cancelled Sale."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.OTHER,
+            notes="  El cliente devolvio la mercancia.  ",
+        )
+
+        sale.refresh_from_db()
+        assert sale.cancel_reason == Sale.CancellationReason.OTHER
+        assert sale.cancel_notes == "El cliente devolvio la mercancia."
+
+    def test_cancel_should_reject_other_without_notes(self) -> None:
+        """``otro`` with no note is an unexplainable cancellation."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+
+        with pytest.raises(InvalidCancellationReasonError):
+            cancel_sale(
+                sale=sale,
+                actor=vendor,
+                reason=Sale.CancellationReason.OTHER,
+                notes="   ",
+            )
+
+        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+
+    def test_cancel_should_reject_reason_outside_vocabulary(self) -> None:
+        """A reason outside the closed vocabulary is not accepted."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+
+        with pytest.raises(InvalidCancellationReasonError):
+            cancel_sale(sale=sale, actor=vendor, reason="porque_si")
+
+        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+
+    def test_cancel_should_increment_version_on_transition(self) -> None:
+        """The state change is a real change, so the version moves."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        assert sale.version == 1
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        assert sale.version == 2
+        assert Sale.objects.get(pk=sale.pk).version == 2
+
+    def test_cancel_should_not_increment_version_when_already_cancelled(
+        self,
+    ) -> None:
+        """The idempotent second submit does not manufacture a change."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        assert Sale.objects.get(pk=sale.pk).version == 2
+
+    def test_cancel_should_reject_when_actor_lacks_sales_cancel(self) -> None:
+        """A User without ``sales.cancel`` is denied at the service call."""
+        vendor = VendorFactory()
+        outsider = UserFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        outsider.groups.clear()
+
+        with pytest.raises(SaleOperationNotPermittedError) as excinfo:
+            cancel_sale(
+                sale=sale,
+                actor=outsider,
+                reason=Sale.CancellationReason.VENTA_DUPLICADA,
+            )
+
+        assert excinfo.value.codename == "sales.cancel"
+        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE

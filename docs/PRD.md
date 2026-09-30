@@ -302,6 +302,7 @@ FR-029  Una lista de precios asignada a uno o más clientes no puede desactivars
 FR-030  El sistema permite un máximo de 5 listas de precios activas a la vez (la lista predeterminada cuenta dentro del cupo); crear o reactivar una lista cuando el cupo está lleno debe rechazarse.
 FR-031  El campo NIT de un Cliente es opcional. Si se proporciona, debe tener un dígito de verificación válido según el algoritmo oficial colombiano de NIT, y el valor se almacena normalizado (solo dígitos, conservando el dígito de verificación como último dígito).
 FR-032  El campo teléfono de un Cliente es opcional. Si se proporciona, debe ser un número telefónico colombiano válido conforme al plan de numeración vigente, y el valor se almacena normalizado en formato E.164.
+FR-033  El comprobante de venta debe seguir siendo legible y fiel aunque el cliente, el producto o el vendedor cambien después de registrada la venta. Para ello, la venta congela en el momento de crearse los datos que identifican a esas personas y productos (nombre comercial, nombre completo, NIT, dirección, departamento, municipio, teléfono del cliente; nombre del vendedor; nombre y código del producto), y el comprobante se genera leyendo esas copias congeladas, no consultando las entidades actuales.
 ```
 
 ---
@@ -327,6 +328,13 @@ BR-015  En ningún momento pueden existir más de 5 listas de precios activas (l
 BR-016  Una lista de precios desactivada puede reactivarse si hay cupo disponible; las listas inactivas no consumen cupo.
 BR-017  El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (dígito de verificación correcto para el NIT, número colombiano válido para el teléfono). Un valor inválido rechaza el guardado; no existe modo de "guardar con advertencia".
 BR-018  El departamento y el municipio de un Cliente son opcionales, pero no independientes: si se informa el municipio, el departamento es obligatorio; ambos deben existir en el catálogo DIVIPOLA y el municipio debe pertenecer al departamento informado. Un valor inválido rechaza el guardado. Ambos se almacenan con la grafía del catálogo.
+BR-019  Los datos congelados de una venta (FR-033) son de solo lectura una vez creada la venta: ninguna modificación posterior del cliente, del producto o del vendedor los reescribe. En particular, modificar o anular una venta no altera sus datos congelados.
+BR-020  Registrar una venta es idempotente: un reintento de la misma confirmación (doble toque, refresco, conexión inestable) devuelve la venta ya creada en lugar de crear una segunda venta y consumir un segundo número de comprobante. La clave que identifica la confirmación se crea junto con el carrito, se reutiliza en cada reintento y se descarta al confirmar; solo el vendedor que la creó puede reutilizarla.
+BR-021  Todos los valores monetarios de una venta (total de la venta, precio unitario y subtotal de cada línea) son enteros de pesos colombianos. Las fracciones de peso no se redondean ni se truncan: se rechazan.
+BR-022  La cantidad de una línea de venta es un entero entre 1 y 999 unidades. Una cantidad fuera de ese rango rechaza la venta o la modificación.
+BR-023  Anular una venta exige indicar un motivo de la lista cerrada (error al registrar, venta duplicada, el cliente rechazó el pedido, otro); el motivo "otro" exige además una nota. La anulación es irreversible en el MVP: una venta anulada queda de solo lectura y no puede modificarse.
+BR-024  Al modificar una venta, el cliente no puede cambiarse y los precios de las líneas existentes permanecen congelados; solo las líneas nuevas se valoran con el precio vigente. Se permite quitar líneas, pero la venta debe conservar al menos un producto.
+BR-025  Modificar una venta es concurrente: cada modificación se realiza sobre una copia que el sistema comprueba contra la versión de la venta al momento de guardarla. Si otra modificación se guardó primero, la segunda se rechaza indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario.
 ```
 
 ---
@@ -359,8 +367,8 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Producto**: snack vendible. Atributos: id (UUID7), código (opcional), nombre, descripción (opcional), foto (opcional), estado (activo/inactivo).
 - **Lista de precios**: agrupación de precios por producto, asignable a uno o más clientes. Atributos: id, nombre, es_predeterminada (booleano), estado (activo/inactivo).
 - **Precio de lista**: relación entre Lista de precios y Producto, con el valor del precio. No todo producto tiene precio en toda lista.
-- **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total.
-- **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal.
+- **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total (pesos enteros), versión (control de cambios concurrentes), clave de idempotencia, modalidad de pago y motivo/nota de anulación. Además congela los datos del cliente y del vendedor que el comprobante muestra (FR-033).
+- **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal, y una copia congelada del nombre y código del producto.
 - **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
 - **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
 
@@ -548,6 +556,46 @@ Then el sistema registra la venta con estado "activa", calcula el total correcta
 Given una venta registrada por el vendedor A
 When el vendedor B intenta modificarla o anularla
 Then el sistema deniega la acción
+
+Given una venta registrada y un cliente ya renombrado o desactivado después
+When el vendedor o el administrador abre el comprobante de esa venta
+Then el comprobante muestra el nombre comercial, el nombre del producto y el nombre del vendedor tal como estaban al momento de la venta
+
+Given una confirmación de venta que ya fue exitosa
+When el vendedor reintenta la misma confirmación (doble toque, refresco, conexión inestable)
+Then el sistema devuelve la venta ya creada y no genera un segundo número de comprobante
+
+Given dos confirmaciones simultáneas de la misma venta en curso
+When ambas llegan al servidor
+Then el sistema registra una sola venta y un solo comprobante
+
+Given una venta que otro usuario ya modificó
+When el vendedor guarda su versión anterior de esa venta
+Then el sistema rechaza la acción indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario
+
+Given una venta con líneas y un producto que se debe quitar por error
+When el vendedor modifica la venta y deja al menos una línea
+Then el sistema guarda la venta sin esa línea, sin alterar los precios de las líneas que permanecen
+
+Given una venta con una única línea
+When el vendedor intenta quitarla
+Then el sistema rechaza la acción porque una venta no puede quedar sin productos
+
+Given una venta a la que el vendedor quiere anular
+When no elige un motivo de la lista cerrada
+Then el sistema rechaza la acción
+
+Given una venta a la que el vendedor elige el motivo "otro" sin escribir una nota
+When intenta anularla
+Then el sistema rechaza la acción
+
+Given una venta anulada
+When el vendedor o el administrador la consulta
+Then aparece de solo lectura y no ofrece ninguna acción de modificación
+
+Given una línea de venta con cantidad 0, 1000 o un valor fraccionario
+When el vendedor confirma o modifica la venta
+Then el sistema rechaza la acción sin truncar ni redondear el valor
 
 Given una venta registrada por el vendedor A
 When el vendedor A la anula

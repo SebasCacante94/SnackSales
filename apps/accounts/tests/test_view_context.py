@@ -51,7 +51,6 @@ def _register_sale(vendor: User) -> Sale:
         actor=vendor,
         client=client_obj,
         items=[{"product": product, "quantity": 2}],
-        render_snapshot=lambda _s: "<p>comprobante</p>",
     )
 
 

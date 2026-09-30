@@ -103,8 +103,14 @@ def test_dashboard_metrics_when_current_month_boundary_should_not_leak() -> None
 
 
 def test_dashboard_metrics_should_be_typed_and_money_as_decimal() -> None:
-    _sale_in_current_month(total=Decimal("1234.56"))
-    _sale_in_current_month(total=Decimal("765.44"))
+    """Money is whole COP on every Sale, and the aggregate never becomes a float.
+
+    ``Sale.total`` is an integer number of pesos, so the fixtures are whole
+    pesos too; the aggregation coerces to ``Decimal`` so the dashboard can
+    scale for a future currency without changing its type mid-flight.
+    """
+    _sale_in_current_month(total=1234)
+    _sale_in_current_month(total=766)
 
     metrics = dashboard_metrics()
 

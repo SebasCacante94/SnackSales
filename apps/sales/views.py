@@ -8,15 +8,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from typing import Any, TypedDict, cast
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, DecimalField, QuerySet, Sum
+from django.db.models import Count, QuerySet, Sum
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -25,6 +23,7 @@ from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
+    has_permission,
     require_catalog_permission,
 )
 from apps.customers.models import Client
@@ -37,13 +36,17 @@ from apps.pricing.services import (
 from apps.products.models import Product
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
-    CannotRemoveExistingSaleItemError,
     InactiveClientError,
     InactiveProductForSaleError,
+    InvalidCancellationReasonError,
     ProductAlreadyInSaleError,
+    QuantityAboveMaximumError,
     SaleNotOwnedByVendorError,
+    SaleOperationNotPermittedError,
+    SaleVersionConflictError,
 )
 from apps.sales.forms import (
+    CancelSaleForm,
     ClientSearchForm,
     ModifySaleForm,
     ProductSearchForm,
@@ -68,6 +71,16 @@ SALES_VIEW_PERMISSION: list[ViewDecorator] = [
 SALES_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("sales.create"),
+]
+
+SALES_UPDATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("sales.update"),
+]
+
+SALES_CANCEL_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("sales.cancel"),
 ]
 
 SESSION_CART_KEY = "sale_cart"
@@ -119,9 +132,10 @@ def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
     """Return the in-progress sale cart from the session, or None.
 
     Every agent-facing view reads/writes the cart through this accessor so
-    the shape is defined in one place. The cart is ``{"client_id": str,
-    "items": {product_id_str: quantity_int}}``. Returns None when no cart
-    exists yet in the session.
+    the shape is defined in one place. The cart is
+    ``{"client_id": str, "items": {product_id_str: quantity_int},
+    "idempotency_key": str}``. Returns None when no cart exists yet in the
+    session.
     """
     cart = request.session.get(SESSION_CART_KEY)
     if not isinstance(cart, dict) or not cart:
@@ -129,14 +143,51 @@ def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
     return cart
 
 
+def _ensure_idempotency_key(cart: dict[str, Any]) -> str:
+    """Return the cart's idempotency key, minting one when it has none.
+
+    The key lives with the cart rather than in the submitted form: a Vendor
+    whose confirmation POST is retried (double tap, flaky connection, a
+    refresh) sends the same key and gets the already-registered Sale back
+    instead of a second one. It is minted when the cart is first persisted -
+    before any confirmation can be sent - rather than at confirmation time,
+    so two confirmations that race before either response has been written
+    already carry the same key. The key is reused for every retry of that
+    cart and disappears with the cart.
+
+    Args:
+        cart: The cart about to be persisted or read, mutated in place when a
+            key has to be minted.
+
+    Returns:
+        The cart's idempotency key.
+    """
+    key = cart.get("idempotency_key")
+    if not isinstance(key, str) or not key:
+        key = uuid.uuid4().hex
+        cart["idempotency_key"] = key
+    return key
+
+
 def _set_cart(request: HttpRequest, cart: dict[str, Any]) -> None:
-    """Persist the in-progress sale cart into the session."""
+    """Persist the in-progress sale cart into the session.
+
+    Every persisted cart carries an idempotency key, so a confirmation always
+    has one to send even if the cart was created before this cart was
+    confirmed for the first time.
+    """
+    _ensure_idempotency_key(cart)
     request.session[SESSION_CART_KEY] = cart
     request.session.modified = True
 
 
 def _clear_cart(request: HttpRequest) -> None:
-    """Remove the in-progress sale cart from the session."""
+    """Remove the in-progress sale cart from the session.
+
+    This also retires the cart's ``idempotency_key``: the next cart gets a
+    fresh one, so a replayed confirmation for the finished cart can never
+    resurrect it as a second Sale.
+    """
     request.session.pop(SESSION_CART_KEY, None)
     request.session.modified = True
 
@@ -247,13 +298,17 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
 
     Prices are per-Client, so choosing a different Client discards any
     previously carted items (they belong to the previous Client's price
-    resolution and are meaningless for the new one).
+    resolution and are meaningless for the new one). It also retires the
+    cart's idempotency key, because a key that already produced a Sale must
+    never be reused for a different set of lines: the emptied key makes
+    ``_set_cart`` mint a fresh one for the new Client.
     """
     cart = _get_cart(request) or {"client_id": "", "items": {}}
     previous_client = cart.get("client_id")
-    cart["client_id"] = str(client.pk)
     if previous_client != str(client.pk):
         cart["items"] = {}
+        cart["idempotency_key"] = ""
+    cart["client_id"] = str(client.pk)
     _set_cart(request, cart)
 
 
@@ -476,21 +531,31 @@ class VendorConfirmSaleView(View):
     Re-validates the Client as active at confirmation time (US 37-38): if
     the Client was deactivated after being selected, ``InactiveClientError``
     is surfaced as a clear message and the sale is blocked - it is never
-    silently created with stale data. On success the cart is cleared and the
-    generated Receipt is displayed immediately.
+    silently created with stale data. Products are re-checked for the same
+    reason: one deactivated or unpriced since the cart was filled blocks the
+    confirmation instead of being dropped from the registered Sale
+    (BR-006). The authoritative prices are resolved inside the service, not
+    reused from the cart.
+
+    The confirmation carries the cart's idempotency key, so a retried submit
+    (double tap, refresh, flaky connection) returns the Sale already
+    registered under that key rather than registering a second one and
+    consuming a second receipt number. On success the cart - key included -
+    is cleared, so the next sale starts from a fresh key.
     """
 
     def post(self, request: HttpRequest) -> HttpResponse:
         """Process the sale confirmation."""
+        cart = _get_cart(request)
         summary = _cart_summary(request)
-        if summary is None:
+        if cart is None or summary is None:
             return redirect("sales:create")
         if summary["unavailable"]:
             names = ", ".join(p.name for p in summary["unavailable"])
             messages.error(
                 request,
-                "Estos productos ya no tienen precio para el cliente y deben "
-                f"quitarse de la venta: {names}.",
+                "Estos productos ya no están disponibles para el cliente y "
+                f"deben quitarse de la venta: {names}.",
             )
             return redirect("sales:create")
         if not summary["lines"]:
@@ -500,16 +565,14 @@ class VendorConfirmSaleView(View):
             {"product": line["product"], "quantity": line["quantity"]}
             for line in summary["lines"]
         ]
+        idempotency_key = _ensure_idempotency_key(cart)
+        _set_cart(request, cart)
         try:
             sale = register_sale(
                 actor=cast(User, request.user),
                 client=summary["client"],
                 items=items,
-                render_snapshot=lambda s: render_to_string(
-                    "sales/admin_sale_receipt.html",
-                    {"sale": s},
-                    request=request,
-                ),
+                idempotency_key=idempotency_key,
             )
         except InactiveClientError as exc:
             messages.error(
@@ -519,10 +582,20 @@ class VendorConfirmSaleView(View):
             )
             _clear_cart(request)
             return redirect("sales:create")
-        except UnresolvablePriceError as exc:
+        except InactiveProductForSaleError as exc:
+            messages.error(request, str(exc))
+            return redirect("sales:create")
+        except SaleNotOwnedByVendorError:
+            # The key was minted for a different user (a reused or forged
+            # session): drop the cart rather than leak anything about the
+            # Sale it points at.
+            _clear_cart(request)
+            messages.error(request, "No se pudo confirmar la venta. Intenta de nuevo.")
+            return redirect("sales:create")
+        except (UnresolvablePriceError, QuantityAboveMaximumError) as exc:
             messages.error(
                 request,
-                f"{exc} Revise los precios de los productos en el carrito.",
+                f"{exc} Revise los productos del carrito.",
             )
             return redirect("sales:create")
         _clear_cart(request)
@@ -645,9 +718,11 @@ def _added_product_rows(
 def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
     """Build the service-level target lines from a validated modify form.
 
-    Every original SaleItem contributes a line (its frozen ``unit_price`` is
-    edited in place by the service) and each validated added product
-    contributes a new line. The service is the authority on availability and
+    Every existing SaleItem the submission did not remove contributes a line
+    (its frozen ``unit_price`` is edited in place by the service) and each
+    validated added product contributes a new line. Lines the Vendor marked
+    for removal are simply absent from the target, which is how the service
+    learns to drop them. The service is the authority on availability and
     prices; this only assembles the input it expects.
 
     Args:
@@ -657,7 +732,7 @@ def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
         The ``SaleItemUpdate`` list for ``modify_sale``.
     """
     items: list[SaleItemUpdate] = []
-    for item in form.existing_items:
+    for item in form.kept_items:
         items.append(
             {
                 "item": item,
@@ -706,28 +781,40 @@ class VendorSaleDetailView(View):
 
     Shows the line items with product, quantity, frozen unit_price, and
     subtotal. Modification and cancellation actions are offered only while
-    the Sale is not cancelled (cancelled sales are read-only everywhere).
+    the Sale is not cancelled (cancelled sales are read-only everywhere) and
+    only to an actor who effectively holds ``sales.update`` / ``sales.cancel``
+    - the buttons are hidden, the service still refuses.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render one of the current Vendor's sales in detail."""
         sale = _load_sale_for_actor(request, pk)
-        ctx = {"sale": sale}
+        user = cast(User, request.user)
+        ctx = {
+            "sale": sale,
+            "can_update": has_permission(user, "sales.update"),
+            "can_cancel": has_permission(user, "sales.cancel"),
+        }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
 
 
-@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+@method_decorator(SALES_UPDATE_PERMISSION, name="dispatch")
 class VendorModifySaleView(View):
-    """Edit an existing Sale's quantities and add new Product lines (US 43-46).
+    """Edit an existing Sale's quantities, drop lines, and add new ones (US 43-46).
 
-    The target state is submitted as one form: each original SaleItem has a
-    quantity field (its ``unit_price`` stays frozen), and newly added
-    Products are submitted as ``new_qty_<product_pk>`` inputs built
-    client-side. The whole target is validated by ``ModifySaleForm`` and
-    applied atomically by ``modify_sale``; a failed submission re-renders
-    the page with the submitted values preserved. Cancelled sales are
-    read-only and redirect to the detail page.
+    The target state is submitted as one form: each existing SaleItem has a
+    quantity field (its ``unit_price`` stays frozen) and a remove checkbox,
+    and newly added Products are submitted as ``new_qty_<product_pk>``
+    inputs built client-side. The whole target is validated by
+    ``ModifySaleForm`` and applied atomically by ``modify_sale``; a failed
+    submission re-renders the page with the submitted values preserved.
+    Cancelled sales are read-only and redirect to the detail page.
+
+    The form also carries the ``Sale.version`` the screen read. If the sale
+    changed underneath (another tab, another person), ``modify_sale`` rejects
+    the save instead of overwriting it, and the Vendor is sent to the detail
+    page to reload.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -766,16 +853,22 @@ class VendorModifySaleView(View):
                 sale=sale,
                 actor=cast(User, request.user),
                 items=_target_items(form),
+                expected_version=form.cleaned_data["version"],
             )
+        except SaleOperationNotPermittedError:
+            raise Http404("No se encontró la venta.") from None
         except SaleNotOwnedByVendorError:
             raise Http404("No se encontró la venta.") from None
+        except SaleVersionConflictError as exc:
+            messages.error(request, str(exc))
+            return redirect("sales:detail", pk=sale.pk)
         except CannotModifyCancelledSaleError as exc:
             messages.error(request, str(exc))
             return redirect("sales:detail", pk=sale.pk)
         except (
-            CannotRemoveExistingSaleItemError,
             InactiveProductForSaleError,
             ProductAlreadyInSaleError,
+            QuantityAboveMaximumError,
         ) as exc:
             messages.error(request, str(exc))
             return self._render_invalid(request, sale, form)
@@ -832,11 +925,15 @@ class VendorModifySaleView(View):
         ctx: dict[str, Any] = {
             "sale": sale,
             "form": form,
+            "version_field": form["version"],
             "existing_rows": [
                 {
                     "item": item,
                     "field": form[f"item_qty_{item.pk}"],
                     "field_name": f"item_qty_{item.pk}",
+                    "remove_field": form[f"remove_item_{item.pk}"],
+                    "remove_field_name": f"remove_item_{item.pk}",
+                    "is_removed": form.is_removed(item),
                 }
                 for item in form.existing_items
             ],
@@ -876,28 +973,59 @@ class ModifyProductListView(View):
         )
 
 
-@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+@method_decorator(SALES_CANCEL_PERMISSION, name="dispatch")
 class VendorCancelSaleView(View):
-    """Cancel one of the current Vendor's Sales (US 48).
+    """Cancel a Sale, collecting why before doing it (US 48).
+
+    A dedicated screen rather than a bare "are you sure?": a cancellation
+    cannot be undone, and a cancellation nobody can explain is not
+    auditable, so the reason is captured here and re-validated under the row
+    lock by ``cancel_sale``. The detail page reaches this screen through the
+    shared confirmation dialog, so the irreversible consequence is stated
+    once and the reason is chosen deliberately.
 
     A cancellation is a status change only; the Sale, its items, and its
     Receipt remain in history. Cancelling an already-cancelled Sale is a
     no-op that just redirects to the detail page.
     """
 
-    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Process the sale cancellation."""
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the cancellation screen with its reason form."""
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
             return redirect("sales:detail", pk=sale.pk)
+        form = CancelSaleForm(initial={"reason": sale.cancel_reason})
+        ctx = {"sale": sale, "form": form}
+        ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
+        return render(request, "sales/cancel.html", ctx)
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Process the cancellation with its reason."""
+        sale = _load_sale_for_actor(request, pk)
+        if sale.status == Sale.Status.CANCELLED:
+            return redirect("sales:detail", pk=sale.pk)
+        form = CancelSaleForm(request.POST)
+        if not form.is_valid():
+            ctx = {"sale": sale, "form": form}
+            ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
+            return render(request, "sales/cancel.html", ctx, status=400)
         try:
             cancel_sale(
                 sale=sale,
                 actor=cast(User, request.user),
+                reason=form.cleaned_data["reason"],
+                notes=form.cleaned_data.get("notes", ""),
             )
+        except SaleOperationNotPermittedError:
+            raise Http404("No se encontró la venta.") from None
         except SaleNotOwnedByVendorError:
             raise Http404("No se encontró la venta.") from None
-        messages.success(request, "La venta fue cancelada.")
+        except InvalidCancellationReasonError as exc:
+            form.add_error(None, str(exc))
+            ctx = {"sale": sale, "form": form}
+            ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
+            return render(request, "sales/cancel.html", ctx, status=400)
+        messages.success(request, "La venta fue anulada.")
         return redirect("sales:detail", pk=sale.pk)
 
 
@@ -954,15 +1082,14 @@ def _apply_filters(queryset: QuerySet[Sale], form: SalesFilterForm) -> QuerySet[
 def _compute_totals(queryset: QuerySet[Sale]) -> dict[str, int]:
     """Compute aggregate count and total amount for a filtered queryset.
 
-    Returns a dict with ``count`` (int) and ``total`` (int, whole COP pesos).
+    ``Sale.total`` is whole COP, so the sum is already an integer: no
+    ``Decimal``/``float`` ever touches a money value.
+
+    Returns:
+        A dict with ``count`` (int) and ``total`` (int, whole COP pesos).
     """
-    agg = queryset.aggregate(
-        count=Count("id"),
-        total=Sum("total", default=Decimal("0"), output_field=DecimalField()),
-    )
-    count = int(agg["count"] or 0)
-    total = int(agg["total"] or 0)
-    return {"count": count, "total": total}
+    agg = queryset.aggregate(count=Count("id"), total=Sum("total", default=0))
+    return {"count": int(agg["count"] or 0), "total": int(agg["total"] or 0)}
 
 
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
@@ -992,7 +1119,12 @@ class AdminSalesListView(View):
 
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
 class AdminSaleDetailView(View):
-    """Detail view for a single sale, showing all line items."""
+    """Detail view for a single sale, showing all line items.
+
+    The cancellation trigger is offered to an Administrator who holds
+    ``sales.cancel``: FR-021 lets an Administrator act on any Sale, and the
+    same dedicated cancellation screen serves both roles.
+    """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render sale detail with all SaleItems."""
@@ -1002,7 +1134,10 @@ class AdminSaleDetailView(View):
             ),
             pk=pk,
         )
-        ctx = {"sale": sale}
+        ctx = {
+            "sale": sale,
+            "can_cancel": has_permission(cast(User, request.user), "sales.cancel"),
+        }
         ctx.update(_shell_context(request, "sales:admin_sales_list", "Venta"))
         return render(
             request,
@@ -1022,10 +1157,9 @@ class AdminSaleReceiptView(View):
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render the receipt for a given sale.
 
-        The receipt is a print artifact and the exact template used as the
-        immutable ``html_content`` snapshot at registration time (rendered
-        standalone with only ``{"sale": ...}`` context), so it intentionally
-        stays outside the Application Shell.
+        The receipt is a print artifact rendered at read time from the frozen
+        data on the Sale and its SaleItems (ADR 0010), so it intentionally
+        stays outside the Application Shell and needs no sidebar or messages.
         """
         sale = get_object_or_404(
             Sale.objects.select_related(

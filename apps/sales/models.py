@@ -3,23 +3,46 @@
 A Sale is the core business object: a Vendor registers a sale to a Client,
 resolves prices, and atomically generates a Receipt as proof of the
 transaction.
-"""
 
-from decimal import Decimal
+The Receipt is the business's accounting source of truth, so every
+identifying value it displays is frozen on the Sale / SaleItem when the row
+is created and never refreshed afterwards (ADR 0010). The original foreign
+keys are kept: the snapshot is what the receipt *displays*, the foreign key
+is what the system *relates*.
+"""
 
 from django.db import models
 
 from core.models import UUIDModel
+
+#: Upper bound on a single line's quantity. A floor of 1 is a data-integrity
+#: invariant and is enforced by a database CheckConstraint; 999 is a business
+#: rule and is enforced by ``apps.sales.services`` (deliberate asymmetry: 0 is
+#: corruption, 999 is a decision).
+MAX_ITEM_QUANTITY = 999
 
 
 class Sale(UUIDModel):
     """A sale transaction between a Vendor and a Client.
 
     Attributes:
-        client: The client receiving the sale.
+        client: The client receiving the sale. Immutable after registration.
         vendor: The vendor who registered the sale.
         status: Current lifecycle state (active, modified, cancelled).
-        total: Computed total of all sale items.
+        total: Computed total of all sale items, in whole COP.
+        version: Optimistic-concurrency counter, incremented only on a real
+            change. The editing screen sends the version it read so a stale
+            save is rejected instead of silently overwriting someone else.
+        idempotency_key: Client-generated key identifying one confirmation
+            attempt, so a repeated submit returns the already-created Sale
+            instead of registering a second one.
+        payment_method: How the sale was paid. Only ``cash`` exists in the
+            MVP; the enum exists so adding a method later is a data change,
+            not a schema redesign.
+        cancel_reason / cancel_notes: Why the sale was cancelled. ``notes``
+            is required when ``cancel_reason`` is ``otro``.
+        client_* / vendor_full_name: Frozen copies of the identifying data the
+            Receipt displays (ADR 0010). Never refreshed.
         created_at: Timestamp when the sale was registered.
         updated_at: Timestamp of the last modification.
     """
@@ -30,6 +53,28 @@ class Sale(UUIDModel):
         ACTIVE = "active", "Activa"
         MODIFIED = "modified", "Modificada"
         CANCELLED = "cancelled", "Cancelada"
+
+    class PaymentMethod(models.TextChoices):
+        """How a Sale was paid.
+
+        BR-001: payment is always immediate, and the only instrument in the
+        MVP is cash. A second member is added when the business confirms the
+        need, not in advance.
+        """
+
+        CASH = "cash", "Efectivo"
+
+    class CancellationReason(models.TextChoices):
+        """Why a Sale was moved to ``cancelled``.
+
+        A closed vocabulary, because a cancellation that cannot be explained
+        is not auditable. ``OTHER`` additionally requires ``cancel_notes``.
+        """
+
+        ERROR_AL_REGISTRAR = "error_al_registrar", "Error al registrar"
+        VENTA_DUPLICADA = "venta_duplicada", "Venta duplicada"
+        CLIENTE_RECHAZO = "cliente_rechazo", "Cliente rechazó el pedido"
+        OTHER = "otro", "Otro"
 
     client = models.ForeignKey(
         "customers.Client",
@@ -49,11 +94,90 @@ class Sale(UUIDModel):
         choices=Status.choices,
         default=Status.ACTIVE,
     )
-    total = models.DecimalField(
+    total = models.PositiveIntegerField(
         "total",
-        max_digits=12,
-        decimal_places=2,
-        default=Decimal("0"),
+        default=0,
+        help_text="Total de la venta en pesos enteros (COP).",
+    )
+    version = models.PositiveIntegerField(
+        "versión",
+        default=1,
+        help_text="Se incrementa solo ante un cambio real de la venta.",
+    )
+    idempotency_key = models.CharField(
+        "clave de idempotencia",
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        help_text="Clave del intento de confirmación; única en la base de datos.",
+    )
+    payment_method = models.CharField(
+        "forma de pago",
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    cancel_reason = models.CharField(
+        "motivo de anulación",
+        max_length=30,
+        choices=CancellationReason.choices,
+        blank=True,
+        default="",
+        help_text="Vacío mientras la venta no esté anulada.",
+    )
+    cancel_notes = models.TextField(
+        "notas de anulación",
+        blank=True,
+        default="",
+        help_text="Obligatoria cuando el motivo es «otro».",
+    )
+    client_business_name = models.CharField(
+        "nombre comercial del cliente (histórico)",
+        max_length=200,
+        blank=True,
+        default="",
+    )
+    client_full_name = models.CharField(
+        "nombre del contacto del cliente (histórico)",
+        max_length=500,
+        blank=True,
+        default="",
+    )
+    client_nit = models.CharField(
+        "NIT del cliente (histórico)",
+        max_length=30,
+        blank=True,
+        default="",
+    )
+    client_address = models.TextField(
+        "dirección del cliente (histórica)",
+        blank=True,
+        default="",
+    )
+    client_department = models.CharField(
+        "departamento del cliente (histórico)",
+        max_length=100,
+        blank=True,
+        default="",
+    )
+    client_municipality = models.CharField(
+        "municipio del cliente (histórico)",
+        max_length=100,
+        blank=True,
+        default="",
+    )
+    client_phone = models.CharField(
+        "teléfono del cliente (histórico)",
+        max_length=30,
+        blank=True,
+        default="",
+    )
+    vendor_full_name = models.CharField(
+        "nombre del vendedor (histórico)",
+        max_length=320,
+        blank=True,
+        default="",
     )
     created_at = models.DateTimeField(
         "fecha de creación",
@@ -87,9 +211,12 @@ class SaleItem(UUIDModel):
     Attributes:
         sale: The parent sale.
         product: The product sold.
-        quantity: Number of units sold.
-        unit_price: Price per unit, frozen at sale creation time (BR-005).
-        subtotal: quantity * unit_price.
+        quantity: Number of units sold, between 1 and ``MAX_ITEM_QUANTITY``.
+        unit_price: Price per unit in whole COP, frozen at the moment the
+            line was created (BR-005) and never recalculated.
+        subtotal: ``quantity * unit_price``, in whole COP.
+        product_name / product_code: Frozen copy of the Product's identifying
+            data, taken when the line is created (ADR 0010). Never refreshed.
     """
 
     sale = models.ForeignKey(
@@ -107,16 +234,24 @@ class SaleItem(UUIDModel):
     quantity = models.PositiveIntegerField(
         "cantidad",
     )
-    unit_price = models.DecimalField(
+    unit_price = models.PositiveIntegerField(
         "precio unitario",
-        max_digits=10,
-        decimal_places=2,
-        help_text="Precio congelado al momento de la venta.",
+        help_text="Precio congelado en pesos enteros al momento de crear la línea.",
     )
-    subtotal = models.DecimalField(
+    subtotal = models.PositiveIntegerField(
         "subtotal",
-        max_digits=12,
-        decimal_places=2,
+    )
+    product_name = models.CharField(
+        "nombre del producto (histórico)",
+        max_length=200,
+        blank=True,
+        default="",
+    )
+    product_code = models.CharField(
+        "código del producto (histórico)",
+        max_length=50,
+        blank=True,
+        default="",
     )
 
     class Meta:
@@ -125,7 +260,9 @@ class SaleItem(UUIDModel):
         A Product may appear at most once per Sale (a vendor adds a line per
         product, never two). The unique ``(sale, product)`` constraint is the
         database-level guard for that invariant. The quantity check keeps a
-        line item meaningful: a sale line always has at least one unit.
+        line item meaningful: a sale line always has at least one unit. There
+        is deliberately no upper-bound check - ``MAX_ITEM_QUANTITY`` is a
+        business rule owned by the service, not a data-integrity constraint.
         """
 
         verbose_name = "ítem de venta"
@@ -150,18 +287,19 @@ class Receipt(UUIDModel):
     """An internally-generated receipt for a completed Sale.
 
     Generated atomically in the same transaction that confirms the Sale.
-    The receipt number carries the ``YYYY-NNNNN`` format (FR-026/US 36):
+    The receipt number carries the ``YYYY-NNNNN`` format (user story 36):
     the four-digit year followed by a zero-padded, per-year sequential
     number that is never reused, even if the Sale is later cancelled.
+
+    The Receipt persists only its immutable *identity* - the number and the
+    moment it was issued. The document itself is rendered at read time from
+    the frozen data on the Sale and its SaleItems (ADR 0010); an earlier
+    design stored pre-rendered HTML in a ``html_content`` column, which no
+    view ever read and which froze the presentation along with the data.
 
     Attributes:
         sale: The sale this receipt documents (one-to-one).
         number: Sequential receipt number in ``YYYY-NNNNN`` format.
-        html_content: The rendered HTML snapshot of the receipt. Kept as
-            data so the document stays immutable and independent of later
-            template or model changes; rendering is a Presentation-layer
-            concern (AGENTS.md, services never render templates) and the
-            content is supplied to ``register_sale`` by the caller.
         generated_at: Timestamp of receipt generation.
     """
 
@@ -175,12 +313,6 @@ class Receipt(UUIDModel):
         "número",
         max_length=10,
         help_text="Formato AAAA-NNNNN (año - secuencial del año).",
-    )
-    html_content = models.TextField(
-        "contenido HTML",
-        blank=True,
-        default="",
-        help_text="Instantánea HTML del comprobante.",
     )
     generated_at = models.DateTimeField(
         "fecha de generación",

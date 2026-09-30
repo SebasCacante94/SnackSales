@@ -180,17 +180,56 @@ class TestCancelSaleAudit:
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.ERROR_AL_REGISTRAR,
+        )
         rows = AuditLog.objects.filter(
-            action=AuditLog.Action.SALE_CANCELLED, entity_id=sale.pk
+            action=AuditLog.Action.SALE_CANCELLED,
+            entity_id=sale.pk,
+            field="status",
         )
         assert rows.count() == 1
         row = rows.get()
         assert row.user_id == vendor.pk
-        assert row.field == "status"
         assert row.old_value == "active"
         assert row.new_value == "cancelled"
         assert row.entity_type == "sales.sale"
+
+    def test_cancel_should_record_the_reason(self) -> None:
+        """The reason is part of the record: an unexplained cancellation is
+        not auditable."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        sale = register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 1}],
+        )
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.OTHER,
+            notes="El cliente devolvió la mercadería.",
+        )
+
+        rows = AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_CANCELLED, entity_id=sale.pk
+        ).order_by("field")
+        assert [row.field for row in rows] == [
+            "cancel_notes",
+            "cancel_reason",
+            "status",
+        ]
+        by_field = {row.field: row for row in rows}
+        assert by_field["cancel_reason"].new_value == Sale.CancellationReason.OTHER
+        assert (
+            by_field["cancel_notes"].new_value == "El cliente devolvió la mercadería."
+        )
 
     def test_cancel_when_already_cancelled_should_emit_no_rows(self) -> None:
         """Cancelling a cancelled sale is a no-op and records nothing."""
@@ -203,7 +242,15 @@ class TestCancelSaleAudit:
             client=client,
             items=[{"product": product, "quantity": 1}],
         )
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
         before = AuditLog.objects.filter(entity_type="sales.sale").count()
-        cancel_sale(sale=sale, actor=vendor)
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
         assert AuditLog.objects.filter(entity_type="sales.sale").count() == before

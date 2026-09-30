@@ -18,7 +18,7 @@ from django.test import Client as HttpClient
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList
@@ -27,7 +27,8 @@ from apps.products.models import Product
 from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
-from apps.sales.services import cancel_sale, register_sale
+from apps.sales.services import cancel_sale, modify_sale, register_sale
+from tests.markup import confirm_trigger_count, page_body
 
 pytestmark = pytest.mark.django_db
 
@@ -79,8 +80,33 @@ def _registered_sale(
         actor=actor,
         client=client_obj,
         items=[{"product": product, "quantity": quantity}],
-        render_snapshot=lambda _s: "<p>comprobante</p>",
     )
+
+
+def _modify_payload(sale: Sale, **overrides: str) -> dict[str, str]:
+    """Build a modify POST body that keeps every line as it currently is.
+
+    The screen is submitted as a target state, so a test that only cares
+    about one line still has to send the others. ``overrides`` replaces
+    individual values by field name (``f"item_qty_{item.pk}"``,
+    ``f"new_qty_{product.pk}"``, ``f"remove_item_{item.pk}"``, ``version``).
+    """
+    payload: dict[str, str] = {"version": str(sale.version)}
+    for item in sale.items.all():
+        payload[f"item_qty_{item.pk}"] = str(item.quantity)
+    payload.update(overrides)
+    return payload
+
+
+def _cancelled(vendor: User, sale: Sale) -> Sale:
+    """Cancel ``sale`` through the service with a routine reason."""
+    cancel_sale(
+        sale=sale,
+        actor=vendor,
+        reason=Sale.CancellationReason.VENTA_DUPLICADA,
+    )
+    sale.refresh_from_db()
+    return sale
 
 
 def _content(response: HttpResponse) -> str:
@@ -100,7 +126,7 @@ class TestMySalesListRequiresPermission:
 
     def test_vendor_without_permission_gets_403(self) -> None:
         """A user without sales.view cannot access the list."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
         response = client.get(reverse("sales:my_sales"))
@@ -182,7 +208,7 @@ class TestVendorSaleDetailRequiresPermission:
 
     def test_vendor_without_permission_gets_403(self) -> None:
         """A user without sales.view cannot access a sale detail."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
         response = client.get(reverse("sales:detail", args=[ZERO_UUID]))
@@ -236,11 +262,11 @@ class TestVendorSaleDetailContent:
 
         client = _login_http_client()
         response = client.get(reverse("sales:detail", args=[sale.pk]))
-        content = _content(response)
+        body = page_body(_content(response))
 
-        assert "Modificar" in content
-        assert "Cancelar venta" in content
-        assert reverse("sales:cancel", args=[sale.pk]) in content
+        assert "Modificar" in body
+        assert reverse("sales:cancel", args=[sale.pk]) in body
+        assert "data-confirm-open" in body
 
     def test_detail_hides_actions_when_cancelled(self) -> None:
         """A cancelled Sale is read-only: no action is offered."""
@@ -249,7 +275,7 @@ class TestVendorSaleDetailContent:
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        cancel_sale(sale=sale, actor=vendor)
+        _cancelled(vendor, sale)
 
         client = _login_http_client()
         response = client.get(reverse("sales:detail", args=[sale.pk]))
@@ -317,7 +343,7 @@ class TestAdminModifyAnotherVendorSale:
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "5"},
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -336,17 +362,13 @@ class TestAdminModifyAnotherVendorSale:
         add_pricelist_item(client_obj.price_list, original, 1500)
         add_pricelist_item(client_obj.price_list, new_product, 2000)
         sale = _registered_sale(vendor, client_obj, original, quantity=2)
-        item = sale.items.get(product=original)
 
         AdminFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {
-                f"item_qty_{item.pk}": "2",
-                f"new_qty_{new_product.pk}": "3",
-            },
+            _modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
         )
 
         assert response.status_code == 302
@@ -372,12 +394,16 @@ class TestAdminCancelAnotherVendorSale:
         AdminFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
-        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.CLIENTE_RECHAZO},
+        )
 
         assert response.status_code == 302
         assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
         sale.refresh_from_db()
         assert sale.status == Sale.Status.CANCELLED
+        assert sale.cancel_reason == Sale.CancellationReason.CLIENTE_RECHAZO
 
     def test_admin_post_cancels_another_vendors_modified_sale(self) -> None:
         """An Administrator can cancel a Modified Sale registered by another Vendor."""
@@ -387,8 +413,6 @@ class TestAdminCancelAnotherVendorSale:
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
         item = sale.items.get(product=product)
-        from apps.sales.services import modify_sale
-
         modify_sale(
             sale=sale,
             actor=vendor,
@@ -400,7 +424,10 @@ class TestAdminCancelAnotherVendorSale:
         AdminFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
-        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.ERROR_AL_REGISTRAR},
+        )
 
         assert response.status_code == 302
         assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
@@ -420,7 +447,7 @@ class TestVendorModifyRequiresPermission:
 
     def test_vendor_without_permission_gets_403(self) -> None:
         """A user without sales.create cannot access the modify form."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
         response = client.get(reverse("sales:modify", args=[ZERO_UUID]))
@@ -454,7 +481,7 @@ class TestVendorModifyGet:
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        cancel_sale(sale=sale, actor=vendor)
+        _cancelled(vendor, sale)
 
         client = _login_http_client()
         response = client.get(reverse("sales:modify", args=[sale.pk]))
@@ -491,7 +518,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "5"},
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -513,7 +540,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "5"},
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -531,15 +558,11 @@ class TestVendorModifyPost:
         add_pricelist_item(client_obj.price_list, original, 1500)
         add_pricelist_item(client_obj.price_list, new_product, 2000)
         sale = _registered_sale(vendor, client_obj, original, quantity=2)
-        item = sale.items.get(product=original)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {
-                f"item_qty_{item.pk}": "2",
-                f"new_qty_{new_product.pk}": "3",
-            },
+            _modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
         )
 
         assert response.status_code == 302
@@ -557,13 +580,12 @@ class TestVendorModifyPost:
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        item = sale.items.get(product=product)
-        cancel_sale(sale=sale, actor=vendor)
+        _cancelled(vendor, sale)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "2"},
+            _modify_payload(sale),
         )
 
         assert response.status_code == 302
@@ -579,12 +601,10 @@ class TestVendorModifyPost:
         product = ProductFactory()
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor_b, client_obj, product, quantity=2)
-        item = sale.items.get(product=product)
 
         client = _login_http_client()
         response = client.post(
-            reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "2"},
+            reverse("sales:modify", args=[sale.pk]), _modify_payload(sale)
         )
         assert response.status_code == 404
 
@@ -600,7 +620,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "0"},
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
         )
 
         assert response.status_code == 400
@@ -608,8 +628,8 @@ class TestVendorModifyPost:
         assert "Guardar cambios" in content
         assert "mayor o igual a 1" in content
 
-    def test_post_rejects_removing_original_item(self) -> None:
-        """Omitting an original SaleItem from the submission is rejected."""
+    def test_post_removes_a_line_the_vendor_drops(self) -> None:
+        """A line can be dropped: the Vendor sells fewer units than registered."""
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
         p1 = ProductFactory(name="Papas Limón")
@@ -623,18 +643,54 @@ class TestVendorModifyPost:
                 {"product": p1, "quantity": 2},
                 {"product": p2, "quantity": 1},
             ],
-            render_snapshot=lambda _s: "<p>comprobante</p>",
         )
         kept_item = sale.items.get(product=p1)
+        dropped_item = sale.items.get(product=p2)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{kept_item.pk}": "2"},
+            _modify_payload(sale, **{f"remove_item_{dropped_item.pk}": "on"}),
+        )
+
+        assert response.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        assert [item.product_id for item in sale.items.all()] == [p1.pk]
+        assert kept_item.pk == sale.items.get().pk
+
+    def test_post_rejects_dropping_every_line(self) -> None:
+        """A Sale that keeps no product at all is rejected."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        p1 = ProductFactory(name="Papas Limón")
+        p2 = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, p1, 1500)
+        add_pricelist_item(client_obj.price_list, p2, 2000)
+        sale = register_sale(
+            actor=vendor,
+            client=client_obj,
+            items=[
+                {"product": p1, "quantity": 2},
+                {"product": p2, "quantity": 1},
+            ],
+        )
+
+        client = _login_http_client()
+        response = client.post(
+            reverse("sales:modify", args=[sale.pk]),
+            _modify_payload(
+                sale,
+                **{f"remove_item_{item.pk}": "on" for item in sale.items.all()},
+            ),
         )
 
         assert response.status_code == 400
-        assert "Este campo es obligatorio." in _content(response)
+        assert "al menos un producto" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.items.count() == 2
 
     def test_post_rejects_adding_inactive_product(self) -> None:
         """A deactivated Product cannot be newly added to a Sale."""
@@ -645,28 +701,55 @@ class TestVendorModifyPost:
         add_pricelist_item(client_obj.price_list, in_sale, 1500)
         add_pricelist_item(client_obj.price_list, inactive, 1500)
         sale = _registered_sale(vendor, client_obj, in_sale, quantity=2)
-        item = sale.items.get(product=in_sale)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {
-                f"item_qty_{item.pk}": "2",
-                f"new_qty_{inactive.pk}": "1",
-            },
+            _modify_payload(sale, **{f"new_qty_{inactive.pk}": "1"}),
         )
 
         assert response.status_code == 400
         assert "inactivo y no puede agregarse" in _content(response)
 
-    def test_post_modifies_quantity_of_inactive_product_already_in_sale(
+    def test_post_reduces_quantity_of_inactive_product_already_in_sale(
         self,
     ) -> None:
-        """A Product already on the Sale stays editable after deactivation.
+        """A Product already on the Sale can still be reduced after deactivation.
 
-        Deactivation only blocks newly added lines: historical Sale content
-        remains part of the Sale and its quantity can still change during
-        modification (ticket 09 / US 45).
+        Historical Sale content stays part of the Sale, and reducing it does
+        not sell anything the business has retired, so the Vendor keeps the
+        ability to correct the quantity downwards (US 45).
+        """
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=4)
+        item = sale.items.get(product=product)
+        deactivate_product(product)
+
+        client = _login_http_client()
+        response = client.post(
+            reverse("sales:modify", args=[sale.pk]),
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "2"}),
+        )
+
+        assert response.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        updated_item = sale.items.get(product=product)
+        assert updated_item.quantity == 2
+        assert updated_item.unit_price == 1500
+
+    def test_post_rejects_increasing_an_inactive_product_already_in_sale(
+        self,
+    ) -> None:
+        """Deactivation closes the line upwards, not downwards.
+
+        Raising the quantity of a retired Product would be selling more of it
+        than the business still offers, so only reductions and removals are
+        accepted.
         """
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
@@ -679,16 +762,14 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "4"},
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "4"}),
         )
 
-        assert response.status_code == 302
+        assert response.status_code == 400
+        assert "inactivo y no puede agregarse" in _content(response)
         sale.refresh_from_db()
-        assert sale.status == Sale.Status.MODIFIED
-        assert sale.total == 6000
-        updated_item = sale.items.get(product=product)
-        assert updated_item.quantity == 4
-        assert updated_item.unit_price == 1500
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.items.get(product=product).quantity == 2
 
     def test_post_rejects_product_already_in_sale_as_new_line(self) -> None:
         """A crafted POST with a product already on the sale as a new item.
@@ -705,15 +786,11 @@ class TestVendorModifyPost:
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        item = sale.items.get(product=product)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {
-                f"item_qty_{item.pk}": "2",
-                f"new_qty_{product.pk}": "1",
-            },
+            _modify_payload(sale, **{f"new_qty_{product.pk}": "1"}),
         )
 
         assert response.status_code == 400
@@ -816,7 +893,7 @@ class TestVendorCancelRequiresPermission:
 
     def test_vendor_without_permission_gets_403(self) -> None:
         """A user without sales.create cannot cancel a Sale."""
-        VendorFactory(email="noperm@example.com")
+        UserFactory(email="noperm@example.com")
         client = HttpClient()
         client.login(email="noperm@example.com", password=VENDOR_PASSWORD)
         response = client.post(reverse("sales:cancel", args=[ZERO_UUID]))
@@ -827,7 +904,7 @@ class TestVendorCancelPost:
     """Cancelling moves the Sale to the read-only cancelled state."""
 
     def test_cancel_sets_status_to_cancelled(self) -> None:
-        """A POST to the cancel URL changes the Sale status."""
+        """A POST with a reason changes the Sale status."""
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
@@ -835,12 +912,89 @@ class TestVendorCancelPost:
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
 
         client = _login_http_client()
-        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.ERROR_AL_REGISTRAR},
+        )
 
         assert response.status_code == 302
         assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
         sale.refresh_from_db()
         assert sale.status == Sale.Status.CANCELLED
+        assert sale.cancel_reason == Sale.CancellationReason.ERROR_AL_REGISTRAR
+
+    def test_cancel_get_renders_the_reason_form(self) -> None:
+        """The confirmation dialog leads to a screen that asks for a reason."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+
+        client = _login_http_client()
+        response = client.get(reverse("sales:cancel", args=[sale.pk]))
+
+        assert response.status_code == 200
+        content = _content(response)
+        assert "Motivo de la anulaci" in content
+        assert "Anular venta" in content
+
+    def test_cancel_without_reason_re_renders_the_form(self) -> None:
+        """A cancellation nobody can explain is not accepted."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+
+        client = _login_http_client()
+        response = client.post(reverse("sales:cancel", args=[sale.pk]), {})
+
+        assert response.status_code == 400
+        assert "obligatorio" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+
+    def test_cancel_reason_otro_requires_a_note(self) -> None:
+        """``otro`` is only accepted together with an explanation."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+
+        client = _login_http_client()
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.OTHER},
+        )
+
+        assert response.status_code == 400
+        assert "nota" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+
+    def test_cancel_reason_otro_with_note_is_accepted(self) -> None:
+        """The free-text reason needs its note to be auditable."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+
+        client = _login_http_client()
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {
+                "reason": Sale.CancellationReason.OTHER,
+                "notes": "El cliente devolvió la mercadería.",
+            },
+        )
+
+        assert response.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.CANCELLED
+        assert sale.cancel_notes == "El cliente devolvió la mercadería."
 
     def test_cancel_is_idempotent(self) -> None:
         """Cancelling an already-cancelled Sale is a no-op."""
@@ -851,8 +1005,14 @@ class TestVendorCancelPost:
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
 
         client = _login_http_client()
-        client.post(reverse("sales:cancel", args=[sale.pk]))
-        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+        client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.VENTA_DUPLICADA},
+        )
+        response = client.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.VENTA_DUPLICADA},
+        )
 
         assert response.status_code == 302
         assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
@@ -869,11 +1029,11 @@ class TestVendorCancelPost:
         sale = _registered_sale(vendor_b, client_obj, product, quantity=2)
 
         client = _login_http_client()
-        response = client.post(reverse("sales:cancel", args=[sale.pk]))
+        response = client.post(reverse("sales:cancel", args=[sale.pk]), {})
         assert response.status_code == 404
 
-    def test_cancel_button_shown_on_detail_for_active_sale(self) -> None:
-        """The detail of an active Sale links to the cancel action."""
+    def test_cancel_trigger_shown_on_detail_for_active_sale(self) -> None:
+        """The detail of an active Sale carries the shared confirm trigger."""
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
@@ -884,24 +1044,24 @@ class TestVendorCancelPost:
         response = client.get(reverse("sales:detail", args=[sale.pk]))
         content = _content(response)
 
-        assert reverse("sales:cancel", args=[sale.pk]) in content
-        assert "Cancelar venta" in content
+        assert confirm_trigger_count(content) == 1
+        assert reverse("sales:cancel", args=[sale.pk]) in page_body(content)
 
-    def test_cancel_button_not_shown_when_cancelled(self) -> None:
-        """The detail of a cancelled Sale offers no cancel form."""
+    def test_cancel_trigger_not_shown_when_cancelled(self) -> None:
+        """The detail of a cancelled Sale offers no cancel action."""
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        cancel_sale(sale=sale, actor=vendor)
+        _cancelled(vendor, sale)
 
         client = _login_http_client()
         response = client.get(reverse("sales:detail", args=[sale.pk]))
         content = _content(response)
 
-        assert reverse("sales:cancel", args=[sale.pk]) not in content
-        assert "Cancelar venta" not in content
+        assert confirm_trigger_count(content) == 0
+        assert reverse("sales:cancel", args=[sale.pk]) not in page_body(content)
 
 
 class TestModifyNoOp:
@@ -914,12 +1074,11 @@ class TestModifyNoOp:
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
-        item = sale.items.get(product=product)
 
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            {f"item_qty_{item.pk}": "2"},
+            _modify_payload(sale),
         )
 
         assert response.status_code == 302

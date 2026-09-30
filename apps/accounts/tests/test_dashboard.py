@@ -16,7 +16,7 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.navigation import can_access_admin_dashboard
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory
 from apps.sales.tests.factories import SaleFactory
 
 PASSWORD = "password123"
@@ -125,10 +125,13 @@ class TestVendorWorkspace:
         assert "Clientes activos" not in content
         assert "Panel de administraci" not in content
 
-    def test_vendor_without_group_sees_empty_workspace(self) -> None:
-        vendor = VendorFactory()
+    def test_user_without_permissions_sees_empty_workspace(self) -> None:
+        # A plain UserFactory, not a VendorFactory: the base group grants the
+        # operational codenames that drive the workspace, so the Vendor factory
+        # can no longer express "a user who may see nothing".
+        user = UserFactory()
         client = Client()
-        _login(client, vendor.email)
+        _login(client, user.email)
 
         response = client.get(reverse("accounts:dashboard"))
 

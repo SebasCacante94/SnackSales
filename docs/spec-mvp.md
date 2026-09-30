@@ -83,7 +83,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 50. As any authorized User, I want to access a Receipt via a URL, so that I can view it in a browser
 51. As any authorized User, I want the Receipt to display correctly on both desktop and mobile screens, so that it is readable in any context
 52. As any authorized User, I want the Receipt to have a clean print layout using `@media print`, so that Ctrl+P produces a usable paper copy
-53. As any authorized User, I want the Receipt to show: receipt number, date/time, **Client info (business name, owner full name, address, municipality, contact)**, Vendor name, line items (product name, quantity, unit price, subtotal), and total, so that all relevant sale information is captured
+53. As any authorized User, I want the Receipt to show: receipt number, date/time, **Client info (business name, owner full name, NIT, address, municipality - department, phone)**, Vendor name, line items (product name, quantity, unit price, subtotal), and total, so that all relevant sale information is captured
 54. As any authorized User, I want the Receipt to NOT contain fiscal data (NIT del negocio, resolución DIAN, etc.), so that it is clearly an internal document
 
 ### Consulta de ventas (administrador)
@@ -121,6 +121,17 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 73. As an Administrator, I want to reactivate a previously deactivated PriceList, so that I can bring a list back into use
 74. As the system, I want at most 5 active PriceLists at any time (the default counts toward the cap), so that the pricing catalog stays manageable
 75. As the system, I want the active cap to be enforced even under concurrent create/reactivate operations, so that it can never be exceeded
+
+### Integridad del registro de ventas
+
+76. As a Vendor, I want to remove a line from a Sale I am modifying, so that a product added by mistake can be taken out (a Sale can never be emptied of all products)
+77. As a Vendor, I want the Client of an existing Sale to be unchangeable, so that a Sale can never be reassigned to a different store
+78. As a Vendor, I want to be told that the Sale changed underneath me when someone else modified it first, so that my edits are never silently overwritten
+79. As a Vendor, I want a closed-list reason when cancelling a Sale, with a mandatory note for "otro", so that the reason for each void is later reviewable
+80. As a Vendor, I want quantities limited to 1..999 units, so that an obvious typing error cannot register a 1000-unit order
+81. As a Vendor, I want a retried confirmation to return the Sale I already registered, so that a double tap or a dropped connection never registers the same sale twice
+82. As any authorized User, I want the Receipt to keep the Client, Product and Vendor names as they were at the moment of the Sale, so that renaming an entity never rewrites history
+83. As any authorized User, I want the Receipt to be rendered when it is requested rather than stored as HTML, so that a later template fix also reaches old receipts
 
 ## Implementation Decisions
 
@@ -252,7 +263,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - Django's native Permission model with custom codenames defined declaratively in code
 - Effective permissions = (Group permissions union direct grants) minus explicit revokes; a revoke always beats a grant, even a direct one
 - Individual permissions can both grant and revoke inherited permissions
-- The declarative catalog (21 codenames) lives in `apps/accounts/permissions.py` and is seeded into Django Permissions plus the two role Groups by migration `accounts.0003` through `sync_permission_catalog()` (idempotent; never deletes existing assignments)
+- The declarative catalog (22 codenames) lives in `apps/accounts/permissions.py` and is seeded into Django Permissions plus the two role Groups by migration `accounts.0003` through `sync_permission_catalog()` (idempotent; never deletes existing assignments)
 - `UserPermissionOverride` rows record explicit revokes; an explicit grant clears the standing override; `restore` removes both
 - Effective resolution at runtime lives in `apps/accounts/permissions.py`: `has_permission(user, codename)` and `get_effective_permissions(user)` (superusers always hold the full catalog)
 - Permission management is a custom screen (`accounts:user_permissions` at `usuarios/<uuid:pk>/permisos/`, per-row grant/revoke/restore buttons) reachable from a `UserAdmin` action and gated by the `users.permissions` catalog permission; each real change emits one `PERMISSION_CHANGED` AuditLog row with the before/after state
@@ -262,7 +273,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 ### Permission catalog (MVP)
 
 ```
-sales.create, sales.view, sales.cancel
+sales.create, sales.view, sales.update, sales.cancel
 customers.view, customers.create, customers.update, customers.delete
 products.view, products.create, products.update, products.delete
 price_lists.view, price_lists.create, price_lists.update, price_lists.delete
@@ -282,9 +293,10 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 - PriceList lifecycle: the default PriceList is untouchable (never deactivated or deleted; only explicit promotion through `set_default_pricelist` replaces it); a PriceList assigned to Clients cannot be deactivated (no automatic reassignment, the operator reassigns explicitly); there is no hard delete - deactivation preserves the row, UUID, items, and history
 - PriceList active quota: at most 5 active PriceLists at once (the default counts); enforced in services under a transaction-scoped `pg_advisory_xact_lock`, guaranteeing the ceiling even under concurrent create/reactivate
 - PriceListItem: explicit model (price_list, product, price) with unique constraint on (price_list, product); no M2M direct
-- Sale: states `active` → `modified` | `cancelled`; no draft state; created as `active` immediately
-- SaleItem: product, quantity, unit_price (frozen at sale creation), subtotal
-- Receipt: HTML template, sequential number YYYY-NNNNN, generated atomically in same transaction as Sale
+- Sale: states `active` → `modified` | `cancelled`; no draft state; created as `active` immediately. All money is integer COP (`total`); `version` starts at 1 and increments on every accepted modification (optimistic concurrency, BR-025); `idempotency_key` is nullable and unique (BR-020); `payment_method` is `cash` for the whole MVP.
+- Sale: frozen historical data (FR-033 / BR-019, ADR 0010) - `client_business_name`, `client_full_name`, `client_nit`, `client_address`, `client_department`, `client_municipality`, `client_phone`, `vendor_full_name`. No `contact_info`, no PriceList snapshot.
+- SaleItem: product, quantity (1..999, BR-022), `unit_price` and `subtotal` as integer COP, both frozen at sale creation, plus the frozen `product_name` / `product_code` (FR-033). Removal is allowed while at least one line remains (BR-024).
+- Receipt: rendered at read time from the frozen values (no `html_content` column, no template engine inside the sale transaction, ADR 0010); sequential number YYYY-NNNNN, generated atomically in same transaction as Sale
 - ReceiptSequence: table with (year, last_number), SELECT FOR UPDATE for concurrency safety
 - AuditLog: independent model, immutable, one record per modified field; supports semantic actions
 
@@ -299,10 +311,22 @@ Administrador group: all permissions. Usuario general group: `sales.create`, `sa
 
 - No drafts; sale created as `active` immediately upon vendor confirmation
 - Modifications are unlimited in count and have no time limit (BR-008)
-- Only currently active Products can be added when modifying; inactive Products already in the Sale remain visible
-- Cancelled Sales appear as read-only in vendor's "My Sales" list
+- Only currently active Products can be added when modifying; inactive Products already in the Sale remain visible. An inactive Product already in the Sale can still be reduced or removed, never re-added.
+- The Client is immutable on a modification; existing line prices stay frozen and only new lines are priced at the current price (BR-024)
+- Concurrent modifications are rejected rather than silently merged: `modify_sale(..., expected_version=...)` compares against the row locked `SELECT ... FOR UPDATE`, and only an actually-different target state increments `version` (BR-025)
+- Cancelled Sales appear as read-only in vendor's "My Sales" list; cancellation is irreversible in the MVP and reaches no modification action
+- Cancellation requires a closed-list reason (`error_al_registrar`, `venta_duplicada`, `cliente_rechazo`, `otro`), with `cancel_notes` mandatory for `otro` (BR-023), on its own mobile-first screen driven by `templates/components/status_modal.html` (no `hx-confirm`, no `window.confirm`)
 - Client is re-validated at confirmation time; deactivation between selection and confirmation blocks the sale
 - Deactivated vendor can complete an in-progress sale; subsequent login is blocked
+
+### Sale registration idempotency
+
+- The in-progress cart lives in the session (`SESSION_CART_KEY = "sale_cart"`); there is no draft entity and no browser-side persistence
+- `Sale.idempotency_key` is nullable + unique. The key is minted when the cart is persisted (not at confirmation time), reused across retries of the same confirmation, and dropped when the cart is cleared (BR-020)
+- A retry - double tap, refresh, flaky connection - returns the already-created Sale instead of creating a second one and consuming a second receipt number
+- The replay lookup is strictly scoped to the original actor, including for an Administrator: a key is never a way to read someone else's Sale
+- Changing the selected Client mints a new key; the old one is discarded, because the two carts are different sales
+- The race is resolved with a nested `transaction.atomic()` savepoint: on `IntegrityError` the transaction is rolled back only to the savepoint, and the winning Sale is then read
 
 ### Receipt generation
 

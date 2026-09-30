@@ -1,9 +1,11 @@
 """Factories for the accounts app."""
 
 import factory
+from django.contrib.auth.models import Group
 from factory.django import DjangoModelFactory
 
 from apps.accounts.models import User
+from apps.accounts.permissions import DEFAULT_GROUP_NAME
 
 
 class UserFactory(DjangoModelFactory):
@@ -39,11 +41,27 @@ class UserFactory(DjangoModelFactory):
 
 
 class VendorFactory(UserFactory):
-    """Factory for creating a Vendor user (Usuario general group)."""
+    """Factory for a Vendor, i.e. a User holding the base ``Usuario general`` group.
+
+    The base group is what a real Vendor is given, and it is what carries the
+    catalog codenames the sales services require (``sales.create``,
+    ``sales.view``, ``sales.update``, ``sales.cancel``). Joining it here is
+    what makes a factory-made Vendor behave like a real one; without it every
+    permission-gated service call would be denied and the tests would be
+    asserting an authorization failure they never set up.
+    """
 
     email = factory.Sequence(lambda n: f"vendor{n}@example.com")
     first_name = factory.Sequence(lambda n: f"Vendor{n}")
     last_name = factory.Sequence(lambda n: f"User{n}")
+
+    @factory.post_generation
+    def _base_group(self, create, extracted, **kwargs):
+        del extracted, kwargs
+        if not create:
+            return
+        group, _ = Group.objects.get_or_create(name=DEFAULT_GROUP_NAME)
+        self.groups.add(group)
 
 
 class AdminFactory(UserFactory):
