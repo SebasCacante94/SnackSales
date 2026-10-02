@@ -526,7 +526,7 @@ class VendorChangeClientView(View):
         if _is_htmx(request):
             return render(
                 request,
-                "sales/partials/sale_workspace.html",
+                "sales/partials/client_search.html",
                 {"client_search_form": ClientSearchForm()},
             )
         return redirect("sales:create")
