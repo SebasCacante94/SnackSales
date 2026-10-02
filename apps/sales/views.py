@@ -7,14 +7,18 @@ HTMX fragments. Business rules are delegated to services.py.
 from __future__ import annotations
 
 import uuid
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, TypedDict, cast
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, QuerySet, Sum
+from django.core.paginator import Paginator
+from django.db.models import Count, Q, QuerySet, Sum
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -87,6 +91,30 @@ SALES_CANCEL_PERMISSION: list[ViewDecorator] = [
 ]
 
 SESSION_CART_KEY = "sale_cart"
+
+#: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
+#: the endpoint does not return a Vendor's whole history on every GET.
+MY_SALES_PAGE_SIZE = 20
+
+#: The relative periods the date chips offer. ``all`` is the absence of a time
+#: axis, not a separate query: the other filters still apply.
+PERIOD_CHOICES: tuple[tuple[str, str], ...] = (
+    ("today", "Hoy"),
+    ("week", "Esta semana"),
+    ("month", "Este mes"),
+    ("all", "Todas"),
+)
+
+#: Default period: no time axis, so the Vendor sees everything they sold until
+#: they narrow it down.
+DEFAULT_PERIOD = "all"
+
+#: Status chips reuse ``Sale.Status`` values and their model labels, so the
+#: chip says exactly what the card badge on the row below it says.
+SALE_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("", "Todas"),
+    *((status.value, status.label) for status in Sale.Status),
+)
 
 
 def _shell_context(
@@ -717,24 +745,296 @@ def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
     return items
 
 
+@dataclass(frozen=True, slots=True)
+class MySalesListState:
+    """The canonical query-string state of the Vendor's own sales list.
+
+    Every interaction preserves this state: ``period`` (``today`` / ``week`` /
+    ``month`` / ``all``), ``date`` (one explicit calendar day), ``status`` (one
+    ``Sale.Status`` value), ``q`` (search) and ``page``. It is the single
+    source of truth for the list - a fresh GET with the same query string
+    restores exactly the same list, so the view holds no server-side state and
+    the URL stays shareable and reloadable.
+
+    ``query`` is what the chips link to. Filters reset ``page`` to 1 here, in
+    one place, because forgetting it is the classic way a Vendor ends up on
+    page 4 of a list that now has two pages.
+    """
+
+    period: str = DEFAULT_PERIOD
+    date: str = ""
+    status: str = ""
+    q: str = ""
+    page: str = "1"
+
+    def query(self, **overrides: str) -> str:
+        """Return the URL-encoded query string for this state, with overrides.
+
+        ``period`` and ``status`` are always serialized so the URL is
+        self-describing. A date filter replaces the relative period (choosing
+        "Otra fecha" while "Hoy" is active must not send both and let the
+        reader guess which one wins), so overriding one clears the other.
+        Empty ``q``, a default ``page`` of 1 and an unset ``date`` are omitted
+        because a fresh GET restores them anyway.
+
+        ``page`` resets to 1 whenever any filter moves: pagination follows the
+        result set, not the history of how the Vendor got there.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        filters = ("period", "date", "status", "q")
+        if any(name in overrides for name in filters):
+            data["page"] = "1"
+        parts: list[tuple[str, str]] = []
+        if data["period"]:
+            parts.append(("period", data["period"]))
+        if data["date"]:
+            parts.append(("date", data["date"]))
+        if data["status"]:
+            parts.append(("status", data["status"]))
+        if data["q"]:
+            parts.append(("q", data["q"]))
+        if data["page"] != "1":
+            parts.append(("page", data["page"]))
+        return urlencode(parts)
+
+    def url(self, **overrides: str) -> str:
+        """Return the absolute ``sales:my_sales`` URL for this state."""
+        query = self.query(**overrides)
+        return (
+            f"{reverse('sales:my_sales')}?{query}"
+            if query
+            else reverse("sales:my_sales")
+        )
+
+    def period_chips(self) -> list[dict[str, Any]]:
+        """Return the period chips, each with the URL it navigates to.
+
+        Built here rather than in the template because Django's template
+        language cannot pass the keyword overrides ``query`` needs, and
+        because "which chip is current" is a decision about two axes at once:
+        an explicit date is the more specific answer, so it wins over the
+        relative period it replaced.
+        """
+        current = self.date or self.period
+        return [
+            {
+                "value": value,
+                "label": label,
+                "url": self.url(period=value, date=""),
+                "is_current": value == current,
+            }
+            for value, label in PERIOD_CHOICES
+        ]
+
+    def status_chips(self) -> list[dict[str, Any]]:
+        """Return the status chips, each preserving the time axis and search."""
+        return [
+            {
+                "value": value,
+                "label": label,
+                "url": self.url(status=value),
+                "is_current": value == self.status,
+            }
+            for value, label in SALE_STATUS_CHOICES
+        ]
+
+
+def _parse_my_sales_state(request: HttpRequest) -> MySalesListState:
+    """Build the canonical list state from a GET query string.
+
+    Values outside the vocabulary fall back to their default rather than
+    raising: a stale bookmark or a hand-edited URL should show the unfiltered
+    list, not a 400. Parsing once here keeps the rest of the view free of
+    defensive checks and stops a junk parameter from being echoed back into
+    the list's own links.
+    """
+    get = request.GET
+    period = get.get("period", DEFAULT_PERIOD)
+    if period not in dict(PERIOD_CHOICES):
+        period = DEFAULT_PERIOD
+    status = get.get("status", "")
+    if status and status not in dict(SALE_STATUS_CHOICES):
+        status = ""
+    raw_date = get.get("date", "").strip()
+    parsed_date = ""
+    if raw_date:
+        try:
+            parsed = date.fromisoformat(raw_date)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            parsed_date = parsed.isoformat()
+    page = get.get("page", "1")
+    return MySalesListState(
+        period=period,
+        date=parsed_date,
+        status=status,
+        q=get.get("q", "").strip(),
+        page=page if page.isdigit() else "1",
+    )
+
+
+def _my_sales_period_range(
+    state: MySalesListState,
+) -> tuple[datetime, datetime] | None:
+    """Return the inclusive/exclusive UTC range the period covers, or None.
+
+    Everything is computed on the local calendar date and converted through
+    the existing ``_date_to_datetime_lower`` / ``_date_to_datetime_upper``
+    helpers, so "Hoy" means today in ``America/Bogota`` and the boundaries
+    match the Administrator's date filter exactly. ``None`` means "no time
+    axis": either ``all`` or an explicit date (which wins over the period).
+    """
+    if state.date:
+        target = date.fromisoformat(state.date)
+        return _date_to_datetime_lower(target), _date_to_datetime_upper(target)
+    today = timezone.localdate()
+    if state.period == "today":
+        return _date_to_datetime_lower(today), _date_to_datetime_upper(today)
+    if state.period == "week":
+        monday = today - timedelta(days=today.weekday())
+        sunday = monday + timedelta(days=6)
+        return _date_to_datetime_lower(monday), _date_to_datetime_upper(sunday)
+    if state.period == "month":
+        first = today.replace(day=1)
+        if first.month == 12:
+            following = first.replace(year=first.year + 1, month=1)
+        else:
+            following = first.replace(month=first.month + 1)
+        return _date_to_datetime_lower(first), _date_to_datetime_lower(following)
+    return None
+
+
+def _my_sales_queryset(state: MySalesListState, user: User) -> QuerySet[Sale]:
+    """Return the Vendor's own Sales narrowed by the list state.
+
+    Scoped to ``user`` before any filter, so nothing else in this screen can
+    widen it. Search runs against the frozen ``client_business_name`` and
+    ``client_full_name`` copies (ADR 0010), never the live ``Sale.client``:
+    the screen displays the snapshot, so searching the live relation would
+    make a historical sale visible but unsearchable by the name on it.
+
+    Ordering appends ``-pk`` as a tie-breaker so two sales in the same instant
+    keep a fixed relative position - required for pagination to be stable.
+    """
+    sales = Sale.objects.filter(vendor=user)
+    period_range = _my_sales_period_range(state)
+    if period_range is not None:
+        lower, upper = period_range
+        sales = sales.filter(created_at__gte=lower, created_at__lt=upper)
+    if state.status:
+        sales = sales.filter(status=state.status)
+    if state.q:
+        sales = sales.filter(
+            Q(client_business_name__icontains=state.q)
+            | Q(client_full_name__icontains=state.q)
+        )
+    return sales.order_by("-created_at", "-pk")
+
+
+def _my_sales_page_links(
+    state: MySalesListState, paginator: Paginator[Sale], current_page: int
+) -> list[dict[str, Any]]:
+    """Return the template-ready page links, each preserving the filters.
+
+    Every page link is built from ``state.url(page=...)``, so paging through a
+    filtered or searched list keeps that state: a Vendor on page 3 of "Hoy +
+    La Esperanza" must not have to re-apply either to reach page 4. The
+    ellipsis marker is flagged rather than rendered, because a disabled
+    ellipsis is a dead control.
+    """
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            links.append(
+                {
+                    "number": item,
+                    "href": state.url(page=str(item)),
+                    "is_current": item == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
+
+
+def _my_sales_empty_message(state: MySalesListState, has_any_sales: bool) -> str:
+    """Return the empty-state sentence that fits the situation.
+
+    Two empties that need different replies: "you have never sold anything"
+    wants a call to register a sale, while "nothing matches" wants the filters
+    cleared. Collapsing them into one message either nags a new Vendor about
+    filters they never set, or leaves a busy one with no way to tell that the
+    filter they did set is the reason.
+    """
+    if not has_any_sales and not state.q and not state.status:
+        return "Aún no has registrado ventas."
+    if state.period == "today" and not state.date:
+        return "No tienes ventas registradas hoy."
+    if state.period == "week" and not state.date:
+        return "No tienes ventas registradas esta semana."
+    if state.period == "month" and not state.date:
+        return "No tienes ventas registradas este mes."
+    return "No tienes ventas que coincidan con estos filtros."
+
+
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
 class VendorMySalesListView(View):
     """List of the current Vendor's own Sales ("Mis ventas", US 41).
 
-    Scoped to the logged-in Vendor: a Vendor only ever sees the Sales they
-    registered, with status, date, client, and total. An Administrator
-    reaching this page sees their own registered Sales too; their full
-    system-wide view is ``AdminSalesListView``.
+    Fully query-string driven (``period``, ``date``, ``status``, ``q``,
+    ``page``): a fresh GET restores the same list, so the view holds no
+    server-side state. Scoped to the logged-in Vendor - a Vendor only ever
+    sees the Sales they registered - and an Administrator reaching this page
+    sees their own registered Sales too; their full system-wide view is
+    ``AdminSalesListView``.
+
+    The filter chips are plain GET links and therefore ride the shell's
+    boosted navigation rather than a page-level HTMX swap (which would need
+    its own explicit ``hx-select`` - see ``VendorMySalesSearchView`` for the
+    one place that genuinely swaps a fragment).
+
+    This screen queries and operates; ``reports`` owns aggregation, so there
+    is no period total here.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the Vendor's own sales list."""
-        sales = (
-            Sale.objects.select_related("client", "vendor")
-            .filter(vendor=cast(User, request.user))
-            .order_by("-created_at")
-        )
-        ctx = {"sales": sales}
+        """Render the Vendor's own sales list for the requested state."""
+        user = cast(User, request.user)
+        state = _parse_my_sales_state(request)
+        sales = _my_sales_queryset(state, user)
+        paginator = Paginator(sales, MY_SALES_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
+
+        ctx = {
+            "sales": page_obj.object_list,
+            "state": state,
+            "page_obj": page_obj,
+            "page_links": _my_sales_page_links(state, paginator, page_obj.number),
+            "previous_url": (
+                state.url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                state.url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
+            "clear_url": state.url(period="all", date="", status="", q=""),
+            "period_choices": PERIOD_CHOICES,
+            "status_choices": SALE_STATUS_CHOICES,
+            "empty_message": _my_sales_empty_message(
+                state, Sale.objects.filter(vendor=user).exists()
+            ),
+            "can_create": has_permission(user, "sales.create"),
+        }
         ctx.update(_shell_context(request, "sales:my_sales", "Mis ventas"))
         return render(request, "sales/my_sales.html", ctx)
 

@@ -1,27 +1,172 @@
 {% extends "base.html" %}
 
+{% comment %}
+  Vendor "Mis ventas" (US 41). The list is query-string driven: every chip,
+  the pagination and the search field build their URLs from the canonical
+  state, so a reload or a shared link restores exactly this screen.
+
+  The chips are plain GET links and therefore ride the shell's boosted
+  navigation (hx-select="#main-content"). They must NOT grow an hx-select of
+  their own: a page-level response without one is filtered to nothing by that
+  boost. The search field is the one place that swaps a fragment instead,
+  with its own explicit hx-select over #my-sales-results.
+{% endcomment %}
+
 {% block title %}Mis ventas - SnackSales{% endblock %}
 
 {% block content %}
-  <div class="max-w-md mx-auto space-y-3">
-    {% for sale in sales %}
-    <a href="{% url 'sales:detail' sale.pk %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
-      <div class="flex justify-between items-start">
-        <div>
-          <p class="font-semibold text-gray-900">{{ sale.client_business_name }}</p>
-          <p class="text-sm text-gray-500">{{ sale.created_at|date:"d/m/Y H:i" }}</p>
+  <div class="max-w-md mx-auto space-y-4">
+    {# ---- Period chips (Hoy / Esta semana / Este mes / Todas) ---- #}
+    {# Choosing a chip clears an explicit date: the two are two ways of   #}
+    {# answering "when", and the explicit one is the more specific.       #}
+    <nav aria-label="Filtrar por fecha" class="flex flex-wrap gap-2">
+      {# The chip URLs come from the state object: Django's template language #}
+      {# cannot pass the keyword overrides they need, and "which chip is     #}
+      {# current" is a decision about both axes at once (an explicit date is  #}
+      {# the more specific answer, so it wins over the period it replaced).  #}
+      {% for chip in state.period_chips %}
+        {% if chip.is_current %}
+          <span aria-current="true"
+                class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+            {{ chip.label }}
+          </span>
+        {% else %}
+          {# Each chip carries the rest of the state, so filtering by date   #}
+          {# never silently drops the status or the search.                  #}
+          <a href="{{ chip.url }}"
+             class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            {{ chip.label }}
+          </a>
+        {% endif %}
+      {% endfor %}
+      {# "Otra fecha": a native date input, no JavaScript calendar. #}
+      <form method="get" action="{% url 'sales:my_sales' %}" class="inline">
+        {% if state.status %}<input type="hidden" name="status" value="{{ state.status }}">{% endif %}
+        {% if state.q %}<input type="hidden" name="q" value="{{ state.q }}">{% endif %}
+        <input type="date" name="date" value="{{ state.date }}"
+               aria-label="Filtrar por otra fecha"
+               onchange="this.form.submit()"
+               class="rounded-full border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
+      </form>
+      {% if state.date %}
+        <span aria-current="true"
+              class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+          {{ state.date }}
+        </span>
+      {% endif %}
+    </nav>
+
+    {# ---- Status chips (reuse Sale.Status values and labels) ---- #}
+    <nav aria-label="Filtrar por estado" class="flex flex-wrap gap-2">
+      {% for chip in state.status_chips %}
+        {% if chip.is_current %}
+          <span aria-current="true"
+                class="rounded-full bg-gray-900 px-3 py-1.5 text-sm font-semibold text-white">
+            {{ chip.label }}
+          </span>
+        {% else %}
+          <a href="{{ chip.url }}"
+             class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            {{ chip.label }}
+          </a>
+        {% endif %}
+      {% endfor %}
+    </nav>
+
+    {# ---- Search over the frozen client snapshots (icontains) ---- #}
+    <form method="get" action="{% url 'sales:my_sales' %}" role="search">
+      {% if state.period %}<input type="hidden" name="period" value="{{ state.period }}">{% endif %}
+      {% if state.date %}<input type="hidden" name="date" value="{{ state.date }}">{% endif %}
+      {% if state.status %}<input type="hidden" name="status" value="{{ state.status }}">{% endif %}
+      <input type="search" name="q" value="{{ state.q }}"
+             placeholder="Buscar por cliente..."
+             autocomplete="off"
+             aria-label="Buscar ventas por cliente"
+             class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+             hx-get="{% url 'sales:my_sales' %}"
+             hx-trigger="input changed delay:300ms"
+             hx-include="closest form"
+             hx-target="#my-sales-results"
+             hx-select="#my-sales-results"
+             hx-swap="outerHTML"
+             hx-push-url="true">
+    </form>
+
+    {# ---- Results: the one region the search swaps. aria-live so a  #}
+    {# screen reader hears the new count-free result list.            #}
+    <section id="my-sales-results" aria-live="polite" class="space-y-3">
+      {% for sale in sales %}
+        <article class="relative rounded-lg border border-gray-200 bg-white p-4 shadow-sm{% if sale.status == 'cancelled' %} opacity-60{% endif %}">
+          <div class="flex justify-between items-start gap-2">
+            <div class="min-w-0">
+              <p class="truncate font-semibold text-gray-900">{{ sale.client_business_name }}</p>
+              <p class="text-sm text-gray-500">{{ sale.created_at|date:"d/m/Y H:i" }}</p>
+            </div>
+            {% include "components/sale_status_badge.html" %}
+          </div>
+          <div class="mt-3 flex justify-between items-baseline">
+            <span class="text-sm text-gray-500">Total</span>
+            <span class="text-lg font-bold text-gray-900">${{ sale.total|floatformat:0 }}</span>
+          </div>
+          {# Stretched link: the whole card opens the detail. Never an  #}
+          {# <a> wrapping a <button>, and never the reverse.          #}
+          <a href="{% url 'sales:detail' sale.pk %}"
+             class="absolute inset-0"
+             aria-label="Ver venta a {{ sale.client_business_name }} del {{ sale.created_at|date:"d/m/Y" }}"></a>
+        </article>
+      {% empty %}
+        <div class="rounded-lg border border-gray-200 bg-white p-8 text-center shadow-sm">
+          <p class="text-sm text-gray-600">{{ empty_message }}</p>
+          {% if state.q or state.status or state.date or state.period != 'all' %}
+            <a href="{{ clear_url }}"
+               class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Ver todas
+            </a>
+          {% endif %}
+          {% if can_create and not state.q and not state.status and not state.date and state.period == 'all' %}
+            <a href="{% url 'sales:create' %}"
+               class="mt-4 inline-block rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+              Registrar una venta
+            </a>
+          {% endif %}
         </div>
-        {% include "components/sale_status_badge.html" %}
-      </div>
-      <div class="mt-3 flex justify-between items-center">
-        <span class="text-sm text-gray-500">Total</span>
-        <span class="text-lg font-bold text-gray-900">${{ sale.total|floatformat:0 }}</span>
-      </div>
-    </a>
-    {% empty %}
-    <p class="text-center text-gray-500 bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-sm">
-      A&uacute;n no has registrado ventas.
-    </p>
-    {% endfor %}
+      {% endfor %}
+
+      {% if page_obj.paginator.num_pages > 1 %}
+        <nav aria-label="Paginaci&oacute;n" class="flex items-center justify-between pt-1">
+          {% if previous_url %}
+            <a href="{{ previous_url }}"
+               class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Anterior
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-2 text-sm font-medium text-gray-300">Anterior</span>
+          {% endif %}
+
+          <div class="flex items-center gap-1">
+            {% for link in page_links %}
+              {% if link.is_ellipsis %}
+                <span class="px-2 text-gray-400">...</span>
+              {% elif link.is_current %}
+                <span aria-current="page"
+                      class="rounded bg-blue-600 px-3 py-2 text-sm font-semibold text-white">{{ link.number }}</span>
+              {% else %}
+                <a href="{{ link.href }}"
+                   class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+              {% endif %}
+            {% endfor %}
+          </div>
+
+          {% if next_url %}
+            <a href="{{ next_url }}"
+               class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Siguiente
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-2 text-sm font-medium text-gray-300">Siguiente</span>
+          {% endif %}
+        </nav>
+      {% endif %}
+    </section>
   </div>
 {% endblock %}
