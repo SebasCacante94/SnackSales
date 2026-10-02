@@ -30,6 +30,7 @@ from apps.accounts.permissions import (
     has_permission,
     require_catalog_permission,
 )
+from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
@@ -58,6 +59,7 @@ from apps.sales.forms import (
 )
 from apps.sales.models import Sale
 from apps.sales.services import (
+    SALE_ENTITY_TYPE,
     SaleItemInput,
     SaleItemUpdate,
     addable_products_for_sale,
@@ -1044,6 +1046,68 @@ class VendorMySalesListView(View):
         return render(request, "sales/my_sales.html", ctx)
 
 
+@dataclass(frozen=True, slots=True)
+class SaleTransition:
+    """One audit entry rendered on the Vendor's sale detail.
+
+    Why the audit trail and not a ``modified_at`` column on ``Sale``:
+    ``AuditLog`` already records the actor and the timestamp of every
+    transition and is append-only (ADR 0002), so a new column would be a
+    second source of truth free to disagree with it. Reading the trail also
+    means the screen keeps working for sales that were modified before this
+    field existed, without a data migration to backfill.
+    """
+
+    when: datetime
+    by: str
+
+
+def _sale_transitions(sale: Sale) -> dict[str, SaleTransition | None]:
+    """Return the latest modification and cancellation of ``sale``.
+
+    A plain read, so it belongs here rather than in a service: no rule is
+    applied, no write happens. Both transitions come from **one** query - a
+    Vendor's sale can carry dozens of ``SALE_MODIFIED`` rows (one per changed
+    line), and reading them per line would make the query count scale with the
+    size of the cart on a phone.
+    """
+    entries = (
+        AuditLog.objects.filter(
+            entity_type=SALE_ENTITY_TYPE,
+            entity_id=sale.pk,
+            action__in=(
+                AuditLog.Action.SALE_MODIFIED,
+                AuditLog.Action.SALE_CANCELLED,
+            ),
+        )
+        .select_related("user")
+        .order_by("created_at", "pk")
+    )
+    # ``action`` is a plain CharField at type level, so the mapping is keyed by
+    # the raw value and looked up with the enum members (TextChoices values are
+    # str subclasses, so both keys are the same strings).
+    latest: dict[str, AuditLog] = {entry.action: entry for entry in entries}
+    modified = latest.get(AuditLog.Action.SALE_MODIFIED)
+    cancelled = latest.get(AuditLog.Action.SALE_CANCELLED)
+    return {
+        "modified": None if modified is None else _as_transition(modified),
+        "cancelled": None if cancelled is None else _as_transition(cancelled),
+    }
+
+
+def _as_transition(entry: AuditLog) -> SaleTransition:
+    """Return one audit entry as a displayable transition.
+
+    A system-initiated audit row has no user; the screen then says "por"
+    nothing rather than showing a blank actor.
+    """
+    user = entry.user
+    return SaleTransition(
+        when=entry.created_at,
+        by="" if user is None else user.get_full_name(),
+    )
+
+
 @method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
 class VendorSaleDetailView(View):
     """Detail of one of the current Vendor's Sales (US 42).
@@ -1053,6 +1117,10 @@ class VendorSaleDetailView(View):
     the Sale is not cancelled (cancelled sales are read-only everywhere) and
     only to an actor who effectively holds ``sales.update`` / ``sales.cancel``
     - the buttons are hidden, the service still refuses.
+
+    Also the one place a Vendor can reach the Receipt of a sale they
+    registered: ``sales:admin_sale_receipt`` applies the same ownership rule
+    (BR-007), so the link is a navigation decision, not a new route.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -1061,6 +1129,7 @@ class VendorSaleDetailView(View):
         user = cast(User, request.user)
         ctx = {
             "sale": sale,
+            "transitions": _sale_transitions(sale),
             "can_update": has_permission(user, "sales.update"),
             "can_cancel": has_permission(user, "sales.cancel"),
         }
