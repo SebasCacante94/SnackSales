@@ -996,9 +996,11 @@ class VendorMySalesListView(View):
     ``AdminSalesListView``.
 
     The filter chips are plain GET links and therefore ride the shell's
-    boosted navigation rather than a page-level HTMX swap (which would need
-    its own explicit ``hx-select`` - see ``VendorMySalesSearchView`` for the
-    one place that genuinely swaps a fragment).
+    boosted navigation rather than a page-level HTMX swap, which would need
+    its own explicit ``hx-select``. The search field is the one interaction
+    that swaps only ``#my-sales-results``: the input sits outside that region
+    precisely so the swap cannot replace the element the Vendor is typing
+    into, which is what keeps focus in the field.
 
     This screen queries and operates; ``reports`` owns aggregation, so there
     is no period total here.
