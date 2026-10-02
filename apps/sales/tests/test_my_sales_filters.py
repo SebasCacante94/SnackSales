@@ -601,10 +601,7 @@ class TestQueryStringRoundTrip:
 
         body = _body(_list(_session(vendor), page="2"))
 
-        assert (
-            'aria-label="Paginaci&oacute;n"' in body
-            or 'aria-label="Paginación"' in body
-        )
+        assert 'aria-label="Paginación"' in body
 
     def test_whitespace_only_query_is_not_a_search(self) -> None:
         vendor = _vendor()

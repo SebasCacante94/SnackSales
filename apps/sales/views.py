@@ -866,12 +866,15 @@ def _parse_my_sales_state(request: HttpRequest) -> MySalesListState:
         if parsed is not None:
             parsed_date = parsed.isoformat()
     page = get.get("page", "1")
+    # A page below 1 is not a page number. Django's ``get_page`` clamps an
+    # empty page to the *last* one, so "page=0" would silently show the tail
+    # of the list - which reads as data loss rather than as a clamp.
     return MySalesListState(
         period=period,
         date=parsed_date,
         status=status,
         q=get.get("q", "").strip(),
-        page=page if page.isdigit() else "1",
+        page=page if page.isdigit() and int(page) >= 1 else "1",
     )
 
 
