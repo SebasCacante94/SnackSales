@@ -87,9 +87,17 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
 # role decision (``can_access_admin_dashboard``), not a permission, so its
 # codename is a stand-in that every Administrator effectively holds; the
 # item only ever renders in the admin catalog, which is selected by role.
+#
+# "Mis ventas" is here because an Administrator can register sales too, and
+# ``sales:created`` sends them to that surface: without the item the
+# post-registration flow ends in a dead end with no navigation out. It reuses
+# ``sales.view`` rather than a new codename - navigation is not a security
+# boundary, and the Administrator already reached every sale through the
+# "Ventas" item next to it.
 SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     NavItem("sales.view", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
     NavItem("sales.create", "Nueva venta", "sales:create", "plus", "VENTAS"),
+    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag", "VENTAS"),
     NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"),
     NavItem("products.view", "Productos", "products:admin_list", "cube", "CATÁLOGO"),
     NavItem(

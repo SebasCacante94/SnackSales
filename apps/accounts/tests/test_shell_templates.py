@@ -267,6 +267,39 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("sales:my_sales", 1)
 
+    def test_administrator_my_sales_highlights_mis_ventas_item(
+        self, administrador: User
+    ) -> None:
+        """The same screen, the Administrator's sidebar, exactly one match.
+
+        Both sidebars link the same URL, so ``sales:my_sales`` must resolve to
+        exactly one highlighted item in each - two matches would mark the
+        Administrator's own item and the Vendor's equivalent at once.
+        """
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("sales:my_sales")).content.decode()
+
+        assert _active_nav_state(html) == ("sales:my_sales", 1)
+
+    def test_administrator_my_sales_does_not_highlight_ventas_item(
+        self, administrador: User
+    ) -> None:
+        """ "Mis ventas" and "Ventas" are different screens with different scopes.
+
+        An Administrator's own sales are a subset of every sale, and the two
+        items sit side by side in the VENTAS group; highlighting both would
+        leave the Administrator with no idea which list they are looking at.
+        """
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("sales:my_sales")).content.decode()
+
+        active_nav, matches = _active_nav_state(html)
+        assert active_nav == "sales:my_sales"
+        assert matches == 1
+        assert 'data-nav-name="sales:admin_sales_list"' in html
+
     def test_client_list_highlights_clientes_item(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)

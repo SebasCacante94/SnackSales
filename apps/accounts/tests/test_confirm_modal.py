@@ -72,6 +72,36 @@ def _authenticated_client(user: User) -> Client:
     return django_client
 
 
+def _element_with_attribute(html: str, attribute: str) -> str:
+    """Return the markup of the element declaring ``attribute``.
+
+    Attribute placement is the contract under test: a dialog-wide behavior
+    like ``x-trap`` is only pinned if the test can tell *which* element
+    carries it, so the assertions look at the tag's own attribute list
+    instead of searching the whole document.
+    """
+    match = re.search(rf"<[a-z][^>]*\b{re.escape(attribute)}[^>]*>", html)
+    assert match is not None, f"no element declares {attribute}"
+    return match.group(0)
+
+
+def _element_with_class(html: str, class_name: str) -> str:
+    """Return the markup of the element whose class list holds ``class_name``."""
+    match = re.search(rf"<[a-z][^>]*\b{re.escape(class_name)}\b[^>]*>", html)
+    assert match is not None, f"no element declares the {class_name} class"
+    return match.group(0)
+
+
+def _attribute_declarations(html: str, name: str) -> list[str]:
+    """Return the ``name`` attribute declarations in ``html``.
+
+    Matches an attribute - the name, its Alpine modifiers and a value - so
+    prose about the attribute (a template comment, a line in the Alpine
+    script) is not counted as a declaration.
+    """
+    return re.findall(rf"\b{re.escape(name)}[\w.-]*\s*=", html)
+
+
 class TestSingleDialog:
     """One stable dialog, included exactly once by the Application Shell.
 
@@ -316,11 +346,34 @@ class TestDialogAccessibility:
     def test_focus_returns_to_the_trigger(self) -> None:
         """The plugin records the focused element on activation and restores it.
 
-        Nothing to add in the template; this pins that the trap is on the
-        dialog (not the backdrop), so the recorded element is the trigger
-        the user actually pressed.
+        Nothing to add in the template: returning focus to the trigger is the
+        Focus plugin's own behavior, not the component's. What this pins is
+        *where* the trap is. The dialog is two nested elements - the overlay
+        root (``id="status-modal"``, which owns the Alpine state) and the
+        panel inside it (``role="dialog"``) - and the trap must be on the
+        panel: the plugin records the focused element when the trap activates,
+        so a trap on the overlay root would activate before the panel existed.
         """
-        assert "x-trap" in _render_modal()
+        html = _render_modal()
+
+        panel = _element_with_attribute(html, 'role="dialog"')
+        assert 'x-trap.inert.noscroll.noautofocus="open"' in panel
+
+    def test_only_one_element_traps_focus(self) -> None:
+        """A second trap would restore focus to the wrong element.
+
+        The backdrop is a sibling of the panel, not its parent, so a trap
+        there would be a second active trap rather than a stronger one.
+        Counted as attribute declarations (``x-trap`` followed by its
+        modifiers and a value) so the component's own prose about the
+        mechanism - in a template comment and in the Alpine script - is not
+        mistaken for a second trap.
+        """
+        html = _render_modal()
+
+        assert len(_attribute_declarations(html, "x-trap")) == 1
+        assert "x-trap" not in _element_with_class(html, "backdrop-blur-sm")
+        assert "x-trap" not in _element_with_attribute(html, 'id="status-modal"')
 
     def test_cancel_and_confirm_both_reachable_from_each_mode(self) -> None:
         """The explicit focus must be able to reach either button per mode."""

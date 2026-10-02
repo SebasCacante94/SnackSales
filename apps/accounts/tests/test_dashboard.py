@@ -15,7 +15,7 @@ from django.test import Client
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.navigation import can_access_admin_dashboard
+from apps.accounts.navigation import ADMIN_MODULE_NAV, can_access_admin_dashboard
 from apps.accounts.tests.factories import AdminFactory, UserFactory
 from apps.sales.tests.factories import SaleFactory
 
@@ -55,11 +55,16 @@ class TestAdminDashboard:
         response = client.get(reverse("accounts:dashboard"))
 
         content = response.content.decode()
-        # The Application Shell sidebar is intentional redundancy with the
-        # module grid, so a VENTAS entry can appear; what must never appear
-        # is the Vendor workspace's own card set ("Mis ventas" is not even in
-        # the admin sidebar) or its greeting.
-        assert "Mis ventas" not in content
+        # The card grid is the Administrator's module catalog, never the
+        # Vendor workspace's. Asserting on the rendered page for a label the
+        # sidebar also uses no longer says anything - the admin sidebar
+        # legitimately links "Mis ventas", which the Administrator reaches
+        # after registering a sale - so the grid is read from the context it
+        # was rendered from, and the one Vendor-only label that cannot come
+        # from the sidebar is checked on the page.
+        grid_labels = [item.label for item in response.context["admin_nav"]]
+        assert grid_labels == [item.label for item in ADMIN_MODULE_NAV]
+        assert "Cartera de clientes" not in content
         assert "Hola," not in content
 
     def test_usuario_general_sees_vendor_workspace(self) -> None:

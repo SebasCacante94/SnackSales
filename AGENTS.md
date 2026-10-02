@@ -879,10 +879,25 @@ introduces them.
   the first `[autofocus]` in DOM order - the hidden button of the *other*
   submit mode - and focus would land on an invisible control. The component
   therefore focuses the button itself, chosen from `initial-focus` **and** the
-  active `mode`. The Focus plugin is loaded by the shell via
-  `templates/components/alpine.html` and must precede the Alpine core (see
-  below); the standalone login page includes the core only, because it has no
-  dialog to trap.
+  active `mode`.
+- **Returning focus to the trigger is the mechanism's job, not the
+  component's.** The Focus plugin records `document.activeElement` when the
+  trap activates and restores it when it deactivates, so closing the dialog
+  hands focus back to the trigger with nothing written in the template. Do not
+  "fix" a focus problem by adding manual focus handling to the component -
+  that fights the plugin and is how the trap gets duplicated onto the wrong
+  element. The trap belongs on the `role="dialog"` panel, never on the
+  overlay root or the backdrop, and exactly one element may declare it: the
+  plugin activates at that element, and a second trap would restore focus to
+  whatever was focused at *its* activation instead. The markup contract is
+  pinned in `apps/accounts/tests/test_confirm_modal.py`
+  (`TestDialogAccessibility`), which asserts the attribute on the panel, the
+  absence of a second declaration, and `.noautofocus` - deliberately markup
+  only, since ADR 0009 claims no browser-tested JS behavior.
+- **Alpine's Focus plugin is a separate partial that must precede the core.**
+  `templates/components/alpine_focus.html` is included *before*
+  `templates/components/alpine.html` (see below); the standalone login page
+  includes the core only, because it has no dialog to trap.
 - **Double-submit guard is opt-in** (`data-confirm-guard-submit`, read with
   `hasAttribute`, so it is never a `dataset.*` lookup). When present, the
   confirm button disables itself on the form's `submit` event - not on a

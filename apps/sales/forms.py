@@ -273,11 +273,14 @@ class SalesFilterForm(forms.Form):
     in the view queryset.
     """
 
+    # Taken from the model instead of re-spelled here: this form and the
+    # shared status badge render on the same screen, and they used to disagree
+    # ("Cancelado" in the filter, "Cancelada" in the table) because the labels
+    # were written twice. The values stay the internal ones - ``active``,
+    # ``modified``, ``cancelled`` are already in saved URLs.
     STATUS_CHOICES: ClassVar[list[tuple[str, str]]] = [
         ("", "Todos"),
-        (Sale.Status.ACTIVE, "Activo"),
-        (Sale.Status.MODIFIED, "Modificado"),
-        (Sale.Status.CANCELLED, "Cancelado"),
+        *Sale.Status.choices,
     ]
 
     date_from = forms.DateField(

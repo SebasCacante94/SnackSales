@@ -197,6 +197,7 @@ class TestSidebarGroups:
         assert self._flatten(groups) == [
             "Dashboard",
             "Nueva venta",
+            "Mis ventas",
             "Ventas",
             "Productos",
             "Listas de precios",
@@ -204,6 +205,79 @@ class TestSidebarGroups:
             "Usuarios",
             "Auditoría",
         ]
+
+    def test_administrator_sidebar_keeps_mis_ventas_in_the_ventas_group(
+        self, administrador: User
+    ) -> None:
+        """An Administrator who registers a sale must have a way back to it.
+
+        ``sales:created`` lands the Administrator on a receipt and then on
+        ``sales:my_sales``, whose surface the Administrator sidebar did not
+        link to at all - the flow ended in a dead end with no navigation out.
+        The item is pinned individually (not only inside the flat-label list
+        above) because the likely regression is someone tidying the VENTAS
+        group and dropping it.
+
+        The item reuses ``sales.view``: it creates no new catalog permission
+        and gates nothing new, because the Administrator already reached every
+        sale through the "Ventas" item next to it.
+        """
+        items = {
+            item.label: item
+            for group in sidebar_groups_for(administrador)
+            for item in group.items
+        }
+
+        assert "Mis ventas" in items
+        mis_ventas = items["Mis ventas"]
+        assert mis_ventas.url_name == "sales:my_sales"
+        assert mis_ventas.codename == "sales.view"
+        assert mis_ventas.icon == "shopping-bag"
+        assert mis_ventas.category == "VENTAS"
+
+    def test_mis_ventas_points_at_one_view_in_both_sidebars(
+        self, administrador: User, usuario_general: User
+    ) -> None:
+        """Both roles land on the same screen from their own sidebar.
+
+        The Administrator's flat Vendor-ish items and the Vendor's own sidebar
+        share the label and the target on purpose: ``/mis-ventas/`` is the
+        same list, and two items with one label pointing at different views
+        would be the confusing version of this fix.
+        """
+        admin_items = {
+            item.label: item.url_name
+            for group in sidebar_groups_for(administrador)
+            for item in group.items
+        }
+        vendor_items = {
+            item.label: item.url_name
+            for group in sidebar_groups_for(usuario_general)
+            for item in group.items
+        }
+
+        assert (
+            admin_items["Mis ventas"] == vendor_items["Mis ventas"] == "sales:my_sales"
+        )
+
+    def test_mis_ventas_hides_when_sales_view_is_revoked(
+        self, administrador: User
+    ) -> None:
+        """The item follows the effective permission, not the role.
+
+        Navigation is not a security boundary, but an item that stays visible
+        after its permission was revoked sends the Administrator to a 403.
+        """
+        set_user_permission(
+            administrador,
+            "sales.view",
+            grant=False,
+            actor=AdminFactory(),
+        )
+
+        labels = self._flatten(sidebar_groups_for(administrador))
+
+        assert "Mis ventas" not in labels
 
     def test_usuario_general_gets_flat_ungrouped_sidebar(
         self, usuario_general: User

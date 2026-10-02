@@ -25,6 +25,7 @@ from apps.pricing.models import PriceList
 from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
+from apps.sales.forms import SalesFilterForm
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
 
@@ -124,6 +125,52 @@ class TestAdminSalesListContent:
 @pytest.mark.django_db
 class TestAdminSalesListFilters:
     """Filters narrow the sales list correctly."""
+
+    def test_status_choices_are_the_model_labels(self) -> None:
+        """The filter's vocabulary is the model's, item for item.
+
+        ``SalesFilterForm.STATUS_CHOICES`` used to re-spell the three states
+        in the masculine ("Activo / Modificado / Cancelado") while the badge
+        and the receipt use the model's own ("Activa / Modificada /
+        Cancelada"). Deriving the choices from ``Sale.Status`` removes the
+        second spelling instead of replacing it.
+        """
+        assert dict(SalesFilterForm.STATUS_CHOICES) == {
+            "": "Todos",
+            **dict(Sale.Status.choices),
+        }
+        assert [value for value, _label in SalesFilterForm.STATUS_CHOICES] == [
+            "",
+            *[value for value, _label in Sale.Status.choices],
+        ]
+
+    def test_status_choices_keep_the_internal_values(self) -> None:
+        """Relabeling must not touch the values in circulation.
+
+        ``?status=active`` is in saved URLs and browser history from before
+        the rename, so the value half of each choice is frozen: only the label
+        moved. "Cancelada" also stays "Cancelada" - "Anulada" would read
+        symmetrically with the "Anular" action but would contradict the
+        receipt the customer already holds.
+        """
+        values = [value for value, _label in SalesFilterForm.STATUS_CHOICES if value]
+
+        assert values == ["active", "modified", "cancelled"]
+        assert dict(SalesFilterForm.STATUS_CHOICES) == {
+            "": "Todos",
+            "active": "Activa",
+            "modified": "Modificada",
+            "cancelled": "Cancelada",
+        }
+
+    def test_status_choices_are_not_renamed_to_anulada(self) -> None:
+        """ "Anular" is the action verb; the state keeps its own name."""
+        assert all(
+            label != "Anulada"
+            for value, label in SalesFilterForm.STATUS_CHOICES
+            if value
+        )
+        assert Sale.Status.CANCELLED.label == "Cancelada"
 
     def test_filter_by_date_range_includes_sale_when_within_range(self) -> None:
         """Date range filters include only sales within the range."""
@@ -239,15 +286,26 @@ class TestAdminSalesListFilters:
         content = response.content.decode()
         assert str(sale.pk) not in content
 
-    def test_status_filter_renders_spanish_labels(self) -> None:
-        """The status filter displays Spanish labels, not English enum values."""
+    def test_status_filter_renders_the_model_labels(self) -> None:
+        """The filter and the badge speak the same word for the same state.
+
+        The filter used to say "Activo / Modificado / Cancelado" while the
+        shared badge and the receipt said "Activa / Modificada / Cancelada",
+        so one screen - the Administrator's sales list - showed a sale as
+        "Cancelado" in its filter and "Cancelada" in its own table. The
+        labels are now the model's own, so the two cannot drift again.
+        """
         client = _login_admin()
         response = client.get(reverse("sales:admin_sales_list"))
         content = response.content.decode()
         # Spanish labels must appear in the rendered form
-        assert "Activo" in content
-        assert "Modificado" in content
-        assert "Cancelado" in content
+        assert "Activa" in content
+        assert "Modificada" in content
+        assert "Cancelada" in content
+        # ...and the masculine variants, which this list must not show
+        assert ">Activo<" not in content
+        assert ">Modificado<" not in content
+        assert ">Cancelado<" not in content
         # English enum values must NOT appear as visible option text
         # (they may appear as <option value=""> but not as label text)
         assert ">active<" not in content
