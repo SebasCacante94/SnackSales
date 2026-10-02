@@ -42,6 +42,7 @@ EXPECTED_CATALOG = (
     "sales.view",
     "sales.update",
     "sales.cancel",
+    "sales.export",
     "customers.view",
     "customers.create",
     "customers.update",
@@ -89,11 +90,11 @@ class TestPermissionCatalog:
     """The catalog is the closed set of codenames defined in code."""
 
     def test_catalog_should_match_spec_codenames(self) -> None:
-        """The 22 codenames match the spec-mvp permission catalog exactly."""
+        """The 23 codenames match the spec-mvp permission catalog exactly."""
         assert [codename for codename, _name in PERMISSION_CATALOG] == list(
             EXPECTED_CATALOG
         )
-        assert len(CATALOG_CODENAMES) == 22
+        assert len(CATALOG_CODENAMES) == 23
 
     def test_catalog_codenames_should_be_unique(self) -> None:
         """No codename appears twice in the declared catalog."""
@@ -129,7 +130,7 @@ class TestSyncPermissionCatalog:
     def test_sync_should_create_every_catalog_permission(self) -> None:
         """One Permission row per catalog codename, with a Spanish name."""
         rows = Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-        assert rows.count() == 22
+        assert rows.count() == 23
         for codename, name in PERMISSION_CATALOG:
             assert rows.get(codename=codename).name == name
 
@@ -141,7 +142,7 @@ class TestSyncPermissionCatalog:
     def test_sync_should_grant_every_catalog_permission_to_administrador(
         self,
     ) -> None:
-        """The Administrador group holds all 22 catalog permissions."""
+        """The Administrador group holds all 23 catalog permissions."""
         group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
         granted = set(group.permissions.values_list("codename", flat=True))
         assert granted == set(CATALOG_CODENAMES)
@@ -192,7 +193,7 @@ class TestEffectivePermissions:
         assert get_effective_permissions(user) == set(DEFAULT_GROUP_PERMISSIONS)
 
     def test_administrador_should_hold_every_catalog_permission(self) -> None:
-        """An Administrador member effectively holds all 22."""
+        """An Administrador member effectively holds all 23."""
         user = _administrator_user()
         assert get_effective_permissions(user) == set(CATALOG_CODENAMES)
 

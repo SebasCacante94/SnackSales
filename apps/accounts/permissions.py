@@ -1,11 +1,11 @@
 """Declarative permission catalog and permission-management services.
 
 The permission catalog is defined in code (spec-mvp "Permission catalog",
-US 59-62): 21 ``Permission`` entries with explicit dotted codenames such
+US 59-62): 23 ``Permission`` entries with explicit dotted codenames such
 as ``sales.create``. Roles map to Django's built-in ``Group`` model -
 ``Administrador`` holds every catalog permission and ``Usuario general``
-holds the base four - and a User's effective permissions are the union of
-their Groups' permissions and their direct ``user_permissions`` grants
+holds the base four - and a User's effective permissions are the union
+of their Groups' permissions and their direct ``user_permissions`` grants
 (FR-005, FR-006, BR-010).
 
 Overrides are three-way, which Django's boolean M2M storage cannot express
@@ -84,6 +84,7 @@ PERMISSION_CATALOG: tuple[tuple[str, str], ...] = (
     ("sales.view", "Ver ventas"),
     ("sales.update", "Modificar ventas"),
     ("sales.cancel", "Anular ventas"),
+    ("sales.export", "Exportar ventas"),
     ("customers.view", "Ver clientes"),
     ("customers.create", "Crear clientes"),
     ("customers.update", "Editar clientes"),
