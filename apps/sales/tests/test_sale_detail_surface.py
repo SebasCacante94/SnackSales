@@ -52,11 +52,9 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import InvalidCancellationReasonError
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, modify_sale, register_sale
-from tests.markup import page_body
+from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
-
-PASSWORD = "password123"
 
 #: PRD section 12: a one-handed control needs a 44px target. Expressed as the
 #: vertical padding each control must declare: Tailwind's ``py-4`` is 0.25rem
@@ -96,21 +94,9 @@ def _vendor(
     return vendor
 
 
-def _session(user: User) -> HttpClient:
-    """Return an HTTP client signed in as ``user``."""
-    client = HttpClient()
-    assert client.login(email=user.email, password=PASSWORD)
-    return client
-
-
 def _detail(client: HttpClient, sale: Sale):
     """GET the Vendor's detail screen for ``sale``."""
     return client.get(reverse("sales:detail", args=[sale.pk]))
-
-
-def _body(response) -> str:
-    """Return the screen's own markup, without the shell chrome."""
-    return page_body(response.content.decode())
 
 
 def _register(actor: User, *, lines: int = 1, quantity: int = 2) -> Sale:
@@ -181,6 +167,18 @@ def _pin_audit_dates(sale: Sale, action: str, when: datetime) -> datetime:
     return when
 
 
+def _delete_audit_rows(sale: Sale) -> None:
+    """Delete every audit row for ``sale``.
+
+    Same reasoning as ``_pin_audit_dates``: ``AuditLog`` is append-only
+    (ADR 0002) and the application may never delete a row, but proving a screen
+    does not *depend* on the trail requires removing it.
+    """
+    models.QuerySet(model=AuditLog).filter(
+        entity_type="sales.sale", entity_id=sale.pk
+    ).delete()
+
+
 class TestReceiptLink:
     """A way to reach the receipt, and not a blank page when they click it."""
 
@@ -188,7 +186,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Ver comprobante" in body
 
@@ -197,7 +195,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert reverse("sales:admin_sale_receipt", args=[sale.pk]) in body
 
@@ -212,7 +210,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert 'hx-boost="false"' in body
 
@@ -221,7 +219,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert reverse("sales:created", args=[sale.pk]) not in body
 
@@ -230,7 +228,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_receipt", args=[sale.pk])
         )
 
@@ -243,7 +241,7 @@ class TestReceiptLink:
         sale = _register(vendor)
         _cancel(vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA)
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_receipt", args=[sale.pk])
         )
 
@@ -257,7 +255,7 @@ class TestActionSet:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Ver comprobante" in body
         assert reverse("sales:modify", args=[sale.pk]) in body
@@ -268,7 +266,7 @@ class TestActionSet:
         sale = _register(vendor)
         _modify(vendor, sale)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Ver comprobante" in body
         assert reverse("sales:modify", args=[sale.pk]) in body
@@ -280,7 +278,7 @@ class TestActionSet:
         sale = _register(vendor)
         _cancel(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Ver comprobante" in body
         assert reverse("sales:modify", args=[sale.pk]) not in body
@@ -291,7 +289,7 @@ class TestActionSet:
         sale = _register(vendor)
         _cancel(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "solo lectura" in body
 
@@ -300,7 +298,7 @@ class TestActionSet:
         vendor = _vendor(revoked=("sales.update", "sales.cancel"))
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Ver comprobante" in body
         assert reverse("sales:modify", args=[sale.pk]) not in body
@@ -315,7 +313,7 @@ class TestAuditHistory:
         sale = _register(vendor)
         modified = _modify(vendor, sale)
 
-        body = _body(_detail(_session(vendor), modified))
+        body = screen_markup(_detail(signed_in_as(vendor), modified))
 
         assert "Modificada el" in body
         assert "por" in body
@@ -327,7 +325,7 @@ class TestAuditHistory:
         modified = _modify(vendor, sale)
         pinned = _pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
 
-        body = _body(_detail(_session(vendor), modified))
+        body = screen_markup(_detail(signed_in_as(vendor), modified))
 
         # Pinned to a day of its own: reading ``sale.created_at`` (which is
         # today) instead of the trail would render a different date and fail.
@@ -337,7 +335,7 @@ class TestAuditHistory:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Modificada el" not in body
 
@@ -348,7 +346,7 @@ class TestAuditHistory:
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
 
-        body = _body(_detail(_session(vendor), cancelled))
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
         assert "Anulada el" in body
         assert vendor.get_full_name() in body
@@ -364,7 +362,7 @@ class TestAuditHistory:
             cancelled, AuditLog.Action.SALE_CANCELLED, CANCELLED_ON
         )
 
-        body = _body(_detail(_session(vendor), cancelled))
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
         assert f"Anulada el {_local_stamp(pinned)}" in body
 
@@ -381,7 +379,7 @@ class TestAuditHistory:
             vendor = _vendor(f"vendor-lines-{line_count}@example.com")
             sale = _register(vendor, lines=line_count)
             with CaptureQueriesContext(connection) as capture:
-                _detail(_session(vendor), sale)
+                _detail(signed_in_as(vendor), sale)
             counts[line_count] = len(capture.captured_queries)
 
         assert counts[10] - counts[1] == 0, f"queries grew with the lines: {counts}"
@@ -408,21 +406,62 @@ class TestCancellationNote:
             notes="El cliente devolvio la mercancia el dia siguiente.",
         )
 
-        body = _body(_detail(_session(vendor), cancelled))
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
         assert cancelled.cancel_notes in body
 
-    def test_the_note_is_absent_for_a_closed_list_reason(self) -> None:
-        """The closed-list reasons have nothing to explain."""
+    def test_the_note_is_absent_when_none_was_given(self) -> None:
+        """The service stores notes for any reason, so the screen must not
+        assume only ``otro`` carries one.
+
+        ``cancel_sale`` records ``cancel_notes`` whenever notes are passed,
+        with any reason; it only *requires* them for ``otro``. So this asserts
+        the screen renders what the Sale actually holds, rather than gating on
+        the reason - the old pairing would have hidden a note the Vendor
+        legitimately typed.
+        """
         vendor = _vendor()
         sale = _register(vendor)
         cancelled = _cancel(
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
 
-        body = _body(_detail(_session(vendor), cancelled))
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
         assert "Nota:" not in body
+
+    def test_a_note_given_with_a_closed_list_reason_is_still_shown(self) -> None:
+        """The Vendor typed it; hiding it would discard their own words."""
+        vendor = _vendor()
+        sale = _register(vendor)
+        cancelled = _cancel(
+            vendor,
+            sale,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+            notes="La mercancia ya habia salido del deposito.",
+        )
+
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
+
+        assert cancelled.cancel_notes in body
+
+    def test_the_reason_renders_without_an_audit_row(self) -> None:
+        """The reason is a property of the Sale, not of its audit trail.
+
+        Pinning the history rows to a different day is how the trail is made
+        deterministic elsewhere; here the trail is removed outright, so a
+        screen that hung the reason off the audit row would show nothing.
+        """
+        vendor = _vendor()
+        sale = _register(vendor)
+        cancelled = _cancel(
+            vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
+        )
+        _delete_audit_rows(cancelled)
+
+        body = screen_markup(_detail(signed_in_as(vendor), cancelled))
+
+        assert cancelled.get_cancel_reason_display() in body
 
     def test_an_otro_cancellation_without_a_note_is_impossible(self) -> None:
         """BR-023: the service refuses, so the screen never has to hide one."""
@@ -440,7 +479,7 @@ class TestMobileLinesAndPayment:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "Forma de pago" in body
         assert sale.get_payment_method_display() in body
@@ -450,7 +489,7 @@ class TestMobileLinesAndPayment:
         vendor = _vendor()
         sale = _register(vendor, lines=4)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "<table" not in body
         assert body.count("<li") >= 4
@@ -460,7 +499,7 @@ class TestMobileLinesAndPayment:
         vendor = _vendor()
         sale = _register(vendor, lines=12)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "<table" not in body
         assert body.count("<li") >= 12
@@ -471,7 +510,7 @@ class TestMobileLinesAndPayment:
         item = sale.items.first()
 
         assert item is not None
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert item.product_name in body
         assert "$1500" in body
@@ -481,7 +520,7 @@ class TestMobileLinesAndPayment:
         vendor = _vendor()
         sale = _register(vendor, lines=3, quantity=2)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert f"${sale.total}" in body
         assert sale.total == sum(item.subtotal for item in sale.items.all())
@@ -500,7 +539,7 @@ class TestMobileLinesAndPayment:
             price=9999,
         )
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert "$1500" in body
         assert "$9999" not in body
@@ -543,7 +582,7 @@ class TestTouchTargets:
         """Render the screen with every action on offer."""
         vendor = _vendor()
         sale = _register(vendor)
-        return _body(_detail(_session(vendor), sale))
+        return screen_markup(_detail(signed_in_as(vendor), sale))
 
     def test_the_screen_has_controls_to_measure(self) -> None:
         """A template that lost its actions must not pass a loop over nothing."""
@@ -562,7 +601,7 @@ class TestTouchTargets:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
         receipt_link = next(
             attrs
             for attrs in self._controls(body)
@@ -576,7 +615,7 @@ class TestTouchTargets:
         vendor = _vendor()
         sale = _register(vendor)
 
-        body = _body(_detail(_session(vendor), sale))
+        body = screen_markup(_detail(signed_in_as(vendor), sale))
         back = next(
             attrs
             for attrs in self._controls(body)

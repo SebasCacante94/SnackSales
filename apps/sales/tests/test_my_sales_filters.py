@@ -50,12 +50,11 @@ from apps.pricing.services import add_pricelist_item
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
-from tests.markup import page_body
+from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
 
 VENDOR_EMAIL = "vendor-filters@example.com"
-PASSWORD = "password123"
 
 
 def _vendor() -> User:
@@ -65,13 +64,6 @@ def _vendor() -> User:
         *Permission.objects.filter(codename__in=["sales.create", "sales.view"])
     )
     return vendor
-
-
-def _session(user: User) -> HttpClient:
-    """Return an HTTP client signed in as ``user``."""
-    client = HttpClient()
-    assert client.login(email=user.email, password=PASSWORD)
-    return client
 
 
 def _client(business_name: str = "Tienda Don Jorge") -> Client:
@@ -131,11 +123,6 @@ def _sale_on(
     return Sale.objects.get(pk=sale.pk)
 
 
-def _body(response) -> str:
-    """Return the screen's own markup, without the shell chrome."""
-    return page_body(response.content.decode())
-
-
 def _list(client: HttpClient, **params: str):
     """GET ``/mis-ventas/`` with ``params``."""
     return client.get(reverse("sales:my_sales"), params)
@@ -176,7 +163,7 @@ class TestPeriodChips:
         todays = _sale_on(vendor, _today(), 9)
         _sale_on(vendor, _days_ago(1), 9)
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert _shown_sales(body) == {str(todays.pk)}
 
@@ -193,7 +180,7 @@ class TestPeriodChips:
         sunday_late = _sale_on(vendor, monday + datetime.timedelta(days=6), 23)
         _sale_on(vendor, monday + datetime.timedelta(days=7), 9)
 
-        body = _body(_list(_session(vendor), period="week"))
+        body = screen_markup(_list(signed_in_as(vendor), period="week"))
 
         assert _shown_sales(body) == {str(sunday_late.pk)}
 
@@ -202,7 +189,7 @@ class TestPeriodChips:
         monday = _this_monday()
         week_start = _sale_on(vendor, monday, 0, 0)
 
-        body = _body(_list(_session(vendor), period="week"))
+        body = screen_markup(_list(signed_in_as(vendor), period="week"))
 
         assert _visible(body, week_start)
 
@@ -213,7 +200,7 @@ class TestPeriodChips:
         _sale_on(vendor, monday - datetime.timedelta(days=1), 23, 59)
         this_monday_sale = _sale_on(vendor, monday, 1)
 
-        body = _body(_list(_session(vendor), period="week"))
+        body = screen_markup(_list(signed_in_as(vendor), period="week"))
 
         assert _shown_sales(body) == {str(this_monday_sale.pk)}
 
@@ -223,7 +210,7 @@ class TestPeriodChips:
         this_month = _sale_on(vendor, first_of_month)
         _sale_on(vendor, first_of_month - datetime.timedelta(days=1))
 
-        body = _body(_list(_session(vendor), period="month"))
+        body = screen_markup(_list(signed_in_as(vendor), period="month"))
 
         assert _shown_sales(body) == {str(this_month.pk)}
 
@@ -234,7 +221,9 @@ class TestPeriodChips:
         on_target = _sale_on(vendor, target, 10)
         _sale_on(vendor, target - datetime.timedelta(days=1), 10)
 
-        body = _body(_list(_session(vendor), date=target.isoformat(), period="all"))
+        body = screen_markup(
+            _list(signed_in_as(vendor), date=target.isoformat(), period="all")
+        )
 
         assert _shown_sales(body) == {str(on_target.pk)}
 
@@ -249,7 +238,9 @@ class TestPeriodChips:
         on_target = _sale_on(vendor, target)
         todays = _sale_on(vendor, _today())
 
-        body = _body(_list(_session(vendor), date=target.isoformat(), period="today"))
+        body = screen_markup(
+            _list(signed_in_as(vendor), date=target.isoformat(), period="today")
+        )
 
         assert _shown_sales(body) == {str(on_target.pk)}
         assert not _visible(body, todays)
@@ -265,7 +256,7 @@ class TestPeriodChips:
         last_minute = _sale_on(vendor, _today(), 23, 59)
         _sale_on(vendor, _today() + datetime.timedelta(days=1), 0, 0)
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert _shown_sales(body) == {str(last_minute.pk)}
 
@@ -274,7 +265,7 @@ class TestPeriodChips:
         vendor = _vendor()
         midnight = _sale_on(vendor, _today(), 0, 0)
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert _visible(body, midnight)
 
@@ -285,7 +276,7 @@ class TestPeriodChips:
         recent = _sale_on(vendor, _days_ago(3))
         cancelled = _sale_on(vendor, _days_ago(3), status=Sale.Status.CANCELLED)
 
-        body = _body(_list(_session(vendor), period="all", status="active"))
+        body = screen_markup(_list(signed_in_as(vendor), period="all", status="active"))
 
         assert _shown_sales(body) == {str(ancient.pk), str(recent.pk)}
         assert not _visible(body, cancelled)
@@ -298,7 +289,7 @@ class TestUnknownParameters:
         vendor = _vendor()
         ancient = _sale_on(vendor, _days_ago(400))
 
-        body = _body(_list(_session(vendor), period="century"))
+        body = screen_markup(_list(signed_in_as(vendor), period="century"))
 
         assert _shown_sales(body) == {str(ancient.pk)}
 
@@ -307,7 +298,7 @@ class TestUnknownParameters:
         today_sale = _sale_on(vendor, _today())
         cancelled = _sale_on(vendor, _today(), status=Sale.Status.CANCELLED)
 
-        body = _body(_list(_session(vendor), status="refunded"))
+        body = screen_markup(_list(signed_in_as(vendor), status="refunded"))
 
         assert _shown_sales(body) == {str(today_sale.pk), str(cancelled.pk)}
 
@@ -315,19 +306,19 @@ class TestUnknownParameters:
         vendor = _vendor()
         today_sale = _sale_on(vendor, _today())
 
-        response = _list(_session(vendor), date="not-a-date")
+        response = _list(signed_in_as(vendor), date="not-a-date")
 
         assert response.status_code == 200
-        assert _visible(_body(response), today_sale)
+        assert _visible(screen_markup(response), today_sale)
 
     def test_non_numeric_page_falls_back_to_the_first(self) -> None:
         vendor = _vendor()
         sale = _sale_on(vendor, _today())
 
-        response = _list(_session(vendor), page="not-a-page")
+        response = _list(signed_in_as(vendor), page="not-a-page")
 
         assert response.status_code == 200
-        assert _visible(_body(response), sale)
+        assert _visible(screen_markup(response), sale)
 
 
 class TestStatusChips:
@@ -339,7 +330,7 @@ class TestStatusChips:
         modified = _sale_on(vendor, _today(), status=Sale.Status.MODIFIED)
         cancelled = _sale_on(vendor, _today(), status=Sale.Status.CANCELLED)
 
-        body = _body(_list(_session(vendor), status="active"))
+        body = screen_markup(_list(signed_in_as(vendor), status="active"))
 
         assert _shown_sales(body) == {str(active.pk)}
         assert not _visible(body, modified)
@@ -350,7 +341,7 @@ class TestStatusChips:
         _sale_on(vendor, _today())
         modified = _sale_on(vendor, _today(), status=Sale.Status.MODIFIED)
 
-        body = _body(_list(_session(vendor), status="modified"))
+        body = screen_markup(_list(signed_in_as(vendor), status="modified"))
 
         assert _shown_sales(body) == {str(modified.pk)}
 
@@ -359,7 +350,7 @@ class TestStatusChips:
         _sale_on(vendor, _today())
         cancelled = _sale_on(vendor, _today(), status=Sale.Status.CANCELLED)
 
-        body = _body(_list(_session(vendor), status="cancelled"))
+        body = screen_markup(_list(signed_in_as(vendor), status="cancelled"))
 
         assert _shown_sales(body) == {str(cancelled.pk)}
 
@@ -370,14 +361,16 @@ class TestStatusChips:
         _sale_on(vendor, _today(), status=Sale.Status.CANCELLED)
         _sale_on(vendor, _days_ago(30))
 
-        body = _body(_list(_session(vendor), period="today", status="active"))
+        body = screen_markup(
+            _list(signed_in_as(vendor), period="today", status="active")
+        )
 
         assert _shown_sales(body) == {str(active_today.pk)}
 
     def test_status_chip_uses_sale_status_values(self) -> None:
         """The chips speak ``Sale.Status`` values, not their labels."""
         vendor = _vendor()
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert "status=active" in body
         assert "status=modified" in body
@@ -388,7 +381,7 @@ class TestChipMarkup:
     """The chips are GET links that preserve the rest of the state."""
 
     def test_date_chips_preserve_the_status(self) -> None:
-        body = _body(_list(_session(_vendor()), status="cancelled"))
+        body = screen_markup(_list(signed_in_as(_vendor()), status="cancelled"))
 
         hrefs = _chip_hrefs(body, "Hoy")
 
@@ -398,7 +391,7 @@ class TestChipMarkup:
     def test_date_chips_preserve_the_search(self) -> None:
         vendor = _vendor()
         _sale_on(vendor, _today(), client_obj=_client("Tienda La Esperanza"))
-        body = _body(_list(_session(vendor), q="esperanza"))
+        body = screen_markup(_list(signed_in_as(vendor), q="esperanza"))
 
         hrefs = _chip_hrefs(body, "Hoy")
 
@@ -406,7 +399,7 @@ class TestChipMarkup:
         assert all("q=esperanza" in href for href in hrefs)
 
     def test_status_chips_preserve_the_period(self) -> None:
-        body = _body(_list(_session(_vendor()), period="today"))
+        body = screen_markup(_list(signed_in_as(_vendor()), period="today"))
 
         hrefs = _chip_hrefs(body, Sale.Status.CANCELLED.label)
 
@@ -416,7 +409,7 @@ class TestChipMarkup:
     def test_status_chips_preserve_the_search(self) -> None:
         vendor = _vendor()
         _sale_on(vendor, _today(), client_obj=_client("Tienda La Esperanza"))
-        body = _body(_list(_session(vendor), q="esperanza"))
+        body = screen_markup(_list(signed_in_as(vendor), q="esperanza"))
 
         hrefs = _chip_hrefs(body, Sale.Status.CANCELLED.label)
 
@@ -430,26 +423,28 @@ class TestChipMarkup:
         Giving them their own HTMX swap would need an explicit ``hx-select``
         (see ticket 02) for what is really a page navigation.
         """
-        body = _body(_list(_session(_vendor()), period="today"))
+        body = screen_markup(_list(signed_in_as(_vendor()), period="today"))
 
         assert f'href="{reverse("sales:my_sales")}?period=' in body
 
     def test_active_chip_is_visually_distinct(self) -> None:
         """The active chip is marked as the current one, for CSS and AT."""
-        body = _body(_list(_session(_vendor()), period="today"))
+        body = screen_markup(_list(signed_in_as(_vendor()), period="today"))
 
         assert 'aria-current="true"' in body
         assert "period=week" in body
 
     def test_exactly_one_chip_is_current(self) -> None:
-        body = _body(_list(_session(_vendor()), period="today", status="cancelled"))
+        body = screen_markup(
+            _list(signed_in_as(_vendor()), period="today", status="cancelled")
+        )
 
         assert body.count('aria-current="true"') == 2
 
     def test_there_is_always_a_way_back_to_all(self) -> None:
-        client = _session(_vendor())
-        today_body = _body(_list(client, period="today"))
-        status_body = _body(_list(client, status="cancelled"))
+        client = signed_in_as(_vendor())
+        today_body = screen_markup(_list(client, period="today"))
+        status_body = screen_markup(_list(client, status="cancelled"))
 
         assert "period=all" in today_body
         assert "status=" in status_body
@@ -462,7 +457,7 @@ class TestChipMarkup:
         fighting it - though the view still resolves an explicit date first,
         so a hand-edited URL carrying both cannot be ambiguous either.
         """
-        body = _body(_list(_session(_vendor()), period="today"))
+        body = screen_markup(_list(signed_in_as(_vendor()), period="today"))
 
         assert 'type="date"' in body
         assert 'name="date"' in body
@@ -471,9 +466,27 @@ class TestChipMarkup:
 
     def test_the_selected_date_is_shown_back(self) -> None:
         target = _days_ago(2)
-        body = _body(_list(_session(_vendor()), date=target.isoformat()))
+        body = screen_markup(_list(signed_in_as(_vendor()), date=target.isoformat()))
 
         assert f'value="{target.isoformat()}"' in body
+
+    def test_the_other_date_control_is_visibly_labelled(self) -> None:
+        """A bare date box next to the chips is unexplained.
+
+        The label has to be visible text, not only an ``aria-label``: a sighted
+        Vendor would otherwise see an anonymous calendar control where the
+        ticket calls for a named "Otra fecha" affordance.
+        """
+        body = screen_markup(_list(signed_in_as(_vendor())))
+
+        assert "Otra fecha" in body
+
+    def test_the_date_input_label_points_at_the_input(self) -> None:
+        """The label is bound to the control, not just placed beside it."""
+        body = screen_markup(_list(signed_in_as(_vendor())))
+
+        for attribute in ('for="sales-other-date"', 'id="sales-other-date"'):
+            assert attribute in body
 
     def test_no_period_total_is_rendered(self) -> None:
         """This screen queries; ``reports`` owns aggregation.
@@ -484,7 +497,7 @@ class TestChipMarkup:
         vendor = _vendor()
         _sale_on(vendor, _today())
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert "vendido" not in body.lower()
 
@@ -493,14 +506,14 @@ class TestEmptyStates:
     """Two different empties for two different situations."""
 
     def test_no_sales_at_all_offers_to_register_one(self) -> None:
-        body = _body(_list(_session(_vendor())))
+        body = screen_markup(_list(signed_in_as(_vendor())))
 
         assert "Aún no has registrado ventas." in body
         assert "Registrar una venta" in body
 
     def test_no_sales_at_all_does_not_suggest_clearing_filters(self) -> None:
         """There are no filters to clear yet - the CTA is to sell."""
-        body = _body(_list(_session(_vendor())))
+        body = screen_markup(_list(signed_in_as(_vendor())))
 
         assert "No tienes ventas" not in body
 
@@ -508,7 +521,7 @@ class TestEmptyStates:
         vendor = _vendor()
         _sale_on(vendor, _days_ago(400))
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert "No tienes ventas registradas hoy." in body
         assert "Aún no has registrado ventas." not in body
@@ -517,7 +530,7 @@ class TestEmptyStates:
         vendor = _vendor()
         _sale_on(vendor, _days_ago(400))
 
-        body = _body(_list(_session(vendor), period="week"))
+        body = screen_markup(_list(signed_in_as(vendor), period="week"))
 
         assert "esta semana" in body
 
@@ -525,7 +538,7 @@ class TestEmptyStates:
         vendor = _vendor()
         _sale_on(vendor, _days_ago(400))
 
-        body = _body(_list(_session(vendor), period="month"))
+        body = screen_markup(_list(signed_in_as(vendor), period="month"))
 
         assert "este mes" in body
 
@@ -533,7 +546,7 @@ class TestEmptyStates:
         vendor = _vendor()
         _sale_on(vendor, _today())
 
-        body = _body(_list(_session(vendor), q="cliente-inexistente"))
+        body = screen_markup(_list(signed_in_as(vendor), q="cliente-inexistente"))
 
         assert "No tienes ventas que coincidan con estos filtros." in body
         assert "Aún no has registrado ventas." not in body
@@ -541,9 +554,9 @@ class TestEmptyStates:
     def test_empty_state_offers_a_way_back(self) -> None:
         vendor = _vendor()
         _sale_on(vendor, _days_ago(400))
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        body = _body(_list(client, period="today"))
+        body = screen_markup(_list(client, period="today"))
 
         assert "Ver todas" in body
 
@@ -552,12 +565,12 @@ class TestEmptyStates:
         vendor = cast(User, UserFactory(email="view-only@example.com"))
         vendor.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert "Registrar una venta" not in body
 
     def test_create_cta_points_at_sales_create(self) -> None:
-        body = _body(_list(_session(_vendor())))
+        body = screen_markup(_list(signed_in_as(_vendor())))
 
         assert f'href="{reverse("sales:create")}"' in body
 
@@ -569,10 +582,10 @@ class TestQueryStringRoundTrip:
         vendor = _vendor()
         wanted = _sale_on(vendor, _today())
         _sale_on(vendor, _today(), status=Sale.Status.CANCELLED)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        first = _body(_list(client, period="today", status="active"))
-        second = _body(_list(client, period="today", status="active"))
+        first = screen_markup(_list(client, period="today", status="active"))
+        second = screen_markup(_list(client, period="today", status="active"))
 
         assert first == second
         assert _shown_sales(first) == {str(wanted.pk)}
@@ -583,8 +596,8 @@ class TestQueryStringRoundTrip:
         The chip's own href is the assertion: it is what the Vendor clicks,
         so it must already carry the reset.
         """
-        client = _session(_vendor())
-        body = _body(_list(client, page="5"))
+        client = signed_in_as(_vendor())
+        body = screen_markup(_list(client, page="5"))
 
         hrefs = [
             href for href in _hrefs(body) if "period=" in href or "status=" in href
@@ -599,7 +612,7 @@ class TestQueryStringRoundTrip:
         for day in range(25):
             _sale_on(vendor, _days_ago(day))
 
-        body = _body(_list(_session(vendor), page="2"))
+        body = screen_markup(_list(signed_in_as(vendor), page="2"))
 
         assert 'aria-label="Paginación"' in body
 
@@ -607,7 +620,7 @@ class TestQueryStringRoundTrip:
         vendor = _vendor()
         sale = _sale_on(vendor, _today())
 
-        body = _body(_list(_session(vendor), q="   "))
+        body = screen_markup(_list(signed_in_as(vendor), q="   "))
 
         assert _visible(body, sale)
 
@@ -620,7 +633,7 @@ class TestListOrdering:
         older = _sale_on(vendor, _today(), 8)
         newer = _sale_on(vendor, _today(), 18)
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert body.index(str(newer.pk)) < body.index(str(older.pk))
 
@@ -635,9 +648,9 @@ class TestListOrdering:
         today = _today()
         first = _sale_on(vendor, today, 10)
         second = _sale_on(vendor, today, 10)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        bodies = {_body(_list(client, period="today")) for _ in range(3)}
+        bodies = {screen_markup(_list(client, period="today")) for _ in range(3)}
 
         assert len(bodies) == 1
         assert _shown_sales(next(iter(bodies))) == {str(first.pk), str(second.pk)}
@@ -649,7 +662,7 @@ class TestListOrdering:
         mine = _sale_on(vendor, _today())
         theirs = _sale_on(other, _today())
 
-        body = _body(_list(_session(vendor), period="today"))
+        body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert _visible(body, mine)
         assert not _visible(body, theirs)

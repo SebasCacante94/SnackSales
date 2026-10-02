@@ -53,11 +53,9 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
 from apps.sales.views import MY_SALES_PAGE_SIZE
-from tests.markup import page_body
+from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
-
-PASSWORD = "password123"
 
 #: Minutes between consecutive Sales. Half an hour keeps 45 sales inside a
 #: single day while still giving every one of them a distinct timestamp, so
@@ -74,21 +72,9 @@ def _vendor(email: str = "vendor-pages@example.com") -> User:
     return vendor
 
 
-def _session(user: User) -> HttpClient:
-    """Return an HTTP client signed in as ``user``."""
-    client = HttpClient()
-    assert client.login(email=user.email, password=PASSWORD)
-    return client
-
-
 def _list(client: HttpClient, **params: str):
     """GET ``/mis-ventas/`` with ``params``."""
     return client.get(reverse("sales:my_sales"), params)
-
-
-def _body(response) -> str:
-    """Return the screen's own markup, without the shell chrome."""
-    return page_body(response.content.decode())
 
 
 def _sale(actor: User, index: int, *, client_name: str = "Tienda Don Jorge") -> Sale:
@@ -169,7 +155,7 @@ class TestPageSize:
         vendor = _vendor()
         sales = _many(vendor, 25)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert len(_cards(body)) == MY_SALES_PAGE_SIZE
         # Newest first: the last ones registered are the first ones shown.
@@ -180,7 +166,7 @@ class TestPageSize:
         vendor = _vendor()
         sales = _many(vendor, 25)
 
-        body = _body(_list(_session(vendor), page="2"))
+        body = screen_markup(_list(signed_in_as(vendor), page="2"))
 
         newest_first = [str(sale.pk) for sale in reversed(sales)]
         assert _shown(body) == newest_first[MY_SALES_PAGE_SIZE:]
@@ -189,7 +175,7 @@ class TestPageSize:
         vendor = _vendor()
         _many(vendor, 3)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert 'aria-label="Paginación"' not in body
 
@@ -198,7 +184,7 @@ class TestPageSize:
         vendor = _vendor()
         _many(vendor, 60)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert len(_cards(body)) == MY_SALES_PAGE_SIZE
 
@@ -210,7 +196,7 @@ class TestPageLinksPreserveTheFilters:
         """Render page 2 of a 45-sale list under ``params``."""
         vendor = _vendor()
         _many(vendor, 45)
-        return _body(_list(_session(vendor), page="2", **params))
+        return screen_markup(_list(signed_in_as(vendor), page="2", **params))
 
     def test_a_page_link_keeps_the_period(self) -> None:
         body = self._on_page_two(period="today")
@@ -245,9 +231,9 @@ class TestPageLinksPreserveTheFilters:
         vendor = _vendor()
         _many(vendor, 45)
 
-        body = _body(
+        body = screen_markup(
             _list(
-                _session(vendor),
+                signed_in_as(vendor),
                 page="2",
                 period="today",
                 status="active",
@@ -306,10 +292,10 @@ class TestPageClamping:
         vendor = _vendor()
         _many(vendor, 25)
 
-        response = _list(_session(vendor), page="99")
+        response = _list(signed_in_as(vendor), page="99")
 
         assert response.status_code == 200
-        assert len(_cards(_body(response))) == 5
+        assert len(_cards(screen_markup(response))) == 5
 
     def test_a_page_below_one_lands_on_the_first_page(self) -> None:
         """Django's ``get_page`` clamps an empty page to the *last* one.
@@ -321,26 +307,26 @@ class TestPageClamping:
         vendor = _vendor()
         _many(vendor, 25)
 
-        response = _list(_session(vendor), page="0")
+        response = _list(signed_in_as(vendor), page="0")
 
         assert response.status_code == 200
-        assert len(_cards(_body(response))) == MY_SALES_PAGE_SIZE
+        assert len(_cards(screen_markup(response))) == MY_SALES_PAGE_SIZE
 
     def test_a_negative_page_lands_on_the_first_page(self) -> None:
         vendor = _vendor()
         _many(vendor, 25)
 
-        response = _list(_session(vendor), page="-3")
+        response = _list(signed_in_as(vendor), page="-3")
 
         assert response.status_code == 200
-        assert len(_cards(_body(response))) == MY_SALES_PAGE_SIZE
+        assert len(_cards(screen_markup(response))) == MY_SALES_PAGE_SIZE
 
     def test_a_page_with_no_results_lands_on_the_first_page(self) -> None:
         """A Vendor who filtered to nothing is not on a 404 either."""
         vendor = _vendor()
         _many(vendor, 3)
 
-        response = _list(_session(vendor), page="4")
+        response = _list(signed_in_as(vendor), page="4")
 
         assert response.status_code == 200
 
@@ -352,7 +338,7 @@ class TestFilterChangeResetsThePage:
         vendor = _vendor()
         _many(vendor, 45)
 
-        body = _body(_list(_session(vendor), page="2"))
+        body = screen_markup(_list(signed_in_as(vendor), page="2"))
         chips = _chip_links(body)
 
         assert chips
@@ -368,7 +354,7 @@ class TestFilterChangeResetsThePage:
         """
         vendor = _vendor()
         _many(vendor, 45)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
         response = _list(client, q="Don Jorge")
 
@@ -379,7 +365,7 @@ class TestFilterChangeResetsThePage:
         vendor = _vendor()
         _many(vendor, 45)
 
-        body = _body(_list(_session(vendor), page="3"))
+        body = screen_markup(_list(signed_in_as(vendor), page="3"))
         start = body.index('role="search"')
         form = body[body.rindex("<form", 0, start) : body.index("</form>", start)]
 
@@ -389,7 +375,7 @@ class TestFilterChangeResetsThePage:
         vendor = _vendor()
         _many(vendor, 45)
 
-        body = _body(_list(_session(vendor), page="3"))
+        body = screen_markup(_list(signed_in_as(vendor), page="3"))
         date_form = body[body.rindex("<form") : body.index("</form>")]
 
         assert 'name="page"' not in date_form
@@ -402,7 +388,7 @@ class TestCardMarkup:
         vendor = _vendor()
         _many(vendor, 3)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert _cards(body)
         assert "<table" not in body
@@ -412,7 +398,7 @@ class TestCardMarkup:
         vendor = _vendor()
         sale = _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert sale.client_business_name in card
         assert "3000" in card  # 2 x 1500 COP
@@ -423,7 +409,7 @@ class TestCardMarkup:
         vendor = _vendor()
         _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "text-lg font-bold" in card
 
@@ -432,7 +418,7 @@ class TestCardMarkup:
         vendor = _vendor()
         _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "bg-green-100" in card  # sale_status_badge.html's active class
         assert Sale.Status.ACTIVE.label in card
@@ -445,11 +431,11 @@ class TestCardMarkup:
         """
         vendor = _vendor()
         _sale(vendor, 3)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
         for status in Sale.Status:
             Sale.objects.all().update(status=status.value)
-            card = _cards(_body(_list(client)))[0]
+            card = _cards(screen_markup(_list(client)))[0]
             assert status.label in card
 
     def test_a_cancelled_sale_is_visible_but_dimmed(self) -> None:
@@ -462,16 +448,16 @@ class TestCardMarkup:
         _sale(vendor, 3)
         Sale.objects.all().update(status=Sale.Status.CANCELLED)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "opacity-60" in card
-        assert len(_cards(_body(_list(_session(vendor))))) == 1
+        assert len(_cards(screen_markup(_list(signed_in_as(vendor))))) == 1
 
     def test_an_active_sale_is_not_dimmed(self) -> None:
         vendor = _vendor()
         _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "opacity-60" not in card
 
@@ -484,7 +470,7 @@ class TestCardMarkup:
         vendor = _vendor()
         sale = _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert reverse("sales:detail", args=[sale.pk]) in card
         assert "absolute inset-0" in card
@@ -494,7 +480,7 @@ class TestCardMarkup:
         vendor = _vendor()
         _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert card.rindex("<a ") > card.rindex("</div>")
 
@@ -503,7 +489,7 @@ class TestCardMarkup:
         vendor = _vendor()
         sale = _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert 'aria-label="Ver venta a ' in card
         assert sale.client_business_name in card
@@ -513,7 +499,7 @@ class TestCardMarkup:
         vendor = _vendor()
         _sale(vendor, 3)
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "relative" in card.split(">")[0]
 
@@ -525,7 +511,7 @@ class TestCardMarkup:
         renamed.business_name = "Supermercado Don Jorge"
         renamed.save()
 
-        card = _cards(_body(_list(_session(vendor))))[0]
+        card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert "Tienda Don Jorge" in card
         assert "Supermercado Don Jorge" not in card
@@ -539,7 +525,7 @@ class TestOrdering:
         older = _sale(vendor, 0)
         newer = _sale(vendor, 5)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert _shown(body).index(str(newer.pk)) < _shown(body).index(str(older.pk))
 
@@ -551,9 +537,11 @@ class TestOrdering:
         """
         vendor = _vendor()
         sales = _many(vendor, 45)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        pages = [_shown(_body(_list(client, page=str(page)))) for page in (1, 2, 3)]
+        pages = [
+            _shown(screen_markup(_list(client, page=str(page)))) for page in (1, 2, 3)
+        ]
         flattened = [pk for page in pages for pk in page]
 
         assert flattened == [str(sale.pk) for sale in reversed(sales)]
@@ -562,10 +550,10 @@ class TestOrdering:
     def test_the_same_url_rebuilds_the_same_page(self) -> None:
         vendor = _vendor()
         _many(vendor, 45)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        first = _body(_list(client, page="2", period="today"))
-        second = _body(_list(client, page="2", period="today"))
+        first = screen_markup(_list(client, page="2", period="today"))
+        second = screen_markup(_list(client, page="2", period="today"))
 
         assert first == second
 
@@ -579,9 +567,9 @@ class TestOrdering:
         first = _sale(vendor, 2)
         second = _sale(vendor, 2)
         Sale.objects.filter(pk=second.pk).update(created_at=first.created_at)
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        bodies = {_body(_list(client)) for _ in range(3)}
+        bodies = {screen_markup(_list(client)) for _ in range(3)}
 
         assert len(bodies) == 1
         assert set(_shown(next(iter(bodies)))) == {str(first.pk), str(second.pk)}
@@ -595,13 +583,13 @@ class TestNoAggregationOnThisScreen:
         vendor = _vendor()
         _many(vendor, 45)
 
-        body = _body(_list(_session(vendor)))
+        body = screen_markup(_list(signed_in_as(vendor)))
 
         assert not re.search(r"\d+\s+ventas", body)
         assert "vendido" not in body.lower()
 
     def test_the_empty_states_are_not_duplicated(self) -> None:
         """Ticket 01 owns the empty states; the cards loop must not add more."""
-        body = _body(_list(_session(_vendor())))
+        body = screen_markup(_list(signed_in_as(_vendor())))
 
         assert body.count("Aún no has registrado ventas.") == 1

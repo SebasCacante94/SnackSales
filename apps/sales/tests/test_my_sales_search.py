@@ -43,11 +43,9 @@ from apps.pricing.services import add_pricelist_item
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
-from tests.markup import page_body
+from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
-
-PASSWORD = "password123"
 
 
 def _vendor(email: str = "vendor-search@example.com") -> User:
@@ -57,13 +55,6 @@ def _vendor(email: str = "vendor-search@example.com") -> User:
         *Permission.objects.filter(codename__in=["sales.create", "sales.view"])
     )
     return vendor
-
-
-def _session(user: User) -> HttpClient:
-    """Return an HTTP client signed in as ``user``."""
-    client = HttpClient()
-    assert client.login(email=user.email, password=PASSWORD)
-    return client
 
 
 def _client(business_name: str, first_name: str = "", last_name: str = "") -> Client:
@@ -110,11 +101,6 @@ def _sale(
     return Sale.objects.get(pk=sale.pk)
 
 
-def _body(response) -> str:
-    """Return the screen's own markup, without the shell chrome."""
-    return page_body(response.content.decode())
-
-
 def _search(client: HttpClient, term: str, **params: str):
     """GET ``/mis-ventas/`` with ``term`` as the search term."""
     return client.get(reverse("sales:my_sales"), {"q": term, **params})
@@ -145,7 +131,7 @@ class TestSearchMatchesTheSnapshot:
         wanted = _sale(vendor, _client("Tienda La Esperanza"))
         _sale(vendor, _client("Bodega El Progreso"))
 
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -155,7 +141,7 @@ class TestSearchMatchesTheSnapshot:
         wanted = _sale(vendor, _client("Tienda Don Jorge", last_name="Alvarez"))
         _sale(vendor, _client("Bodega El Progreso", last_name="Lopez"))
 
-        body = _body(_search(_session(vendor), "Alvarez"))
+        body = screen_markup(_search(signed_in_as(vendor), "Alvarez"))
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -163,7 +149,7 @@ class TestSearchMatchesTheSnapshot:
         vendor = _vendor()
         wanted = _sale(vendor, _client("Supermercado La Esperanza del Norte"))
 
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -171,7 +157,7 @@ class TestSearchMatchesTheSnapshot:
         vendor = _vendor()
         wanted = _sale(vendor, _client("Tienda La Esperanza"))
 
-        body = _body(_search(_session(vendor), "eSpErAnZa"))
+        body = screen_markup(_search(signed_in_as(vendor), "eSpErAnZa"))
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -180,7 +166,7 @@ class TestSearchMatchesTheSnapshot:
         vendor = _vendor()
         _sale(vendor, _client("Tienda Don Jorge"))
 
-        body = _body(_search(_session(vendor), "Papas"))
+        body = screen_markup(_search(signed_in_as(vendor), "Papas"))
 
         assert _shown(body) == set()
 
@@ -201,7 +187,7 @@ class TestSearchNeverReadsTheLiveClient:
         renamed.business_name = "Supermercado La Esperanza"
         renamed.save()
 
-        body = _body(_search(_session(vendor), "Tienda La Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Tienda La Esperanza"))
 
         assert _shown(body) == {str(sale.pk)}
 
@@ -218,7 +204,7 @@ class TestSearchNeverReadsTheLiveClient:
         renamed.business_name = "Supermercado La Esperanza"
         renamed.save()
 
-        body = _body(_search(_session(vendor), "Supermercado"))
+        body = screen_markup(_search(signed_in_as(vendor), "Supermercado"))
 
         assert _shown(body) == set()
         assert str(sale.pk) not in _shown(body)
@@ -231,7 +217,7 @@ class TestSearchNeverReadsTheLiveClient:
         deactivated.is_active = False
         deactivated.save()
 
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
 
         assert _shown(body) == {str(sale.pk)}
 
@@ -244,7 +230,7 @@ class TestSearchCombinesWithTheOtherFilters:
         wanted = _sale(vendor, _client("Tienda La Esperanza"), days_ago=0)
         _sale(vendor, _client("Tienda La Esperanza"), days_ago=30)
 
-        body = _body(_search(_session(vendor), "Esperanza", period="today"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza", period="today"))
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -254,7 +240,7 @@ class TestSearchCombinesWithTheOtherFilters:
         _sale(vendor, _client("Tienda La Esperanza"), days_ago=30)
         today = _sale(vendor, _client("Tienda La Esperanza"), days_ago=0)
 
-        body = _body(_search(_session(vendor), "Esperanza", period="today"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza", period="today"))
 
         assert _shown(body) == {str(today.pk)}
 
@@ -265,7 +251,9 @@ class TestSearchCombinesWithTheOtherFilters:
         )
         _sale(vendor, _client("Tienda La Esperanza"), status=Sale.Status.CANCELLED)
 
-        body = _body(_search(_session(vendor), "Esperanza", status="active"))
+        body = screen_markup(
+            _search(signed_in_as(vendor), "Esperanza", status="active")
+        )
 
         assert _shown(body) == {str(wanted.pk)}
 
@@ -293,8 +281,8 @@ class TestSearchCombinesWithTheOtherFilters:
         _sale(vendor, _client("Tienda La Esperanza"), days_ago=40)
         _sale(vendor, _client("Bodega El Progreso"), days_ago=0)
 
-        body = _body(
-            _search(_session(vendor), "Esperanza", period="today", status="active")
+        body = screen_markup(
+            _search(signed_in_as(vendor), "Esperanza", period="today", status="active")
         )
 
         assert _shown(body) == {str(wanted.pk)}
@@ -305,9 +293,9 @@ class TestSearchCombinesWithTheOtherFilters:
         wanted = _sale(vendor, _client("Tienda La Esperanza"), days_ago=3)
         _sale(vendor, _client("Tienda La Esperanza"), days_ago=0)
 
-        body = _body(
+        body = screen_markup(
             _search(
-                _session(vendor), "Esperanza", date=target.isoformat(), period="all"
+                signed_in_as(vendor), "Esperanza", date=target.isoformat(), period="all"
             )
         )
 
@@ -322,7 +310,7 @@ class TestEmptyAndAbsentTerms:
         first = _sale(vendor, _client("Tienda Don Jorge"))
         second = _sale(vendor, _client("Bodega El Progreso"))
 
-        body = _body(_search(_session(vendor), ""))
+        body = screen_markup(_search(signed_in_as(vendor), ""))
 
         assert _shown(body) == {str(first.pk), str(second.pk)}
 
@@ -330,7 +318,7 @@ class TestEmptyAndAbsentTerms:
         vendor = _vendor()
         sale = _sale(vendor, _client("Tienda Don Jorge"))
 
-        body = _body(_search(_session(vendor), "   "))
+        body = screen_markup(_search(signed_in_as(vendor), "   "))
 
         assert _shown(body) == {str(sale.pk)}
 
@@ -338,7 +326,7 @@ class TestEmptyAndAbsentTerms:
         vendor = _vendor()
         _sale(vendor, _client("Tienda Don Jorge"))
 
-        body = _body(_search(_session(vendor), "cliente-inexistente"))
+        body = screen_markup(_search(signed_in_as(vendor), "cliente-inexistente"))
 
         assert "No tienes ventas que coincidan con estos filtros." in body
 
@@ -347,7 +335,7 @@ class TestEmptyAndAbsentTerms:
         vendor = _vendor()
         _sale(vendor, _client("Tienda Don Jorge"))
 
-        body = _body(_search(_session(vendor), "cliente-inexistente"))
+        body = screen_markup(_search(signed_in_as(vendor), "cliente-inexistente"))
 
         assert "Aún no has registrado ventas." not in body
         assert "Registrar una venta" not in body
@@ -357,7 +345,7 @@ class TestSearchIsUrlDriven:
     """The URL carries the search, so the state is shareable."""
 
     def test_the_term_is_shown_back_in_the_field(self) -> None:
-        body = _body(_search(_session(_vendor()), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(_vendor()), "Esperanza"))
 
         assert 'value="Esperanza"' in body
 
@@ -365,10 +353,10 @@ class TestSearchIsUrlDriven:
         vendor = _vendor()
         wanted = _sale(vendor, _client("Tienda La Esperanza"))
         _sale(vendor, _client("Bodega El Progreso"))
-        client = _session(vendor)
+        client = signed_in_as(vendor)
 
-        first = _body(_search(client, "Esperanza"))
-        second = _body(_search(client, "Esperanza"))
+        first = screen_markup(_search(client, "Esperanza"))
+        second = screen_markup(_search(client, "Esperanza"))
 
         assert first == second
         assert _shown(first) == {str(wanted.pk)}
@@ -379,7 +367,7 @@ class TestSearchIsUrlDriven:
         mine = _sale(vendor, _client("Tienda La Esperanza"))
         theirs = _sale(other, _client("Tienda La Esperanza"))
 
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
 
         assert _shown(body) == {str(mine.pk)}
         assert str(theirs.pk) not in _shown(body)
@@ -389,7 +377,7 @@ class TestSearchMarkupContract:
     """The attributes the HTMX swap depends on, not browser-tested JS."""
 
     def test_the_field_is_a_search_input_with_autocomplete_off(self) -> None:
-        form = _search_form(_body(_search(_session(_vendor()), "")))
+        form = _search_form(screen_markup(_search(signed_in_as(_vendor()), "")))
 
         assert 'type="search"' in form
         assert 'name="q"' in form
@@ -401,7 +389,7 @@ class TestSearchMarkupContract:
         Without the delay a four-letter client name costs four full queries
         and four swapped result regions on a phone connection.
         """
-        form = _search_form(_body(_search(_session(_vendor()), "")))
+        form = _search_form(screen_markup(_search(signed_in_as(_vendor()), "")))
 
         assert "input changed delay:300ms" in form
         assert "search" in form
@@ -414,13 +402,15 @@ class TestSearchMarkupContract:
         is filtered down to nothing, so the results region silently vanishes
         with no error anywhere.
         """
-        form = _search_form(_body(_search(_session(_vendor()), "")))
+        form = _search_form(screen_markup(_search(signed_in_as(_vendor()), "")))
 
         assert 'hx-select="#my-sales-results"' in form
         assert 'hx-target="#my-sales-results"' in form
 
     def test_it_pushes_the_url(self) -> None:
-        form = _search_form(_body(_search(_session(_vendor()), "Esperanza")))
+        form = _search_form(
+            screen_markup(_search(signed_in_as(_vendor()), "Esperanza"))
+        )
 
         assert 'hx-push-url="true"' in form
 
@@ -432,7 +422,7 @@ class TestSearchMarkupContract:
         Nothing in the template restores focus afterwards; this is the whole
         mechanism.
         """
-        body = _body(_search(_session(_vendor()), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(_vendor()), "Esperanza"))
         results = _results_region(body)
 
         assert 'name="q"' not in results
@@ -442,9 +432,9 @@ class TestSearchMarkupContract:
     def test_the_active_filters_travel_with_the_search(self) -> None:
         """The Vendor does not re-apply the date filter on every keystroke."""
         form = _search_form(
-            _body(
+            screen_markup(
                 _search(
-                    _session(_vendor()),
+                    signed_in_as(_vendor()),
                     "Esperanza",
                     period="today",
                     status="active",
@@ -457,13 +447,13 @@ class TestSearchMarkupContract:
 
     def test_the_results_region_is_announced(self) -> None:
         """A screen reader needs to hear that the result list changed."""
-        body = _body(_search(_session(_vendor()), ""))
+        body = screen_markup(_search(signed_in_as(_vendor()), ""))
 
         assert 'aria-live="polite"' in body
 
     def test_the_form_is_a_real_get_form(self) -> None:
         """Progressive enhancement: the search still works without HTMX."""
-        form = _search_form(_body(_search(_session(_vendor()), "")))
+        form = _search_form(screen_markup(_search(signed_in_as(_vendor()), "")))
 
         assert 'method="get"' in form
         assert f'action="{reverse("sales:my_sales")}"' in form
@@ -472,7 +462,7 @@ class TestSearchMarkupContract:
         """Filtering by date must not throw the search away."""
         vendor = _vendor()
         _sale(vendor, _client("Tienda La Esperanza"))
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
         carried = [href for href in body.split('href="') if "q=Esperanza" in href]
 
         assert carried
@@ -484,6 +474,6 @@ class TestSearchMarkupContract:
         vendor = _vendor()
         _sale(vendor, _client("Tienda La Esperanza"))
 
-        body = _body(_search(_session(vendor), "Esperanza"))
+        body = screen_markup(_search(signed_in_as(vendor), "Esperanza"))
 
         assert "vendido" not in body.lower()

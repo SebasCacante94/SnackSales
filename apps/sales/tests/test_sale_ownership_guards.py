@@ -37,10 +37,10 @@ from apps.pricing.services import add_pricelist_item
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import modify_sale, register_sale
+from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
 
-PASSWORD = "password123"
 VENDOR_EMAIL = "vendor-owner@example.com"
 OTHER_VENDOR_EMAIL = "vendor-other@example.com"
 ADMIN_EMAIL = "admin-owner@example.com"
@@ -102,13 +102,6 @@ def _sale_for(actor: User) -> Sale:
     )
 
 
-def _session(user: User) -> HttpClient:
-    """Return an HTTP client authenticated as ``user``."""
-    http = HttpClient()
-    assert http.login(email=user.email, password=PASSWORD)
-    return http
-
-
 def _sale_of_other_vendor() -> Sale:
     """Return a Sale registered by a Vendor that is not the actor."""
     return _sale_for(_vendor(OTHER_VENDOR_EMAIL))
@@ -127,28 +120,28 @@ class TestAdminSaleReceiptOwnership:
         admin = _administrator()
         sale = _sale_for(admin)
 
-        assert _status(_session(admin), "sales:admin_sale_receipt", sale) == 200
+        assert _status(signed_in_as(admin), "sales:admin_sale_receipt", sale) == 200
 
     def test_administrator_reads_another_vendors_sale_receipt(self) -> None:
         """FR-021 holds for a Sale registered by someone else."""
         admin = _administrator()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(admin), "sales:admin_sale_receipt", sale) == 200
+        assert _status(signed_in_as(admin), "sales:admin_sale_receipt", sale) == 200
 
     def test_vendor_reads_own_sale_receipt(self) -> None:
         """The Vendor still shows their customer the receipt they issued."""
         vendor = _vendor()
         sale = _sale_for(vendor)
 
-        assert _status(_session(vendor), "sales:admin_sale_receipt", sale) == 200
+        assert _status(signed_in_as(vendor), "sales:admin_sale_receipt", sale) == 200
 
     def test_vendor_receipt_of_another_vendors_sale_is_404(self) -> None:
         """A guessed UUID must not reveal another Vendor's customer data."""
         vendor = _vendor()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(vendor), "sales:admin_sale_receipt", sale) == 404
+        assert _status(signed_in_as(vendor), "sales:admin_sale_receipt", sale) == 404
 
     def test_vendor_with_sales_view_cannot_evade_ownership(self) -> None:
         """Ownership is enforced by the endpoint, not by a hidden link.
@@ -160,7 +153,7 @@ class TestAdminSaleReceiptOwnership:
         vendor = _vendor()
         sale = _sale_of_other_vendor()
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_receipt", args=[sale.pk])
         )
 
@@ -176,35 +169,35 @@ class TestAdminSaleDetailOwnership:
         admin = _administrator()
         sale = _sale_for(admin)
 
-        assert _status(_session(admin), "sales:admin_sale_detail", sale) == 200
+        assert _status(signed_in_as(admin), "sales:admin_sale_detail", sale) == 200
 
     def test_administrator_reads_another_vendors_sale_detail(self) -> None:
         """The same leak the receipt had, closed on the detail too."""
         admin = _administrator()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(admin), "sales:admin_sale_detail", sale) == 200
+        assert _status(signed_in_as(admin), "sales:admin_sale_detail", sale) == 200
 
     def test_vendor_reads_own_sale_detail(self) -> None:
         """A Vendor keeps access to their own Sale through this route."""
         vendor = _vendor()
         sale = _sale_for(vendor)
 
-        assert _status(_session(vendor), "sales:admin_sale_detail", sale) == 200
+        assert _status(signed_in_as(vendor), "sales:admin_sale_detail", sale) == 200
 
     def test_vendor_detail_of_another_vendors_sale_is_404(self) -> None:
         """The detail exposes more than the receipt - lines, state, history."""
         vendor = _vendor()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(vendor), "sales:admin_sale_detail", sale) == 404
+        assert _status(signed_in_as(vendor), "sales:admin_sale_detail", sale) == 404
 
     def test_vendor_with_sales_view_cannot_evade_ownership(self) -> None:
         """Same endpoint-level enforcement as the receipt."""
         vendor = _vendor()
         sale = _sale_of_other_vendor()
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_detail", args=[sale.pk])
         )
 
@@ -220,14 +213,14 @@ class TestVendorSaleCreatedOwnership:
         vendor = _vendor()
         sale = _sale_for(vendor)
 
-        assert _status(_session(vendor), "sales:created", sale) == 200
+        assert _status(signed_in_as(vendor), "sales:created", sale) == 200
 
     def test_administrator_reads_own_created_sale(self) -> None:
         """An Administrator who registers a Sale lands on their own receipt."""
         admin = _administrator()
         sale = _sale_for(admin)
 
-        assert _status(_session(admin), "sales:created", sale) == 200
+        assert _status(signed_in_as(admin), "sales:created", sale) == 200
 
     def test_administrator_reads_another_vendors_created_sale(self) -> None:
         """Aligned with the receipt: an Administrator reaches any Sale.
@@ -240,14 +233,14 @@ class TestVendorSaleCreatedOwnership:
         admin = _administrator()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(admin), "sales:created", sale) == 200
+        assert _status(signed_in_as(admin), "sales:created", sale) == 200
 
     def test_vendor_created_of_another_vendors_sale_is_404(self) -> None:
         """A Vendor cannot reach the post-confirmation screen of a stranger."""
         vendor = _vendor()
         sale = _sale_of_other_vendor()
 
-        assert _status(_session(vendor), "sales:created", sale) == 404
+        assert _status(signed_in_as(vendor), "sales:created", sale) == 404
 
 
 class TestModifyProductListGate:
@@ -262,7 +255,7 @@ class TestModifyProductListGate:
         )
         sale = _sale_for(vendor)
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
             {"search": ""},
             HTTP_HX_REQUEST="true",
@@ -281,7 +274,7 @@ class TestModifyProductListGate:
         )
         sale = _sale_for(vendor)
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
             {"search": ""},
             HTTP_HX_REQUEST="true",
@@ -302,7 +295,7 @@ class TestModifyProductListGate:
         )
         sale = _sale_for(vendor)
 
-        response = _session(vendor).get(
+        response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
             {"search": ""},
             HTTP_HX_REQUEST="true",
@@ -319,7 +312,7 @@ class TestModifyProductListGate:
             group=None,
         )
 
-        response = _session(actor).get(
+        response = signed_in_as(actor).get(
             reverse("sales:modify_products", args=[sale.pk]),
             {"search": ""},
             HTTP_HX_REQUEST="true",
@@ -332,7 +325,7 @@ class TestModifyProductListGate:
         admin = _administrator()
         sale = _sale_of_other_vendor()
 
-        response = _session(admin).get(
+        response = signed_in_as(admin).get(
             reverse("sales:modify_products", args=[sale.pk]),
             {"search": ""},
             HTTP_HX_REQUEST="true",
@@ -351,7 +344,7 @@ class TestModifyProductListGate:
             group=None,
         )
 
-        response = _session(actor).post(
+        response = signed_in_as(actor).post(
             reverse("sales:modify", args=[sale.pk]),
             {
                 "version": str(sale.version),
@@ -373,7 +366,7 @@ class TestModifyProductListGate:
         sale = _sale_for(vendor)
         item = sale.items.get()
 
-        response = _session(vendor).post(
+        response = signed_in_as(vendor).post(
             reverse("sales:modify", args=[sale.pk]),
             {
                 "version": str(sale.version),

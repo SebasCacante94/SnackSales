@@ -841,6 +841,16 @@ class MySalesListState:
             for value, label in SALE_STATUS_CHOICES
         ]
 
+    @property
+    def has_active_filter(self) -> bool:
+        """Whether anything narrows the list below every Sale the Vendor has.
+
+        One decision, asked in one place: the empty-state message and the
+        "clear filters" affordance both need it, and a template that re-derives
+        it from the same three fields is a third copy free to drift.
+        """
+        return bool(self.period != DEFAULT_PERIOD or self.date or self.status or self.q)
+
 
 def _parse_my_sales_state(request: HttpRequest) -> MySalesListState:
     """Build the canonical list state from a GET query string.
