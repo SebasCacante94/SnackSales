@@ -115,7 +115,7 @@ DEFAULT_PERIOD = "all"
 #: chip says exactly what the card badge on the row below it says.
 SALE_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
     ("", "Todas"),
-    *((status.value, status.label) for status in Sale.Status),
+    *((status.value, status.label) for status in Sale.Status), # pyright: ignore[reportAssignmentType]
 )
 
 

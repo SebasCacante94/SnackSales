@@ -280,7 +280,7 @@ class SalesFilterForm(forms.Form):
     # ``modified``, ``cancelled`` are already in saved URLs.
     STATUS_CHOICES: ClassVar[list[tuple[str, str]]] = [
         ("", "Todos"),
-        *Sale.Status.choices,
+        *Sale.Status.choices, # pyright: ignore[reportAssignmentType]
     ]
 
     date_from = forms.DateField(
