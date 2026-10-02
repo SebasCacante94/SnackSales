@@ -500,10 +500,10 @@ For the custom (non-Admin) views, keep them disciplined:
   ```
 
   `Administrador` group: all permissions. `Usuario general` group:
-  `sales.create`, `sales.view`, `customers.view`, `products.view`. This
-  keeps the catalog extensible (NFR-005) without a bespoke permissions
-  model - adding a permission means adding a codename here, not migrating
-  a custom schema.
+  `sales.create`, `sales.view`, `sales.update`, `sales.cancel`,
+  `customers.view`, `products.view`. This keeps the catalog extensible
+  (NFR-005) without a bespoke permissions model - adding a permission
+  means adding a codename here, not migrating a custom schema.
 - **Ownership and runtime resolution live in `apps/accounts/permissions.py`,**
   not in `services.py` or scattered views. It holds the catalog constants,
   `sync_permission_catalog()` (idempotent seed called by data migration

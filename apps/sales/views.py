@@ -40,9 +40,11 @@ from apps.pricing.services import (
 from apps.products.models import Product
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
+    EmptySaleItemsError,
     InactiveClientError,
     InactiveProductForSaleError,
     InvalidCancellationReasonError,
+    InvalidQuantityError,
     ProductAlreadyInSaleError,
     QuantityAboveMaximumError,
     SaleNotOwnedByVendorError,
@@ -115,7 +117,7 @@ DEFAULT_PERIOD = "all"
 #: chip says exactly what the card badge on the row below it says.
 SALE_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
     ("", "Todas"),
-    *((status.value, status.label) for status in Sale.Status), # pyright: ignore[reportAssignmentType]
+    *((status.value, status.label) for status in Sale.Status),  # pyright: ignore[reportAssignmentType]
 )
 
 
@@ -401,17 +403,21 @@ class VendorSelectClientView(View):
             return render(
                 request,
                 "sales/partials/sale_workspace.html",
-                self._context(summary),
+                self._context(request, summary),
             )
         return redirect("sales:create")
 
-    def _context(self, summary: _CartSummaryView | None) -> dict[str, Any]:
+    def _context(
+        self, request: HttpRequest, summary: _CartSummaryView | None
+    ) -> dict[str, Any]:
         """Build the shared workspace context."""
         assert summary is not None
+        cart = _get_cart(request) or {}
+        items = cart.get("items", {})
         return {
             "summary": summary,
             "product_form": ProductSearchForm(),
-            "products": _product_rows(summary["client"]),
+            "products": _product_rows(summary["client"], items),
         }
 
 
@@ -462,11 +468,12 @@ class VendorAddItemView(View):
             raise Http404("No hay cliente seleccionado para la venta.")
         form = SaleLineForm(request.POST)
         if not form.is_valid():
+            status = 400 if not _is_htmx(request) else 200
             return render(
                 request,
                 "sales/partials/cart.html",
                 {"summary": summary, "form": form},
-                status=400,
+                status=status,
             )
         product = get_object_or_404(Product, pk=form.cleaned_data["product"])
         if not is_product_available_for_client(summary["client"], product):
@@ -516,6 +523,12 @@ class VendorChangeClientView(View):
     def post(self, request: HttpRequest) -> HttpResponse:
         """Clear the cart and return to the client search step."""
         _clear_cart(request)
+        if _is_htmx(request):
+            return render(
+                request,
+                "sales/partials/sale_workspace.html",
+                {"client_search_form": ClientSearchForm()},
+            )
         return redirect("sales:create")
 
 
@@ -587,7 +600,12 @@ class VendorConfirmSaleView(View):
             _clear_cart(request)
             messages.error(request, "No se pudo confirmar la venta. Intenta de nuevo.")
             return redirect("sales:create")
-        except (UnresolvablePriceError, QuantityAboveMaximumError) as exc:
+        except (
+            UnresolvablePriceError,
+            QuantityAboveMaximumError,
+            InvalidQuantityError,
+            EmptySaleItemsError,
+        ) as exc:
             messages.error(
                 request,
                 f"{exc} Revise los productos del carrito.",
