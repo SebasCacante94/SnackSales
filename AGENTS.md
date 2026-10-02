@@ -491,7 +491,7 @@ For the custom (non-Admin) views, keep them disciplined:
   `Permission` entries with explicit codenames, per `docs/spec-mvp.md`:
 
   ```
-  sales.create, sales.view, sales.update, sales.cancel
+  sales.create, sales.view, sales.update, sales.cancel, sales.export
   customers.view, customers.create, customers.update, customers.delete
   products.view, products.create, products.update, products.delete
   price_lists.view, price_lists.create, price_lists.update, price_lists.delete
@@ -504,6 +504,10 @@ For the custom (non-Admin) views, keep them disciplined:
   `customers.view`, `products.view`. This keeps the catalog extensible
   (NFR-005) without a bespoke permissions model - adding a permission
   means adding a codename here, not migrating a custom schema.
+  `sales.export` (ADR 0011) is Administrator-only: extracting the sales
+  dataset out of the system is a distinct capability from reading a Sale
+  on screen, so a Vendor holding `sales.view` is still denied the
+  `sales:export` endpoint (403).
 - **Ownership and runtime resolution live in `apps/accounts/permissions.py`,**
   not in `services.py` or scattered views. It holds the catalog constants,
   `sync_permission_catalog()` (idempotent seed called by data migration
@@ -795,10 +799,32 @@ No new dependency is added without stating, in the PR/commit description:
 
 Current baseline (`pyproject.toml`) is intentionally minimal: Django,
 `django-environ`, `django-htmx`, `psycopg`, `gunicorn`, `uuid-utils`,
-`whitenoise`, `pillow` (optional Product photos via `ImageField`), and
-`python-dateutil`, plus dev/test tooling. DRF, JWT libraries, `structlog`, and
-any frontend JS framework are explicitly out unless a future ADR
-introduces them.
+`whitenoise`, `pillow` (optional Product photos via `ImageField`),
+`phonenumbers` (Colombian phone validation, BR-017),
+`python-dateutil`, and `openpyxl`, plus dev/test tooling. DRF, JWT
+libraries, `structlog`, and any frontend JS framework are explicitly out
+unless a future ADR introduces them.
+
+**`openpyxl` (added by ADR 0011).** Used **only** to write the XLSX
+sales export; CSV export uses the standard library's `csv` module, so
+`openpyxl` never becomes a generic formatter in this codebase.
+
+1. *Concrete problem it solves.* The Administrator sales export must produce
+   a real `.xlsx` workbook. The standard library cannot write one - a
+   spreadsheet is a ZIP of XML parts with relationships and styles - so
+   without `openpyxl` the export could only offer CSV.
+2. *What was considered instead.* `xlsxwriter` (rejected: write-only, so a
+   test cannot open the produced workbook with `load_workbook` to prove the
+   output is a real `.xlsx`); building the `.xlsx` by hand (rejected: a ZIP
+   of XML parts is not a reasonable amount of hand-rolled serialization for
+   one export); `tablib` / `pandas` / `django-import-export` (rejected: a
+   generic framework with a far larger dependency surface than one
+   two-format export needs); adding a dependency for CSV (rejected: `csv` +
+   `io.StringIO` is the whole implementation).
+3. *Ongoing maintenance cost.* Actively maintained, released frequently, of
+   medium size, with a stable public API for writing workbooks; it depends
+   only on `et-xmlfile`, and it is pinned transitively by the `openpyxl`
+   floor in `pyproject.toml`.
 
 ---
 

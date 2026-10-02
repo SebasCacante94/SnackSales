@@ -15,6 +15,7 @@ dependencies = [
     "uuid-utils>=0.9",
     "whitenoise>=6.7",
     "phonenumbers>=9.0.39",
+    "openpyxl>=3.1.5",
 ]
 
 [dependency-groups]

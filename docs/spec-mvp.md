@@ -263,7 +263,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - Django's native Permission model with custom codenames defined declaratively in code
 - Effective permissions = (Group permissions union direct grants) minus explicit revokes; a revoke always beats a grant, even a direct one
 - Individual permissions can both grant and revoke inherited permissions
-- The declarative catalog (22 codenames) lives in `apps/accounts/permissions.py` and is seeded into Django Permissions plus the two role Groups by migration `accounts.0003` through `sync_permission_catalog()` (idempotent; never deletes existing assignments)
+- The declarative catalog (23 codenames) lives in `apps/accounts/permissions.py` and is seeded into Django Permissions plus the two role Groups by migration `accounts.0003` through `sync_permission_catalog()` (idempotent; never deletes existing assignments)
 - `UserPermissionOverride` rows record explicit revokes; an explicit grant clears the standing override; `restore` removes both
 - Effective resolution at runtime lives in `apps/accounts/permissions.py`: `has_permission(user, codename)` and `get_effective_permissions(user)` (superusers always hold the full catalog)
 - Permission management is a custom screen (`accounts:user_permissions` at `usuarios/<uuid:pk>/permisos/`, per-row grant/revoke/restore buttons) reachable from a `UserAdmin` action and gated by the `users.permissions` catalog permission; each real change emits one `PERMISSION_CHANGED` AuditLog row with the before/after state
@@ -273,7 +273,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 ### Permission catalog (MVP)
 
 ```
-sales.create, sales.view, sales.update, sales.cancel
+sales.create, sales.view, sales.update, sales.cancel, sales.export
 customers.view, customers.create, customers.update, customers.delete
 products.view, products.create, products.update, products.delete
 price_lists.view, price_lists.create, price_lists.update, price_lists.delete
