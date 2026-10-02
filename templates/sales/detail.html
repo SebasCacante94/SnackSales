@@ -8,11 +8,52 @@
       <a href="{% url 'sales:my_sales' %}" class="text-blue-600 hover:underline text-sm">&larr; Mis ventas</a>
     </div>
 
+    {# Frozen Data (ADR 0010): every identifying value below is the copy the
+       Sale captured at registration, never the live Client/Product rows. A
+       rename or a deactivation afterwards must not rewrite history. #}
     <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 text-sm">
       <div class="flex justify-between pb-1">
         <span class="text-gray-500">Cliente:</span>
-        <span class="text-gray-900">{{ sale.client.display_name }}</span>
+        <span class="text-gray-900">{{ sale.client_business_name }}</span>
       </div>
+      {% if sale.client_full_name %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Contacto:</span>
+        <span class="text-gray-900">{{ sale.client_full_name }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client_nit %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">NIT:</span>
+        <span class="text-gray-900">{{ sale.client_nit }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client_address %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Direcci&oacute;n:</span>
+        <span class="text-gray-900 text-right">{{ sale.client_address }}</span>
+      </div>
+      {% endif %}
+      {% if sale.client_municipality %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Municipio:</span>
+        <span class="text-gray-900 text-right">
+          {{ sale.client_municipality }}{% if sale.client_department %} - {{ sale.client_department }}{% endif %}
+        </span>
+      </div>
+      {% endif %}
+      {% if sale.client_phone %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Tel&eacute;fono:</span>
+        <span class="text-gray-900">{{ sale.client_phone }}</span>
+      </div>
+      {% endif %}
+      {% if sale.vendor_full_name %}
+      <div class="flex justify-between pb-1">
+        <span class="text-gray-500">Vendedor:</span>
+        <span class="text-gray-900">{{ sale.vendor_full_name }}</span>
+      </div>
+      {% endif %}
       <div class="flex justify-between pb-1">
         <span class="text-gray-500">Fecha:</span>
         <span class="text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</span>
@@ -59,7 +100,10 @@
         <tbody class="divide-y divide-gray-100">
           {% for item in sale.items.all %}
           <tr>
-            <td class="px-4 py-3 text-sm text-gray-900">{{ item.product.name }}</td>
+            <td class="px-4 py-3 text-sm text-gray-900">
+              {{ item.product_name }}
+              {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
+            </td>
             <td class="px-4 py-3 text-sm text-gray-900 text-right">{{ item.quantity }}</td>
             <td class="px-4 py-3 text-sm text-gray-900 text-right">${{ item.unit_price|floatformat:0 }}</td>
             <td class="px-4 py-3 text-sm text-gray-900 text-right">${{ item.subtotal|floatformat:0 }}</td>

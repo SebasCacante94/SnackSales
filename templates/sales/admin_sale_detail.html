@@ -9,6 +9,9 @@
       <h2 class="text-2xl font-bold">Venta #{{ sale.pk }}</h2>
     </div>
 
+    {# Frozen Data (ADR 0010): the Administrator reads the same snapshots the
+       Vendor's detail and the Receipt do, so the two surfaces can never
+       disagree about a sale's history after a rename or a deactivation. #}
     <div class="bg-white rounded-lg shadow p-6 mb-6">
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
         <div>
@@ -17,12 +20,44 @@
         </div>
         <div>
           <span class="font-semibold text-gray-500">Cliente:</span>
-          <p class="text-gray-900">{{ sale.client.display_name }}</p>
+          <p class="text-gray-900">{{ sale.client_business_name }}</p>
         </div>
         <div>
           <span class="font-semibold text-gray-500">Vendedor:</span>
-          <p class="text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</p>
+          <p class="text-gray-900">{{ sale.vendor_full_name }}</p>
         </div>
+        {% if sale.client_full_name %}
+        <div>
+          <span class="font-semibold text-gray-500">Contacto:</span>
+          <p class="text-gray-900">{{ sale.client_full_name }}</p>
+        </div>
+        {% endif %}
+        {% if sale.client_nit %}
+        <div>
+          <span class="font-semibold text-gray-500">NIT:</span>
+          <p class="text-gray-900">{{ sale.client_nit }}</p>
+        </div>
+        {% endif %}
+        {% if sale.client_address %}
+        <div>
+          <span class="font-semibold text-gray-500">Direcci&oacute;n:</span>
+          <p class="text-gray-900">{{ sale.client_address }}</p>
+        </div>
+        {% endif %}
+        {% if sale.client_municipality %}
+        <div>
+          <span class="font-semibold text-gray-500">Municipio:</span>
+          <p class="text-gray-900">
+            {{ sale.client_municipality }}{% if sale.client_department %} - {{ sale.client_department }}{% endif %}
+          </p>
+        </div>
+        {% endif %}
+        {% if sale.client_phone %}
+        <div>
+          <span class="font-semibold text-gray-500">Tel&eacute;fono:</span>
+          <p class="text-gray-900">{{ sale.client_phone }}</p>
+        </div>
+        {% endif %}
         <div>
           <span class="font-semibold text-gray-500">Estado:</span>
           <p>
@@ -52,7 +87,10 @@
         <tbody class="divide-y divide-gray-200">
           {% for item in sale.items.all %}
           <tr class="hover:bg-gray-50">
-            <td class="px-6 py-3 text-sm text-gray-900">{{ item.product.name }}</td>
+            <td class="px-6 py-3 text-sm text-gray-900">
+              {{ item.product_name }}
+              {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
+            </td>
             <td class="px-6 py-3 text-sm text-gray-900 text-right">{{ item.quantity }}</td>
             <td class="px-6 py-3 text-sm text-gray-900 text-right">${{ item.unit_price|floatformat:0 }}</td>
             <td class="px-6 py-3 text-sm text-gray-900 text-right">${{ item.subtotal|floatformat:0 }}</td>

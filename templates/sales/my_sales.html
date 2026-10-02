@@ -8,7 +8,7 @@
     <a href="{% url 'sales:detail' sale.pk %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
       <div class="flex justify-between items-start">
         <div>
-          <p class="font-semibold text-gray-900">{{ sale.client.display_name }}</p>
+          <p class="font-semibold text-gray-900">{{ sale.client_business_name }}</p>
           <p class="text-sm text-gray-500">{{ sale.created_at|date:"d/m/Y H:i" }}</p>
         </div>
         {% include "components/sale_status_badge.html" %}
