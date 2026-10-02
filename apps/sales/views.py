@@ -567,39 +567,28 @@ class VendorConfirmSaleView(View):
         return redirect("sales:created", pk=sale.pk)
 
 
-@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
-class VendorSaleCreatedView(View):
-    """Show the Receipt immediately after a Sale is confirmed (US 33/35/50)."""
-
-    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Render the newly generated receipt."""
-        sale = get_object_or_404(
-            Sale.objects.select_related(
-                "client",
-                "vendor",
-                "receipt",
-            ).prefetch_related("items__product"),
-            pk=pk,
-            vendor=request.user,
-        )
-        ctx = {"sale": sale}
-        ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
-        return render(request, "sales/created.html", ctx)
-
-
-def _load_sale_for_actor(request: HttpRequest, pk: uuid.UUID) -> Sale:
+def _load_sale_for_actor(
+    request: HttpRequest,
+    pk: uuid.UUID,
+    *,
+    related: tuple[str, ...] = (),
+) -> Sale:
     """Load a Sale the current user may see, else raise ``Http404``.
 
-    A Vendor may only access (view, modify, cancel) Sales they registered
-    (BR-007); an Administrator may access any Sale (FR-021). A 404 rather
-    than a 403 is intentional: it avoids leaking which sale UUIDs exist to a
-    Vendor who is not the registered one. The row is preloaded with the
-    relations the vendor pages render.
+    A Vendor may only access (view, modify, cancel, receipt) Sales they
+    registered (BR-007); an Administrator may access any Sale (FR-021). A 404
+    rather than a 403 is intentional: it avoids leaking which sale UUIDs exist
+    to a Vendor who is not the registered one. The row is preloaded with the
+    relations the sale pages render; ``related`` adds screen-specific ones
+    (the receipt, for instance) so a caller never pays a lazy extra query per
+    relation it did not declare.
     """
     user = cast(User, request.user)
-    queryset = Sale.objects.select_related("client", "vendor").prefetch_related(
-        "items__product",
-    )
+    queryset = Sale.objects.select_related(
+        "client",
+        "vendor",
+        *related,
+    ).prefetch_related("items__product")
     try:
         sale = queryset.get(pk=pk)
     except Sale.DoesNotExist:
@@ -607,6 +596,25 @@ def _load_sale_for_actor(request: HttpRequest, pk: uuid.UUID) -> Sale:
     if sale.vendor_id != user.pk and not is_administrator(user):
         raise Http404("No se encontró la venta.")
     return sale
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorSaleCreatedView(View):
+    """Show the Receipt immediately after a Sale is confirmed (US 33/35/50)."""
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the newly generated receipt.
+
+        Routed through the shared ownership load, not through a
+        ``vendor=request.user`` filter of its own: "the sale I just
+        registered" is the same authorization question as every other sale
+        screen, and two views answering it differently is how a Vendor ends
+        up reading a stranger's customer data.
+        """
+        sale = _load_sale_for_actor(request, pk, related=("receipt",))
+        ctx = {"sale": sale}
+        ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
+        return render(request, "sales/created.html", ctx)
 
 
 def _addable_products(
@@ -902,7 +910,7 @@ class VendorModifySaleView(View):
         return ctx
 
 
-@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+@method_decorator(SALES_UPDATE_PERMISSION, name="dispatch")
 class ModifyProductListView(View):
     """HTMX fragment listing the Products addable to a Sale being modified.
 
@@ -910,6 +918,12 @@ class ModifyProductListView(View):
     are not already on the Sale may be added (ticket 09 US 43-44); existing
     historical lines, even deactivated ones, are never offered. Re-rendered
     as the Vendor types in the search box.
+
+    Gated on ``sales.update``, the permission of the modification this
+    fragment feeds, not on ``sales.create``: the base Vendor group holds both
+    today, so nothing changes for them, but a grant/revoke configuration that
+    separates the two would otherwise let a create-only Vendor open the
+    product picker of a modification they cannot submit.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -1080,16 +1094,15 @@ class AdminSaleDetailView(View):
     The cancellation trigger is offered to an Administrator who holds
     ``sales.cancel``: FR-021 lets an Administrator act on any Sale, and the
     same dedicated cancellation screen serves both roles.
+
+    Despite the "Admin" name the route is reachable by any ``sales.view``
+    holder - the base Vendor group has it - so ownership is enforced by
+    ``_load_sale_for_actor`` (BR-007) rather than by the URL or a hidden link.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render sale detail with all SaleItems."""
-        sale = get_object_or_404(
-            Sale.objects.select_related("client", "vendor").prefetch_related(
-                "items__product",
-            ),
-            pk=pk,
-        )
+        sale = _load_sale_for_actor(request, pk)
         ctx = {
             "sale": sale,
             "can_cancel": has_permission(cast(User, request.user), "sales.cancel"),
@@ -1108,6 +1121,10 @@ class AdminSaleReceiptView(View):
 
     Shows the receipt number, date/time, client info, vendor name,
     line items, and total. No fiscal data (FR-026 scope).
+
+    The receipt carries the customer's NIT, address and phone, so it follows
+    the same ownership rule as every other sale screen (BR-007): a Vendor
+    reaches only the receipts they issued, an Administrator any (FR-021).
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -1117,16 +1134,7 @@ class AdminSaleReceiptView(View):
         data on the Sale and its SaleItems (ADR 0010), so it intentionally
         stays outside the Application Shell and needs no sidebar or messages.
         """
-        sale = get_object_or_404(
-            Sale.objects.select_related(
-                "client",
-                "vendor",
-                "receipt",
-            ).prefetch_related(
-                "items__product",
-            ),
-            pk=pk,
-        )
+        sale = _load_sale_for_actor(request, pk, related=("receipt",))
         return render(
             request,
             "sales/admin_sale_receipt.html",
