@@ -848,6 +848,11 @@ floor, and nothing more.
 
 ## 18. Frontend
 
+- **Django template syntax rules:**
+  - **Single-line comments:** use `{# comment #}` on a single line only.
+  - **Multiline comments:** MUST use `{% comment %} ... {% endcomment %}` tags.
+  Never put line breaks inside `{# ... #}` blocks, as Django will fail to recognize
+  the closing tag and break HTML rendering.
 - **Django Templates** for structure, **HTMX** for interactivity (partial
   page updates without a JS framework), **Alpine.js** for small client-side
   behavior (toggles, simple validation feedback), **Tailwind CSS** for
