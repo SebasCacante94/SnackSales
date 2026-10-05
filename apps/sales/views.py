@@ -1516,6 +1516,14 @@ class AdminSalesListView(View):
                 initial=form.cleaned_data if form.is_valid() else None,
                 auto_id="id_export_",
             ),
+            # The dialog's ``max`` bound on both date fields. This is a UX layer
+            # only: a sale cannot exist in the future, so the mini-calendar
+            # refuses the day before the request is made. ``timezone.localdate``
+            # (not ``date.today``) because the business runs on
+            # ``America/Bogota`` and the server may not be on that clock; the
+            # server-side form rules are unchanged by this and remain the
+            # authority.
+            "today": timezone.localdate(),
         }
         ctx.update(_shell_context(request, "sales:admin_sales_list", "Ventas"))
         return render(request, "sales/admin_sales_list.html", ctx)

@@ -952,6 +952,23 @@ floor, and nothing more.
   Its date inputs render `|date:"Y-m-d"` explicitly: the widget's own
   formatting localizes to the active locale, and `<input type="date">` only
   accepts ISO.
+- **The export dialog's date fields carry their own bounds, and those bounds are
+  a UX layer, never the rule.** Both inputs get `max` = today (a sale cannot
+  exist in the future), and the end field gets `:min` bound to the start field
+  so its mini-calendar stops offering days before the range begins. `:min` is
+  an Alpine binding rather than a static `min` precisely because the start is
+  editable - a rendered-once `min` would move only on reload, which is exactly
+  the "filled in, and apparently valid, but impossible" state this avoids.
+  `today` comes from the view as `timezone.localdate()`, never `date.today()`:
+  the business runs on `America/Bogota` and the server host need not.
+  **The authority is still `SalesExportForm`** (both bounds required, no
+  inverted range); `min`/`max` only stop the impossible day from being picked,
+  so a crafted POST still meets the form's own rules and must not be assumed to
+  have been caught here. For the same reason the invalid state is *marked* as
+  well as announced: raising the start above a chosen end leaves that end in
+  the field (deleting what someone typed is worse than refusing it) and binds
+  `:aria-invalid` to `rangeInverted` on **both** fields with an
+  `aria-invalid:` border, so a filled value never reads as a usable one.
 - **Focus management in the dialog** is deliberate and load-bearing. The
   dialog carries `x-trap.inert.noscroll` so Tab stays inside it, the rest of
   the page is hidden from assistive technology, and the background stops

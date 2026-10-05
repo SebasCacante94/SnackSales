@@ -25,6 +25,7 @@ import pytest
 from django.contrib.auth.models import Group, Permission
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, has_permission
@@ -240,6 +241,63 @@ class TestExportDialogAccessibility:
         """A separate component, so the shared dialog's triggers are unaffected."""
         dialog = export_dialog(render_list(AdminFactory()))
         assert "data-confirm-" not in dialog
+
+
+class TestExportDialogDateBounds:
+    """The date fields' own bounds: today as the ceiling, the start as the floor.
+
+    These are ``min``/``max`` on ``<input type="date">``, so the mini-calendar
+    refuses the impossible day before the form is submitted. That is a UX layer
+    and the tests say so: the server rules in ``SalesExportForm`` (both bounds
+    required, no inverted range) are what a crafted POST still meets.
+    """
+
+    def test_both_dates_should_refuse_the_future(self) -> None:
+        """Neither bound may be set after today: a sale cannot exist yet.
+
+        Asserted against ``timezone.localdate`` rather than a literal, because
+        the business runs on ``America/Bogota`` while the test host may not: a
+        server on another clock must not shift what the picker offers.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        today = timezone.localdate().isoformat()
+        capped = re.findall(r'<input[^>]*name="date_\w+"[^>]*>', dialog)
+        assert len(capped) == 2
+        for tag in capped:
+            assert f'max="{today}"' in tag
+
+    def test_the_end_date_should_take_the_start_date_as_its_minimum(self) -> None:
+        """The end field's floor follows the start field, live.
+
+        Bound with ``:min`` (not ``min``) because the start is editable: a
+        static ``min`` would be rendered once and never move, which is exactly
+        the "value that looks valid but is not" case.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        end_field = re.search(r'<input[^>]*name="date_to"[^>]*>', dialog)
+        start_field = re.search(r'<input[^>]*name="date_from"[^>]*>', dialog)
+        assert end_field is not None
+        assert start_field is not None
+        assert ':min="dateFrom"' in end_field.group()
+        # The start has no floor of its own: it is bounded by today alone.
+        assert ":min=" not in start_field.group()
+
+    def test_an_impossible_range_should_mark_both_fields_invalid(self) -> None:
+        """A filled-but-impossible value must not read as a usable one.
+
+        Raising the start above a chosen end leaves that end in the field, and
+        deleting what someone typed is worse than refusing it - so the range is
+        reported instead. This pins that the two fields are *marked*, not just
+        that a message exists: the note below them is what the Administrator
+        reads, and a filled field with a normal border contradicts it.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        for name in ("date_from", "date_to"):
+            tag = re.search(rf'<input[^>]*name="{name}"[^>]*>', dialog)
+            assert tag is not None
+            field = tag.group()
+            assert ":aria-invalid=\"rangeInverted ? 'true' : 'false'\"" in field
+            assert "aria-invalid:border-red-500" in field
 
 
 class TestExportDialogForm:

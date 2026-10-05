@@ -136,6 +136,12 @@
       {% csrf_token %}
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {# Both bounds are capped at today: a sale cannot exist in the future, #}
+        {# so the mini-calendar should refuse the day rather than accept it and #}
+        {# let the export silently return the same rows an uncapped upper bound #}
+        {# would. ``max``/``min`` are a UX layer only - the server rules in     #}
+        {# ``SalesExportForm`` (both bounds required, no inverted range) remain #}
+        {# the authority, and a crafted POST still lands on them.               #}
         <div>
           <label for="id_export_date_from" class="mb-1 block text-sm font-medium text-gray-700">Fecha desde</label>
           <input
@@ -148,7 +154,9 @@
             {# formatting localizes to the active locale, and a date input   #}
             {# only accepts ISO - a localized value renders an empty field.  #}
             value="{{ export_form.date_from.value|date:'Y-m-d' }}"
-            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+            max="{{ today|date:'Y-m-d' }}"
+            :aria-invalid="rangeInverted ? 'true' : 'false'"
+            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm aria-invalid:border-red-500 aria-invalid:bg-red-50"
           >
         </div>
         <div>
@@ -160,7 +168,18 @@
             x-ref="dateTo"
             x-model="dateTo"
             value="{{ export_form.date_to.value|date:'Y-m-d' }}"
-            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+            max="{{ today|date:'Y-m-d' }}"
+            {# Follows "Fecha desde" live, so its picker stops offering days    #}
+            {# before the start. Clearing the start drops the bound again      #}
+            {# (``min=""`` is no bound at all), so an open-ended start leaves   #}
+            {:min="dateFrom"}
+            {# An upper bound below a newly raised lower bound stays in the     #}
+            {# field - typing a date and having it deleted is worse than being  #}
+            {# told the range is impossible - so it is marked invalid instead,  #}
+            {# on both fields, which is what keeps a filled-but-impossible      #}
+            {# value from reading as a usable one.                              #}
+            :aria-invalid="rangeInverted ? 'true' : 'false'"
+            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm aria-invalid:border-red-500 aria-invalid:bg-red-50"
           >
         </div>
         <div>
