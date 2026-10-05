@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Callable
 from datetime import datetime
 from typing import Final, cast
 
@@ -84,6 +85,20 @@ _TIME_FORMAT = "%H:%M"
 #: because the column count is fixed at 14; this makes the fold explicit instead
 #: of ambiguous.
 _CANCELLATION_NOTE_SEPARATOR = " - "
+
+#: The same keys mapped to the Content-Type each one is served with. The
+#: extension of every format is its own key (ADR 0011), so a format is added
+#: here and nowhere else: the form validates against these keys, the view reads
+#: the Content-Type, and the filename gets ``.<key>``.
+EXPORT_CONTENT_TYPES: Final[dict[str, str]] = {
+    "csv": "text/csv",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+#: CSV is the default: it is the most universal reader, and a file nobody can
+#: open is worse than a file that cannot be summed. XLSX is offered for the
+#: Administrator who needs real numbers to pivot on.
+DEFAULT_EXPORT_FORMAT: Final[str] = "csv"
 
 
 def _local_moment(moment: datetime) -> datetime:
@@ -287,3 +302,14 @@ def xlsx_bytes(rows: list[ExportRow]) -> bytes:
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+#: Each format key mapped to the writer that produces it. A second table rather
+#: than an ``if csv else xlsx`` chain at the call site, so no caller re-decides
+#: which function serves which format: adding a format stays one entry in each
+#: of the two tables above and nothing anywhere else. Both keys are the format
+#: name *and* the file extension (ADR 0011).
+EXPORT_WRITERS: Final[dict[str, Callable[[list[ExportRow]], bytes]]] = {
+    "csv": csv_bytes,
+    "xlsx": xlsx_bytes,
+}

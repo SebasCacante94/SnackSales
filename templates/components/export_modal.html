@@ -1,0 +1,229 @@
+{# ── Sales export modal (ADR 0011) ────────────────────────────────────────── #}
+{# A dialog for *collecting parameters*, not for confirming an operation, so  #}
+{# it is deliberately NOT the shared confirmation modal (ADR 0009): that one  #}
+{# takes no input - its whole contract is a heading, a consequence sentence    #}
+{# and a submit - and forcing a four-field form through it would make every   #}
+{# one of the eleven existing triggers carry parameters that do not apply to   #}
+{# them.                                                                      #}
+{#                                                                           #}
+{# Included ONCE by the one screen that needs it                             #}
+{# (sales/admin_sales_list.html), OUTSIDE ``#main-content``: the shell's      #}
+{# boosted ``hx-select="#main-content"`` navigation would filter a modal      #}
+{# inside that element out of the response and destroy it on every            #}
+{# navigation. It is not in base.html because no other screen needs it.       #}
+{#                                                                           #}
+{# Trigger contract (presence-based data-export-open marks the trigger):      #}
+{# - data-export-title:           dialog heading (default "Exportar ventas")  #}
+{# - data-export-default-format:  "csv" (default) or "xlsx" preselected. CSV #}
+{#                                 is the default because it is the most    #}
+{#                                 universal reader; XLSX is there for the   #}
+{#                                 Administrator who needs to sum and pivot.#}
+{# These names share nothing with the confirmation modal's ``data-confirm-*``,#}
+{# so a trigger can never open the wrong dialog. The endpoint is not part of   #}
+{# the contract: the form below posts to ``sales:export`` literally, so there  #}
+{# is no way for a trigger to open the dialog pointed somewhere else.          #}
+{#                                                                           #}
+{# Fields come from ``export_form`` - a ``SalesExportForm`` rendered with     #}
+{# ``auto_id="id_export_"`` so its ids do not collide with the list filter's  #}
+{# identical field names. The ``name`` attributes are untouched, which is     #}
+{# what keeps the dialog from reimplementing any filtering: it forwards the    #}
+{# exact names the endpoint already reads.                                    #}
+<div
+  id="export-modal"
+  class="fixed inset-0 z-[70] flex items-center justify-center"
+  x-data="{
+    open: false,
+    title: 'Exportar ventas',
+    format: '',
+    allowedFormats: [],
+    dateFrom: '',
+    dateTo: '',
+    submitting: false,
+    openFor(trigger) {
+      if (!trigger) return;
+      this.title = trigger.dataset.exportTitle || 'Exportar ventas';
+      // The selectable formats are read off the rendered radio group, which the
+      // form built from the serializer's own vocabulary. Reading them instead of
+      // repeating the list here means this component cannot offer a format the
+      // endpoint cannot produce, and a trigger cannot inject a third extension
+      // into the download: an unknown value fails the allowlist and is ignored.
+      const radios = Array.from(this.$root.querySelectorAll('input[name=format]'));
+      this.allowedFormats = radios.map((radio) => radio.value);
+      const preselected = radios.find((radio) => radio.checked);
+      const requested = trigger.dataset.exportDefaultFormat || '';
+      this.format = this.allowedFormats.includes(requested)
+        ? requested
+        : (preselected ? preselected.value : '');
+      // ``defaultValue`` is what the server pre-filled - the list's active
+      // filter - not the live input, so reopening the dialog after editing
+      // still offers the period on screen.
+      this.dateFrom = this.$refs.dateFrom ? this.$refs.dateFrom.defaultValue : '';
+      this.dateTo = this.$refs.dateTo ? this.$refs.dateTo.defaultValue : '';
+      this.submitting = false;
+      this.open = true;
+      this.$nextTick(() => {
+        const first = this.$refs.dateFrom || this.$refs.dateTo;
+        if (first) { first.focus(); }
+      });
+    },
+    close() { this.open = false; },
+    // The date range is mandatory server-side too - a missing bound is a 400,
+    // never a file with the whole history - but requiring it here as well is
+    // what keeps the user from waiting for a download that will be refused.
+    get hasDates() { return Boolean(this.dateFrom && this.dateTo); },
+    // An inverted range is refused rather than silently swapped: the
+    // Administrator typed it, and quietly reversing it would export a period
+    // they did not ask for.
+    get rangeInverted() {
+      return this.hasDates && this.dateFrom > this.dateTo;
+    },
+    // Double-submit guard: a large period takes long enough that a second
+    // click would start a second download. The button disables itself on the
+    // form's submit event (not on click), so a repeated Enter in a date field
+    // is covered too - the same reason status_modal.html guards on submit.
+    get canSubmit() {
+      return this.hasDates && !this.rangeInverted && !this.submitting;
+    },
+    // Enter in a date field can submit the form even though the button is
+    // disabled, so the invalid case is stopped here as well.
+    requestSubmit() {
+      if (!this.canSubmit) return false;
+      this.submitting = true;
+      this.close();
+      return true;
+    },
+  }"
+  x-show="open"
+  style="display: none;"
+  :aria-hidden="open ? 'false' : 'true'"
+  @click.document="openFor($event.target.closest('[data-export-open]'))"
+  @keydown.escape.window="open = false"
+>
+  <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" @click="close()" aria-hidden="true"></div>
+
+  {# x-trap keeps Tab inside the dialog, hides the rest of the page from     #}
+  {# assistive technology and stops the background from scrolling.           #}
+  {# .noautofocus is load-bearing: without it the plugin's own initialFocus  #}
+  {# picks the first [autofocus] in DOM order. The component focuses the     #}
+  {# first date field explicitly instead, because that is where the          #}
+  {# mandatory part of this dialog begins.                                  #}
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="export-modal-title"
+    class="relative z-10 mx-4 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg bg-white p-6 shadow-xl"
+    x-show="open"
+    x-trap.inert.noscroll.noautofocus="open"
+    x-transition:enter="transition ease-out duration-150"
+    x-transition:enter-start="opacity-0 scale-95"
+    x-transition:enter-end="opacity-100 scale-100"
+  >
+    <h2 id="export-modal-title" class="text-lg font-semibold text-gray-900" x-text="title"></h2>
+    <p class="mt-2 text-sm text-gray-600">
+      El archivo sale con los mismos filtros del listado, una fila por producto vendido.
+    </p>
+
+    {# Native form with hx-boost off: the response is a file. An hx-post has  #}
+    {# nowhere to put a .xlsx, and the blob workaround that would fix it is  #}
+    {# explicitly out of scope (ADR 0011).                                     #}
+    <form
+      method="post"
+      action="{% url 'sales:export' %}"
+      hx-boost="false"
+      @submit="if (!requestSubmit()) { $event.preventDefault(); }"
+      class="mt-5"
+    >
+      {% csrf_token %}
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label for="id_export_date_from" class="mb-1 block text-sm font-medium text-gray-700">Fecha desde</label>
+          <input
+            type="date"
+            id="id_export_date_from"
+            name="date_from"
+            x-ref="dateFrom"
+            x-model="dateFrom"
+            {# ``|date:"Y-m-d"`` is required, not cosmetic: the widget's own   #}
+            {# formatting localizes to the active locale, and a date input   #}
+            {# only accepts ISO - a localized value renders an empty field.  #}
+            value="{{ export_form.date_from.value|date:'Y-m-d' }}"
+            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+          >
+        </div>
+        <div>
+          <label for="id_export_date_to" class="mb-1 block text-sm font-medium text-gray-700">Fecha hasta</label>
+          <input
+            type="date"
+            id="id_export_date_to"
+            name="date_to"
+            x-ref="dateTo"
+            x-model="dateTo"
+            value="{{ export_form.date_to.value|date:'Y-m-d' }}"
+            class="block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+          >
+        </div>
+        <div>
+          <label for="id_export_client" class="mb-1 block text-sm font-medium text-gray-700">{{ export_form.client.label }}</label>
+          {{ export_form.client }}
+        </div>
+        <div>
+          <label for="id_export_vendor" class="mb-1 block text-sm font-medium text-gray-700">{{ export_form.vendor.label }}</label>
+          {{ export_form.vendor }}
+        </div>
+        <div>
+          <label for="id_export_status" class="mb-1 block text-sm font-medium text-gray-700">{{ export_form.status.label }}</label>
+          {{ export_form.status }}
+        </div>
+        <fieldset>
+          <legend class="mb-1 block text-sm font-medium text-gray-700">{{ export_form.format.label }}</legend>
+          <div class="flex gap-4 pt-2">
+            {% for radio in export_form.format %}
+              <label class="flex items-center gap-2 text-sm text-gray-700">
+                <input type="radio" name="format" value="{{ radio.data.value }}"
+                       x-model="format"
+                       {% if radio.data.selected %}checked{% endif %}
+                       class="text-blue-600">
+                {{ radio.choice.label }}
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+      </div>
+
+      {# The dialog states the *rule*, never a count. The concrete totals sit next to
+      # the Export button on the list, where they describe the filter actually
+      # being exported; repeating numbers in here would be wrong the moment a
+      # date or client is edited, and a number that can be wrong is worse than
+      # no number.                                                                   #}
+      <p class="mt-4 text-sm text-gray-600">
+        El archivo sale con los filtros de este formulario, una fila por producto vendido.
+      </p>
+
+      {# Both complaints are visible without clicking anything: a disabled
+         # button cannot explain itself, and waiting for a click to find out
+         # why nothing happens is the worst version of this. The missing-range
+         # note is a requirement statement rather than an alarm - an unfiltered
+         # list legitimately opens the dialog with both fields empty.        #}
+      <p x-show="!hasDates" x-cloak class="mt-2 text-sm text-gray-600">
+        Indica la fecha inicial y la final: el rango es obligatorio.
+      </p>
+      <p x-show="rangeInverted" x-cloak class="mt-2 text-sm text-red-600" role="alert">
+        La fecha inicial no puede ser posterior a la fecha final.
+      </p>
+
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          @click="close()"
+          class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+        >Cancelar</button>
+        <button
+          type="submit"
+          :disabled="!canSubmit"
+          class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+        >Descargar</button>
+      </div>
+    </form>
+  </div>
+</div>

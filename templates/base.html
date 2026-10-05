@@ -160,5 +160,16 @@
   {# because <body> is the x-data host, the Focus plugin's .inert modifier    #}
   {# still marks every sibling of the dialog.                                  #}
   {% include "components/status_modal.html" %}
+
+  {# ── Per-page dialogs ──────────────────────────────────────────────────── #}
+  {# Empty by default: the shell provides the *position* only, and a screen    #}
+  {# overrides it to include the dialog it needs (sales/admin_sales_list.html  #}
+  {# includes components/export_modal.html). Like status_modal.html, anything #}
+  {# included here must sit OUTSIDE #main-content, or the shell's boosted      #}
+  {# hx-select="#main-content" would filter it out of every navigation.        #}
+  {# It lives here rather than in a per-screen {% include %} inside the       #}
+  {# content block precisely because a screen cannot render markup past        #}
+  {# </main> on its own.                                                       #}
+  {% block page_modals %}{% endblock %}
 </body>
 </html>

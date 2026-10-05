@@ -13,6 +13,10 @@ from django import forms
 
 from apps.accounts.models import User
 from apps.customers.models import Client
+from apps.sales.exporting import (
+    DEFAULT_EXPORT_FORMAT,
+    EXPORT_CONTENT_TYPES,
+)
 from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleItem
 
 
@@ -312,3 +316,86 @@ class SalesFilterForm(forms.Form):
         label="Estado",
         choices=STATUS_CHOICES,
     )
+
+
+#: The one wording for a reversed range. The dialog repeats it verbatim in its
+#: own markup - a template cannot import a constant - and
+#: ``test_export_modal.py`` asserts the two are the same string, so the visible
+#: message and the 400 the endpoint serves can never drift apart.
+INVERTED_RANGE_ERROR = "La fecha inicial no puede ser posterior a la fecha final."
+
+
+class SalesExportForm(SalesFilterForm):
+    """The Administrator's export submission: the list's filters, bounded.
+
+    Subclasses ``SalesFilterForm`` instead of copying its fields so the export
+    *cannot* drift from the list: every filter name, choice and queryset is
+    inherited, and ``_apply_filters`` accepts the parent type. A separate form
+    class is warranted only because the export inverts two things the list
+    leaves open:
+
+    - **The date range is required.** "No date" means "every date" on the list,
+      which is right for browsing and wrong for extraction - an unbounded export
+      is the accident the export exists to prevent (ADR 0011).
+    - **The format is a choice, not a free string**, so the submitted value is
+      checked against the formats the serializer can actually produce instead
+      of reaching a filename or a header unchecked.
+    """
+
+    #: Inherited from the serializer that owns the vocabulary; the label is the
+    #: extension uppercased, which is what the two formats are called anyway.
+    FORMAT_CHOICES: ClassVar[list[tuple[str, str]]] = [
+        (key, key.upper()) for key in EXPORT_CONTENT_TYPES
+    ]
+
+    format = forms.ChoiceField(
+        label="Formato",
+        choices=FORMAT_CHOICES,
+        initial=DEFAULT_EXPORT_FORMAT,
+        widget=forms.RadioSelect,
+        # Not required at the field level, because a *missing* format is the
+        # documented CSV default rather than a mistake. ``clean`` turns the
+        # absent/empty value into that default, and an unknown one is still
+        # rejected by ``validate``. Declaring it required instead would break
+        # the default on bound forms: ``ChoiceField.initial`` only applies to an
+        # unbound form, and both callers bind this one - the dialog to the
+        # list's filters, the endpoint to the POST - so a request that simply
+        # omitted the field would come back as "Este campo es obligatorio".
+        required=False,
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Make both date bounds mandatory on this form only, and default the format.
+
+        The date requirement is the whole reason this class exists, so it is set
+        per-instance rather than by redeclaring the fields: the inherited field
+        objects are copied per instance by ``Field.__deepcopy__``, so mutating
+        them cannot leak into ``SalesFilterForm``.
+
+        The format default needs no help here. ``ChoiceField.initial`` fills in
+        for the *unbound* instance the dialog renders, and ``clean`` covers the
+        bound instance the endpoint validates, so the two callers never disagree
+        about what an omitted format means. Declaring the field required would
+        have broken both: an unbound dialog's radio group would still start
+        unchecked by the endpoint's own reading, and a request that simply
+        omitted the field would come back as "Este campo es obligatorio".
+        """
+        super().__init__(*args, **kwargs)
+        for name in ("date_from", "date_to"):
+            self.fields[name].required = True
+
+    def clean(self) -> dict[str, Any]:
+        """Apply the format default and reject an inverted range.
+
+        Each complaint is attached to the field the user has to fix, which is
+        what keeps "the error shows next to the field" true for the export's
+        plain-text 400 page as well as for the dialog.
+        """
+        cleaned = super().clean() or {}
+        if not cleaned.get("format"):
+            cleaned["format"] = DEFAULT_EXPORT_FORMAT
+        date_from = cleaned.get("date_from")
+        date_to = cleaned.get("date_to")
+        if date_from and date_to and date_from > date_to:
+            self.add_error("date_from", INVERTED_RANGE_ERROR)
+        return cleaned

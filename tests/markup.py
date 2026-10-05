@@ -29,6 +29,11 @@ _MAIN_CLOSE = "</main>"
 #: ``[data-confirm-open]`` selector inside it are not triggers.
 _TRIGGER_RE = re.compile(r"<[a-zA-Z][^>]*\sdata-confirm-open[\s>]", re.DOTALL)
 
+#: The same trap for the sales export dialog: its document-level click handler
+#: queries ``[data-export-open]``, so the bare substring is present on every
+#: page that renders the dialog whether or not anything opens it.
+_EXPORT_TRIGGER_RE = re.compile(r"<[a-zA-Z][^>]*\sdata-export-open[\s>]", re.DOTALL)
+
 
 def page_body(markup: str) -> str:
     """Return the ``#main-content`` region of a rendered page.
@@ -62,3 +67,14 @@ def confirm_trigger_count(markup: str) -> int:
     destructive action, and only when the permission allows it?".
     """
     return len(_TRIGGER_RE.findall(page_body(markup)))
+
+
+def export_trigger_count(markup: str) -> int:
+    """Count the sales-export triggers a screen itself renders.
+
+    Counted within ``#main-content``, like ``confirm_trigger_count``: the export
+    dialog is rendered by the shell's ``page_modals`` slot and its own script
+    mentions the marker attribute, so neither the slot nor the script may be
+    mistaken for the button a user clicks.
+    """
+    return len(_EXPORT_TRIGGER_RE.findall(page_body(markup)))

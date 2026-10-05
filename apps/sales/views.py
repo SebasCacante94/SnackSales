@@ -60,13 +60,18 @@ from apps.sales.exceptions import (
     SaleOperationNotPermittedError,
     SaleVersionConflictError,
 )
-from apps.sales.exporting import csv_bytes, export_rows, xlsx_bytes
+from apps.sales.exporting import (
+    EXPORT_CONTENT_TYPES,
+    EXPORT_WRITERS,
+    export_rows,
+)
 from apps.sales.forms import (
     CancelSaleForm,
     ClientSearchForm,
     ModifySaleForm,
     ProductSearchForm,
     SaleLineForm,
+    SalesExportForm,
     SalesFilterForm,
 )
 from apps.sales.models import Sale
@@ -1490,10 +1495,27 @@ class AdminSalesListView(View):
         if form.is_valid():
             queryset = _apply_filters(queryset, form)
         totals = _compute_totals(queryset)
+        user = cast(User, request.user)
         ctx = {
             "form": form,
             "sales": queryset,
             "totals": totals,
+            # Hiding an action that cannot succeed is not a security control -
+            # the endpoint enforces ``sales.export`` itself. This only avoids
+            # offering a button whose every click ends in a 403.
+            "can_export": has_permission(user, "sales.export"),
+            # The export dialog opens on the filter being looked at, seeded from
+            # the list form's *own cleaned filters* rather than from the raw
+            # query string: ``SalesExportForm`` accepts a ``format`` key the
+            # list screen knows nothing about, and letting ``?format=xlsx``
+            # reach this form would be the list URL persisting a format
+            # preference nobody asked it to keep. ``initial=`` also leaves the
+            # instance unbound, which is what it is - a form to fill in, not a
+            # submission.
+            "export_form": SalesExportForm(
+                initial=form.cleaned_data if form.is_valid() else None,
+                auto_id="id_export_",
+            ),
         }
         ctx.update(_shell_context(request, "sales:admin_sales_list", "Ventas"))
         return render(request, "sales/admin_sales_list.html", ctx)
@@ -1559,22 +1581,6 @@ SALES_EXPORT_PERMISSION: list[ViewDecorator] = [
     require_catalog_permission("sales.export"),
 ]
 
-#: Download formats offered by the export, and the Content-Type each one is
-#: served with. A closed vocabulary, not a free extension: the value arrives
-#: from a POST body and must never reach a filename or a header unchecked.
-EXPORT_FORMATS: dict[str, tuple[str, str]] = {
-    "csv": ("text/csv", "csv"),
-    "xlsx": (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "xlsx",
-    ),
-}
-
-#: Field names the export submission carries that the list filter does not.
-#: ``date_from``/``date_to``/``client``/``vendor``/``status`` are
-#: ``SalesFilterForm``'s own and are read from the form, never from here.
-_EXPORT_FORMAT_FIELD = "format"
-
 
 def _export_filename(date_from: date, date_to: date, extension: str) -> str:
     """Return the download filename for a range.
@@ -1587,17 +1593,17 @@ def _export_filename(date_from: date, date_to: date, extension: str) -> str:
     return f"ventas_{date_from.isoformat()}_{date_to.isoformat()}.{extension}"
 
 
-def _export_error_response(form: SalesFilterForm) -> HttpResponse:
+def _export_error_response(form: SalesExportForm) -> HttpResponse:
     """Return the 400 shown when the export submission cannot be built.
 
     The export form is submitted natively (the response is a file, not a
     fragment), so there is no dialog left open to render errors into - the
-    browser navigates here instead. Each error is therefore reported with the
+    browser navigates here instead. Each error is therefore reported against the
     label of the field that caused it, which keeps "the error shows next to the
-    field" true for this surface rather than collapsing into a bare status.
+    field" true for this surface too instead of collapsing into a bare status.
 
-    Deliberately *not* the sales list re-rendered with the invalid form: with
-    no valid range the list would fall back to its unfiltered queryset, and the
+    Deliberately *not* the sales list re-rendered with the invalid form: with no
+    valid range the list would fall back to its unfiltered queryset, and the
     page would show totals for every sale next to a complaint about the export.
     """
     lines: list[str] = []
@@ -1620,10 +1626,11 @@ class AdminSalesExportView(View):
     screen and extracting the dataset out of the system are different
     capabilities (ADR 0011).
 
-    The scope comes from the very same ``SalesFilterForm`` and
-    ``_apply_filters`` the Administrator's list uses, so "the file matches what
-    I am looking at" is structural rather than a promise: there is exactly one
-    filter implementation and the export calls it.
+    The scope comes from the very same filters the Administrator's list uses -
+    ``SalesExportForm`` *is* a ``SalesFilterForm``, and ``_apply_filters`` is
+    the one implementation both screens call. "The file matches what I am
+    looking at" is therefore structural rather than a promise: there is exactly
+    one filter implementation and this view does not own it.
 
     Unlike the list screen, this view does **not** paginate. The export is the
     whole filtered queryset; if the list later grows a page size, the file must
@@ -1632,50 +1639,30 @@ class AdminSalesExportView(View):
 
     def post(self, request: HttpRequest) -> HttpResponseBase:
         """Build and stream the export for the submitted filters and range."""
-        form = SalesFilterForm(request.POST or None)
-        # ``format`` is not a filter, so it is validated here rather than
-        # forced onto the shared filter form: an extra field there would let
-        # ``?format=`` reach the list screen's own queries.
-        raw_format = str(request.POST.get(_EXPORT_FORMAT_FIELD, "csv"))
-        if raw_format not in EXPORT_FORMATS:
-            form.add_error(None, "El formato del archivo no es válido.")
-        # ``SalesFilterForm`` declares the dates optional because the list
-        # screen treats "no date" as "every date". The export inverts that: an
-        # unbounded range is the accident this endpoint exists to prevent, so a
-        # missing bound is rejected here rather than by making the shared form
-        # stricter and breaking the list screen's open-ended filtering.
-        date_from = form.data.get("date_from")
-        date_to = form.data.get("date_to")
-        if not date_from:
-            form.add_error("date_from", "Indica la fecha inicial del periodo.")
-        if not date_to:
-            form.add_error("date_to", "Indica la fecha final del periodo.")
+        form = SalesExportForm(request.POST or None)
         if not form.is_valid():
             return _export_error_response(form)
 
-        period_start = form.cleaned_data["date_from"]
-        period_end = form.cleaned_data["date_to"]
-        if period_start > period_end:
-            form.add_error(
-                "date_from", "La fecha inicial no puede ser posterior a la final."
-            )
-            return _export_error_response(form)
-
-        content_type, extension = EXPORT_FORMATS[raw_format]
-        # Not paginated on purpose; ``export_rows`` adds the ``select_related``
-        # and ``prefetch_related`` the file needs, so this view neither repeats
-        # them nor can forget them.
+        # The submitted format keys both the content type and the filename's
+        # extension. They coincide for today's two formats, but the two
+        # decisions stay separate: a future container format would reuse one
+        # content type across several extensions.
+        export_format = form.cleaned_data["format"]
         rows = export_rows(_apply_filters(Sale.objects.all(), form))
-        payload = csv_bytes(rows) if extension == "csv" else xlsx_bytes(rows)
+        payload = EXPORT_WRITERS[export_format](rows)
 
         # ``FileResponse`` derives from ``StreamingHttpResponse``, not from
         # ``HttpResponse``, so this view is typed against the base class every
         # Django response shares.
         response: HttpResponseBase = FileResponse(
             io.BytesIO(payload),
-            content_type=content_type,
+            content_type=EXPORT_CONTENT_TYPES[export_format],
             as_attachment=True,
-            filename=_export_filename(period_start, period_end, extension),
+            filename=_export_filename(
+                form.cleaned_data["date_from"],
+                form.cleaned_data["date_to"],
+                export_format,
+            ),
         )
         return response
 

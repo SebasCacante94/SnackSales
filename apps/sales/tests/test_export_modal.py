@@ -1,0 +1,545 @@
+"""Tests for the export dialog's integration into the Administrator's sales list.
+
+Mostly markup-only, with two deliberate exceptions: one end-to-end POST proves
+the dialog's field names are the ones the endpoint actually reads, and a set of
+form-level tests pins the export form's deviations from the list form.
+
+Everything else asserts on rendered markup. That is the same boundary ADR 0009
+draws for the confirmation dialog - these components claim no browser-tested JS
+behavior - so Alpine's own logic (``canSubmit``, the double-submit guard, the
+trap) is not simulated. What *is* pinned is the contract the markup has to keep:
+which trigger exists, where the dialog sits, what it posts, and what it names.
+
+The export dialog repeats the confirmation dialog's trap problem, so trigger
+presence goes through ``tests.markup.export_trigger_count``: the dialog's own
+document-level click handler queries ``[data-export-open]``, which makes the
+bare substring meaningless in exactly the way ``data-confirm-open`` is.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import cast
+
+import pytest
+from django.contrib.auth.models import Group, Permission
+from django.test import Client
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, has_permission
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.customers.tests.factories import ClientFactory
+from apps.sales.forms import INVERTED_RANGE_ERROR, SalesExportForm, SalesFilterForm
+from apps.sales.tests.factories import SaleFactory
+from tests.markup import export_trigger_count, page_body
+
+pytestmark = pytest.mark.django_db
+
+LIST_URL = reverse("sales:admin_sales_list")
+EXPORT_URL = reverse("sales:export")
+MODAL_ID = 'id="export-modal"'
+
+
+def render_list(user: User, query: str = "") -> str:
+    """Return the sales list markup for ``user``, optionally with a GET query."""
+    http = Client()
+    http.force_login(user)
+    response = http.get(f"{LIST_URL}?{query}")
+    assert response.status_code == 200
+    return response.content.decode()
+
+
+def export_dialog(markup: str) -> str:
+    """Return the export dialog's markup, from its id to the end of the page."""
+    start = markup.find(MODAL_ID)
+    assert start != -1, "the export dialog is not rendered on this page"
+    return markup[start:]
+
+
+def scope_summary(markup: str) -> str:
+    """Return the list's statement of what the export would contain."""
+    body = page_body(markup)
+    start = body.find("Se exportarán")
+    assert start != -1, "the list does not state the scope of the export"
+    return body[start : body.find("</span>", body.find("</span>", start) + 1)]
+
+
+def administrator_with(*codenames: str) -> User:
+    """Return a non-superuser Administrator holding exactly ``codenames``."""
+    admin = cast(User, AdminFactory(is_superuser=False))
+    admin.groups.clear()
+    admin.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
+    return admin
+
+
+class TestExportTriggerIsPermissionGated:
+    """The button appears with ``sales.export`` and not without it."""
+
+    def test_trigger_should_appear_for_a_sales_export_holder(self) -> None:
+        assert export_trigger_count(render_list(AdminFactory())) == 1
+
+    def test_trigger_should_not_appear_for_a_vendor(self) -> None:
+        vendor = VendorFactory()
+        assert not has_permission(vendor, "sales.export")
+        assert export_trigger_count(render_list(vendor)) == 0
+
+    def test_trigger_should_not_appear_for_a_view_only_administrator(self) -> None:
+        """``sales.view`` is not ``sales.export``, even on an Administrator."""
+        admin = administrator_with("sales.view")
+
+        assert has_permission(admin, "sales.view")
+        assert not has_permission(admin, "sales.export")
+        assert export_trigger_count(render_list(admin)) == 0
+
+    def test_trigger_should_appear_for_a_non_superuser_administrator(self) -> None:
+        """The real production path: catalog permissions via the seed group."""
+        admin = cast(User, AdminFactory(is_superuser=False))
+        admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+
+        assert has_permission(admin, "sales.export")
+        assert export_trigger_count(render_list(admin)) == 1
+        assert MODAL_ID in render_list(admin)
+
+
+class TestExportTriggerContract:
+    """The whole trigger contract travels as data attributes."""
+
+    def test_trigger_should_carry_a_title(self) -> None:
+        assert "data-export-title=" in render_list(AdminFactory())
+
+    def test_trigger_should_preselect_csv(self) -> None:
+        """CSV is the documented default: the most universal reader."""
+        assert 'data-export-default-format="csv"' in render_list(AdminFactory())
+
+    def test_trigger_should_not_carry_the_endpoint(self) -> None:
+        """The dialog's form posts to ``sales:export`` itself.
+
+        A URL on the trigger would be a second source of truth that could point
+        the dialog somewhere else - or nowhere, posting it to the list.
+        """
+        assert "data-export-url" not in render_list(AdminFactory())
+
+
+class TestExportDialogPlacement:
+    """One dialog per page, outside the element a boosted navigation replaces."""
+
+    def test_dialog_should_render_once(self) -> None:
+        """Two copies would open two dialogs stacked from a single click."""
+        assert render_list(AdminFactory()).count(MODAL_ID) == 1
+
+    def test_dialog_should_not_render_without_the_permission(self) -> None:
+        """Gated on the dialog, not only the trigger: nothing to open."""
+        assert MODAL_ID not in render_list(VendorFactory())
+
+    def test_dialog_should_live_outside_main_content(self) -> None:
+        """The shell's ``hx-select="#main-content"`` would replace it inside.
+
+        Asserted as absence *within* the swapped region, not presence
+        somewhere on the page: that is the reason for the ``page_modals``
+        block in ``base.html``.
+        """
+        markup = render_list(AdminFactory())
+        assert MODAL_ID in markup
+        assert MODAL_ID not in page_body(markup)
+
+    def test_the_shell_should_provide_only_the_slot(self) -> None:
+        """``base.html`` must not include the dialog itself.
+
+        The export is a ``sales`` concern: a Vendor landing on their own
+        workspace should not pay for markup they can never open.
+        """
+        from pathlib import Path
+
+        base = Path("templates/base.html").read_text(encoding="utf-8")
+        assert '{% include "components/export_modal.html" %}' not in base
+        assert "{% block page_modals %}" in base
+        # The confirmation dialog is still included by the shell, untouched.
+        assert '{% include "components/status_modal.html" %}' in base
+
+    def test_the_shell_should_not_have_grown_a_second_confirmation_dialog(self) -> None:
+        """The eleven existing triggers are untouched by this feature."""
+        from pathlib import Path
+
+        status = Path("templates/components/status_modal.html").read_text(
+            encoding="utf-8"
+        )
+        assert "data-export-" not in status
+
+
+class TestExportDialogAccessibility:
+    """The same standard the confirmation dialog holds itself to (ADR 0009)."""
+
+    def test_dialog_should_declare_its_modal_semantics(self) -> None:
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'role="dialog"' in dialog
+        assert 'aria-modal="true"' in dialog
+        assert 'aria-labelledby="export-modal-title"' in dialog
+
+    def test_dialog_should_trap_focus(self) -> None:
+        """Tab stays inside, the page behind is inert and stops scrolling."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'x-trap.inert.noscroll.noautofocus="open"' in dialog
+
+    def test_exactly_one_focus_trap_should_be_declared(self) -> None:
+        """A second trap would restore focus to whatever was focused at *its*
+        activation instead of the trigger."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert dialog.count("x-trap") == 1
+
+    def test_dialog_should_close_on_escape_and_backdrop(self) -> None:
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert '@keydown.escape.window="open = false"' in dialog
+        assert '@click="close()"' in dialog
+
+    def test_dialog_should_not_use_a_native_confirm(self) -> None:
+        """``hx-confirm`` and ``window.confirm`` are banned everywhere."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "hx-confirm" not in dialog
+        assert "window.confirm" not in dialog
+
+    def test_dialog_should_not_reuse_the_confirmation_contract(self) -> None:
+        """A separate component, so the shared dialog's triggers are unaffected."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "data-confirm-" not in dialog
+
+
+class TestExportDialogForm:
+    """The dialog forwards the endpoint's own field names."""
+
+    def test_form_should_post_natively_to_the_export_endpoint(self) -> None:
+        """A native form with hx-boost off: the response is a file, not markup."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'method="post"' in dialog
+        assert 'hx-boost="false"' in dialog
+        assert f'action="{EXPORT_URL}"' in dialog
+
+    def test_form_should_send_exactly_the_names_the_endpoint_reads(self) -> None:
+        """Derived from the form, not hardcoded.
+
+        Renaming a filter on the form must break this test rather than silently
+        post a field nobody reads - the point of subclassing instead of copying.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        names = set(re.findall(r'\bname="([a-z_]+)"', dialog)) - {"csrfmiddlewaretoken"}
+        assert names == set(SalesExportForm().fields)
+
+    def test_field_ids_should_not_collide_with_the_list_filter(self) -> None:
+        """Two elements sharing an id breaks every label pointing at it."""
+        markup = render_list(AdminFactory())
+        assert 'id="id_export_date_from"' in markup
+        assert 'id="id_export_date_to"' in markup
+        # The list's own filter still owns the unprefixed ids.
+        assert 'id="id_date_from"' in page_body(markup)
+
+    def test_dialog_should_offer_both_formats_with_csv_checked(self) -> None:
+        """Both formats are offered, and the default one is preselected."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        tags = re.findall(r'<input[^>]*name="format"[^>]*>', dialog)
+        assert len(tags) == 2
+
+        by_value = {
+            value: tag for tag in tags for value in re.findall(r'value="(\w+)"', tag)
+        }
+        assert set(by_value) == {"csv", "xlsx"}
+        assert "checked" in by_value["csv"]
+        assert "checked" not in by_value["xlsx"]
+
+    def test_download_should_not_be_disabled_without_javascript(self) -> None:
+        """The range rule is enforced server-side; JS only short-circuits it.
+
+        A ``disabled`` attribute baked into the template would leave the button
+        permanently dead without JS, so the gate has to live in ``:disabled``.
+        The attribute test must not match ``:disabled`` (Alpine's binding) or
+        ``disabled:opacity-50`` (Tailwind's variant), hence the boundary.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        submit_button = re.search(r'<button[^>]*type="submit"[^>]*>', dialog)
+        assert submit_button is not None
+        assert ':disabled="!canSubmit"' in submit_button.group()
+        assert not re.search(r"""[\s'"]disabled(?=[\s=>])""", submit_button.group())
+
+    def test_download_should_be_gated_on_the_range(self) -> None:
+        """An empty or reversed range must not be submittable.
+
+        A disabled button cannot explain itself, so both conditions also appear
+        as visible notes in the dialog; this pins the gate itself. The two
+        conditions are asserted as source text because ADR 0009 claims no
+        browser-tested JS for these dialogs - there is no JS test here, only the
+        wiring a reader can check.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "get canSubmit()" in dialog
+        assert "this.hasDates && !this.rangeInverted && !this.submitting" in dialog
+
+    def test_dialog_should_guard_against_a_double_submit(self) -> None:
+        """A long export plus an impatient second click means two downloads."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "submitting = true" in dialog
+        assert "!this.submitting" in dialog
+
+    def test_dialog_should_report_a_missing_range_without_being_clicked(self) -> None:
+        """The note is visible from the start, not only after a refused click.
+
+        A disabled button fires no event, so a complaint gated on an attempt
+        would be unreachable for the very case the ticket asks about.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'x-show="!hasDates"' in dialog
+        assert "Indica la fecha inicial y la final: el rango es obligatorio." in dialog
+
+    def test_dialog_should_report_an_inverted_range(self) -> None:
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'x-show="rangeInverted"' in dialog
+        assert INVERTED_RANGE_ERROR in dialog
+
+    def test_the_inverted_range_message_should_match_the_forms(self) -> None:
+        """One wording, so the dialog and the 400 cannot disagree.
+
+        The template cannot import the constant, so the equality is enforced
+        here instead of being left to a careful copy.
+        """
+        form = SalesExportForm({"date_from": "2026-03-31", "date_to": "2026-03-01"})
+        assert not form.is_valid()
+        assert form.errors["date_from"] == [INVERTED_RANGE_ERROR]
+
+    def test_dialog_should_close_on_a_valid_submission(self) -> None:
+        """The dialog closes and the browser handles the download."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "requestSubmit() {" in dialog
+        assert "if (!this.canSubmit) return false;" in dialog
+        assert "this.submitting = true;" in dialog
+        assert "this.close();" in dialog
+        assert '@submit="if (!requestSubmit()) { $event.preventDefault(); }"' in dialog
+
+    def test_dialog_should_not_promise_a_count_it_cannot_keep(self) -> None:
+        """The dialog can change the filter, so it states the rule, not numbers.
+
+        The concrete totals live next to the Export button on the list, where
+        they describe the filter actually on screen.
+        """
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert "Se exportarán" not in dialog
+        assert "totals." not in dialog
+
+
+class TestExportFiltersArePrefilled:
+    """Opening the dialog exports what is already on screen."""
+
+    def test_active_client_filter_should_be_preselected(self) -> None:
+        """ "Export what I am looking at" is the default use case."""
+        client = ClientFactory()
+
+        dialog = export_dialog(render_list(AdminFactory(), f"client={client.pk}"))
+        assert f'value="{client.pk}"' in dialog
+
+    def test_active_date_range_should_be_preselected(self) -> None:
+        dialog = export_dialog(
+            render_list(AdminFactory(), "date_from=2026-02-01&date_to=2026-02-28")
+        )
+        assert 'value="2026-02-01"' in dialog
+        assert 'value="2026-02-28"' in dialog
+
+    def test_no_active_filter_should_leave_the_dates_empty(self) -> None:
+        """No dates means no range chosen yet, which is what keeps the button off."""
+        dialog = export_dialog(render_list(AdminFactory()))
+        assert 'value=""' in dialog
+
+
+class TestExportScopeMatchesTheList:
+    """The numbers next to the button come from the list's own aggregates."""
+
+    def test_scope_should_count_the_sales_the_export_will_contain(self) -> None:
+        SaleFactory(total=125000)
+
+        summary = scope_summary(render_list(AdminFactory()))
+
+        assert "1</span>" in summary
+        # ``|floatformat:0`` is the app-wide money convention, shared with the
+        # list's own totals block; the point here is that it is the *filtered*
+        # aggregate, not a separate number.
+        assert "125000" in summary
+
+    def test_scope_should_follow_the_active_filter(self) -> None:
+        """A range that excludes the sale must show an empty export, not all of it."""
+        SaleFactory(total=125000)
+
+        summary = scope_summary(
+            render_list(AdminFactory(), "date_from=1999-01-01&date_to=1999-12-31")
+        )
+
+        assert "0</span>" in summary
+        assert "125000" not in summary
+
+    def test_scope_should_sit_next_to_the_export_button(self) -> None:
+        """The ticket puts the scope beside the trigger, in the list."""
+        body = page_body(render_list(AdminFactory()))
+        assert body.index("Se exportarán") < body.index("data-export-open")
+
+
+class TestExportSubmissionFromTheDialog:
+    """Markup and endpoint agree on the field names - by construction.
+
+    The payload is read out of the rendered dialog rather than typed out here,
+    so this cannot drift into a restatement of the form's own test: if a filter
+    is renamed, the dialog changes and so does the submission.
+    """
+
+    def test_the_dialogs_own_field_names_should_download_the_file(self) -> None:
+        dialog = export_dialog(render_list(AdminFactory()))
+        payload = {
+            "date_from": "2026-02-01",
+            "date_to": "2026-02-28",
+            "format": "csv",
+            "client": "",
+            "vendor": "",
+            "status": "",
+        }
+        assert set(payload) <= set(re.findall(r'\bname="([a-z_]+)"', dialog))
+
+        http = Client()
+        http.force_login(AdminFactory())
+        response = http.post(EXPORT_URL, payload)
+
+        assert response.status_code == 200
+        assert response["Content-Disposition"].startswith("attachment")
+        assert response["Content-Type"].startswith("text/csv")
+
+    def test_a_submission_without_the_permission_should_return_403(self) -> None:
+        """The trigger's absence is not the control; the endpoint's guard is.
+
+        Same guarantee as ``test_export_view.py`` covers, asserted here because
+        the dialog's own trigger is gated on the permission and the two are the
+        two halves of the ticket's requirement.
+        """
+        vendor = VendorFactory()
+        assert not has_permission(vendor, "sales.export")
+
+        http = Client()
+        http.force_login(vendor)
+        response = http.post(
+            EXPORT_URL,
+            {"date_from": "2026-02-01", "date_to": "2026-02-28", "format": "csv"},
+        )
+
+        assert response.status_code == 403
+
+
+class TestExportFormDeviationsFromTheList:
+    """The two rules the export inverts, and only those two."""
+
+    def test_both_dates_should_be_required(self) -> None:
+        """An unbounded export is the accident the export exists to prevent."""
+        form = SalesExportForm()
+        assert form.fields["date_from"].required
+        assert form.fields["date_to"].required
+
+    def test_the_list_filter_should_still_allow_an_open_range(self) -> None:
+        """The export's rule must not leak into browsing."""
+        form = SalesFilterForm()
+        assert not form.fields["date_from"].required
+        assert not form.fields["date_to"].required
+
+    def test_inverted_range_should_error_on_the_field_to_fix(self) -> None:
+        form = SalesExportForm({"date_from": "2026-03-31", "date_to": "2026-03-01"})
+        assert not form.is_valid()
+        assert "date_from" in form.errors
+
+    def test_same_day_range_should_be_valid(self) -> None:
+        form = SalesExportForm({"date_from": "2026-03-01", "date_to": "2026-03-01"})
+        assert form.is_valid(), form.errors
+
+    def test_format_should_default_to_csv(self) -> None:
+        form = SalesExportForm()
+        assert form.fields["format"].initial == "csv"
+
+    def test_a_missing_format_should_resolve_to_csv(self) -> None:
+        """The default is a fact of the request, not of a checked radio.
+
+        ``ChoiceField.initial`` never reaches a *bound* form, which is why the
+        default is seeded through ``initial`` and normalized in ``clean``.
+        """
+        form = SalesExportForm({"date_from": "2026-03-01", "date_to": "2026-03-02"})
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["format"] == "csv"
+
+    def test_a_bound_form_without_a_format_should_validate_to_csv(self) -> None:
+        """The endpoint's instance resolves the gap the way the dialog shows it.
+
+        A *bound* form cannot render the default - ``BoundField.value()`` uses
+        the submitted data, never ``initial`` - so this is the ``clean`` half of
+        the default, and the dialog's checked radio is the other half.
+        """
+        form = SalesExportForm({"date_from": "2026-03-01", "date_to": "2026-03-02"})
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["format"] == "csv"
+
+    def test_the_dialogs_own_instance_should_render_csv_checked(self) -> None:
+        """The dialog's form is unbound, so ``initial`` does reach the radio."""
+        form = SalesExportForm(initial={"date_from": "2026-03-01"})
+        checked = [
+            widget.data["value"]
+            for widget in form["format"].subwidgets
+            if widget.data["selected"]
+        ]
+        assert checked == ["csv"]
+
+    def test_an_omitted_format_should_render_csv_checked(self) -> None:
+        """Same for the plain unbound instance the list view builds."""
+        checked = [
+            widget.data["value"]
+            for widget in SalesExportForm()["format"].subwidgets
+            if widget.data["selected"]
+        ]
+        assert checked == ["csv"]
+
+    def test_unknown_format_should_be_rejected(self) -> None:
+        form = SalesExportForm(
+            {"date_from": "2026-03-01", "date_to": "2026-03-02", "format": "pdf"}
+        )
+        assert not form.is_valid()
+        assert "format" in form.errors
+
+    def test_a_submitted_xlsx_should_be_kept(self) -> None:
+        """The default only fills the gap; it must not overwrite a choice."""
+        form = SalesExportForm(
+            {"date_from": "2026-03-01", "date_to": "2026-03-02", "format": "xlsx"}
+        )
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["format"] == "xlsx"
+
+    def test_an_empty_format_should_fall_back_to_csv(self) -> None:
+        """Not an error: a radio group that submitted nothing chose nothing.
+
+        A browser always posts one of the two, so this only covers a hand-made
+        request; resolving it to the default is friendlier than a 400 and cannot
+        hide a real mistake, since the alternative values are rejected.
+        """
+        form = SalesExportForm(
+            {"date_from": "2026-03-01", "date_to": "2026-03-02", "format": ""}
+        )
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["format"] == "csv"
+
+    def test_should_inherit_every_list_filter_and_add_only_the_format(self) -> None:
+        """Inheritance is what makes screen/file drift impossible."""
+        list_fields = set(SalesFilterForm().fields)
+        export_fields = set(SalesExportForm().fields)
+        assert list_fields <= export_fields
+        assert export_fields - list_fields == {"format"}
+
+    def test_should_keep_the_inherited_labels(self) -> None:
+        """The dialog reads its labels off the form, so they must be present."""
+        form = SalesExportForm()
+        for name in ("date_from", "date_to", "client", "vendor", "status"):
+            assert form.fields[name].label
+
+    def test_required_dates_should_not_leak_back_into_the_list_form(self) -> None:
+        """``__init__`` mutates per-instance field copies, not the class."""
+        SalesExportForm({"date_from": "2026-03-01", "date_to": "2026-03-02"})
+        assert not SalesFilterForm().fields["date_from"].required
+        assert (
+            not SalesFilterForm({"date_from": "2026-03-01", "date_to": "2026-03-02"})
+            .fields["date_from"]
+            .required
+        )

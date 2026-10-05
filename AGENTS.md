@@ -915,6 +915,38 @@ floor, and nothing more.
   other screen-scoped assertions), never a bare `"data-confirm-open" in html`,
   because the sidebar's sign-out trigger and the dialog's own script both make
   that substring meaningless.
+- **A screen that needs its own dialog uses `base.html`'s `page_modals` block,
+  which renders empty.** The confirmation dialog is included by the shell
+  because nearly every screen wants it; nothing else may be, or every Vendor
+  page would carry markup it can never open. But a screen cannot render markup
+  past `</main>` on its own, so the shell provides the **position** outside
+  `#main-content` and the screen fills it:
+  `{% block page_modals %}{% if can_export %}{% include "components/export_modal.html" %}{% endif %}{% endblock %}`.
+  This is *not* a second convention for the confirmation dialog - the include
+  for `status_modal.html` stays in `base.html` and that dialog stays
+  unconditional.
+- **The sales export dialog is a separate component, not a second mode of the
+  confirmation dialog** (ADR 0009 vs ADR 0011). `status_modal.html` confirms an
+  *operation* and takes no input; forcing a five-field form through it would
+  make each of the eleven existing triggers declare parameters that do not apply
+  to them. Its contract is its own `data-*` namespace - `data-export-open`,
+  `data-export-title`, `data-export-default-format` - sharing no name with
+  `data-confirm-*`, so a trigger cannot open the wrong dialog. Two consequences
+  differ from the confirmation dialog and are deliberate:
+  - **Both the trigger and the dialog are permission-gated.** One screen needs
+    this dialog, and rendering it for users who can never open it is dead
+    markup; the endpoint still enforces `sales.export`, so this is about not
+    offering an action that cannot succeed.
+  - **Its form posts to `{% url 'sales:export' %}` directly** and carries the
+    endpoint as markup, not as a trigger attribute: a URL on the trigger would be
+    a second source of truth that could point the dialog at the list.
+  It renders through `page_modals`, keeps `x-trap.inert.noscroll.noautofocus`,
+  has no `hx-confirm`/`window.confirm`, and is asserted with
+  `tests.markup.export_trigger_count` - the same trap as
+  `data-confirm-open`, because its own script queries `[data-export-open]`.
+  Its date inputs render `|date:"Y-m-d"` explicitly: the widget's own
+  formatting localizes to the active locale, and `<input type="date">` only
+  accepts ISO.
 - **Focus management in the dialog** is deliberate and load-bearing. The
   dialog carries `x-trap.inert.noscroll` so Tab stays inside it, the rest of
   the page is hidden from assistive technology, and the background stops
