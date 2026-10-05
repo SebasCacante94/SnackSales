@@ -178,33 +178,43 @@
         <fieldset>
           <legend class="mb-1 block text-sm font-medium text-gray-700">{{ export_form.format.label }}</legend>
           <div class="flex gap-4 pt-2">
+            {% comment %}
+              ``radio.choice_label`` and ``radio.id_for_label`` are the
+              BoundWidget API Django 6 actually offers (``cancel.html`` uses the
+              same pair). ``radio.choice.label`` looks right and is not: a
+              Django template swallows the missing attribute as an empty string,
+              which rendered two circles with no format named beside them.
+            {% endcomment %}
             {% for radio in export_form.format %}
-              <label class="flex items-center gap-2 text-sm text-gray-700">
-                <input type="radio" name="format" value="{{ radio.data.value }}"
+              <label class="flex items-center gap-2 text-sm text-gray-700"
+                     for="{{ radio.id_for_label }}">
+                <input type="radio" name="format" id="{{ radio.id_for_label }}"
+
+                       value="{{ radio.data.value }}"
                        x-model="format"
                        {% if radio.data.selected %}checked{% endif %}
                        class="text-blue-600">
-                {{ radio.choice.label }}
+                {{ radio.choice_label }}
               </label>
             {% endfor %}
           </div>
         </fieldset>
       </div>
 
-      {# The dialog states the *rule*, never a count. The concrete totals sit next to
-      # the Export button on the list, where they describe the filter actually
-      # being exported; repeating numbers in here would be wrong the moment a
-      # date or client is edited, and a number that can be wrong is worse than
-      # no number.                                                                   #}
+      {# The dialog states the *rule*, never a count. The concrete totals sit next to       #}
+      {# the Export button on the list, where they describe the filter actually       #}
+      {# being exported; repeating numbers in here would be wrong the moment a       #}
+      {# date or client is edited, and a number that can be wrong is worse than       #}
+      {# no number.                                                                   #}
       <p class="mt-4 text-sm text-gray-600">
         El archivo sale con los filtros de este formulario, una fila por producto vendido.
       </p>
 
-      {# Both complaints are visible without clicking anything: a disabled
-         # button cannot explain itself, and waiting for a click to find out
-         # why nothing happens is the worst version of this. The missing-range
-         # note is a requirement statement rather than an alarm - an unfiltered
-         # list legitimately opens the dialog with both fields empty.        #}
+      {# Both complaints are visible without clicking anything: a disabled       #}
+      {#  button cannot explain itself, and waiting for a click to find out       #}
+      {# why nothing happens is the worst version of this. The missing-range       #}
+      {# note is a requirement statement rather than an alarm - an unfiltered       #}
+      {#  list legitimately opens the dialog with both fields empty.        #}
       <p x-show="!hasDates" x-cloak class="mt-2 text-sm text-gray-600">
         Indica la fecha inicial y la final: el rango es obligatorio.
       </p>

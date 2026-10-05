@@ -65,6 +65,44 @@ def scope_summary(markup: str) -> str:
     return body[start : body.find("</span>", body.find("</span>", start) + 1)]
 
 
+def format_choice_names(markup: str) -> dict[str, str]:
+    """Return the text each format radio is *shown* with, keyed by its value.
+
+    Reading the wrapping label's own text is the only assertion that can see a
+    choice rendered without a name. The input's ``value`` and ``checked`` come
+    from the tag alone and stayed correct while the label rendered as an empty
+    string, so a test that only inspects the tag cannot tell the two states
+    apart - which is how two unlabelled circles reached a review.
+    """
+    labels: dict[str, str] = {}
+    for _, input_attrs, body in _format_labels(export_dialog(markup)):
+        labels[_attr(input_attrs, "value")] = re.sub(r"<[^>]+>", "", body).strip()
+    return labels
+
+
+def _format_labels(dialog: str) -> list[tuple[str, str, str]]:
+    """Return ``(label attrs, input attrs, label text)`` per format radio.
+
+    Attribute order inside the tag is deliberately not assumed; only that the
+    input comes first inside the label that wraps it.
+    """
+    return [
+        (label_attrs, input_attrs, re.sub(r"<[^>]+>", "", body).strip())
+        for label_attrs, input_attrs, body in re.findall(
+            r"<label([^>]*)>\s*<input([^>]*\bname=\"format\"[^>]*)>(.*?)</label>",
+            dialog,
+            re.DOTALL,
+        )
+    ]
+
+
+def _attr(attrs: str, name: str) -> str:
+    """Return one attribute's value out of a raw tag's attribute string."""
+    match = re.search(rf'\b{name}="([^"]*)"', attrs)
+    assert match is not None, f"no {name} attribute in {attrs!r}"
+    return match.group(1)
+
+
 def administrator_with(*codenames: str) -> User:
     """Return a non-superuser Administrator holding exactly ``codenames``."""
     admin = cast(User, AdminFactory(is_superuser=False))
@@ -244,6 +282,32 @@ class TestExportDialogForm:
         assert set(by_value) == {"csv", "xlsx"}
         assert "checked" in by_value["csv"]
         assert "checked" not in by_value["xlsx"]
+
+    def test_each_format_should_be_shown_with_its_name(self) -> None:
+        """A radio the user cannot read the name of cannot be chosen on purpose.
+
+        Asserted against ``FORMAT_CHOICES`` rather than a literal, so a format
+        added to the vocabulary cannot ship without a name next to it either.
+        """
+        names = format_choice_names(render_list(AdminFactory()))
+        assert names == dict(SalesExportForm.FORMAT_CHOICES)
+
+    def test_each_format_label_should_point_at_its_radio(self) -> None:
+        """The visible name and the control it names are the same choice."""
+        markup = render_list(AdminFactory())
+        dialog = export_dialog(markup)
+        # Each label's own ``for`` target must be the id of the input it wraps.
+        # Django 6 drops a ``%s``-less ``auto_id`` prefix on subwidgets, so
+        # these ids are ``format_0``/``format_1``; the invariant is the pairing,
+        # not that spelling.
+        paired = _format_labels(dialog)
+        targets = [_attr(label_attrs, "for") for label_attrs, _, _ in paired]
+        identifiers = [_attr(input_attrs, "id") for _, input_attrs, _ in paired]
+        assert targets == identifiers
+        assert all(identifiers)
+        # Ids the list filter does not also own, so no label aims at two controls.
+        for identifier in identifiers:
+            assert markup.count(f'id="{identifier}"') == 1
 
     def test_download_should_not_be_disabled_without_javascript(self) -> None:
         """The range rule is enforced server-side; JS only short-circuits it.
