@@ -60,8 +60,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 ### Autenticación y usuarios
 - Usuario personalizado (`AbstractUser`) con `email` como `USERNAME_FIELD` y UUIDv7 como PK.
 - `first_name` y `last_name` obligatorios (aparecen en los comprobantes).
-- Dos grupos semilla: `Administrador` (todos los permisos del catálogo) y `Usuario general` (base: `sales.create`, `sales.view`, `customers.view`, `products.view`).
-- Catálogo de 21 permisos declarativos en código (`apps/accounts/permissions.py`).
+- Dos grupos semilla: `Administrador` (todos los permisos del catálogo) y `Usuario general` (base: `sales.create`, `sales.view`, `sales.update`, `sales.cancel`, `customers.view`, `products.view`).
+- Catálogo de 23 permisos declarativos en código (`apps/accounts/permissions.py`).
 - Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
 - Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con botones grant/revoke/restore y auditoría `PERMISSION_CHANGED`.
 - Desactivación de usuarios (soft delete, preserva histórico); **no** invalida sesiones existentes.
@@ -92,8 +92,15 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Venta anulada = read-only en "Mis ventas" del vendedor.
 - Validación de cliente activo **en confirmación** (no solo en selección).
 
+### Exportación de ventas (ADR 0011)
+- Botón "Exportar" en el listado administrativo de ventas, con su propio diálogo; la disponibilidad la exige el permiso `sales.export`, **no** `sales.view` (todo vendedor tiene `sales.view`).
+- El diálogo reutiliza los filtros del listado (`SalesExportForm` hereda de `SalesFilterForm`), pero el rango de fechas es **obligatorio** y uno invertido se rechaza; el alcance mostrado junto al botón ("N ventas por $X del filtro activo") lo calculan los mismos agregados del listado.
+- Formatos CSV (predeterminado) y XLSX, servidos como descarga adjunta (`FileResponse`, `as_attachment=True`). Sin paginación: el archivo es todo el queryset filtrado.
+- Una fila por `SaleItem` y sin fila de totales, fórmulas ni gráficos: los datos identificables salen de los snapshots congelados de `Sale`/`SaleItem`, así que renombrar o anular una venta no reescribe un archivo ya entregado al contador.
+- Es de solo lectura: no escribe filas ni `AuditLog` (leer no es un evento auditable).
+
 ### Comprobantes
-- `Receipt`: one-to-one con `Sale`, número `YYYY-NNNNN`, `html_content` snapshot inmutable.
+- `Receipt`: one-to-one con `Sale`, número `YYYY-NNNNN`. Sin columna `html_content`: el snapshot es la data congelada en `Sale`/`SaleItem` y el HTML se renderiza en lectura (ADR 0010).
 - `ReceiptSequence`: una fila por año, `SELECT ... FOR UPDATE` para concurrencia (ADR 0003).
 - Accesible por URL, renderizado con `@media print` para impresión usable.
 
@@ -494,9 +501,9 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ### Componentes
 
-1. **Catálogo de Permisos** (21 codenames, `apps/accounts/permissions.py:PERMISSION_CATALOG`):
+1. **Catálogo de Permisos** (23 codenames, `apps/accounts/permissions.py:PERMISSION_CATALOG`):
    ```
-   sales.create, sales.view, sales.cancel
+   sales.create, sales.view, sales.update, sales.cancel, sales.export
    customers.view, customers.create, customers.update, customers.delete
    products.view, products.create, products.update, products.delete
    price_lists.view, price_lists.create, price_lists.update, price_lists.delete
@@ -505,8 +512,8 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
    ```
 
 2. **Grupos (Roles)**:
-   - `Administrador`: todos los 21 permisos.
-   - `Usuario general`: `sales.create`, `sales.view`, `customers.view`, `products.view`.
+   - `Administrador`: todos los 23 permisos.
+   - `Usuario general`: `sales.create`, `sales.view`, `sales.update`, `sales.cancel`, `customers.view`, `products.view` (deliberadamente sin `sales.export`).
 
 3. **Direct Grants**: `user.user_permissions.add(permission)` — concesión individual.
 
