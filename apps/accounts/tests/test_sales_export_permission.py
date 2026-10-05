@@ -63,10 +63,10 @@ def _row_for(markup: str, codename: str) -> str:
     scope source/effective assertions to *this* permission instead of
     matching anywhere in the page.
     """
-    rows = re.findall(r"<tr[^>]*>.*?</tr>", markup, re.DOTALL)
-    for row in rows:
-        if f'value="{codename}"' in row:
-            return row
+    rows = re.finditer(r"<tr[^>]*>.*?</tr>", markup, re.DOTALL)
+    for match in rows:
+        if f'value="{codename}"' in match.group():
+            return match.group()
     raise AssertionError(f"no row renders {codename}")
 
 

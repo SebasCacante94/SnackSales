@@ -826,6 +826,24 @@ sales export; CSV export uses the standard library's `csv` module, so
    only on `et-xmlfile`, and it is pinned transitively by the `openpyxl`
    floor in `pyproject.toml`.
 
+**`types-openpyxl` (dev group).** Stubs only, matching the `openpyxl`
+floor, and nothing more.
+1. *Concrete problem it solves.* `mypy` is strict here and `openpyxl` ships no
+   type information, so `apps/sales/exporting.py` failed on four
+   `import-untyped` errors. The alternative was a `[[tool.mypy.overrides]]`
+   block turning `openpyxl` into an untyped blind spot - which would have made
+   the one module doing byte-level output the module with no type checking at
+   all.
+2. *What was considered instead.* A blanket `ignore_missing_imports` override
+   for `openpyxl.*` (rejected: it is a suppression, and Section 13 asks for a
+   justification comment on every one; it would also hide real mistakes in
+   `Worksheet`/`Cell` usage). Hand-writing a `protocol` for the four openpyxl
+   symbols actually called (rejected: a second description of someone else's
+   API to maintain, for zero gain over the canonical stubs).
+3. *Ongoing maintenance cost.* Zero runtime cost - it is a stubs-only
+   distribution with no code, installed under the `dev` group and never in the
+   `runtime` image. Track cost sits with whoever tracks `openpyxl`.
+
 ---
 
 ## 18. Frontend
