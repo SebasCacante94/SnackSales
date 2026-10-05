@@ -20,6 +20,11 @@ urlpatterns = [
         name="admin_sales_list",
     ),
     path(
+        "ventas/exportar/",
+        views.AdminSalesExportView.as_view(),
+        name="export",
+    ),
+    path(
         "ventas/<uuid:pk>/",
         views.AdminSaleDetailView.as_view(),
         name="admin_sale_detail",
