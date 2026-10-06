@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import cast
 
 import pytest
@@ -42,7 +42,7 @@ from apps.audit.models import AuditLog
 from apps.customers.models import Client as ClientModel
 from apps.customers.tests.factories import ClientFactory
 from apps.sales.exporting import EXPORT_COLUMNS
-from apps.sales.forms import SalesFilterForm
+from apps.sales.forms import FUTURE_DATE_ERROR, SalesFilterForm
 from apps.sales.models import Sale
 from apps.sales.tests.factories import SaleFactory, SaleItemFactory
 from apps.sales.views import _apply_filters
@@ -50,8 +50,13 @@ from apps.sales.views import _apply_filters
 pytestmark = pytest.mark.django_db
 
 #: A range wide enough that no test has to name a date unless it means to.
+#: The upper bound cannot be a far-future date any more - "no date after today"
+#: is a rule both sales filters now share, so 2100 would be refused before any
+#: assertion ran. Today is the widest legal bound there is, and it still covers
+#: every sale these tests create (all of them are in the past), so the suite
+#: keeps its whole-history default and picks up the new rule with everyone else.
 WIDE_FROM = date(2000, 1, 1)
-WIDE_TO = date(2100, 1, 1)
+WIDE_TO = timezone.localdate()
 
 EXPORT_URL = reverse("sales:export")
 
@@ -272,6 +277,32 @@ class TestExportRequiresADateRange:
         )
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("bound", ["date_from", "date_to"])
+    def test_a_date_after_today_should_return_400(self, bound: str) -> None:
+        """The rule the picker enforces is the endpoint's too.
+
+        Both surfaces share ``SalesFilterForm.clean``, so a hand-made POST that
+        skips the ``max`` bound meets the same refusal the list would have
+        prevented before sending - and the complaint names the field.
+        """
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        payload: dict[str, object] = {
+            "date_from": WIDE_FROM,
+            "date_to": WIDE_TO,
+            "format": "csv",
+            bound: tomorrow,
+        }
+        response = _post(_login(_administrator()), **payload)
+
+        assert response.status_code == 400
+        assert FUTURE_DATE_ERROR in response.content.decode()
+
+    def test_todays_date_should_still_be_exportable(self) -> None:
+        """The bound is inclusive: a range ending today is the normal request."""
+        today = timezone.localdate()
+        _sale_on(today)
+        _export(_login(_administrator()), date_from=today, date_to=today)
+
     def test_same_day_range_should_be_accepted(self) -> None:
         """A one-day range is the most common request, not an error."""
         day = date(2026, 3, 15)
@@ -417,8 +448,11 @@ class TestExportScope:
         rows = _csv_rows(
             _export(
                 _login(_administrator()),
-                date_from=date(2027, 1, 1),
-                date_to=date(2027, 1, 31),
+                # An empty period, not a future one: 2027 would now be rejected
+                # by the shared "nothing after today" rule before it could show
+                # that a period with no sales is a header-only file.
+                date_from=date(1999, 1, 1),
+                date_to=date(1999, 1, 31),
             )
         )
 
@@ -429,8 +463,8 @@ class TestExportScope:
         rows = _xlsx_rows(
             _export(
                 _login(_administrator()),
-                date_from=date(2027, 1, 1),
-                date_to=date(2027, 1, 31),
+                date_from=date(1999, 1, 1),
+                date_to=date(1999, 1, 31),
                 format="xlsx",
             )
         )

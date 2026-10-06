@@ -952,23 +952,35 @@ floor, and nothing more.
   Its date inputs render `|date:"Y-m-d"` explicitly: the widget's own
   formatting localizes to the active locale, and `<input type="date">` only
   accepts ISO.
-- **The export dialog's date fields carry their own bounds, and those bounds are
-  a UX layer, never the rule.** Both inputs get `max` = today (a sale cannot
-  exist in the future), and the end field gets `:min` bound to the start field
-  so its mini-calendar stops offering days before the range begins. `:min` is
-  an Alpine binding rather than a static `min` precisely because the start is
-  editable - a rendered-once `min` would move only on reload, which is exactly
-  the "filled in, and apparently valid, but impossible" state this avoids.
-  `today` comes from the view as `timezone.localdate()`, never `date.today()`:
-  the business runs on `America/Bogota` and the server host need not.
-  **The authority is still `SalesExportForm`** (both bounds required, no
-  inverted range); `min`/`max` only stop the impossible day from being picked,
-  so a crafted POST still meets the form's own rules and must not be assumed to
-  have been caught here. For the same reason the invalid state is *marked* as
-  well as announced: raising the start above a chosen end leaves that end in
-  the field (deleting what someone typed is worse than refusing it) and binds
-  `:aria-invalid` to `rangeInverted` on **both** fields with an
-  `aria-invalid:` border, so a filled value never reads as a usable one.
+- **The date bounds are a UX layer, never the rule - and both sales surfaces
+  carry the same pair.** The export dialog writes its own inputs: both get
+  `max` = today (a sale cannot exist in the future), and the end field gets
+  `:min` bound to the start field so its mini-calendar stops offering days
+  before the range begins. `:min` is an Alpine binding rather than a static
+  `min` precisely because the start is editable - a rendered-once `min` would
+  move only on reload, which is exactly the "filled in, and apparently valid,
+  but impossible" state this avoids. The list's filter gets that identical pair
+  from `SalesFilterForm.__init__` (widget `max` plus the same `:min="dateFrom"`
+  binding, resolved against the form's own Alpine scope), because the widget is
+  the only date input that screen renders: one definition of the picker rules,
+  so the screen and the file cannot end up with different ceilings. `today`
+  comes from `timezone.localdate()`, never `date.today()` - the business runs on
+  `America/Bogota` and the server host need not - read from the view by the
+  dialog and from the form by the widget.
+  **The authority is `SalesFilterForm.clean`**, which both forms share: no date
+  after today, and no range that runs backwards, each complaint attached to the
+  field the user has to fix. `SalesExportForm` inherits those and adds exactly
+  one deviation of its own (both bounds required); `min`/`max` only stop the
+  impossible day from being picked, so a crafted POST still meets the form's own
+  rules and must not be assumed to have been caught here. The list gates its
+  `Filtrar` button on the same `rangeInverted`, states the same sentence
+  verbatim, and renders the server's complaints inline - hiding the live one
+  while an inline one is showing, so a single mistake never reads as two. For
+  the same reason the invalid state is *marked* as well as announced: raising
+  the start above a chosen end leaves that end in the field (deleting what
+  someone typed is worse than refusing it) and, in the dialog, binds
+  `:aria-invalid` to `rangeInverted` on **both** fields with an `aria-invalid:`
+  border, so a filled value never reads as a usable one.
 - **Focus management in the dialog** is deliberate and load-bearing. The
   dialog carries `x-trap.inert.noscroll` so Tab stays inside it, the rest of
   the page is hidden from assistive technology, and the background stops

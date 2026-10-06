@@ -200,7 +200,9 @@ class TestAdminSalesListFilters:
         client = _login_admin()
         response = client.get(
             reverse("sales:admin_sales_list"),
-            {"date_from": "2099-01-01", "date_to": "2099-12-31"},
+            # A past window, not a future one: both bounds are refused after
+            # today, and the point of the test is only that the sale is outside.
+            {"date_from": "1999-01-01", "date_to": "1999-12-31"},
         )
         content = response.content.decode()
         assert str(sale.pk) not in content

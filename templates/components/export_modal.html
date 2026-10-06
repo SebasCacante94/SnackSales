@@ -138,10 +138,11 @@
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {# Both bounds are capped at today: a sale cannot exist in the future, #}
         {# so the mini-calendar should refuse the day rather than accept it and #}
-        {# let the export silently return the same rows an uncapped upper bound #}
+        {# let the export silently return the same rows an uncapped upper bound     #}
         {# would. ``max``/``min`` are a UX layer only - the server rules in     #}
-        {# ``SalesExportForm`` (both bounds required, no inverted range) remain #}
-        {# the authority, and a crafted POST still lands on them.               #}
+        {# ``SalesFilterForm.clean`` (nothing after today, nothing backwards), #}
+        {# inherited by ``SalesExportForm`` together with its own "both bounds  #}
+        {# required", remain the authority, and a crafted POST still lands on them. #}
         <div>
           <label for="id_export_date_from" class="mb-1 block text-sm font-medium text-gray-700">Fecha desde</label>
           <input

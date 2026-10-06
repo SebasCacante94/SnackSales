@@ -1,7 +1,11 @@
 """Forms for the sales domain.
 
-Presentation-layer forms that validate input shape only. Business rules
-are enforced in services.py.
+Presentation-layer forms that validate input shape: dates, UUIDs, choice
+values. The two bounds a sales *query* may never cross - a date after today,
+and a range that runs backwards - are validated here too, once in
+``SalesFilterForm.clean`` and inherited by ``SalesExportForm``, because they
+are properties of the query the form represents rather than of any entity.
+Domain behaviour (price resolution, sale lifecycle) stays in ``services.py``.
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ import uuid
 from typing import Any, ClassVar
 
 from django import forms
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.customers.models import Client
@@ -269,12 +274,26 @@ class CancelSaleForm(forms.Form):
         return cleaned
 
 
+#: The one wording for a reversed range. Both surfaces that take a sales date
+#: repeat it verbatim in their own markup - a template cannot import a constant
+#: - and ``test_export_modal.py`` asserts the two render this same string, so
+#: the visible message and the request the server refuses can never drift apart.
+INVERTED_RANGE_ERROR = "La fecha inicial no puede ser posterior a la fecha final."
+
+#: The one wording for a date past today, shared by the same two surfaces for
+#: the same reason: a sale cannot exist in the future, so neither may the range
+#: offered to describe one. The picker's ``max`` bound is the front of this
+#: rule; ``clean`` below is what a request that ignored the bound still meets.
+FUTURE_DATE_ERROR = "La fecha no puede ser posterior a hoy."
+
+
 class SalesFilterForm(forms.Form):
     """Filter form for the Administrator's sales list.
 
-    Validates input shape (date format, valid UUIDs) but does not enforce
-    business rules. Empty fields are treated as "no filter" and skipped
-    in the view queryset.
+    Validates input shape (date format, valid UUIDs) and the two date rules
+    every sales filter shares: no date in the future, and a range that does not
+    run backwards. Empty fields are still treated as "no filter" and skipped in
+    the view queryset, so an open-ended range remains valid.
     """
 
     # Taken from the model instead of re-spelled here: this form and the
@@ -317,12 +336,58 @@ class SalesFilterForm(forms.Form):
         choices=STATUS_CHOICES,
     )
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Bound both date pickers, on every surface, with one pair of rules.
 
-#: The one wording for a reversed range. The dialog repeats it verbatim in its
-#: own markup - a template cannot import a constant - and
-#: ``test_export_modal.py`` asserts the two are the same string, so the visible
-#: message and the 400 the endpoint serves can never drift apart.
-INVERTED_RANGE_ERROR = "La fecha inicial no puede ser posterior a la fecha final."
+        ``max`` is set here rather than in the widget declaration because the
+        limit is a *day*, not a fixed string, and because every form in this
+        family must offer the same ceiling: ``SalesExportForm`` inherits it from
+        this ``__init__``, so the export dialog's hand-written inputs and the
+        list's rendered widget cannot end up with different bounds.
+
+        ``date_to``'s lower bound follows the start live, exactly as the dialog's
+        own input does: ``min=""`` is no bound at all, so an open start leaves
+        the picker free while a chosen start stops it offering days before it.
+        The expression names the list template's Alpine scope, which is the only
+        place these widgets are rendered - the export dialog writes its inputs
+        by hand and its 400 page is plain text, so inheriting the attribute
+        costs nothing and buys one definition of the picker rules.
+
+        This is a UX layer. The server-side half of the same rules is ``clean``
+        below, which is what a crafted request still meets; a picker that merely
+        greys a day out proves nothing on its own.
+        """
+        super().__init__(*args, **kwargs)
+        today = timezone.localdate().isoformat()
+        for name in ("date_from", "date_to"):
+            self.fields[name].widget.attrs["max"] = today
+        self.fields["date_to"].widget.attrs[":min"] = "dateFrom"
+
+    def clean(self) -> dict[str, Any]:
+        """Apply the two date rules every sales filter shares.
+
+        No date may be later than today, and the range may not run backwards.
+        Each complaint is attached to the field the user has to fix, which is
+        what keeps "the error shows next to the field" true for the list's
+        inline errors as well as for the export dialog and its 400 page.
+
+        The checks are keyed on presence, not on ``required``: an open-ended
+        range is a legitimate *filter* here ("everything up to today"), while
+        ``SalesExportForm`` makes both bounds mandatory in its ``__init__`` and
+        then inherits these exact checks - one rule, one implementation, no
+        second copy to fall behind.
+        """
+        cleaned = super().clean() or {}
+        today = timezone.localdate()
+        date_from = cleaned.get("date_from")
+        date_to = cleaned.get("date_to")
+        if date_from and date_from > today:
+            self.add_error("date_from", FUTURE_DATE_ERROR)
+        if date_to and date_to > today:
+            self.add_error("date_to", FUTURE_DATE_ERROR)
+        if date_from and date_to and date_from > date_to:
+            self.add_error("date_from", INVERTED_RANGE_ERROR)
+        return cleaned
 
 
 class SalesExportForm(SalesFilterForm):
@@ -385,17 +450,14 @@ class SalesExportForm(SalesFilterForm):
             self.fields[name].required = True
 
     def clean(self) -> dict[str, Any]:
-        """Apply the format default and reject an inverted range.
+        """Default the format; take the date rules from the parent.
 
-        Each complaint is attached to the field the user has to fix, which is
-        what keeps "the error shows next to the field" true for the export's
-        plain-text 400 page as well as for the dialog.
+        The two date rules - nothing after today, nothing backwards - now live
+        once, in ``SalesFilterForm.clean``, and are inherited here rather than
+        restated. The only thing this class adds to ``clean`` is the format
+        default, which is its own concern and has nothing to do with dates.
         """
         cleaned = super().clean() or {}
         if not cleaned.get("format"):
             cleaned["format"] = DEFAULT_EXPORT_FORMAT
-        date_from = cleaned.get("date_from")
-        date_to = cleaned.get("date_to")
-        if date_from and date_to and date_from > date_to:
-            self.add_error("date_from", INVERTED_RANGE_ERROR)
         return cleaned

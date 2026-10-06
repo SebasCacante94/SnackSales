@@ -2,7 +2,9 @@
 
 Mostly markup-only, with two deliberate exceptions: one end-to-end POST proves
 the dialog's field names are the ones the endpoint actually reads, and a set of
-form-level tests pins the export form's deviations from the list form.
+form-level tests pins both the export form's deviations from the list form and
+the date rules the two deliberately *share* (no date after today, no range that
+runs backwards - one implementation in ``SalesFilterForm``).
 
 Everything else asserts on rendered markup. That is the same boundary ADR 0009
 draws for the confirmation dialog - these components claim no browser-tested JS
@@ -19,6 +21,7 @@ bare substring meaningless in exactly the way ``data-confirm-open`` is.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import cast
 
 import pytest
@@ -31,7 +34,12 @@ from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, has_permission
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
-from apps.sales.forms import INVERTED_RANGE_ERROR, SalesExportForm, SalesFilterForm
+from apps.sales.forms import (
+    FUTURE_DATE_ERROR,
+    INVERTED_RANGE_ERROR,
+    SalesExportForm,
+    SalesFilterForm,
+)
 from apps.sales.tests.factories import SaleFactory
 from tests.markup import export_trigger_count, page_body
 
@@ -98,10 +106,50 @@ def _format_labels(dialog: str) -> list[tuple[str, str, str]]:
 
 
 def _attr(attrs: str, name: str) -> str:
-    """Return one attribute's value out of a raw tag's attribute string."""
-    match = re.search(rf'\b{name}="([^"]*)"', attrs)
+    """Return one attribute's value out of a raw tag's attribute string.
+
+    The lookbehind keeps ``min`` from matching inside ``:min`` - the Alpine
+    binding of the same name - so "has no ``min``" and "has ``:min``" are
+    distinguishable instead of both reading the one attribute that is present.
+    """
+    match = re.search(rf'(?<![:\w-]){re.escape(name)}="([^"]*)"', attrs)
     assert match is not None, f"no {name} attribute in {attrs!r}"
     return match.group(1)
+
+
+def list_filter_form(markup: str) -> str:
+    """Return the list's own GET form, never the export dialog's POST form.
+
+    Both live on this page and both carry ``date_from``/``date_to`` inputs, so
+    an assertion over the whole page would pass against the dialog's inputs
+    while the filter had none - which is the drift these parity tests exist to
+    catch. The opening tag is matched by its ``method``, not by position,
+    because ``x-data``'s own ``>`` (the comparison in ``rangeInverted``) sits
+    inside the tag.
+    """
+    opening = re.search(r"<form\b(?=[^>]*\bmethod=\"get\")", markup)
+    assert opening is not None, "the list filter form is not rendered on this page"
+    end = markup.find("</form>", opening.end())
+    assert end != -1, "the list filter form is never closed"
+    return markup[opening.start() : end + len("</form>")]
+
+
+def date_input(form_markup: str, name: str) -> str:
+    """Return the raw tag of the date input called ``name`` within ``form_markup``."""
+    match = re.search(rf"<input\b[^>]*\bname=\"{name}\"[^>]*>", form_markup)
+    assert match is not None, f"no input named {name}"
+    return match.group(0)
+
+
+def _errors_of(form: SalesFilterForm) -> dict[str, list[str]]:
+    """Return a form's errors as plain data, so two forms compare as data.
+
+    Keying by field and materialising each error list is what makes a failure
+    say *which* field the two forms disagreed about, instead of dumping two
+    ``ErrorList`` reprs.
+    """
+    form.is_valid()
+    return {field: list(errors) for field, errors in form.errors.items()}
 
 
 def administrator_with(*codenames: str) -> User:
@@ -665,3 +713,162 @@ class TestExportFormDeviationsFromTheList:
             .fields["date_from"]
             .required
         )
+
+
+class TestListFilterBoundsMatchTheExportDialog:
+    """The list's picker carries the same bounds the dialog's inputs carry.
+
+    Both surfaces state one rule - a sale cannot exist in the future, and a
+    range cannot run backwards - so both must offer the same picker and gate
+    the same way. The dialog renders its inputs by hand; the list renders the
+    widget, which is why the bounds are asserted on the widget's own tag.
+    """
+
+    def test_both_date_inputs_should_refuse_the_future(self) -> None:
+        form_markup = list_filter_form(render_list(AdminFactory()))
+        today = timezone.localdate().isoformat()
+        for name in ("date_from", "date_to"):
+            assert _attr(date_input(form_markup, name), "max") == today
+
+    def test_the_end_date_should_take_the_start_date_as_its_minimum(self) -> None:
+        """The same live lower bound the dialog states by hand.
+
+        On the list it rides on the widget, because the widget is the only date
+        input this screen owns. ``min=""`` - an open start - is no bound at all,
+        which is what keeps the list's open-ended range a legal filter.
+        """
+        form_markup = list_filter_form(render_list(AdminFactory()))
+        assert _attr(date_input(form_markup, "date_to"), ":min") == "dateFrom"
+
+    def test_the_start_date_should_carry_no_lower_bound(self) -> None:
+        """Only the end follows the start; nothing sits before the range."""
+        form_markup = list_filter_form(render_list(AdminFactory()))
+        assert re.search(r'min="', date_input(form_markup, "date_from")) is None
+
+    def test_the_filter_button_should_be_gated_on_the_range(self) -> None:
+        """What the dialog's ``canSubmit`` does, in the list's own words.
+
+        Markup only: this file claims no browser-tested JS, so the gate is
+        pinned as the contract the template must keep, not as Alpine behavior.
+        """
+        form_markup = list_filter_form(render_list(AdminFactory()))
+        assert 'x-init="syncDates()"' in form_markup
+        assert ':disabled="!canFilter"' in form_markup
+
+    def test_the_list_should_state_the_rule_in_the_dialogs_words(self) -> None:
+        """One rule, one sentence: the same string, never a paraphrase."""
+        markup = render_list(AdminFactory())
+        assert list_filter_form(markup).count(INVERTED_RANGE_ERROR) == 1
+        assert export_dialog(markup).count(INVERTED_RANGE_ERROR) == 1
+
+
+class TestSalesDateRulesAreShared:
+    """Both forms validate identically because only one of them implements it.
+
+    ``SalesExportForm`` is a specialization (both bounds required, plus the
+    format), not a fork: the date rules are inherited from ``SalesFilterForm``.
+    These tests fail the moment somebody re-implements them in the subclass -
+    which is exactly how a screen and a file drift apart.
+    """
+
+    @pytest.mark.parametrize(
+        "form_class", [SalesFilterForm, SalesExportForm], ids=["list", "export"]
+    )
+    def test_a_date_after_today_should_be_refused_on_both_forms(
+        self, form_class: type[SalesFilterForm]
+    ) -> None:
+        yesterday = timezone.localdate() - timedelta(days=1)
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        form = form_class(
+            {"date_from": yesterday.isoformat(), "date_to": tomorrow.isoformat()}
+        )
+
+        assert not form.is_valid()
+        assert list(form.errors["date_to"]) == [FUTURE_DATE_ERROR]
+
+    @pytest.mark.parametrize(
+        "form_class", [SalesFilterForm, SalesExportForm], ids=["list", "export"]
+    )
+    def test_a_future_start_should_be_refused_on_both_forms(
+        self, form_class: type[SalesFilterForm]
+    ) -> None:
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        day_after = timezone.localdate() + timedelta(days=2)
+        form = form_class(
+            {"date_from": tomorrow.isoformat(), "date_to": day_after.isoformat()}
+        )
+
+        assert not form.is_valid()
+        assert list(form.errors["date_from"]) == [FUTURE_DATE_ERROR]
+        assert list(form.errors["date_to"]) == [FUTURE_DATE_ERROR]
+
+    def test_the_two_forms_should_report_the_same_problems(self) -> None:
+        """Same payload, same errors - the export cannot develop its own opinion.
+
+        The payloads deliberately carry both dates: ``SalesExportForm`` makes
+        them mandatory, so a missing bound would differ for that reason alone
+        and hide any real divergence in the shared rules.
+        """
+        yesterday = timezone.localdate() - timedelta(days=1)
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        day_after = timezone.localdate() + timedelta(days=2)
+        payloads: list[dict[str, str]] = [
+            {"date_from": yesterday.isoformat(), "date_to": yesterday.isoformat()},
+            {"date_from": yesterday.isoformat(), "date_to": tomorrow.isoformat()},
+            {"date_from": tomorrow.isoformat(), "date_to": yesterday.isoformat()},
+            {"date_from": tomorrow.isoformat(), "date_to": day_after.isoformat()},
+            {"date_from": day_after.isoformat(), "date_to": tomorrow.isoformat()},
+        ]
+
+        for payload in payloads:
+            list_errors = _errors_of(SalesFilterForm(payload))
+            export_errors = _errors_of(SalesExportForm(payload))
+            assert list_errors == export_errors, payload
+
+    def test_today_should_be_accepted_by_both_forms(self) -> None:
+        """The ceiling is inclusive: a range ending today is the normal request."""
+        today = timezone.localdate().isoformat()
+        payload = {"date_from": today, "date_to": today}
+        assert SalesFilterForm(payload).is_valid(), SalesFilterForm(payload).errors
+        assert SalesExportForm(payload).is_valid(), SalesExportForm(payload).errors
+
+    def test_an_open_range_should_still_validate_on_the_list(self) -> None:
+        """The shared rules must not drag the list into the export's bounds."""
+        today = timezone.localdate().isoformat()
+        assert SalesFilterForm({"date_from": "", "date_to": today}).is_valid()
+
+
+class TestListFilterRefusesImpossibleRanges:
+    """The list reports, against the field, what it also refuses in the picker.
+
+    The GET is crafted, so nothing here depends on Alpine: the server is the
+    authority for both rules, and the picker's bounds are the convenience in
+    front of it.
+    """
+
+    def test_a_future_date_should_be_reported_against_both_fields(self) -> None:
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        markup = render_list(AdminFactory(), f"date_from={tomorrow}&date_to={tomorrow}")
+
+        in_form = list_filter_form(markup)
+        assert in_form.count(FUTURE_DATE_ERROR) == 2
+
+    def test_an_inverted_range_should_be_reported_against_the_start(self) -> None:
+        today = timezone.localdate().isoformat()
+        yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
+        markup = render_list(AdminFactory(), f"date_from={today}&date_to={yesterday}")
+
+        in_form = list_filter_form(markup)
+        # Twice, and only twice: once as the field's own complaint from the
+        # server, once as Alpine's live one - which is also how the test knows
+        # the two are the same sentence rather than a matching pair of parodies.
+        assert in_form.count(INVERTED_RANGE_ERROR) == 2
+
+    def test_a_valid_range_should_show_no_complaint(self) -> None:
+        yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
+        today = timezone.localdate().isoformat()
+        markup = render_list(AdminFactory(), f"date_from={yesterday}&date_to={today}")
+
+        in_form = list_filter_form(markup)
+        assert in_form.count(FUTURE_DATE_ERROR) == 0
+        assert '<p class="text-xs text-red-600"' not in in_form

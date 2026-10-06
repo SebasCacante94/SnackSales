@@ -14,15 +14,59 @@
 
 {% block content %}
   <div class="max-w-7xl mx-auto">
-    <form method="get" class="bg-white rounded-lg shadow p-4 mb-6">
+    {# The list and the export dialog state the same two date rules in the     #}
+    {# same words because SalesFilterForm enforces them for both: nothing      #}
+    {# after today (the widget's ``max``), and a range that does not run        #}
+    {# backwards. Alpine mirrors what is typed so the range can be refused     #}
+    {# before the round trip; ``syncDates`` reads the inputs back out of the   #}
+    {# DOM instead of interpolating them into this expression, so a crafted    #}
+    {# query string is data and never becomes JavaScript.                      #}
+    <form
+      method="get"
+      class="bg-white rounded-lg shadow p-4 mb-6"
+      x-data="{
+        dateFrom: '',
+        dateTo: '',
+        syncDates() {
+          const from = this.$root.querySelector('#id_date_from');
+          const to = this.$root.querySelector('#id_date_to');
+          this.dateFrom = from ? from.value : '';
+          this.dateTo = to ? to.value : '';
+        },
+        get rangeInverted() {
+          return Boolean(this.dateFrom && this.dateTo && this.dateFrom > this.dateTo);
+        },
+        get canFilter() { return !this.rangeInverted; },
+      }"
+      x-init="syncDates()"
+      @input="syncDates()"
+    >
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div>
           <label for="id_date_from" class="block text-sm font-medium text-gray-700 mb-1">{{ form.date_from.label }}</label>
           {{ form.date_from }}
+          {# Shown only while Alpine is not there to explain the inversion:    #}
+          {# two messages for the same mistake read as two different mistakes. #}
+          {# No ``x-cloak`` here - a server-side complaint must survive a page #}
+          {# with JavaScript off.                                               #}
+          {% if form.date_from.errors %}
+            <div class="mt-1" x-show="!rangeInverted">
+              {% for error in form.date_from.errors %}
+                <p class="text-xs text-red-600" role="alert">{{ error }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
         </div>
         <div>
           <label for="id_date_to" class="block text-sm font-medium text-gray-700 mb-1">{{ form.date_to.label }}</label>
           {{ form.date_to }}
+          {% if form.date_to.errors %}
+            <div class="mt-1">
+              {% for error in form.date_to.errors %}
+                <p class="text-xs text-red-600" role="alert">{{ error }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
         </div>
         <div>
           <label for="id_client" class="block text-sm font-medium text-gray-700 mb-1">{{ form.client.label }}</label>
@@ -37,8 +81,18 @@
           {{ form.status }}
         </div>
       </div>
+      {# Same sentence the dialog shows, verbatim - one wording, one rule.    #}
+      {# A disabled button cannot explain itself, so the reason is stated      #}
+      {# next to it rather than only implied by the greying out.               #}
+      <p x-show="rangeInverted" x-cloak class="mt-3 text-sm text-red-600" role="alert">
+        La fecha inicial no puede ser posterior a la fecha final.
+      </p>
       <div class="mt-4 flex gap-2">
-        <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm">Filtrar</button>
+        <button
+          type="submit"
+          :disabled="!canFilter"
+          class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+        >Filtrar</button>
         <a href="{% url 'sales:admin_sales_list' %}" class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 text-sm">Limpiar</a>
       </div>
     </form>
