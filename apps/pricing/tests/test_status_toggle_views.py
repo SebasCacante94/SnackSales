@@ -4,7 +4,7 @@
 idempotent ``activate_pricelist``/``deactivate_pricelist`` services behind the
 single shared Alpine confirmation modal, from both the list table and the detail
 screen. The endpoint accepts ``action=activate|deactivate`` and
-``scope=list|detail``, is gated by the ``price_lists.delete`` catalog permission
+``scope=list|detail``, is gated by the ``price_lists.deactivate`` catalog permission
 (the catalog's soft-deactivation verb), returns 400 for an invalid or missing
 ``action``/``scope``, 404 for an unknown PriceList UUID (regardless of
 ``action``/``scope``), and 405 for any other method. Each real transition emits
@@ -74,9 +74,9 @@ def _filled_quota() -> None:
 
 
 class TestTogglePermissions:
-    """The endpoint is gated by ``price_lists.delete`` in both directions."""
+    """The endpoint is gated by ``price_lists.deactivate`` in both directions."""
 
-    def test_deactivate_without_price_lists_delete_is_forbidden(self) -> None:
+    def test_deactivate_without_price_lists_deactivate_is_forbidden(self) -> None:
         admin = _admin_with("price_lists.view")
         price_list = PriceListFactory()
 
@@ -88,7 +88,7 @@ class TestTogglePermissions:
         price_list.refresh_from_db()
         assert price_list.is_active is True
 
-    def test_activate_without_price_lists_delete_is_forbidden(self) -> None:
+    def test_activate_without_price_lists_deactivate_is_forbidden(self) -> None:
         admin = _admin_with("price_lists.view")
         price_list = PriceListFactory(is_active=False)
 
@@ -101,7 +101,7 @@ class TestTogglePermissions:
         assert price_list.is_active is False
 
     def test_price_lists_update_alone_does_not_toggle_state(self) -> None:
-        """``update`` maps to edit/promote/prices, never to the state toggle."""
+        """``price_lists.update`` edits the list, never changes its state."""
         admin = _admin_with("price_lists.view", "price_lists.update")
         price_list = PriceListFactory()
 
@@ -124,7 +124,7 @@ class TestToggleTransitions:
     """A real transition persists the new state and one audit row."""
 
     def test_deactivate_makes_active_list_inactive(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -136,7 +136,7 @@ class TestToggleTransitions:
         assert price_list.is_active is False
 
     def test_activate_makes_inactive_list_active(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
 
         response = _login(admin).post(
@@ -149,7 +149,7 @@ class TestToggleTransitions:
 
     def test_reactivation_never_promotes_to_default(self) -> None:
         """Reactivation and promotion are separate operations (FR-028)."""
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
 
         _login(admin).post(_toggle_url(price_list.pk), _toggle_data(action="activate"))
@@ -159,7 +159,7 @@ class TestToggleTransitions:
         assert price_list.is_default is False
 
     def test_deactivate_emits_single_audit_row_with_actor(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -180,7 +180,7 @@ class TestToggleTransitions:
         assert row.new_value == "false"
 
     def test_activate_emits_single_audit_row_with_actor(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
 
         response = _login(admin).post(
@@ -205,7 +205,7 @@ class TestDeactivationIsLogical:
     """Deactivation is logical (BR-009): nothing historical is destroyed."""
 
     def test_deactivation_keeps_the_list_its_prices_and_its_uuid(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(name="Lista Mayorista")
         item = PriceListItemFactory(price_list=price_list, price=4200)
         original_pk = price_list.pk
@@ -227,7 +227,7 @@ class TestToggleIdempotency:
     """Repeating a state the PriceList already holds is a write-free no-op."""
 
     def test_repeated_deactivate_is_noop_write_and_audit(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
         http = _login(admin)
         url = _toggle_url(price_list.pk)
@@ -253,7 +253,7 @@ class TestToggleIdempotency:
         )
 
     def test_repeated_activate_is_noop_write_and_audit(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
         http = _login(admin)
         url = _toggle_url(price_list.pk)
@@ -284,7 +284,7 @@ class TestToggleIdempotency:
     def test_detail_noop_reports_no_changes(
         self, is_active: bool, action: str, expected_flash: str
     ) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=is_active)
 
         response = _login(admin).post(
@@ -314,7 +314,7 @@ class TestToggleHttpSemantics:
     """HTTP contract: 400 for bad input, 404 for an unknown UUID, 405 otherwise."""
 
     def test_invalid_action_returns_400(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -326,7 +326,7 @@ class TestToggleHttpSemantics:
         assert price_list.is_active is True
 
     def test_missing_action_returns_400(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -337,7 +337,7 @@ class TestToggleHttpSemantics:
 
     def test_absent_action_key_returns_400(self) -> None:
         """A dropped key is not the same submission as an empty one."""
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -349,7 +349,7 @@ class TestToggleHttpSemantics:
         assert price_list.is_active is True
 
     def test_invalid_scope_returns_400(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -361,7 +361,7 @@ class TestToggleHttpSemantics:
         assert price_list.is_active is True
 
     def test_missing_scope_returns_400(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -372,7 +372,7 @@ class TestToggleHttpSemantics:
 
     def test_absent_scope_key_returns_400(self) -> None:
         """A dropped key is not the same submission as an empty one."""
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -384,14 +384,14 @@ class TestToggleHttpSemantics:
         assert price_list.is_active is True
 
     def test_unknown_uuid_returns_404(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
 
         response = _login(admin).post(_toggle_url(uuid4()), _toggle_data())
 
         assert response.status_code == 404
 
     def test_unknown_uuid_takes_precedence_over_invalid_action(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
 
         response = _login(admin).post(
             _toggle_url(uuid4()), _toggle_data(action="explode")
@@ -400,7 +400,7 @@ class TestToggleHttpSemantics:
         assert response.status_code == 404
 
     def test_get_returns_405_and_does_not_change_state(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).get(_toggle_url(price_list.pk))
@@ -423,7 +423,7 @@ class TestToggleDomainRejections:
     def test_deactivating_the_default_list_is_refused_with_its_reason(
         self, scope: str
     ) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceList.objects.get(is_default=True)
 
         response = _login(admin).post(
@@ -456,7 +456,7 @@ class TestToggleDomainRejections:
     def test_deactivating_an_assigned_list_reports_the_client_count(
         self, client_count: int, expected_reason: str
     ) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
         ClientFactory.create_batch(client_count, price_list=price_list)
 
@@ -483,7 +483,7 @@ class TestToggleDomainRejections:
 
     @pytest.mark.parametrize("scope", ["list", "detail"])
     def test_reactivating_with_a_full_quota_is_refused(self, scope: str) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
         _filled_quota()
 
@@ -503,7 +503,7 @@ class TestToggleDomainRejections:
 
     def test_a_rejected_list_scope_shows_the_reason_inside_the_row(self) -> None:
         """A table swap must not swallow a rejection with an identical row."""
-        admin = _admin_with("price_lists.delete", "price_lists.view")
+        admin = _admin_with("price_lists.deactivate", "price_lists.view")
         price_list = PriceList.objects.get(is_default=True)
 
         response = _login(admin).post(
@@ -525,7 +525,7 @@ class TestToggleFragments:
     """
 
     def test_list_scope_returns_row_fragment_without_shell(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(name="Lista Distribuidor")
 
         response = _login(admin).post(
@@ -545,7 +545,7 @@ class TestToggleFragments:
         assert price_list.is_active is False
 
     def test_detail_scope_returns_status_area_with_flash(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(
@@ -563,7 +563,7 @@ class TestToggleFragments:
         assert price_list.is_active is False
 
     def test_detail_activate_reports_the_reactivation(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory(is_active=False)
 
         response = _login(admin).post(
@@ -577,7 +577,7 @@ class TestToggleFragments:
 
     def test_swapped_row_offers_the_new_state_trigger(self) -> None:
         """One text set per trigger: the swapped row confirms the next change."""
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         content = (
@@ -597,7 +597,7 @@ class TestToggleFragments:
         assert "window.confirm" not in content
 
     def test_swapped_status_area_keeps_the_detail_scope(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
 
         content = (
@@ -622,7 +622,7 @@ class TestToggleFragments:
         ``set_default_pricelist`` rejects - the dead affordance the whole entry
         design exists to prevent.
         """
-        admin = _admin_with("price_lists.delete", "price_lists.update")
+        admin = _admin_with("price_lists.deactivate", "price_lists.set_default")
         price_list = PriceListFactory()
 
         content = (
@@ -639,7 +639,7 @@ class TestToggleFragments:
 
     def test_swapped_status_area_keeps_promotion_while_active(self) -> None:
         """Moving the entry into the fragment must not drop it on reactivation."""
-        admin = _admin_with("price_lists.delete", "price_lists.update")
+        admin = _admin_with("price_lists.deactivate", "price_lists.set_default")
         price_list = PriceListFactory(is_active=False)
 
         content = (
@@ -658,7 +658,7 @@ class TestToggleFragments:
     def test_swapped_row_keeps_the_update_entries_of_the_page(self) -> None:
         """The row fragment is re-rendered for the same viewer, not a wider one."""
         admin = _admin_with(
-            "price_lists.view", "price_lists.delete", "price_lists.update"
+            "price_lists.view", "price_lists.deactivate", "price_lists.update"
         )
         price_list = PriceListFactory()
         update_url = reverse("pricing:update", args=[price_list.pk])
@@ -673,7 +673,7 @@ class TestToggleFragments:
         assert "Editar" in content
 
     def test_swapped_row_never_gains_entries_the_viewer_lacks(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.delete")
+        admin = _admin_with("price_lists.view", "price_lists.deactivate")
         price_list = PriceListFactory()
         update_url = reverse("pricing:update", args=[price_list.pk])
 
@@ -689,7 +689,7 @@ class TestToggleFragments:
     def test_swapped_row_drops_promotion_while_the_list_is_inactive(self) -> None:
         """An inactive list can never be promoted: the row must not offer it."""
         admin = _admin_with(
-            "price_lists.view", "price_lists.delete", "price_lists.update"
+            "price_lists.view", "price_lists.deactivate", "price_lists.set_default"
         )
         price_list = PriceListFactory()
 
@@ -706,7 +706,7 @@ class TestToggleFragments:
 
     def test_swapped_row_offers_promotion_again_after_reactivation(self) -> None:
         admin = _admin_with(
-            "price_lists.view", "price_lists.delete", "price_lists.update"
+            "price_lists.view", "price_lists.deactivate", "price_lists.set_default"
         )
         price_list = PriceListFactory(is_active=False)
 
@@ -721,7 +721,7 @@ class TestToggleFragments:
 
     def test_swapped_row_keeps_the_annotated_counters(self) -> None:
         """The fragment re-reads the annotations, so the numbers stay truthful."""
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
         PriceListItemFactory.create_batch(2, price_list=price_list)
         ClientFactory.create_batch(3, price_list=price_list)
@@ -746,7 +746,7 @@ class TestToggleAuditRollback:
             raise RuntimeError("audit exploded")
 
         monkeypatch.setattr("apps.pricing.services.log_action", explode)
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
         http = _login(admin)
         http.raise_request_exception = False
@@ -765,7 +765,7 @@ class TestCsrf:
     """The modal's HTMX form POST carries a CSRF token through the seam."""
 
     def test_post_without_csrf_token_is_forbidden(self) -> None:
-        admin = _admin_with("price_lists.delete")
+        admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
         http = DjangoTestClient(enforce_csrf_checks=True)
         assert http.login(email=admin.email, password=PASSWORD)
@@ -779,7 +779,7 @@ class TestCsrf:
         assert price_list.is_active is True
 
     def test_post_with_valid_csrf_token_succeeds(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.delete")
+        admin = _admin_with("price_lists.view", "price_lists.deactivate")
         price_list = PriceListFactory()
         http = DjangoTestClient(enforce_csrf_checks=True)
         assert http.login(email=admin.email, password=PASSWORD)

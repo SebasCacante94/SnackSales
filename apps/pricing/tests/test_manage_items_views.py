@@ -7,7 +7,7 @@ grid is driven entirely by the query string (``q``, ``include_inactive``,
 handler answers with just that row's ``<tr>`` and never re-renders the page.
 
 These tests assert over the HTTP seam, i.e. what the browser receives: the
-shell placement and the ``price_lists.update`` gate on both verbs, the product
+shell placement and the ``price_lists.manage_items`` gate on both verbs, the product
 filters and the local "Sin precio en esta lista" notice (no fallback
 resolution is ever shown), the single-form-per-row contract, the create /
 update / remove paths routed through the domain services with their audit
@@ -98,8 +98,8 @@ def _post_row(
 
 
 def _admin_http() -> DjangoTestClient:
-    """Return an HTTP client for a holder of ``price_lists.update``."""
-    return _login(_admin_with("price_lists.update"))
+    """Return an HTTP client for a holder of ``price_lists.manage_items``."""
+    return _login(_admin_with("price_lists.manage_items"))
 
 
 _ROW_ID_RE = re.compile(r'id="(price-list-item-row-[0-9a-f-]+)"')
@@ -129,8 +129,8 @@ def _row_markup(content: str, product: Product) -> str:
 class TestScreenPlacement:
     """The grid lives in the shell, on the module's own sidebar item."""
 
-    def test_update_holder_reaches_the_grid_inside_the_shell(self) -> None:
-        content = _grid("price_lists.update")
+    def test_manage_items_holder_reaches_the_grid_inside_the_shell(self) -> None:
+        content = _grid("price_lists.manage_items")
 
         assert 'class="shell-sidebar' in content
         assert 'class="shell-header' in content
@@ -167,14 +167,16 @@ class TestScreenPlacement:
         assert not PriceListItem.objects.exists()
 
     def test_page_declares_active_nav_and_page_title(self) -> None:
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         assert 'data-active-nav="pricing:admin_list"' in content
         assert f'data-page-title="{PAGE_TITLE}"' in content
 
     def test_heading_names_the_price_list(self) -> None:
         price_list = PriceListFactory(name="Lista Mayorista")
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         assert response.status_code == 200
         assert "Lista Mayorista" in response.content.decode()
@@ -197,7 +199,9 @@ class TestScreenPlacement:
         price_list = PriceListFactory(is_active=False)
         ProductFactory(name="Papa Packaging 45 g")
 
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         assert response.status_code == 200
         assert "Papa Packaging 45 g" in response.content.decode()
@@ -218,7 +222,7 @@ class TestProductFilters:
         ProductFactory(name="Papa Packaging 45 g")
         ProductFactory(name="Papa Packaging 90 g", is_active=False)
 
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         assert "Papa Packaging 45 g" in content
         assert "Papa Packaging 90 g" not in content
@@ -227,7 +231,7 @@ class TestProductFilters:
         ProductFactory(name="Papa Packaging 90 g", is_active=False)
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?include_inactive=1"
         )
 
@@ -237,7 +241,7 @@ class TestProductFilters:
     def test_inactive_product_is_marked_in_its_row(self) -> None:
         product = ProductFactory(name="Papa Packaging 90 g", is_active=False)
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?include_inactive=1"
         )
 
@@ -252,7 +256,7 @@ class TestProductFilters:
         for name in ("Papa Teens", "Papa BBQ", "Papa Premium"):
             ProductFactory(name=name)
 
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         assert content.index("Papa BBQ") < content.index("Papa Premium")
         assert content.index("Papa Premium") < content.index("Papa Teens")
@@ -262,7 +266,7 @@ class TestProductFilters:
         ProductFactory(name="TostadoresClassic", code="TC-100")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=pp-045"
         )
 
@@ -275,7 +279,7 @@ class TestProductFilters:
         ProductFactory(name="Papa Packaging 90 g", code="PP-090")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=papa+90"
         )
 
@@ -288,7 +292,7 @@ class TestProductFilters:
         ProductFactory(name="TostadoresClassic", code="TC-100")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=TOSTADORES"
         )
 
@@ -298,7 +302,7 @@ class TestProductFilters:
 
     def test_search_input_carries_the_typed_text(self) -> None:
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=papa"
         )
 
@@ -309,7 +313,7 @@ class TestProductFilters:
             ProductFactory(name=f"Papa {index:02d}")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?include_inactive=1"
         )
 
@@ -322,7 +326,7 @@ class TestProductFilters:
             ProductFactory(name=f"Papa {index:02d}")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?page=2"
         )
 
@@ -336,7 +340,7 @@ class TestProductFilters:
             ProductFactory(name=f"Papa {index:02d}")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=papa&include_inactive=1"
         )
 
@@ -349,7 +353,7 @@ class TestProductFilters:
             ProductFactory(name=f"Papa {index:02d}")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?page=99"
         )
 
@@ -359,7 +363,7 @@ class TestProductFilters:
     def test_live_search_swaps_only_the_grid_body(self) -> None:
         price_list = PriceListFactory()
 
-        content = _grid_page(price_list, "price_lists.update")
+        content = _grid_page(price_list, "price_lists.manage_items")
 
         assert f'hx-get="{_grid_url(price_list)}"' in content
         assert 'hx-select="#price-list-item-rows"' in content
@@ -378,14 +382,18 @@ class TestProductFilters:
         price_list = PriceListFactory()
 
         content = _grid_page(
-            price_list, "price_lists.update", q="papa", include_inactive="1", page="3"
+            price_list,
+            "price_lists.manage_items",
+            q="papa",
+            include_inactive="1",
+            page="3",
         )
 
         assert '<input type="hidden" name="include_inactive" value="1">' in content
         assert 'name="page"' not in content
 
     def test_empty_catalog_reports_no_products(self) -> None:
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         assert "Aún no hay productos en el catálogo" in content
         assert 'id="price-list-item-row-' not in content
@@ -394,7 +402,7 @@ class TestProductFilters:
         ProductFactory(name="Papa Packaging 45 g")
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?q=zzz"
         )
 
@@ -409,7 +417,9 @@ class TestProductFilters:
         ProductFactory(name="Papa Packaging 45 g", is_active=False)
         price_list = PriceListFactory()
 
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "No hay productos que coincidan" in content
@@ -422,7 +432,7 @@ class TestProductFilters:
         price_list = PriceListFactory()
 
         content = _grid_page(
-            price_list, "price_lists.update", q="zzz", include_inactive="1"
+            price_list, "price_lists.manage_items", q="zzz", include_inactive="1"
         )
 
         assert "No hay productos que coincidan" in content
@@ -430,7 +440,7 @@ class TestProductFilters:
 
     def test_columns_are_fixed_and_not_sortable(self) -> None:
         ProductFactory()
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         for column in ("Producto", "Código", "Estado", "Precio (COP)", "Acciones"):
             assert column in content
@@ -441,7 +451,9 @@ class TestProductFilters:
         product = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=product)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "<select" not in content
@@ -449,7 +461,7 @@ class TestProductFilters:
 
     def test_grid_does_not_show_the_active_quota(self) -> None:
         """The quota is a creation rule (ticket 06), not a property of a list."""
-        content = _grid("price_lists.update")
+        content = _grid("price_lists.manage_items")
 
         assert "listas de precios activas" not in content
         assert "de 5" not in content
@@ -462,7 +474,9 @@ class TestRowSemantics:
         product = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=product)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         row = _row_markup(response.content.decode(), product)
         assert row.count("<form") == 1
@@ -483,7 +497,7 @@ class TestRowSemantics:
         product = ProductFactory()
         price_list = PriceListFactory()
 
-        content = _grid_page(price_list, "price_lists.update")
+        content = _grid_page(price_list, "price_lists.manage_items")
 
         assert 'hx-select="unset"' in _row_markup(content, product)
 
@@ -491,14 +505,18 @@ class TestRowSemantics:
         product = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=product, price=2450)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         assert 'value="2450"' in _row_markup(response.content.decode(), product)
 
     def test_row_without_price_is_marked_locally(self) -> None:
         product = ProductFactory()
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         row = _row_markup(response.content.decode(), product)
         assert NO_PRICE_NOTICE in row
@@ -511,7 +529,9 @@ class TestRowSemantics:
         price_list = PriceListFactory()
         default_list = PriceList.objects.get(is_default=True)
         PriceListItemFactory(price_list=default_list, product=product, price=9999)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         row = _row_markup(content, product)
@@ -523,7 +543,9 @@ class TestRowSemantics:
         unpriced = ProductFactory(name="Papa 90 g")
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=priced)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "Quitar precio" in _row_markup(content, priced)
@@ -534,7 +556,9 @@ class TestRowSemantics:
         other = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=other, price=2000)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "Crear" in _row_markup(content, product)
@@ -823,7 +847,9 @@ class TestRemovePrice:
         product = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=product, price=2000)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         row = _row_markup(response.content.decode(), product)
         assert "data-confirm-open" in row
@@ -839,7 +865,9 @@ class TestRemovePrice:
         product = ProductFactory()
         price_list = PriceListFactory(name="Lista Mayorista")
         PriceListItemFactory(price_list=price_list, product=product)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         row = _row_markup(response.content.decode(), product)
         assert 'data-confirm-title="Quitar precio"' in row
@@ -853,7 +881,9 @@ class TestRemovePrice:
         product = ProductFactory()
         price_list = PriceListFactory()
         PriceListItemFactory(price_list=price_list, product=product)
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "data-confirm-open" in _row_markup(content, product)
@@ -866,7 +896,7 @@ class TestRemovePrice:
 
         Unlike the list and the detail screen - where the dialog follows a
         permission - this one follows neither a permission nor a row: the screen
-        is gated by ``price_lists.update`` on both verbs, so every row that can
+        is gated by ``price_lists.manage_items`` on both verbs, so every row that can
         carry a removal trigger can also open the dialog. A grid whose rows
         happen to carry none (empty catalog, or a search that matches nothing)
         therefore still ships the dialog: an unused dialog is inert, while a
@@ -877,7 +907,7 @@ class TestRemovePrice:
         Product.objects.all().delete()
         price_list = PriceListFactory()
 
-        content = _grid_page(price_list, "price_lists.update")
+        content = _grid_page(price_list, "price_lists.manage_items")
 
         assert NO_PRICE_NOTICE not in content
         assert content.count('id="status-modal"') == 1
@@ -888,7 +918,7 @@ class TestRemovePrice:
         for product in products:
             PriceListItemFactory(price_list=price_list, product=product)
 
-        content = _grid_page(price_list, "price_lists.update")
+        content = _grid_page(price_list, "price_lists.manage_items")
 
         assert content.count('id="status-modal"') == 1
         for product in products:
@@ -1064,7 +1094,9 @@ class TestRowIsolation:
     def test_rows_are_addressable_by_product_id(self) -> None:
         products = [ProductFactory(name=f"Papa {index}") for index in range(3)]
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         for product in products:
@@ -1083,7 +1115,7 @@ class TestCanonicalStateRoundTrip:
         ProductFactory(name="Papa 150 g", code="PP-150", is_active=False)
         price_list = PriceListFactory()
         add_pricelist_item(price_list, product, 2000)
-        http = _login(_admin_with("price_lists.update"))
+        http = _login(_admin_with("price_lists.manage_items"))
 
         content = http.get(
             f"{_grid_url(price_list)}?q=pp-045&include_inactive=1"
@@ -1097,7 +1129,9 @@ class TestCanonicalStateRoundTrip:
 
     def test_unused_state_is_not_serialized(self) -> None:
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert "q=" not in content.split("<main")[1]
@@ -1105,7 +1139,7 @@ class TestCanonicalStateRoundTrip:
 
     def test_canonical_url_ignores_a_bogus_page(self) -> None:
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(
+        response = _login(_admin_with("price_lists.manage_items")).get(
             f"{_grid_url(price_list)}?page=0"
         )
 
@@ -1119,7 +1153,9 @@ class TestUuidIdsSurviveInTemplates:
     def test_product_uuid_is_verbatim_in_the_row(self) -> None:
         product = ProductFactory()
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         content = response.content.decode()
         assert f'value="{product.pk}"' in content
@@ -1127,7 +1163,9 @@ class TestUuidIdsSurviveInTemplates:
 
     def test_price_list_uuid_is_verbatim_in_the_form_action(self) -> None:
         price_list = PriceListFactory()
-        response = _login(_admin_with("price_lists.update")).get(_grid_url(price_list))
+        response = _login(_admin_with("price_lists.manage_items")).get(
+            _grid_url(price_list)
+        )
 
         assert str(price_list.pk) in response.content.decode()
 

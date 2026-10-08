@@ -635,8 +635,8 @@ class TestPriceListLifecycleAdmin:
         assert "delete_selected" not in _make_admin().get_actions(request)
 
     @pytest.mark.django_db
-    def test_has_delete_permission_requires_price_lists_delete(self) -> None:
-        """Delete is gated on the catalog price_lists.delete codename.
+    def test_has_delete_permission_requires_price_lists_deactivate(self) -> None:
+        """Delete is gated on the catalog price_lists.deactivate codename.
 
         A staff user without the grant is denied; once the codename is held
         the hook passes - delete maps to the catalog instead of being
@@ -656,7 +656,7 @@ class TestPriceListLifecycleAdmin:
         assert admin.has_delete_permission(request) is False
 
         staff.user_permissions.add(
-            *Permission.objects.filter(codename="price_lists.delete")
+            *Permission.objects.filter(codename="price_lists.deactivate")
         )
         assert admin.has_delete_permission(request) is True
 

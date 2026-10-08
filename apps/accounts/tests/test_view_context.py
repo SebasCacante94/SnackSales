@@ -287,7 +287,9 @@ class TestSalesFlowViewShellContext:
 
     def test_admin_sales_list_passes_sidebar_nav_and_active_nav(self) -> None:
         admin = AdminFactory()
-        admin.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
+        admin.user_permissions.add(
+            *Permission.objects.filter(codename="sales.view_all")
+        )
 
         client = Client()
         _login(client, admin.email)
@@ -302,7 +304,9 @@ class TestSalesFlowViewShellContext:
 
     def test_admin_sale_detail_passes_sidebar_nav_and_active_nav(self) -> None:
         admin = AdminFactory()
-        admin.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
+        admin.user_permissions.add(
+            *Permission.objects.filter(codename="sales.view_all")
+        )
         vendor = VendorFactory()
         sale = _register_sale(vendor)
 
@@ -328,7 +332,9 @@ class TestAdminReceiptViewNoShellContext:
 
     def test_receipt_does_not_pass_sidebar_nav(self) -> None:
         admin = AdminFactory()
-        admin.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
+        admin.user_permissions.add(
+            *Permission.objects.filter(codename="sales.view_all")
+        )
         vendor = VendorFactory()
         sale = _register_sale(vendor)
 
@@ -375,5 +381,5 @@ class TestSidebarReflectsPermissions:
         assert "products.view" not in all_codenames
         # The other Vendor items should still be present
         assert "sales.create" in all_codenames
-        assert "sales.view" in all_codenames
+        assert "sales.view_own" in all_codenames
         assert "customers.view" in all_codenames

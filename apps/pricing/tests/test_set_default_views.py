@@ -2,16 +2,16 @@
 
 ``POST /listas-de-precios/<uuid>/predeterminada/`` (pricing:set_default) drives
 ``set_default_pricelist``, the only way the system ever changes *which* list is
-the default (FR-028 / BR-013). It is gated by ``price_lists.update`` - the same
-verb that edits a list and manages its prices, so no new codename is introduced -
-and it is the module's one POST that does not answer a fragment: a promotion
+the default (FR-028 / BR-013). It is gated by ``price_lists.set_default`` - its
+own codename, distinct from the edit verb that edits a list - and it is the
+module's one POST that does not answer a fragment: a promotion
 moves the badge on two rows across the whole table, so it ends in POST ->
 redirect -> GET to ``pricing:admin_list`` (PRG) through the shared confirmation
 component in its native-form mode.
 
 Covered here:
 
-- the ``price_lists.update`` gate (a viewer or a state toggler is refused) and
+- the ``price_lists.set_default`` gate (a viewer or a state toggler is refused) and
   the redirect to login for anonymous;
 - a real promotion: one atomic pair of ``PRICE_LIST_DEFAULT_CHANGED`` audit rows
   (the old default loses the flag, the promoted one gains it), the previous
@@ -86,9 +86,9 @@ def _default_audit_rows() -> list[AuditLog]:
 
 
 class TestSetDefaultPermissions:
-    """The endpoint is gated by ``price_lists.update``."""
+    """The endpoint is gated by ``price_lists.set_default``."""
 
-    def test_promotion_without_price_lists_update_is_forbidden(self) -> None:
+    def test_promotion_without_price_lists_set_default_is_forbidden(self) -> None:
         admin = _admin_with("price_lists.view")
         price_list = PriceListFactory()
 
@@ -99,9 +99,9 @@ class TestSetDefaultPermissions:
         assert price_list.is_default is False
         assert PriceList.objects.get(is_default=True).pk != price_list.pk
 
-    def test_price_lists_delete_alone_cannot_promote(self) -> None:
-        """``delete`` is the state toggle verb, never the promotion verb."""
-        admin = _admin_with("price_lists.view", "price_lists.delete")
+    def test_price_lists_deactivate_alone_cannot_promote(self) -> None:
+        """``deactivate`` is the state toggle verb, never the promotion verb."""
+        admin = _admin_with("price_lists.view", "price_lists.deactivate")
         price_list = PriceListFactory()
 
         response = _login(admin).post(_set_default_url(price_list.pk))
@@ -125,7 +125,7 @@ class TestPromotion:
     """A real promotion moves the flag atomically and reports it."""
 
     def test_promotion_redirects_to_the_list_through_prg(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         price_list = PriceListFactory()
 
         response = _login(admin).post(_set_default_url(price_list.pk))
@@ -134,7 +134,7 @@ class TestPromotion:
         assert response["Location"] == reverse("pricing:admin_list")
 
     def test_promotion_makes_the_list_the_only_default(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         previous_default = PriceList.objects.get(is_default=True)
         price_list = PriceListFactory()
 
@@ -147,7 +147,7 @@ class TestPromotion:
         assert PriceList.objects.filter(is_default=True).count() == 1
 
     def test_promotion_emits_two_audit_rows_with_the_actor(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         previous_default = PriceList.objects.get(is_default=True)
         price_list = PriceListFactory(name="Lista Tienda")
 
@@ -164,7 +164,7 @@ class TestPromotion:
         assert all(row.field == "is_default" for row in rows)
 
     def test_promotion_reports_the_new_default(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         price_list = PriceListFactory(name="Lista Mayorista")
 
         response = _login(admin).post(_set_default_url(price_list.pk))
@@ -177,7 +177,7 @@ class TestPromotion:
     def test_promotion_is_reflected_in_the_list_badges(self) -> None:
         """The PRG lands on the list, so the badges the Admin sees are correct."""
         admin = _admin_with(
-            "price_lists.view", "price_lists.update", "price_lists.delete"
+            "price_lists.view", "price_lists.set_default", "price_lists.deactivate"
         )
         http = _login(admin)
         previous_default = PriceList.objects.get(is_default=True)
@@ -198,7 +198,7 @@ class TestPromotion:
         assert 'data-confirm-title="Desactivar lista de precios"' in previous_row
 
     def test_promotion_never_changes_the_state_or_the_quota(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         price_list = PriceListFactory()
         active_before = PriceList.objects.filter(is_active=True).count()
 
@@ -215,7 +215,7 @@ class TestPromotion:
         the "untouchable default" reason, and the state toggle accepts it (the
         default list is the only one that can never be deactivated, BR-013).
         """
-        admin = _admin_with("price_lists.update", "price_lists.delete")
+        admin = _admin_with("price_lists.set_default", "price_lists.deactivate")
         http = _login(admin)
         previous_default = PriceList.objects.get(is_default=True)
         price_list = PriceListFactory()
@@ -235,7 +235,7 @@ class TestPromotionNoop:
     """Promoting the current default changes nothing and says so."""
 
     def test_already_default_promotion_writes_and_audits_nothing(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         current = PriceList.objects.get(is_default=True)
 
         response = _login(admin).post(_set_default_url(current.pk))
@@ -248,7 +248,7 @@ class TestPromotionNoop:
         assert _default_audit_rows() == []
 
     def test_already_default_promotion_reports_no_changes(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         current = PriceList.objects.get(is_default=True)
 
         response = _login(admin).post(_set_default_url(current.pk))
@@ -263,7 +263,7 @@ class TestPromotionOfInactiveList:
     """An inactive list cannot be promoted (the fallback must be usable)."""
 
     def test_inactive_list_is_refused_with_a_message(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         price_list = PriceListFactory(is_active=False)
 
         response = _login(admin).post(_set_default_url(price_list.pk))
@@ -276,7 +276,7 @@ class TestPromotionOfInactiveList:
         )
 
     def test_inactive_list_rejection_leaves_the_default_untouched(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         previous_default = PriceList.objects.get(is_default=True)
         price_list = PriceListFactory(is_active=False)
 
@@ -290,7 +290,7 @@ class TestPromotionOfInactiveList:
         assert _default_audit_rows() == []
 
     def test_error_flash_is_rendered_as_an_error(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         http = _login(admin)
         price_list = PriceListFactory(is_active=False)
 
@@ -303,14 +303,14 @@ class TestSetDefaultHttpSemantics:
     """HTTP contract: 404 for an unknown UUID, 405 for any other method."""
 
     def test_unknown_uuid_returns_404(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
 
         response = _login(admin).post(_set_default_url(uuid4()))
 
         assert response.status_code == 404
 
     def test_get_returns_405_and_does_not_promote(self) -> None:
-        admin = _admin_with("price_lists.update")
+        admin = _admin_with("price_lists.set_default")
         price_list = PriceListFactory()
 
         response = _login(admin).get(_set_default_url(price_list.pk))
@@ -330,7 +330,7 @@ class TestPromotionIsNeverAFragmentSwap:
     """
 
     def test_promotion_answers_a_redirect_and_no_fragment(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         price_list = PriceListFactory()
 
         response = _login(admin).post(_set_default_url(price_list.pk))
@@ -339,7 +339,7 @@ class TestPromotionIsNeverAFragmentSwap:
         assert not response.content
 
     def test_the_trigger_of_both_screens_points_at_this_endpoint(self) -> None:
-        admin = _admin_with("price_lists.view", "price_lists.update")
+        admin = _admin_with("price_lists.view", "price_lists.set_default")
         http = _login(admin)
         price_list = PriceListFactory()
         url = _set_default_url(price_list.pk)

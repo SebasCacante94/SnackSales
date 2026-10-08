@@ -3,7 +3,7 @@
 The endpoint is where the feature stops being a serializer and becomes a
 promise: *the file is what the Administrator is looking at*. Most tests here
 are that promise from different angles, plus the one boundary that matters most
-- ``sales.export`` must be a real permission, not an alias for ``sales.view``.
+- ``sales.export`` must be a real permission, not an alias for ``sales.view_own``.
 
 Two behaviors are asserted here that are easy to lose in a refactor and that
 the ticket is explicit about:
@@ -23,19 +23,18 @@ from datetime import date, datetime, timedelta
 from typing import cast
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.http import FileResponse
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
 
-from apps.accounts.models import User
+from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     DEFAULT_GROUP_NAME,
     has_permission,
-    set_user_permission,
 )
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from apps.audit.models import AuditLog
@@ -181,14 +180,14 @@ class TestExportPermission:
         assert "login" in response["Location"]
 
     def test_sales_view_without_sales_export_should_get_403(self) -> None:
-        """The aliasing case: ``sales.view`` must NOT be enough.
+        """The aliasing case: ``sales.view_own`` must NOT be enough.
 
         This is the test that makes the ticket 02 permission real. A Vendor
-        holds ``sales.view`` from the base group, so an endpoint gated on it
-        would let every Vendor extract the whole business's sales history.
+        holds ``sales.view_own`` from the base group, so an endpoint gated on
+        it would let every Vendor extract the whole business's sales history.
         """
         vendor = VendorFactory()
-        assert has_permission(vendor, "sales.view")
+        assert has_permission(vendor, "sales.view_own")
         assert not has_permission(vendor, "sales.export")
 
         response = _post(_login(vendor), **_valid())
@@ -198,7 +197,7 @@ class TestExportPermission:
     def test_base_group_vendor_should_get_403(self) -> None:
         """The stock ``Usuario general`` group carries no export capability."""
         vendor = _group_member(DEFAULT_GROUP_NAME)
-        assert has_permission(vendor, "sales.view")
+        assert has_permission(vendor, "sales.view_own")
         assert not has_permission(vendor, "sales.export")
 
         assert _post(_login(vendor), **_valid()).status_code == 403
@@ -218,12 +217,21 @@ class TestExportPermission:
         assert response.status_code == 403
 
     def test_revoked_export_permission_should_get_403(self) -> None:
-        """An explicit revoke wins over the Administrator group's grant (BR-010)."""
+        """An explicit revoke wins over the Administrator group's grant (BR-010).
+
+        The permission-management services only manage ``Usuario general``
+        targets, so the revoke override an Administrator would receive is
+        recorded directly here - the point under test is that ``has_permission``
+        honours it, not how the row was written.
+        """
         admin = _group_member(ADMINISTRATOR_GROUP_NAME)
         http = _login(admin)
         assert _post(http, **_valid()).status_code == 200
 
-        set_user_permission(admin, "sales.export", grant=False, actor=admin)
+        UserPermissionOverride.objects.create(
+            user=admin,
+            permission=Permission.objects.get(codename="sales.export"),
+        )
 
         assert _post(http, **_valid()).status_code == 403
 

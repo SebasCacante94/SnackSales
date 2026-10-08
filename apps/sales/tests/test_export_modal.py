@@ -166,16 +166,27 @@ class TestExportTriggerIsPermissionGated:
     def test_trigger_should_appear_for_a_sales_export_holder(self) -> None:
         assert export_trigger_count(render_list(AdminFactory())) == 1
 
-    def test_trigger_should_not_appear_for_a_vendor(self) -> None:
+    def test_a_vendor_cannot_reach_the_export_surface(self) -> None:
+        """A Vendor has no ``sales.view_all``, so the list refuses them.
+
+        The export dialog lives on the Administrator's all-sales list. A
+        Vendor cannot open that screen at all, which makes the trigger
+        unreachable for them regardless of ``sales.export``.
+        """
         vendor = VendorFactory()
         assert not has_permission(vendor, "sales.export")
-        assert export_trigger_count(render_list(vendor)) == 0
+
+        http = Client()
+        http.force_login(vendor)
+        response = http.get(LIST_URL)
+
+        assert response.status_code == 403
 
     def test_trigger_should_not_appear_for_a_view_only_administrator(self) -> None:
-        """``sales.view`` is not ``sales.export``, even on an Administrator."""
-        admin = administrator_with("sales.view")
+        """``sales.view_all`` is not ``sales.export``, even on an Administrator."""
+        admin = administrator_with("sales.view_all")
 
-        assert has_permission(admin, "sales.view")
+        assert has_permission(admin, "sales.view_all")
         assert not has_permission(admin, "sales.export")
         assert export_trigger_count(render_list(admin)) == 0
 
@@ -217,7 +228,7 @@ class TestExportDialogPlacement:
 
     def test_dialog_should_not_render_without_the_permission(self) -> None:
         """Gated on the dialog, not only the trigger: nothing to open."""
-        assert MODAL_ID not in render_list(VendorFactory())
+        assert MODAL_ID not in render_list(administrator_with("sales.view_all"))
 
     def test_dialog_should_live_outside_main_content(self) -> None:
         """The shell's ``hx-select="#main-content"`` would replace it inside.

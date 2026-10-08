@@ -21,7 +21,7 @@ from django.urls import reverse
 
 from apps.accounts.admin import UserAdmin
 from apps.accounts.models import User, UserPermissionOverride
-from apps.accounts.permissions import has_permission, set_user_permission
+from apps.accounts.permissions import has_permission
 from apps.accounts.tests.factories import AdminFactory
 from apps.customers.admin import ClientAdmin
 from apps.customers.models import Client
@@ -93,7 +93,7 @@ class TestAdminModuleAccess:
             "price_lists.view",
             "price_lists.create",
             "price_lists.update",
-            "price_lists.delete",
+            "price_lists.deactivate",
         ):
             UserPermissionOverride.objects.create(
                 user=administrador,
@@ -110,12 +110,21 @@ class TestAdminModuleAccess:
     def test_regrant_clears_revoke_and_restores_module_access(
         self, administrador: User
     ) -> None:
-        actor = cast(User, AdminFactory())
+        """Removing the revoke override restores the inherited Group grant.
+
+        The write-path services only manage General Users, so the restore is
+        expressed directly against ``UserPermissionOverride`` - the group
+        already grants ``price_lists.view``, so once the revoke is gone the
+        module opens again.
+        """
         UserPermissionOverride.objects.create(
             user=administrador,
             permission=Permission.objects.get(codename="price_lists.view"),
         )
-        set_user_permission(administrador, "price_lists.view", grant=True, actor=actor)
+        assert has_permission(administrador, "price_lists.view") is False
+        UserPermissionOverride.objects.filter(
+            user=administrador, permission__codename="price_lists.view"
+        ).delete()
         assert has_permission(administrador, "price_lists.view") is True
 
         http = HttpClient()
@@ -192,7 +201,7 @@ class TestCatalogPermissionHookMapping:
 
         deleter = cast(User, AdminFactory(is_superuser=False))
         deleter.user_permissions.add(
-            *Permission.objects.filter(codename="price_lists.delete")
+            *Permission.objects.filter(codename="price_lists.deactivate")
         )
         assert admin.has_delete_permission(_request_for(deleter)) is True
 

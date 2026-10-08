@@ -551,7 +551,7 @@ class TestRowActions:
         )
         assert url in with_permission.content.decode()
 
-    def test_toggle_entry_shown_only_with_customers_delete(self) -> None:
+    def test_toggle_entry_shown_only_with_customers_deactivate(self) -> None:
         ClientFactory(business_name="Tienda Vista")
 
         without = _login(_admin_with("customers.view")).get(
@@ -559,9 +559,9 @@ class TestRowActions:
         )
         assert confirm_trigger_count(without.content.decode()) == 0
 
-        with_permission = _login(_admin_with("customers.view", "customers.delete")).get(
-            reverse("customers:admin_list")
-        )
+        with_permission = _login(
+            _admin_with("customers.view", "customers.deactivate")
+        ).get(reverse("customers:admin_list"))
         assert confirm_trigger_count(with_permission.content.decode()) == 1
 
 

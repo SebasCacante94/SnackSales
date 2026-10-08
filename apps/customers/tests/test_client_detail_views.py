@@ -322,8 +322,8 @@ class TestClientDetailActions:
 
         assert "Editar" not in content
 
-    def test_toggle_button_visible_with_customers_delete(self) -> None:
-        admin = _admin_with("customers.view", "customers.delete")
+    def test_toggle_button_visible_with_customers_deactivate(self) -> None:
+        admin = _admin_with("customers.view", "customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).get(_detail_url(client_obj.pk))
@@ -332,7 +332,7 @@ class TestClientDetailActions:
         # Either "Desactivar" or "Activar" should be present
         assert "Desactivar" in content or "Activar" in content
 
-    def test_toggle_button_hidden_without_customers_delete(self) -> None:
+    def test_toggle_button_hidden_without_customers_deactivate(self) -> None:
         admin = _admin_with("customers.view")
         client_obj = ClientFactory()
 

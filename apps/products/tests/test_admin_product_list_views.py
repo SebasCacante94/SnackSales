@@ -412,7 +412,7 @@ class TestCardActions:
         )
         assert url in with_permission.content.decode()
 
-    def test_toggle_entry_shown_only_with_products_delete(self) -> None:
+    def test_toggle_entry_shown_only_with_products_deactivate(self) -> None:
         ProductFactory(name="Producto Vista")
 
         without = _login(_admin_with("products.view")).get(
@@ -420,15 +420,15 @@ class TestCardActions:
         )
         assert confirm_trigger_count(without.content.decode()) == 0
 
-        with_permission = _login(_admin_with("products.view", "products.delete")).get(
-            reverse("products:admin_list")
-        )
+        with_permission = _login(
+            _admin_with("products.view", "products.deactivate")
+        ).get(reverse("products:admin_list"))
         assert confirm_trigger_count(with_permission.content.decode()) == 1
 
     def test_toggle_button_carries_confirm_data_scope_and_url(self) -> None:
         """The card trigger carries the whole operation (ADR 0009)."""
         product = ProductFactory(name="Producto Tarjeta")
-        admin = _admin_with("products.view", "products.delete")
+        admin = _admin_with("products.view", "products.deactivate")
         toggle_url = reverse("products:toggle_status", args=[product.pk])
 
         content = _login(admin).get(reverse("products:admin_list")).content.decode()
@@ -454,7 +454,7 @@ class TestCardActions:
     def test_status_is_visible_text_not_only_color(self) -> None:
         ProductFactory(name="Producto Activo")
         ProductFactory(name="Producto Inactivo", is_active=False)
-        admin = _admin_with("products.view", "products.delete")
+        admin = _admin_with("products.view", "products.deactivate")
 
         content = (
             _login(admin)

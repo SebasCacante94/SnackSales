@@ -96,12 +96,14 @@ class TestSaleCreateRequiresPermission:
         assert response.status_code == 200
         assert "Selecciona un cliente" in response.content.decode()
 
-    def test_administrator_can_access_based_on_catalog_permissions(self) -> None:
-        """An Administrator in the Administrador group reaches the flow.
+    def test_administrator_is_refused_at_the_create_flow(self) -> None:
+        """An Administrator does not hold ``sales.create``, so is refused.
 
-        The Administrador group holds every catalog permission (including
-        ``sales.create``); access must derive from those, not from Django
-        auto permissions the group never grants.
+        The ``Administrador`` group holds every catalog permission *except*
+        the four Vendor-only ones - ``sales.create`` among them: the Vendor
+        registers Sales, the Administrator reviews them. Access must derive
+        from the real catalog, not from Django auto permissions the group
+        never grants, and the refusal is a 403 at the gate.
         """
         admin = AdminFactory(email="admin-flow@example.com", is_superuser=False)
         admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
@@ -110,8 +112,7 @@ class TestSaleCreateRequiresPermission:
 
         response = client.get(reverse("sales:create"))
 
-        assert response.status_code == 200
-        assert "Selecciona un cliente" in response.content.decode()
+        assert response.status_code == 403
 
     def test_boosted_request_still_returns_a_full_page(self) -> None:
         """Sidebar navigation is a boosted HTMX GET and must get a full page.

@@ -1,19 +1,19 @@
-"""Ownership on the sale surfaces reachable with only ``sales.view``.
+"""Ownership on the shared sale surfaces.
 
-``AdminSaleReceiptView`` and ``AdminSaleDetailView`` are gated on
-``sales.view``, which the ``Usuario general`` group holds. Without an
-ownership filter any Vendor who learned or guessed a Sale UUID could read
-another Vendor's receipt and detail - NIT, address, phone and line items
-included - which contradicts BR-007. Both must reuse the semantics of
-``_load_sale_for_actor``: an Administrator reaches any Sale, a Vendor only
-their own, and another Vendor's Sale is a 404 (never a 403, which would
-confirm the UUID exists).
+``AdminSaleReceiptView`` and ``AdminSaleDetailView`` are reachable through
+either scope: ``sales.view_own`` (which the ``Usuario general`` group holds)
+or ``sales.view_all`` (the Administrator). Without an ownership filter any
+Vendor who learned or guessed a Sale UUID could read another Vendor's receipt
+and detail - NIT, address, phone and line items included - which contradicts
+BR-007. Both must reuse the semantics of ``_load_sale_for_actor``: an
+Administrator reaches any Sale, a Vendor only their own, and another Vendor's
+Sale is a 404 (never a 403, which would confirm the UUID exists).
 
 The same module pins two alignment fixes that ride along: the
-post-confirmation screen reads "the Sale just created" and now answers the
-ownership question identically, and the addable-products fragment requires
-``sales.update`` - the permission of the modification it serves - instead of
-``sales.create``.
+post-confirmation screen reads "the Sale just created" and is gated on the
+same ``sales.create`` as the whole selling flow - so an Administrator is
+refused there - and the addable-products fragment requires ``sales.update_own``
+- the permission of the modification it serves - instead of ``sales.create``.
 """
 
 from __future__ import annotations
@@ -62,8 +62,8 @@ def _catalog_user(
     Not a superuser on purpose: a superuser bypasses every gate, so it proves
     nothing about the mechanism under test. ``group`` is added by name so the
     effective permissions are the real ones (``Usuario general`` also carries
-    ``sales.update`` and ``sales.cancel``); pass ``None`` to model a User with
-    only the listed direct grants and no group behind them.
+    ``sales.update_own`` and ``sales.cancel_own``); pass ``None`` to model a
+    User with only the listed direct grants and no group behind them.
     """
     user = cast(User, UserFactory(email=email))
     user.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
@@ -75,14 +75,14 @@ def _catalog_user(
 
 def _vendor(email: str = VENDOR_EMAIL) -> User:
     """Return a base Vendor holding the ``Usuario general`` catalog set."""
-    return _catalog_user(email, ("sales.create", "sales.view"))
+    return _catalog_user(email, ("sales.create", "sales.view_own"))
 
 
 def _administrator() -> User:
-    """Return a non-superuser Administrator holding ``sales.view``."""
+    """Return a non-superuser Administrator holding the ``*_all`` scope."""
     return _catalog_user(
         ADMIN_EMAIL,
-        ("sales.view", "sales.cancel", "sales.update"),
+        ("sales.view_all", "sales.update_all", "sales.cancel_all"),
         group=ADMINISTRATOR_GROUP_NAME,
     )
 
@@ -146,9 +146,9 @@ class TestAdminSaleReceiptOwnership:
     def test_vendor_with_sales_view_cannot_evade_ownership(self) -> None:
         """Ownership is enforced by the endpoint, not by a hidden link.
 
-        The Vendor holds ``sales.view`` - the exact permission that gates this
-        view - so the only thing standing between them and another Vendor's
-        NIT, address and phone is the ownership check itself.
+        The Vendor holds ``sales.view_own`` - the exact permission that gates
+        this view - so the only thing standing between them and another
+        Vendor's NIT, address and phone is the ownership check itself.
         """
         vendor = _vendor()
         sale = _sale_of_other_vendor()
@@ -215,25 +215,24 @@ class TestVendorSaleCreatedOwnership:
 
         assert _status(signed_in_as(vendor), "sales:created", sale) == 200
 
-    def test_administrator_reads_own_created_sale(self) -> None:
-        """An Administrator who registers a Sale lands on their own receipt."""
+    def test_administrator_is_refused_at_the_created_screen(self) -> None:
+        """An Administrator does not hold ``sales.create``.
+
+        The post-confirmation screen is gated on the same ``sales.create`` as
+        the whole selling flow, so even a Sale the Administrator registered
+        cannot be reached here: the Vendor selling flow is Vendor-only.
+        """
         admin = _administrator()
         sale = _sale_for(admin)
 
-        assert _status(signed_in_as(admin), "sales:created", sale) == 200
+        assert _status(signed_in_as(admin), "sales:created", sale) == 403
 
-    def test_administrator_reads_another_vendors_created_sale(self) -> None:
-        """Aligned with the receipt: an Administrator reaches any Sale.
-
-        Today this is unexercised - the Administrator who registers a Sale is
-        its own ``vendor`` - but two screens meaning "the sale" with two
-        ownership rules fail the first time an Administrator opens someone
-        else's.
-        """
+    def test_administrator_is_refused_for_another_vendors_created_sale(self) -> None:
+        """The ``sales.create`` gate refuses before ownership is considered."""
         admin = _administrator()
         sale = _sale_of_other_vendor()
 
-        assert _status(signed_in_as(admin), "sales:created", sale) == 200
+        assert _status(signed_in_as(admin), "sales:created", sale) == 403
 
     def test_vendor_created_of_another_vendors_sale_is_404(self) -> None:
         """A Vendor cannot reach the post-confirmation screen of a stranger."""
@@ -247,10 +246,10 @@ class TestModifyProductListGate:
     """The addable-products fragment is part of a modification, not a creation."""
 
     def test_loads_the_fragment_with_sales_update(self) -> None:
-        """A Vendor holding ``sales.update`` gets the product list."""
+        """A Vendor holding ``sales.update_own`` gets the product list."""
         vendor = _catalog_user(
             "vendor-update@example.com",
-            ("sales.view", "sales.update"),
+            ("sales.view_own", "sales.update_own"),
             group=None,
         )
         sale = _sale_for(vendor)
@@ -264,13 +263,13 @@ class TestModifyProductListGate:
         assert response.status_code == 200
 
     def test_denies_a_vendor_without_sales_update(self) -> None:
-        """``sales.view`` alone does not open the modification fragment.
+        """``sales.view_own`` alone does not open the modification fragment.
 
-        Built without any group so ``sales.update`` is genuinely absent - the
+        Built without any group so ``sales.update_own`` is genuinely absent - the
         ``Usuario general`` base set includes it, which would mask the gate.
         """
         vendor = _catalog_user(
-            "vendor-view-only@example.com", ("sales.view",), group=None
+            "vendor-view-only@example.com", ("sales.view_own",), group=None
         )
         sale = _sale_for(vendor)
 
@@ -286,11 +285,11 @@ class TestModifyProductListGate:
         """``sales.create`` must not stand in for the permission it replaced.
 
         Pinned so nobody "fixes" a 403 by granting the wrong catalog codename:
-        the operation is a modification, so its permission is ``sales.update``.
+        the operation is a modification, so its permission is ``sales.update_own``.
         """
         vendor = _catalog_user(
             "vendor-create-only@example.com",
-            ("sales.view", "sales.create"),
+            ("sales.view_own", "sales.create"),
             group=None,
         )
         sale = _sale_for(vendor)
@@ -308,7 +307,7 @@ class TestModifyProductListGate:
         sale = _sale_of_other_vendor()
         actor = _catalog_user(
             "vendor-update-other@example.com",
-            ("sales.view", "sales.update"),
+            ("sales.view_own", "sales.update_own"),
             group=None,
         )
 
@@ -340,7 +339,7 @@ class TestModifyProductListGate:
         item = sale.items.get()
         actor = _catalog_user(
             "vendor-update-stranger@example.com",
-            ("sales.view", "sales.update"),
+            ("sales.view_own", "sales.update_own"),
             group=None,
         )
 
@@ -357,10 +356,10 @@ class TestModifyProductListGate:
         assert sale.status == Sale.Status.ACTIVE
 
     def test_modification_of_own_sale_succeeds_with_sales_update(self) -> None:
-        """The owner holding only ``sales.update`` can still modify."""
+        """The owner holding only ``sales.update_own`` can still modify."""
         vendor = _catalog_user(
             "vendor-update-own@example.com",
-            ("sales.view", "sales.update"),
+            ("sales.view_own", "sales.update_own"),
             group=None,
         )
         sale = _sale_for(vendor)

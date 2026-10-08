@@ -10,7 +10,7 @@ through the permission services with audit and PRG redirects.
 from typing import cast
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
@@ -18,6 +18,7 @@ from django.urls import reverse
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
+    DEFAULT_GROUP_NAME,
     PERMISSIONS_MANAGEMENT_CODENAME,
     has_permission,
     sync_permission_catalog,
@@ -90,7 +91,7 @@ class TestUserPermissionsViewRender:
         return client, cast(User, target)
 
     def test_page_should_render_catalog_sections_and_rows(self) -> None:
-        """All six sections and 23 catalog rows are present."""
+        """All six sections and all 28 catalog rows are present."""
         client, target = self._granted_view()
         response = client.get(
             reverse("accounts:user_permissions", args=[str(target.pk)])
@@ -105,7 +106,7 @@ class TestUserPermissionsViewRender:
             "Auditoría",
         ):
             assert title in content
-        assert content.count('<input type="hidden" name="permission"') == 23
+        assert content.count('<input type="hidden" name="permission"') == 28
         assert target.get_full_name() in content
         assert "Otorgar" in content
 
@@ -143,7 +144,7 @@ class TestUserPermissionsViewRender:
     def test_page_should_show_restore_for_an_overridden_permission(self) -> None:
         """A revoked permission surfaces a Restaurar button."""
         sync_permission_catalog()
-        target = UserFactory(groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)])
+        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
         from apps.accounts.permissions import clear_user_permission
 
         clear_user_permission(
@@ -177,20 +178,24 @@ class TestUserPermissionsViewActions:
 
     def test_post_grant_should_persist_audit_and_redirect(self) -> None:
         """Granting a catalog permission persists, audits, and PRG-redirects."""
-        client, _administrator, target = self._management_setup()
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        response = client.post(
-            url, {"permission": "products.create", "action": "grant"}
+        client, _administrator, _ = self._management_setup()
+        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
+        UserPermissionOverride.objects.create(
+            user=target,
+            permission=Permission.objects.get(codename="sales.create"),
         )
+        assert has_permission(target, "sales.create") is False
+        url = reverse("accounts:user_permissions", args=[str(target.pk)])
+        response = client.post(url, {"permission": "sales.create", "action": "grant"})
         assert response.status_code == 302
         assert response["Location"].endswith(url)
         target.refresh_from_db()
-        assert target.user_permissions.filter(codename="products.create").exists()
+        assert target.user_permissions.filter(codename="sales.create").exists()
         assert (
             AuditLog.objects.filter(
                 action=AuditLog.Action.PERMISSION_CHANGED,
                 entity_id=target.pk,
-                field="permission.products.create",
+                field="permission.sales.create",
             ).count()
             == 1
         )
@@ -198,7 +203,7 @@ class TestUserPermissionsViewActions:
     def test_post_revoke_should_add_override_and_redirect(self) -> None:
         """Revoking an inherited permission records an override (PRG)."""
         client, _administrator, _target = self._management_setup()
-        target = UserFactory(groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)])
+        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
         url = reverse("accounts:user_permissions", args=[str(target.pk)])
         response = client.post(url, {"permission": "sales.create", "action": "revoke"})
         assert response.status_code == 302
@@ -213,7 +218,7 @@ class TestUserPermissionsViewActions:
         administrator = UserFactory(
             groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
         )
-        target = UserFactory(groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)])
+        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
         from apps.accounts.permissions import clear_user_permission
 
         clear_user_permission(target, "sales.create", actor=administrator)
@@ -241,7 +246,13 @@ class TestUserPermissionsViewActions:
         assert AuditLog.objects.filter(entity_id=target.pk).count() == before
 
     def test_post_self_revoke_of_admin_permission_should_show_error(self) -> None:
-        """An Administrator cannot strip their own users.permissions via the UI."""
+        """The write-path guards reject an Administrator target from the UI.
+
+        ``users.permissions`` (like the whole Administrador composition) is
+        not eligible for the per-row write services, so revoking it targets
+        the self-protection rule indirectly: the service raises
+        ``PermissionNotEligibleForGroupError`` and no override is written.
+        """
         client, administrator, _target = self._management_setup()
         url = reverse("accounts:user_permissions", args=[str(administrator.pk)])
         response = client.post(
@@ -250,5 +261,8 @@ class TestUserPermissionsViewActions:
         )
         followed = client.get(response["Location"])
         messages = list(get_messages(followed.wsgi_request))
-        assert any("sí mismo" in str(message) for message in messages)
+        assert any(
+            "no puede asignarse a un usuario general" in str(message)
+            for message in messages
+        )
         assert has_permission(administrator, PERMISSIONS_MANAGEMENT_CODENAME)

@@ -76,11 +76,11 @@ def _vendor(
     """Return a Vendor, optionally stripped of catalog permissions.
 
     ``VendorFactory`` joins the ``Usuario general`` group, which is what a real
-    Vendor holds and which includes ``sales.update`` and ``sales.cancel``. So a
-    Vendor who may only read their sales is built by *revoking* those through
-    the permission service - the explicit revoke that wins over the group grant
-    (BR-010) - rather than by handing out fewer direct grants, which would not
-    remove what the group already gives.
+    Vendor holds and which includes ``sales.update_own`` and ``sales.cancel_own``.
+    So a Vendor who may only read their sales is built by *revoking* those
+    through the permission service - the explicit revoke that wins over the
+    group grant (BR-010) - rather than by handing out fewer direct grants,
+    which would not remove what the group already gives.
 
     The revoke needs an actor who holds ``users.permissions`` (the service
     refuses otherwise), so a superuser plays the Administrator who took the
@@ -295,7 +295,7 @@ class TestActionSet:
 
     def test_a_view_only_vendor_is_offered_no_write_actions(self) -> None:
         """Gated on effective permissions, not merely hidden."""
-        vendor = _vendor(revoked=("sales.update", "sales.cancel"))
+        vendor = _vendor(revoked=("sales.update_own", "sales.cancel_own"))
         sale = _register(vendor)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))

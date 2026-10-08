@@ -209,7 +209,6 @@ class TestSidebarNavItems:
 
         for label in (
             "Dashboard",
-            "Nueva venta",
             "Ventas",
             "Productos",
             "Listas de precios",
@@ -218,6 +217,10 @@ class TestSidebarNavItems:
             "Auditoría",
         ):
             assert label in html
+        # An Administrator holds neither sales.create nor sales.*_own, so the
+        # Vendor-only entries must not render in their sidebar.
+        assert "Nueva venta" not in html
+        assert "Mis ventas" not in html
 
 
 class TestActiveNavHighlight:
@@ -267,38 +270,32 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("sales:my_sales", 1)
 
-    def test_administrator_my_sales_highlights_mis_ventas_item(
+    def test_administrator_sidebar_has_no_mis_ventas_item(
         self, administrador: User
     ) -> None:
-        """The same screen, the Administrator's sidebar, exactly one match.
+        """The Administrator sidebar links no Vendor-only sale item.
 
-        Both sidebars link the same URL, so ``sales:my_sales`` must resolve to
-        exactly one highlighted item in each - two matches would mark the
-        Administrator's own item and the Vendor's equivalent at once.
+        An Administrator holds neither ``sales.create`` nor ``sales.*_own``;
+        their sale entry is the "Ventas" item (``sales:admin_sales_list``).
         """
         client = Client()
         _login(client, administrador)
-        html = client.get(reverse("sales:my_sales")).content.decode()
+        html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert _active_nav_state(html) == ("sales:my_sales", 1)
-
-    def test_administrator_my_sales_does_not_highlight_ventas_item(
-        self, administrador: User
-    ) -> None:
-        """ "Mis ventas" and "Ventas" are different screens with different scopes.
-
-        An Administrator's own sales are a subset of every sale, and the two
-        items sit side by side in the VENTAS group; highlighting both would
-        leave the Administrator with no idea which list they are looking at.
-        """
-        client = Client()
-        _login(client, administrador)
-        html = client.get(reverse("sales:my_sales")).content.decode()
-
-        active_nav, matches = _active_nav_state(html)
-        assert active_nav == "sales:my_sales"
-        assert matches == 1
+        assert "Mis ventas" not in html
+        assert 'data-nav-name="sales:my_sales"' not in html
         assert 'data-nav-name="sales:admin_sales_list"' in html
+
+    def test_administrator_is_refused_at_my_sales(self, administrador: User) -> None:
+        """``/mis-ventas/`` is the Vendor's own list, gated on sales.view_own.
+
+        An Administrator does not hold that scope, so the surface is a 403 for
+        them; the full list is reached through ``sales:admin_sales_list``.
+        """
+        client = Client()
+        _login(client, administrador)
+
+        assert client.get(reverse("sales:my_sales")).status_code == 403
 
     def test_client_list_highlights_clientes_item(self, usuario_general: User) -> None:
         client = Client()
@@ -580,11 +577,11 @@ class TestSidebarPermissionFiltering:
     def test_group_inherited_permission_revoked_hides_item(
         self, usuario_general: User
     ) -> None:
-        """Cancellation of sales.view inherited from ``Usuario general`` removes
-        ``Mis ventas`` even though nothing else grants it."""
+        """Cancellation of sales.view_own inherited from ``Usuario general``
+        removes ``Mis ventas`` even though nothing else grants it."""
         set_user_permission(
             usuario_general,
-            "sales.view",
+            "sales.view_own",
             grant=False,
             actor=AdminFactory(),
         )

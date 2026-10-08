@@ -8,7 +8,7 @@ UUID 404s. The screen shows photo (or the inline SVG placeholder), name,
 code ("No definido" when empty), description, status, and creation date -
 never prices. The "Editar" and Activar/Desactivar affordances are shown
 only with the matching effective permissions (``products.update`` /
-``products.delete``).
+``products.deactivate``).
 """
 
 import re
@@ -329,8 +329,8 @@ class TestProductDetailActions:
 
         assert "Editar" not in content
 
-    def test_toggle_button_visible_with_products_delete(self) -> None:
-        admin = _admin_with("products.view", "products.delete")
+    def test_toggle_button_visible_with_products_deactivate(self) -> None:
+        admin = _admin_with("products.view", "products.deactivate")
         product = ProductFactory()
 
         response = _login(admin).get(_detail_url(product.pk))
@@ -339,7 +339,7 @@ class TestProductDetailActions:
         assert "Desactivar" in content or "Activar" in content
         assert reverse("products:toggle_status", args=[product.pk]) in content
 
-    def test_toggle_button_hidden_without_products_delete(self) -> None:
+    def test_toggle_button_hidden_without_products_deactivate(self) -> None:
         admin = _admin_with("products.view")
         product = ProductFactory()
 
@@ -376,7 +376,7 @@ class TestProductDetailSharedModal:
 
     The dialog moved into ``templates/base.html`` and is no longer included
     per screen, so the invariant is now trigger-gated: a destructive entry
-    appears exactly when ``products.delete`` is held, and never otherwise.
+    appears exactly when ``products.deactivate`` is held, and never otherwise.
     """
 
     def test_detail_renders_no_trigger_without_permission(self) -> None:
@@ -387,7 +387,7 @@ class TestProductDetailSharedModal:
         assert confirm_trigger_count(without) == 0
 
         with_permission = (
-            _login(_admin_with("products.view", "products.delete"))
+            _login(_admin_with("products.view", "products.deactivate"))
             .get(url)
             .content.decode()
         )
@@ -396,7 +396,7 @@ class TestProductDetailSharedModal:
         assert without.count('id="status-modal"') == 1
 
     def test_detail_toggle_entry_targets_status_area_and_url(self) -> None:
-        admin = _admin_with("products.view", "products.delete")
+        admin = _admin_with("products.view", "products.deactivate")
         product = ProductFactory()
         toggle_url = reverse("products:toggle_status", args=[product.pk])
 
@@ -414,12 +414,12 @@ class TestProductDetailSharedModal:
 
         ``_product_detail_status.html`` is shared by the page and by the
         ``scope=detail`` swap, and it renders the Activar/Desactivar trigger
-        under the same ``products.delete`` gate that decides whether the page
+        under the same ``products.deactivate`` gate that decides whether the page
         includes the dialog - so a trigger can never arrive without one. This
         pins both halves of that: one instance, no native confirmation
         reintroduced, and no second copy of the dialog for this screen.
         """
-        admin = _admin_with("products.view", "products.delete")
+        admin = _admin_with("products.view", "products.deactivate")
         product = ProductFactory(name="Producto Modal")
 
         content = _login(admin).get(_detail_url(product.pk)).content.decode()

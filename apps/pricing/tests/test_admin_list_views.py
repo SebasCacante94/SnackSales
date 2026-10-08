@@ -657,7 +657,7 @@ class TestBlockingReasons:
         price_list = PriceListFactory(name="Lista Base", is_default=True)
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -672,7 +672,7 @@ class TestBlockingReasons:
         _without_seeded_default()
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -686,7 +686,7 @@ class TestBlockingReasons:
         _without_seeded_default()
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -702,7 +702,9 @@ class TestBlockingReasons:
         row = _row(
             _login(
                 _admin_with(
-                    "price_lists.view", "price_lists.delete", "price_lists.update"
+                    "price_lists.view",
+                    "price_lists.deactivate",
+                    "price_lists.set_default",
                 )
             )
             .get(reverse(LIST_URL))
@@ -719,7 +721,7 @@ class TestBlockingReasons:
         )
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -736,7 +738,9 @@ class TestBlockingReasons:
         row = _row(
             _login(
                 _admin_with(
-                    "price_lists.view", "price_lists.delete", "price_lists.update"
+                    "price_lists.view",
+                    "price_lists.deactivate",
+                    "price_lists.set_default",
                 )
             )
             .get(reverse(LIST_URL))
@@ -755,7 +759,9 @@ class TestBlockingReasons:
         row = _row(
             _login(
                 _admin_with(
-                    "price_lists.view", "price_lists.delete", "price_lists.update"
+                    "price_lists.view",
+                    "price_lists.deactivate",
+                    "price_lists.set_default",
                 )
             )
             .get(reverse(LIST_URL), {"status": "inactivas"})
@@ -772,7 +778,7 @@ class TestBlockingReasons:
         price_list = PriceListFactory(name="Lista Base", is_default=True)
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -818,7 +824,7 @@ class TestRowEntriesByPermission:
         assert url in with_permission
         assert ">Editar</a>" in _compact(_row(with_permission, price_list))
 
-    def test_state_trigger_requires_price_lists_delete(self) -> None:
+    def test_state_trigger_requires_price_lists_deactivate(self) -> None:
         PriceListFactory(name="Lista Libre")
         url = reverse("pricing:admin_list")
 
@@ -826,17 +832,17 @@ class TestRowEntriesByPermission:
         assert _trigger_count(without) == 0
 
         with_permission = (
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(url)
             .content.decode()
         )
         assert _trigger_count(with_permission) == 1
 
-    def test_promotion_trigger_requires_price_lists_update(self) -> None:
+    def test_promotion_trigger_requires_price_lists_set_default(self) -> None:
         PriceListFactory(name="Lista Libre")
 
         without = (
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse("pricing:admin_list"))
             .content.decode()
         )
@@ -845,7 +851,9 @@ class TestRowEntriesByPermission:
         with_permission = (
             _login(
                 _admin_with(
-                    "price_lists.view", "price_lists.delete", "price_lists.update"
+                    "price_lists.view",
+                    "price_lists.deactivate",
+                    "price_lists.set_default",
                 )
             )
             .get(reverse("pricing:admin_list"))
@@ -900,11 +908,11 @@ class TestSharedConfirmationModal:
         # owns it. It simply has nothing to open it here.
         assert 'id="status-modal"' in content.decode()
 
-    def test_modal_is_present_with_price_lists_delete(self) -> None:
+    def test_modal_is_present_with_price_lists_deactivate(self) -> None:
         PriceListFactory(name="Lista Visible")
 
         content = (
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode()
         )
@@ -923,7 +931,7 @@ class TestSharedConfirmationModal:
         PriceListFactory(name="Lista Visible")
 
         content = (
-            _login(_admin_with("price_lists.view", "price_lists.update"))
+            _login(_admin_with("price_lists.view", "price_lists.set_default"))
             .get(reverse(LIST_URL))
             .content.decode()
         )
@@ -944,7 +952,7 @@ class TestSharedConfirmationModal:
         PriceListFactory(is_default=True)
 
         content = (
-            _login(_admin_with("price_lists.view", "price_lists.update"))
+            _login(_admin_with("price_lists.view", "price_lists.set_default"))
             .get(reverse(LIST_URL))
             .content.decode()
         )
@@ -955,7 +963,7 @@ class TestSharedConfirmationModal:
 
     def test_page_uses_no_second_confirmation_mechanism(self) -> None:
         content = (
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode()
         )
@@ -973,7 +981,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Libre")
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -993,7 +1001,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Apagada", is_active=False)
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL), {"status": "inactivas"})
             .content.decode(),
             price_list,
@@ -1009,7 +1017,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Libre")
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.delete"))
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -1023,7 +1031,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Corriente")
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.update"))
+            _login(_admin_with("price_lists.view", "price_lists.set_default"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -1049,7 +1057,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Corriente")
 
         row = _row(
-            _login(_admin_with("price_lists.view", "price_lists.update"))
+            _login(_admin_with("price_lists.view", "price_lists.set_default"))
             .get(reverse(LIST_URL))
             .content.decode(),
             price_list,
@@ -1071,7 +1079,7 @@ class TestTriggerContract:
         answer 400 here instead of silently 400-ing in the browser.
         """
         price_list = PriceListFactory(name="Lista Libre")
-        admin = _admin_with("price_lists.view", "price_lists.delete")
+        admin = _admin_with("price_lists.view", "price_lists.deactivate")
 
         row = _row(_login(admin).get(reverse(LIST_URL)).content.decode(), price_list)
         scope = _attribute(row, "data-confirm-field-scope")

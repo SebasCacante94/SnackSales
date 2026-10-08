@@ -4,7 +4,7 @@
 idempotent ``deactivate_client``/``activate_client`` services behind a
 single shared Alpine confirmation modal (ticket 05). The endpoint accepts
 ``action=activate|deactivate`` and ``scope=list|detail``, is gated by the
-``customers.delete`` catalog permission, returns 400 for an invalid or
+``customers.deactivate`` catalog permission, returns 400 for an invalid or
 missing ``action``/``scope``, 404 for an unknown Client UUID (regardless of
 ``action``/``scope``), and 405 for any non-POST method. Each real transition
 emits exactly one atomic CLIENT_DEACTIVATED / CLIENT_ACTIVATED audit row
@@ -50,9 +50,9 @@ def _toggle_data(**overrides: str) -> dict[str, str]:
 
 
 class TestTogglePermissions:
-    """The endpoint is gated by ``customers.delete`` in both directions."""
+    """The endpoint is gated by ``customers.deactivate`` in both directions."""
 
-    def test_deactivate_without_customers_delete_is_forbidden(self) -> None:
+    def test_deactivate_without_customers_deactivate_is_forbidden(self) -> None:
         admin = _admin_with("customers.view")
         client_obj = ClientFactory()
 
@@ -64,7 +64,7 @@ class TestTogglePermissions:
         client_obj.refresh_from_db()
         assert client_obj.is_active is True
 
-    def test_activate_without_customers_delete_is_forbidden(self) -> None:
+    def test_activate_without_customers_deactivate_is_forbidden(self) -> None:
         admin = _admin_with("customers.view")
         client_obj = ClientFactory(is_active=False)
 
@@ -89,7 +89,7 @@ class TestToggleTransitions:
     """A real transition persists the new state and one audit row."""
 
     def test_deactivate_makes_active_client_inactive(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -101,7 +101,7 @@ class TestToggleTransitions:
         assert client_obj.is_active is False
 
     def test_activate_makes_inactive_client_active(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
 
         response = _login(admin).post(
@@ -113,7 +113,7 @@ class TestToggleTransitions:
         assert client_obj.is_active is True
 
     def test_deactivate_emits_single_audit_row_with_actor(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -134,7 +134,7 @@ class TestToggleTransitions:
         assert row.new_value == "false"
 
     def test_activate_emits_single_audit_row_with_actor(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
 
         response = _login(admin).post(
@@ -159,7 +159,7 @@ class TestToggleIdempotency:
     """Repeating a state the Client already holds is a write-free no-op."""
 
     def test_repeated_deactivate_is_noop_write_and_audit(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         http = _login(admin)
         url = _toggle_url(client_obj.pk)
@@ -181,7 +181,7 @@ class TestToggleIdempotency:
         )
 
     def test_repeated_activate_is_noop_write_and_audit(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
         http = _login(admin)
         url = _toggle_url(client_obj.pk)
@@ -207,7 +207,7 @@ class TestToggleHttpSemantics:
     """HTTP contract: 400 for bad input, 404 for unknown UUID, 405 otherwise."""
 
     def test_invalid_action_returns_400(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -219,7 +219,7 @@ class TestToggleHttpSemantics:
         assert client_obj.is_active is True
 
     def test_missing_action_returns_400(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -229,7 +229,7 @@ class TestToggleHttpSemantics:
         assert response.status_code == 400
 
     def test_invalid_scope_returns_400(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -241,7 +241,7 @@ class TestToggleHttpSemantics:
         assert client_obj.is_active is True
 
     def test_missing_scope_returns_400(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -251,14 +251,14 @@ class TestToggleHttpSemantics:
         assert response.status_code == 400
 
     def test_unknown_uuid_returns_404(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
 
         response = _login(admin).post(_toggle_url(uuid4()), _toggle_data())
 
         assert response.status_code == 404
 
     def test_unknown_uuid_takes_precedence_over_invalid_action(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
 
         response = _login(admin).post(
             _toggle_url(uuid4()), _toggle_data(action="explode")
@@ -267,7 +267,7 @@ class TestToggleHttpSemantics:
         assert response.status_code == 404
 
     def test_get_returns_405_and_does_not_change_state(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).get(_toggle_url(client_obj.pk))
@@ -287,7 +287,7 @@ class TestToggleFragments:
     """
 
     def test_list_scope_returns_row_fragment_without_shell(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(business_name="Tienda Fila")
 
         response = _login(admin).post(
@@ -306,7 +306,7 @@ class TestToggleFragments:
         assert client_obj.is_active is False
 
     def test_detail_scope_replaces_status_area_with_flash(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
 
         response = _login(admin).post(
@@ -324,7 +324,7 @@ class TestToggleFragments:
         assert client_obj.is_active is False
 
     def test_detail_noop_shows_no_change_flash(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
 
         response = _login(admin).post(
@@ -342,7 +342,7 @@ class TestToggleFragments:
         )
 
     def test_detail_activate_shows_reactivado_flash(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
 
         response = _login(admin).post(
@@ -364,7 +364,7 @@ class TestToggleAuditRollback:
             raise RuntimeError("audit exploded")
 
         monkeypatch.setattr("apps.customers.services.log_action", explode)
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         http = _login(admin)
         http.raise_request_exception = False
@@ -383,7 +383,7 @@ class TestHistoricalSalesUntouched:
     """Deactivation never touches historical Sale data (BR-009)."""
 
     def test_deactivation_does_not_touch_historical_sales(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         sale = SaleFactory(client=client_obj, total=Decimal("5000.00"))
 
@@ -398,7 +398,7 @@ class TestHistoricalSalesUntouched:
         assert refreshed.total == Decimal("5000.00")
 
     def test_deactivation_does_not_touch_historical_sale_items(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         sale = SaleFactory(client=client_obj)
         item = SaleItemFactory(
@@ -422,7 +422,7 @@ class TestHistoricalSalesUntouched:
         assert refreshed.subtotal == Decimal("7500.00")
 
     def test_deactivation_does_not_touch_historical_receipts(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         sale = SaleFactory(client=client_obj)
         receipt = ReceiptFactory(sale=sale, number="2026-00001")
@@ -439,7 +439,7 @@ class TestHistoricalSalesUntouched:
         assert refreshed.number == "2026-00001"
 
     def test_reactivation_does_not_touch_historical_sales(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory(is_active=False)
         sale = SaleFactory(client=client_obj, total=Decimal("3000.00"))
 
@@ -458,7 +458,7 @@ class TestCsrf:
     """The modal form POST carries a CSRF token through the seam."""
 
     def test_post_without_csrf_token_is_forbidden(self) -> None:
-        admin = _admin_with("customers.delete")
+        admin = _admin_with("customers.deactivate")
         client_obj = ClientFactory()
         http = DjangoTestClient(enforce_csrf_checks=True)
         assert http.login(email=admin.email, password=PASSWORD)
@@ -472,7 +472,7 @@ class TestCsrf:
         assert client_obj.is_active is True
 
     def test_post_with_valid_csrf_token_succeeds(self) -> None:
-        admin = _admin_with("customers.view", "customers.delete")
+        admin = _admin_with("customers.view", "customers.deactivate")
         client_obj = ClientFactory()
         http = DjangoTestClient(enforce_csrf_checks=True)
         assert http.login(email=admin.email, password=PASSWORD)
@@ -498,7 +498,7 @@ class TestSharedModal:
 
     The dialog moved into ``templates/base.html`` and is no longer included
     per screen, so the invariant is now trigger-gated: a destructive entry
-    appears exactly when ``customers.delete`` is held, and never otherwise.
+    appears exactly when ``customers.deactivate`` is held, and never otherwise.
     """
 
     def test_list_renders_no_trigger_without_permission(self) -> None:
@@ -509,7 +509,7 @@ class TestSharedModal:
         assert confirm_trigger_count(without) == 0
 
         with_permission = (
-            _login(_admin_with("customers.view", "customers.delete"))
+            _login(_admin_with("customers.view", "customers.deactivate"))
             .get(url)
             .content.decode()
         )
@@ -526,14 +526,14 @@ class TestSharedModal:
         assert "Activo" in without
 
         with_permission = (
-            _login(_admin_with("customers.view", "customers.delete"))
+            _login(_admin_with("customers.view", "customers.deactivate"))
             .get(url)
             .content.decode()
         )
         assert confirm_trigger_count(with_permission) > 0
 
     def test_toggle_entries_carry_scope_and_toggle_url(self) -> None:
-        admin = _admin_with("customers.view", "customers.delete")
+        admin = _admin_with("customers.view", "customers.deactivate")
         client_obj = ClientFactory()
         toggle_url = _toggle_url(client_obj.pk)
         url = reverse("customers:admin_list")
@@ -556,7 +556,7 @@ class TestSharedModal:
 
     def test_inactive_client_entry_confirms_activation_not_deactivation(self) -> None:
         """One text set per trigger: the partial renders the operation it performs."""
-        admin = _admin_with("customers.view", "customers.delete")
+        admin = _admin_with("customers.view", "customers.deactivate")
         client_obj = ClientFactory(is_active=False)
         url = reverse("customers:detail", args=[client_obj.pk])
 
@@ -570,7 +570,7 @@ class TestSharedModal:
     def test_modal_form_declares_post_csrf_and_cancel_without_request(
         self,
     ) -> None:
-        admin = _admin_with("customers.view", "customers.delete")
+        admin = _admin_with("customers.view", "customers.deactivate")
         ClientFactory()
 
         content = _login(admin).get(reverse("customers:admin_list")).content.decode()
@@ -588,7 +588,7 @@ class TestSharedModal:
         assert 'type="submit"' in content
 
     def test_page_uses_modal_not_native_confirm(self) -> None:
-        admin = _admin_with("customers.view", "customers.delete")
+        admin = _admin_with("customers.view", "customers.deactivate")
         ClientFactory()
 
         content = _login(admin).get(reverse("customers:admin_list")).content.decode()

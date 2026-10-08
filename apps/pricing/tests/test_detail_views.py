@@ -10,9 +10,9 @@ information only, because reassignment belongs to the Clients module alone.
 
 Both active and inactive lists render 200 (deactivation is logical, BR-009, and
 history must stay consultable); only an unknown UUID 404s. Every entry is
-authorized by its own codename: "Gestionar precios" and "Editar lista" and
-"Marcar como predeterminada" by ``price_lists.update`` (the update mapping: one
-codename, three operations), the state toggle by ``price_lists.delete``.
+authorized by its own codename: "Gestionar precios" and "Editar lista" by
+``price_lists.update``, "Marcar como predeterminada" by
+``price_lists.set_default``, the state toggle by ``price_lists.deactivate``.
 
 These tests assert over the HTTP seam, i.e. what the browser receives. The state
 and promotion triggers point at the endpoints of ticket 06, whose own behavior
@@ -299,9 +299,9 @@ class TestDetailResolution:
         assert response.status_code == 404
 
     def test_unknown_uuid_is_404_even_for_a_permitted_administrator(self) -> None:
-        response = _login(_admin_with("price_lists.view", "price_lists.delete")).get(
-            reverse(DETAIL_URL, args=[uuid4()])
-        )
+        response = _login(
+            _admin_with("price_lists.view", "price_lists.deactivate")
+        ).get(reverse(DETAIL_URL, args=[uuid4()]))
 
         assert response.status_code == 404
 
@@ -434,7 +434,7 @@ class TestQuotaIndicator:
 
         reader = _detail("price_lists.view", price_list=price_list)
         toggler = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         assert f"1 de {MAX_ACTIVE_PRICELISTS} listas activas" in reader
@@ -587,7 +587,7 @@ class TestEntriesByPermission:
 
         assert _links_to(with_permission, "Editar lista", url)
 
-    def test_state_entry_requires_price_lists_delete(self) -> None:
+    def test_state_entry_requires_price_lists_deactivate(self) -> None:
         price_list = PriceListFactory(name="Lista Libre")
         url = reverse("pricing:toggle_status", args=[price_list.pk])
 
@@ -605,24 +605,24 @@ class TestEntriesByPermission:
         assert url not in without
 
         with_permission = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         area = _status_area(with_permission)
         assert _button_labelled(area, "Desactivar")
         assert url in area
 
-    def test_promotion_entry_requires_price_lists_update(self) -> None:
+    def test_promotion_entry_requires_price_lists_set_default(self) -> None:
         price_list = PriceListFactory(name="Lista Corriente")
 
         without = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         assert "Marcar como predeterminada" not in without
 
         with_permission = _detail(
-            "price_lists.view", "price_lists.update", price_list=price_list
+            "price_lists.view", "price_lists.set_default", price_list=price_list
         )
 
         assert "Marcar como predeterminada" in with_permission
@@ -647,7 +647,7 @@ class TestStateEntryRules:
 
     def test_free_active_list_offers_deactivate(self) -> None:
         content = _detail(
-            "price_lists.view", "price_lists.delete", price_list=PriceListFactory()
+            "price_lists.view", "price_lists.deactivate", price_list=PriceListFactory()
         )
 
         area = _status_area(content)
@@ -658,7 +658,7 @@ class TestStateEntryRules:
     def test_inactive_list_offers_activate(self) -> None:
         content = _detail(
             "price_lists.view",
-            "price_lists.delete",
+            "price_lists.deactivate",
             price_list=PriceListFactory(is_active=False),
         )
 
@@ -671,7 +671,7 @@ class TestStateEntryRules:
 
         content = _detail(
             "price_lists.view",
-            "price_lists.delete",
+            "price_lists.deactivate",
             price_list=PriceListFactory(is_default=True),
         )
 
@@ -684,7 +684,7 @@ class TestStateEntryRules:
         _with_clients(price_list, 2)
 
         content = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         area = _status_area(content)
@@ -696,7 +696,7 @@ class TestStateEntryRules:
         _with_clients(price_list, 1)
 
         content = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         assert "En uso por 1 cliente<" in _status_area(content)
@@ -708,7 +708,7 @@ class TestStateEntryRules:
         _with_clients(price_list, 2)
 
         content = _detail(
-            "price_lists.view", "price_lists.delete", price_list=price_list
+            "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
         area = _status_area(content)
@@ -723,7 +723,7 @@ class TestStateEntryRules:
         content = _detail(
             "price_lists.view",
             "price_lists.update",
-            "price_lists.delete",
+            "price_lists.deactivate",
             price_list=price_list,
         )
 
@@ -739,7 +739,7 @@ class TestStateEntryRules:
 
         content = _detail(
             "price_lists.view",
-            "price_lists.delete",
+            "price_lists.deactivate",
             price_list=PriceListFactory(is_default=True),
         )
 
@@ -755,7 +755,7 @@ class TestPromotionEntryRules:
 
     def test_active_non_default_list_offers_promotion(self) -> None:
         content = _detail(
-            "price_lists.view", "price_lists.update", price_list=PriceListFactory()
+            "price_lists.view", "price_lists.set_default", price_list=PriceListFactory()
         )
 
         assert "Marcar como predeterminada" in content
@@ -766,7 +766,7 @@ class TestPromotionEntryRules:
         _with_clients(price_list, 3)
 
         content = _detail(
-            "price_lists.view", "price_lists.update", price_list=price_list
+            "price_lists.view", "price_lists.set_default", price_list=price_list
         )
 
         assert "Marcar como predeterminada" in content
@@ -776,7 +776,7 @@ class TestPromotionEntryRules:
 
         content = _detail(
             "price_lists.view",
-            "price_lists.update",
+            "price_lists.set_default",
             price_list=PriceListFactory(is_default=True),
         )
 
@@ -785,7 +785,7 @@ class TestPromotionEntryRules:
     def test_inactive_list_offers_no_promotion(self) -> None:
         content = _detail(
             "price_lists.view",
-            "price_lists.update",
+            "price_lists.set_default",
             price_list=PriceListFactory(is_active=False),
         )
 
@@ -799,7 +799,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Libre")
 
         area = _status_area(
-            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+            _detail("price_lists.view", "price_lists.deactivate", price_list=price_list)
         )
 
         assert "data-confirm-open" in area
@@ -817,7 +817,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Apagada", is_active=False)
 
         area = _status_area(
-            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+            _detail("price_lists.view", "price_lists.deactivate", price_list=price_list)
         )
 
         assert 'data-confirm-title="Activar lista de precios"' in area
@@ -831,7 +831,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Libre")
 
         area = _status_area(
-            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+            _detail("price_lists.view", "price_lists.deactivate", price_list=price_list)
         )
 
         body = _attribute(area, "data-confirm-body")
@@ -850,7 +850,7 @@ class TestTriggerContract:
         price_list = PriceListFactory(name="Lista Libre")
 
         area = _status_area(
-            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+            _detail("price_lists.view", "price_lists.deactivate", price_list=price_list)
         )
 
         body = _attribute(area, "data-confirm-body")
@@ -864,7 +864,7 @@ class TestTriggerContract:
         url = reverse("pricing:set_default", args=[price_list.pk])
 
         content = _detail(
-            "price_lists.view", "price_lists.update", price_list=price_list
+            "price_lists.view", "price_lists.set_default", price_list=price_list
         )
 
         trigger = _trigger(content, "¿Deseas marcar esta lista como predeterminada?")
@@ -880,7 +880,7 @@ class TestTriggerContract:
     def test_promotion_body_states_the_consequence_of_the_previous_default(
         self,
     ) -> None:
-        content = _detail("price_lists.view", "price_lists.update")
+        content = _detail("price_lists.view", "price_lists.set_default")
 
         trigger = _trigger(content, "¿Deseas marcar esta lista como predeterminada?")
 
@@ -898,10 +898,10 @@ class TestTriggerContract:
         answer 400 here instead of silently 400-ing in the browser.
         """
         price_list = PriceListFactory(name="Lista Libre")
-        admin = _admin_with("price_lists.view", "price_lists.delete")
+        admin = _admin_with("price_lists.view", "price_lists.deactivate")
 
         area = _status_area(
-            _detail("price_lists.view", "price_lists.delete", price_list=price_list)
+            _detail("price_lists.view", "price_lists.deactivate", price_list=price_list)
         )
         scope = _attribute(area, "data-confirm-field-scope")
 
@@ -932,8 +932,8 @@ class TestSharedConfirmationModal:
         # Shipped by the shell regardless; here it has nothing to open.
         assert 'id="status-modal"' in content
 
-    def test_modal_is_present_with_price_lists_delete(self) -> None:
-        content = _detail("price_lists.view", "price_lists.delete")
+    def test_modal_is_present_with_price_lists_deactivate(self) -> None:
+        content = _detail("price_lists.view", "price_lists.deactivate")
 
         assert 'id="status-modal"' in content
         assert content.count('id="status-modal"') == 1
@@ -951,7 +951,7 @@ class TestSharedConfirmationModal:
         Structurally guaranteed now that the shell owns the dialog; pinned
         anyway because the two live in different templates.
         """
-        content = _detail("price_lists.view", "price_lists.update")
+        content = _detail("price_lists.view", "price_lists.set_default")
 
         assert "Marcar como predeterminada" in content
         assert 'id="status-modal"' in content
@@ -969,7 +969,7 @@ class TestSharedConfirmationModal:
 
         content = _detail(
             "price_lists.view",
-            "price_lists.update",
+            "price_lists.set_default",
             price_list=PriceListFactory(is_default=True),
         )
 
@@ -979,7 +979,7 @@ class TestSharedConfirmationModal:
 
     def test_page_uses_no_second_confirmation_mechanism(self) -> None:
         content = _detail(
-            "price_lists.view", "price_lists.update", "price_lists.delete"
+            "price_lists.view", "price_lists.update", "price_lists.deactivate"
         )
 
         assert 'id="status-modal"' in content

@@ -7,9 +7,9 @@ distinct from reading a Sale on screen, so it gets its own catalog codename
 - the codename exists, in catalog order, with its Spanish name;
 - ``Administrador`` holds it by rule and ``Usuario general`` does not, both
   verified explicitly instead of assumed from the "grants everything" rule;
-- the data migration that materializes it is idempotent and preserves a
-  manual assignment (the ``sync_permission_catalog`` contract), and is a
-  data migration only - no schema operation.
+- the data migration that materializes it is idempotent and bidirectionally
+  reconciles the declared role Groups (the new ``sync_permission_catalog``
+  contract) - no schema operation and no unrelated row deletion.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     CATALOG_CODENAMES,
     DEFAULT_GROUP_NAME,
-    DEFAULT_GROUP_PERMISSIONS,
+    GROUP_PERMISSIONS,
     PERMISSION_CATALOG,
     get_effective_permissions,
     has_permission,
@@ -92,9 +92,12 @@ class TestSalesExportIsInTheCatalog:
             codename for codename in codenames if codename.startswith("sales.")
         ] == [
             "sales.create",
-            "sales.view",
-            "sales.update",
-            "sales.cancel",
+            "sales.view_own",
+            "sales.update_own",
+            "sales.cancel_own",
+            "sales.view_all",
+            "sales.update_all",
+            "sales.cancel_all",
             EXPORT_CODENAME,
         ]
 
@@ -132,7 +135,7 @@ class TestSalesExportGroupMembership:
 
     def test_usuario_general_should_not_hold_it(self) -> None:
         """A Vendor may read sales; extracting them is not theirs to do."""
-        assert EXPORT_CODENAME not in DEFAULT_GROUP_PERMISSIONS
+        assert EXPORT_CODENAME not in GROUP_PERMISSIONS[DEFAULT_GROUP_NAME]
         granted = _group(DEFAULT_GROUP_NAME).permissions.values_list(
             "codename", flat=True
         )
@@ -143,7 +146,7 @@ class TestSalesExportGroupMembership:
         vendor = cast(User, VendorFactory())
         effective = get_effective_permissions(vendor)
         assert EXPORT_CODENAME not in effective
-        assert "sales.view" in effective
+        assert "sales.view_own" in effective
 
 
 @pytest.mark.django_db
@@ -171,8 +174,17 @@ class TestSalesExportSeedMigration:
         _run_export_seed()
         assert _snapshot() == before
 
-    def test_seed_should_preserve_a_manual_assignment(self) -> None:
-        """The ``sync_permission_catalog`` rule: never delete, never rewrite."""
+    def test_seed_should_remove_a_stray_manual_grant_from_a_declared_group(
+        self,
+    ) -> None:
+        """Group grants reconcile bidirectionally, never accumulating.
+
+        ``sync_permission_catalog`` removes a codename that a declared
+        Group holds outside its composition, so the two role Groups stay
+        exactly ``GROUP_PERMISSIONS`` after a reseed. Overrides and direct
+        grants live on different surfaces and are never touched - only the
+        stale group row is dropped, the ``Permission`` row itself survives.
+        """
         group = _group(ADMINISTRATOR_GROUP_NAME)
         manual = Permission.objects.create(
             codename="custom.manual",
@@ -181,7 +193,8 @@ class TestSalesExportSeedMigration:
         )
         group.permissions.add(manual)
         _run_export_seed()
-        assert group.permissions.filter(codename="custom.manual").exists()
+        assert not group.permissions.filter(codename="custom.manual").exists()
+        assert Permission.objects.filter(codename="custom.manual").exists()
 
     def test_migration_should_run_no_schema_operation(self) -> None:
         """It declares only ``RunPython``, so no table or column is created.

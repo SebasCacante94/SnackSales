@@ -61,7 +61,7 @@ def _vendor() -> User:
     """Return a Vendor holding the base catalog set."""
     vendor = cast(User, VendorFactory(email=VENDOR_EMAIL))
     vendor.user_permissions.add(
-        *Permission.objects.filter(codename__in=["sales.create", "sales.view"])
+        *Permission.objects.filter(codename__in=["sales.create", "sales.view_own"])
     )
     return vendor
 
@@ -563,7 +563,9 @@ class TestEmptyStates:
     def test_create_cta_needs_sales_create(self) -> None:
         """A Vendor who may not register sales is not offered the link."""
         vendor = cast(User, UserFactory(email="view-only@example.com"))
-        vendor.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
+        vendor.user_permissions.add(
+            *Permission.objects.filter(codename="sales.view_own")
+        )
 
         body = screen_markup(_list(signed_in_as(vendor)))
 

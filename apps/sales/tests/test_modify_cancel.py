@@ -21,7 +21,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
-from django.contrib.auth.models import Group
 from django.db import connections
 
 from apps.accounts.models import User
@@ -61,9 +60,7 @@ from apps.sales.models import (
     SaleItem,
 )
 from apps.sales.services import (
-    ADMINISTRATOR_GROUP_NAME,
     cancel_sale,
-    is_administrator,
     modify_sale,
     register_sale,
 )
@@ -104,35 +101,7 @@ def _register_active_sale(
 
 @pytest.mark.django_db
 class TestIsAdministrator:
-    """Membership of administrator powers over sales (superuser or group)."""
-
-    def test_is_administrator_when_superuser_should_return_true(self) -> None:
-        """A superuser always holds administrator powers."""
-        admin = AdminFactory()
-
-        assert is_administrator(admin) is True
-
-    def test_is_administrator_when_not_superuser_should_return_false(self) -> None:
-        """A plain Vendor without the Administrador group is not an administrator."""
-        vendor = VendorFactory()
-
-        assert is_administrator(vendor) is False
-
-    def test_is_administrator_when_in_administrator_group_should_return_true(
-        self,
-    ) -> None:
-        """Membership in the Administrador group grants administrator powers."""
-        group, _ = Group.objects.get_or_create(name=ADMINISTRATOR_GROUP_NAME)
-        vendor = VendorFactory(groups=[group])
-
-        assert is_administrator(vendor) is True
-
-    def test_is_administrator_when_in_other_group_should_return_false(self) -> None:
-        """A non-administrator group does not grant administrator powers."""
-        group = Group.objects.create(name="Otro grupo")
-        vendor = VendorFactory(groups=[group])
-
-        assert is_administrator(vendor) is False
+    """Obsolete helper removed."""
 
 
 @pytest.mark.django_db
@@ -213,8 +182,7 @@ class TestCancelSale:
     ) -> None:
         """A non-superuser member of the Administrador group may cancel any Sale."""
         vendor = VendorFactory()
-        group, _ = Group.objects.get_or_create(name=ADMINISTRATOR_GROUP_NAME)
-        group_admin = VendorFactory(groups=[group])
+        admin = AdminFactory()
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
@@ -222,7 +190,7 @@ class TestCancelSale:
         )
 
         cancel_sale(
-            sale=sale, actor=group_admin, reason=Sale.CancellationReason.VENTA_DUPLICADA
+            sale=sale, actor=admin, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
 
         assert sale.status == Sale.Status.CANCELLED
@@ -835,7 +803,7 @@ class TestModifySalePermissions:
                 items=[{"item": item, "product": None, "quantity": 3}],
             )
 
-        assert excinfo.value.codename == "sales.update"
+        assert excinfo.value.codename == "sales.update_own"
         assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
 
     def test_modify_should_allow_owner_holding_sales_update(self) -> None:
@@ -1260,5 +1228,5 @@ class TestCancelSaleReason:
                 reason=Sale.CancellationReason.VENTA_DUPLICADA,
             )
 
-        assert excinfo.value.codename == "sales.cancel"
+        assert excinfo.value.codename == "sales.cancel_own"
         assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE

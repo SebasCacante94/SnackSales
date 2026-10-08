@@ -13,8 +13,9 @@ guardian fixed, not behavior:
   sidebar item ends up highlighted for this ``active_nav`` is asserted once,
   for the list screen, in ``apps/accounts/tests/test_shell_templates.py``);
 - each view is gated by the catalog codename of its own route
-  (``price_lists.view`` / ``create`` / ``update`` / ``delete``) after
-  ``login_required``, with no new codename;
+  (``price_lists.view`` / ``create`` / ``update`` / ``manage_items`` /
+  ``set_default`` / ``deactivate``) after ``login_required``, with no new
+  codename;
 - the two POST endpoints reject any other method, and a POST without their
   codename is refused;
 - the Administrator sidebar item points at ``pricing:admin_list`` while the
@@ -62,11 +63,11 @@ _PAGE_VIEWS = (
     _Route("detail", "price_lists.view", needs_pk=True),
     _Route("create", "price_lists.create", needs_pk=False),
     _Route("update", "price_lists.update", needs_pk=True),
-    _Route("manage_items", "price_lists.update", needs_pk=True),
+    _Route("manage_items", "price_lists.manage_items", needs_pk=True),
 )
 _POST_ENDPOINTS = (
-    _Route("toggle_status", "price_lists.delete", needs_pk=True),
-    _Route("set_default", "price_lists.update", needs_pk=True),
+    _Route("toggle_status", "price_lists.deactivate", needs_pk=True),
+    _Route("set_default", "price_lists.set_default", needs_pk=True),
 )
 
 # Routes that have left the skeleton and now resolve their pk (an unknown UUID

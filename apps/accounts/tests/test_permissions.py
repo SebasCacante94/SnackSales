@@ -3,8 +3,10 @@
 Covers the declarative catalog/seed, effective-permission resolution
 (Groups union direct grants minus revoke overrides), the grant/revoke/
 restore write paths with their idempotency and AuditLog integration, and
-the service-layer guards (only ``users.permissions`` holders may manage,
-and a non-superuser Administrator cannot strand their own account).
+the service-layer guards. The permission services manage ``Usuario general``
+targets only: any other target (Administrator, superuser) is rejected with
+``PermissionNotEligibleForGroupError``, and so is any codename outside the
+General User's eligible set.
 """
 
 from typing import cast
@@ -14,8 +16,8 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 
 from apps.accounts.exceptions import (
-    CannotRevokeOwnAdminPermissionError,
     PermissionManagementNotAllowedError,
+    PermissionNotEligibleForGroupError,
     PermissionNotInCatalogError,
 )
 from apps.accounts.models import User, UserPermissionOverride
@@ -23,7 +25,8 @@ from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     CATALOG_CODENAMES,
     DEFAULT_GROUP_NAME,
-    DEFAULT_GROUP_PERMISSIONS,
+    GENERAL_USER_ELIGIBLE_PERMISSIONS,
+    GROUP_PERMISSIONS,
     PERMISSION_CATALOG,
     PERMISSIONS_MANAGEMENT_CODENAME,
     clear_user_permission,
@@ -39,22 +42,27 @@ from apps.audit.models import AuditLog
 
 EXPECTED_CATALOG = (
     "sales.create",
-    "sales.view",
-    "sales.update",
-    "sales.cancel",
+    "sales.view_own",
+    "sales.update_own",
+    "sales.cancel_own",
+    "sales.view_all",
+    "sales.update_all",
+    "sales.cancel_all",
     "sales.export",
     "customers.view",
     "customers.create",
     "customers.update",
-    "customers.delete",
+    "customers.deactivate",
     "products.view",
     "products.create",
     "products.update",
-    "products.delete",
+    "products.deactivate",
     "price_lists.view",
     "price_lists.create",
     "price_lists.update",
-    "price_lists.delete",
+    "price_lists.manage_items",
+    "price_lists.deactivate",
+    "price_lists.set_default",
     "users.view",
     "users.create",
     "users.update",
@@ -80,6 +88,13 @@ def _administrator_user() -> User:
     return cast(User, user)
 
 
+def _general_user() -> User:
+    """Return a manageable General User (Usuario general group member)."""
+    user = UserFactory()
+    user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
+    return cast(User, user)
+
+
 def _state_by_codename(user: User) -> dict[str, object]:
     """Map each catalog codename to its PermissionState for ``user``."""
     return {state.codename: state for state in permission_states(user)}
@@ -90,11 +105,11 @@ class TestPermissionCatalog:
     """The catalog is the closed set of codenames defined in code."""
 
     def test_catalog_should_match_spec_codenames(self) -> None:
-        """The 23 codenames match the spec-mvp permission catalog exactly."""
+        """The 28 codenames match the spec-mvp permission catalog exactly."""
         assert [codename for codename, _name in PERMISSION_CATALOG] == list(
             EXPECTED_CATALOG
         )
-        assert len(CATALOG_CODENAMES) == 23
+        assert len(CATALOG_CODENAMES) == 28
 
     def test_catalog_codenames_should_be_unique(self) -> None:
         """No codename appears twice in the declared catalog."""
@@ -103,23 +118,24 @@ class TestPermissionCatalog:
     def test_default_group_should_hold_the_vendor_base_set(self) -> None:
         """Usuario general is exactly the vendor base set.
 
-        A Vendor may create, view, update and cancel their own Sales, plus read
-        the Clients and Products those Sales need. ``sales.update`` and
-        ``sales.cancel`` are part of that set: FR-020 already promises the
-        Vendor those actions, and the services enforce them as final guards.
+        A Vendor may create Sales and view/update/cancel their own, plus read
+        the Clients and Products those Sales need. The scope-specific
+        ``sales.*_own`` codenames replace the old unscoped ``sales.update``/
+        ``sales.cancel``: FR-020 already promises the Vendor those actions,
+        and the services enforce them as final guards.
         """
         assert (
             frozenset(
                 {
                     "sales.create",
-                    "sales.view",
-                    "sales.update",
-                    "sales.cancel",
+                    "sales.view_own",
+                    "sales.update_own",
+                    "sales.cancel_own",
                     "customers.view",
                     "products.view",
                 }
             )
-            == DEFAULT_GROUP_PERMISSIONS
+            == GENERAL_USER_ELIGIBLE_PERMISSIONS
         )
 
 
@@ -130,7 +146,7 @@ class TestSyncPermissionCatalog:
     def test_sync_should_create_every_catalog_permission(self) -> None:
         """One Permission row per catalog codename, with a Spanish name."""
         rows = Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-        assert rows.count() == 23
+        assert rows.count() == len(CATALOG_CODENAMES)
         for codename, name in PERMISSION_CATALOG:
             assert rows.get(codename=codename).name == name
 
@@ -139,19 +155,22 @@ class TestSyncPermissionCatalog:
         assert Group.objects.filter(name=ADMINISTRATOR_GROUP_NAME).exists()
         assert Group.objects.filter(name=DEFAULT_GROUP_NAME).exists()
 
-    def test_sync_should_grant_every_catalog_permission_to_administrador(
-        self,
-    ) -> None:
-        """The Administrador group holds all 23 catalog permissions."""
+    def test_sync_should_grant_the_administrador_composition(self) -> None:
+        """The Administrador group holds exactly its declared composition.
+
+        That is every catalog codename except the Vendor-only four
+        (``sales.create`` and the ``sales.*_own`` trio), which an
+        Administrator never holds.
+        """
         group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
         granted = set(group.permissions.values_list("codename", flat=True))
-        assert granted == set(CATALOG_CODENAMES)
+        assert granted == set(GROUP_PERMISSIONS[ADMINISTRATOR_GROUP_NAME])
 
     def test_sync_should_grant_the_base_set_to_usuario_general(self) -> None:
         """The Usuario general group holds exactly the vendor base set."""
         group = Group.objects.get(name=DEFAULT_GROUP_NAME)
         granted = set(group.permissions.values_list("codename", flat=True))
-        assert granted == set(DEFAULT_GROUP_PERMISSIONS)
+        assert granted == set(GENERAL_USER_ELIGIBLE_PERMISSIONS)
 
     def test_sync_should_be_idempotent(self) -> None:
         """A second run changes nothing: same permission and grant counts."""
@@ -169,8 +188,15 @@ class TestSyncPermissionCatalog:
         sync_permission_catalog()
         assert _snapshot() == before
 
-    def test_sync_should_preserve_manual_group_edits(self) -> None:
-        """Never removes a permission an operator assigned by hand."""
+    def test_sync_should_reconcile_manual_edits_to_a_declared_group(self) -> None:
+        """The seed is bidirectional: a hand-added grant is removed.
+
+        Reconciliation is to exactly ``GROUP_PERMISSIONS``, so a permission
+        an operator added by hand to a declared role Group is dropped, not
+        accumulated forever. Individual overrides (direct grants,
+        ``UserPermissionOverride`` rows) are a different thing and are not
+        touched - only Group composition is reconciled.
+        """
         group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
         extra = Permission.objects.create(
             codename="custom.extra",
@@ -179,7 +205,11 @@ class TestSyncPermissionCatalog:
         )
         group.permissions.add(extra)
         sync_permission_catalog()
-        assert group.permissions.filter(codename="custom.extra").exists()
+        group.refresh_from_db()
+        assert not group.permissions.filter(codename="custom.extra").exists()
+        assert set(group.permissions.values_list("codename", flat=True)) == set(
+            GROUP_PERMISSIONS[ADMINISTRATOR_GROUP_NAME]
+        )
 
 
 @pytest.mark.django_db
@@ -190,38 +220,51 @@ class TestEffectivePermissions:
         """A Usuario general member effectively holds exactly the base set."""
         user = UserFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
-        assert get_effective_permissions(user) == set(DEFAULT_GROUP_PERMISSIONS)
+        assert get_effective_permissions(user) == set(GENERAL_USER_ELIGIBLE_PERMISSIONS)
 
     def test_administrador_should_hold_every_catalog_permission(self) -> None:
-        """An Administrador member effectively holds all 23."""
+        """An Administrador member effectively holds its declared composition."""
         user = _administrator_user()
-        assert get_effective_permissions(user) == set(CATALOG_CODENAMES)
+        assert get_effective_permissions(user) == set(
+            GROUP_PERMISSIONS[ADMINISTRATOR_GROUP_NAME]
+        )
 
     def test_effective_should_union_group_and_direct_grants(self) -> None:
         """Group plus a direct grant for a permission outside the group.
 
-        ``users.create`` is outside the vendor base set, so granting it on top
-        of the Group is what makes it a union rather than a duplicate.
+        ``users.create`` is outside the vendor base set, so a direct grant of
+        it on top of the Group is what makes the resolution a union rather
+        than a duplicate. The permission services refuse non-eligible
+        codenames, so the direct grant is created through the ORM - this test
+        exercises the *resolution* (effective set), not the write path.
         """
         user = UserFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
-        set_user_permission(user, "users.create", grant=True, actor=AdminFactory())
-        expected = set(DEFAULT_GROUP_PERMISSIONS) | {"users.create"}
+        user.user_permissions.add(Permission.objects.get(codename="users.create"))
+        expected = set(GENERAL_USER_ELIGIBLE_PERMISSIONS) | {"users.create"}
         assert get_effective_permissions(user) == expected
 
     def test_revoke_override_should_beat_group_grant(self) -> None:
         """Clearing a permission the Group grants makes it ineffective."""
-        user = _administrator_user()
+        user = _general_user()
         clear_user_permission(user, "sales.create", actor=AdminFactory())
         assert "sales.create" not in get_effective_permissions(user)
-        assert "users.permissions" in get_effective_permissions(user)
+        assert "customers.view" in get_effective_permissions(user)
 
     def test_revoke_override_should_beat_direct_grant(self) -> None:
-        """Revoking a directly granted permission flips it ineffective."""
+        """Revoking a directly granted permission flips it ineffective.
+
+        A General User's eligible codenames are all group-granted, so the
+        direct grant is built by revoking first and then granting (which adds
+        the direct grant); the final revoke must still win over both.
+        """
         user = UserFactory()
-        set_user_permission(user, "sales.create", grant=True, actor=AdminFactory())
+        user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
+        actor = AdminFactory()
+        clear_user_permission(user, "sales.create", actor=actor)
+        set_user_permission(user, "sales.create", grant=True, actor=actor)
         assert has_permission(user, "sales.create")
-        clear_user_permission(user, "sales.create", actor=AdminFactory())
+        clear_user_permission(user, "sales.create", actor=actor)
         assert not has_permission(user, "sales.create")
 
     def test_superuser_should_hold_every_catalog_permission(self) -> None:
@@ -250,10 +293,15 @@ class TestSetClearRestoreUserPermission:
     """Write paths: grant, clear, restore, and their idempotency + audit."""
 
     def test_grant_should_add_direct_permission_and_record_state(self) -> None:
-        """Granting a new permission emits one PERMISSION_CHANGED row with
-        the state transition ``none`` -> ``grant``."""
-        target = UserFactory()
+        """Granting after a revoke adds a direct grant and audits the change.
+
+        A General User's eligible codenames start group-granted, so the only
+        reachable "grant" transition is from ``group+revoke`` to
+        ``group+grant``: the direct grant is added and the override cleared.
+        """
+        target = _general_user()
         actor = AdminFactory()
+        clear_user_permission(target, "sales.create", actor=actor)
         result = set_user_permission(target, "sales.create", grant=True, actor=actor)
         assert result.pk == target.pk
         target.refresh_from_db()
@@ -269,12 +317,12 @@ class TestSetClearRestoreUserPermission:
         )
         assert row is not None
         assert row.user_id == actor.pk
-        assert row.old_value == "none"
-        assert row.new_value == "grant"
+        assert row.old_value == "group+revoke"
+        assert row.new_value == "group+grant"
 
     def test_grant_when_already_effective_should_noop(self) -> None:
         """Re-granting an effective permission writes nothing and audits nothing."""
-        target = _administrator_user()
+        target = _general_user()
         rows_before = AuditLog.objects.filter(entity_id=target.pk).count()
         set_user_permission(target, "sales.create", grant=True, actor=AdminFactory())
         target.refresh_from_db()
@@ -282,9 +330,10 @@ class TestSetClearRestoreUserPermission:
         assert AuditLog.objects.filter(entity_id=target.pk).count() == rows_before
 
     def test_clear_should_remove_direct_and_add_override_with_state(self) -> None:
-        """Clearing a directly granted permission records ``grant`` -> ``revoke``."""
-        target = UserFactory()
+        """Clearing a direct grant records ``group+grant`` to ``group+revoke``."""
+        target = _general_user()
         actor = AdminFactory()
+        clear_user_permission(target, "sales.create", actor=actor)
         set_user_permission(target, "sales.create", grant=True, actor=actor)
         clear_user_permission(target, "sales.create", actor=actor)
         target.refresh_from_db()
@@ -302,12 +351,12 @@ class TestSetClearRestoreUserPermission:
             .first()
         )
         assert row is not None
-        assert row.old_value == "grant"
-        assert row.new_value == "revoke"
+        assert row.old_value == "group+grant"
+        assert row.new_value == "group+revoke"
 
     def test_clear_of_group_grant_should_record_group_revoke_state(self) -> None:
         """Clearing an inherited permission records ``group`` -> ``group+revoke``."""
-        target = _administrator_user()
+        target = _general_user()
         clear_user_permission(target, "sales.create", actor=AdminFactory())
         row = AuditLog.objects.get(
             action=AuditLog.Action.PERMISSION_CHANGED,
@@ -318,16 +367,23 @@ class TestSetClearRestoreUserPermission:
         assert row.new_value == "group+revoke"
 
     def test_clear_when_not_effective_should_noop(self) -> None:
-        """Revoking something not effective performs no write and no audit."""
-        target = UserFactory()
+        """Revoking something already not effective performs no write and no audit."""
+        target = _general_user()
+        actor = AdminFactory()
+        clear_user_permission(target, "sales.create", actor=actor)
         rows_before = AuditLog.objects.filter(entity_id=target.pk).count()
-        clear_user_permission(target, "sales.create", actor=AdminFactory())
+        clear_user_permission(target, "sales.create", actor=actor)
         assert AuditLog.objects.filter(entity_id=target.pk).count() == rows_before
-        assert not UserPermissionOverride.objects.filter(user=target).exists()
+        assert (
+            UserPermissionOverride.objects.filter(
+                user=target, permission__codename="sales.create"
+            ).count()
+            == 1
+        )
 
     def test_grant_after_revoke_should_clear_override(self) -> None:
         """An explicit grant clears a standing revoke (grant overrides revoke)."""
-        target = _administrator_user()
+        target = _general_user()
         actor = AdminFactory()
         clear_user_permission(target, "sales.create", actor=actor)
         assert not has_permission(target, "sales.create")
@@ -352,14 +408,14 @@ class TestSetClearRestoreUserPermission:
 
     def test_restore_should_revert_to_group_only(self) -> None:
         """Restore removes direct grant and override, returning to inheritance."""
-        target = _administrator_user()
+        target = _general_user()
         actor = AdminFactory()
         clear_user_permission(target, "sales.create", actor=actor)
         set_user_permission(target, "sales.create", grant=True, actor=actor)
         restore_user_permission(target, "sales.create", actor=actor)
         target.refresh_from_db()
         state = _state_by_codename(target)["sales.create"]
-        assert state.group_grants == (ADMINISTRATOR_GROUP_NAME,)
+        assert state.group_grants == (DEFAULT_GROUP_NAME,)
         assert not state.direct_grant
         assert not state.revoked
         assert has_permission(target, "sales.create")
@@ -367,7 +423,7 @@ class TestSetClearRestoreUserPermission:
 
     def test_restore_when_no_override_should_noop(self) -> None:
         """Restoring a pure group/inherited state performs no write."""
-        target = _administrator_user()
+        target = _general_user()
         rows_before = AuditLog.objects.filter(entity_id=target.pk).count()
         restore_user_permission(target, "sales.create", actor=AdminFactory())
         assert AuditLog.objects.filter(entity_id=target.pk).count() == rows_before
@@ -382,58 +438,42 @@ class TestSetClearRestoreUserPermission:
 
 @pytest.mark.django_db
 class TestPermissionManagementGuards:
-    """Service-layer actor guards protect management and self-protection."""
+    """Service-layer guards: actor authorization and the target/codename guard."""
 
     def test_non_manager_should_not_grant(self) -> None:
         """A user without users.permissions cannot manage."""
         actor = UserFactory()
         with pytest.raises(PermissionManagementNotAllowedError):
-            set_user_permission(UserFactory(), "sales.create", grant=True, actor=actor)
+            set_user_permission(
+                _general_user(), "sales.create", grant=True, actor=actor
+            )
 
     def test_none_actor_should_not_grant(self) -> None:
         """Permission management is never a system-initiated action."""
         with pytest.raises(PermissionManagementNotAllowedError):
-            set_user_permission(UserFactory(), "sales.create", grant=True)
+            set_user_permission(_general_user(), "sales.create", grant=True)
 
-    def test_admin_cannot_revoke_own_admin_permission(self) -> None:
-        """A non-superuser Administrator cannot lose their own users.permissions."""
+    def test_administrator_target_should_be_rejected(self) -> None:
+        """An Administrator is not a manageable target under the new rules."""
         admin = _administrator_user()
-        with pytest.raises(CannotRevokeOwnAdminPermissionError):
+        with pytest.raises(PermissionNotEligibleForGroupError):
             clear_user_permission(admin, PERMISSIONS_MANAGEMENT_CODENAME, actor=admin)
-        assert has_permission(admin, PERMISSIONS_MANAGEMENT_CODENAME)
 
-    def test_admin_cannot_restore_away_own_direct_admin_permission(self) -> None:
-        """Restore that would strip the only source of users.permissions raises."""
-        admin = UserFactory()
-        set_user_permission(
-            admin, PERMISSIONS_MANAGEMENT_CODENAME, grant=True, actor=AdminFactory()
-        )
-        with pytest.raises(CannotRevokeOwnAdminPermissionError):
-            restore_user_permission(admin, PERMISSIONS_MANAGEMENT_CODENAME, actor=admin)
-        assert has_permission(admin, PERMISSIONS_MANAGEMENT_CODENAME)
+    def test_general_user_target_should_reject_a_non_eligible_codename(self) -> None:
+        """A General User cannot be escalated with an Administrator codename."""
+        target = _general_user()
+        with pytest.raises(PermissionNotEligibleForGroupError):
+            set_user_permission(
+                target, "users.permissions", grant=True, actor=AdminFactory()
+            )
 
-    def test_admin_can_revoke_own_non_admin_permission(self) -> None:
-        """Removing an ordinary permission from oneself is allowed."""
-        admin = _administrator_user()
-        clear_user_permission(admin, "sales.create", actor=admin)
-        assert not has_permission(admin, "sales.create")
-        assert has_permission(admin, PERMISSIONS_MANAGEMENT_CODENAME)
-
-    def test_admin_can_revoke_another_users_admin_permission(self) -> None:
-        """One Administrator may strip users.permissions from another."""
-        admin_a = _administrator_user()
-        admin_b = _administrator_user()
-        clear_user_permission(admin_b, PERMISSIONS_MANAGEMENT_CODENAME, actor=admin_a)
-        assert not has_permission(admin_b, PERMISSIONS_MANAGEMENT_CODENAME)
-        assert has_permission(admin_a, PERMISSIONS_MANAGEMENT_CODENAME)
-
-    def test_superuser_can_revoke_own_permission(self) -> None:
-        """Superusers bypass the self-protection guard entirely."""
+    def test_superuser_target_should_be_rejected(self) -> None:
+        """A superuser is not a manageable target: the services manage General Users."""
         superuser = AdminFactory()
-        clear_user_permission(
-            superuser, PERMISSIONS_MANAGEMENT_CODENAME, actor=superuser
-        )
-        assert has_permission(superuser, PERMISSIONS_MANAGEMENT_CODENAME)
+        with pytest.raises(PermissionNotEligibleForGroupError):
+            clear_user_permission(
+                superuser, PERMISSIONS_MANAGEMENT_CODENAME, actor=superuser
+            )
 
 
 @pytest.mark.django_db
@@ -443,34 +483,49 @@ class TestPermissionAudit:
     def test_audit_failure_should_rollback_grant(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A failing audit write aborts the grant: no grant, no override, no row."""
+        """A failing audit write aborts the grant: no direct grant survives.
+
+        The General User is first moved to ``group+revoke`` so the grant is a
+        real transition; the failed grant must roll back to that state (the
+        standing override is left intact, no direct grant is added).
+        """
         from apps.audit.exceptions import AuditLogWriteError
 
         def explode(**_: object) -> AuditLog:
             raise AuditLogWriteError()
 
+        target = _general_user()
+        actor = AdminFactory()
+        clear_user_permission(target, "sales.create", actor=actor)
         monkeypatch.setattr("apps.accounts.permissions.log_action", explode)
-        target = UserFactory()
         with pytest.raises(AuditLogWriteError):
-            set_user_permission(
-                target, "sales.create", grant=True, actor=AdminFactory()
-            )
+            set_user_permission(target, "sales.create", grant=True, actor=actor)
         target.refresh_from_db()
         assert not target.user_permissions.filter(codename="sales.create").exists()
-        assert not UserPermissionOverride.objects.filter(user=target).exists()
+        assert UserPermissionOverride.objects.filter(
+            user=target, permission__codename="sales.create"
+        ).exists()
 
     def test_audit_failure_should_rollback_clear(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A failing audit write aborts the revoke: no override survives."""
+        from django.contrib.auth.models import Group, Permission
+
         from apps.audit.exceptions import AuditLogWriteError
 
         def explode(**_: object) -> AuditLog:
             raise AuditLogWriteError()
 
-        target = _administrator_user()
+        target = UserFactory()
+        target.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
+        actor = AdminFactory()
+        actor.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+        actor.user_permissions.add(
+            Permission.objects.get(codename=PERMISSIONS_MANAGEMENT_CODENAME)
+        )
         monkeypatch.setattr("apps.accounts.permissions.log_action", explode)
         with pytest.raises(AuditLogWriteError):
-            clear_user_permission(target, "sales.create", actor=AdminFactory())
+            clear_user_permission(target, "sales.create", actor=actor)
         assert not UserPermissionOverride.objects.filter(user=target).exists()
         assert has_permission(target, "sales.create")

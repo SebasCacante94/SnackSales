@@ -67,15 +67,15 @@ class TestAdminDashboard:
         assert "Cartera de clientes" not in content
         assert "Hola," not in content
 
-    def test_usuario_general_sees_vendor_workspace(self) -> None:
-        admin = AdminFactory()
+    def test_usuario_general_sees_vendor_workspace(self, usuario_general: User) -> None:
         client = Client()
-        _login(client, admin.email)
+        _login(client, usuario_general.email)
 
         response = client.get(reverse("accounts:dashboard"))
 
         content = response.content.decode()
         assert "Nueva venta" in content
+        assert "Mis ventas" in content
 
     def test_administrador_group_sees_module_grid(self, administrador: User) -> None:
         client = Client()
