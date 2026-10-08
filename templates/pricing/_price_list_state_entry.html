@@ -1,8 +1,8 @@
 {# ── PriceList state entry: list row and detail screen ───────────────────── #}
 {# One operation, one fragment. Both the table row (ticket 02) and the detail #}
 {# header (ticket 03) must offer exactly the same state entry, under the same #}
-{# ``price_lists.delete`` gate, with the same preventive rules - so the rules  #}
-{# and the copy live here instead of being copied per screen. A rule that    #}
+{# ``price_lists.deactivate`` gate and the same preventive rules - so the      #}
+{# rules and the copy live here instead of being copied per screen. A rule    #}
 {# drifts between the two surfaces is a bug the Administrator sees as a dead  #}
 {# button, which is precisely what the blocking reasons exist to prevent.    #}
 {#                                                                             #}
