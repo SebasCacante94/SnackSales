@@ -37,6 +37,7 @@ from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
     has_permission,
+    require_any_catalog_permission,
     require_catalog_permission,
 )
 from apps.audit.models import AuditLog
@@ -82,31 +83,45 @@ from apps.sales.services import (
     addable_products_for_sale,
     cancel_sale,
     current_price_for,
-    is_administrator,
     modify_sale,
     register_sale,
     require_active_client,
     sale_cart_summary_for,
 )
 
-SALES_VIEW_PERMISSION: list[ViewDecorator] = [
+SALES_VIEW_OWN_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    require_catalog_permission("sales.view"),
+    require_catalog_permission("sales.view_own"),
+]
+
+SALES_VIEW_ALL_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("sales.view_all"),
+]
+
+#: Shared sale surfaces (detail, receipt, modify, cancel) are reachable with
+#: either scope: ``*_own`` (a Vendor, then constrained to their own Sales by
+#: ``_load_sale_for_actor`` / the services) or ``*_all`` (an Administrator,
+#: any Sale, FR-021). The route name never encodes the role; the gate accepts
+#: both scopes and the ownership decision stays in the view/service.
+SALES_VIEW_SHARED_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_any_catalog_permission("sales.view_own", "sales.view_all"),
+]
+
+SALES_UPDATE_SHARED_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_any_catalog_permission("sales.update_own", "sales.update_all"),
+]
+
+SALES_CANCEL_SHARED_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_any_catalog_permission("sales.cancel_own", "sales.cancel_all"),
 ]
 
 SALES_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("sales.create"),
-]
-
-SALES_UPDATE_PERMISSION: list[ViewDecorator] = [
-    login_required(login_url="accounts:login"),
-    require_catalog_permission("sales.update"),
-]
-
-SALES_CANCEL_PERMISSION: list[ViewDecorator] = [
-    login_required(login_url="accounts:login"),
-    require_catalog_permission("sales.cancel"),
 ]
 
 SESSION_CART_KEY = "sale_cart"
@@ -656,7 +671,7 @@ def _load_sale_for_actor(
         sale = queryset.get(pk=pk)
     except Sale.DoesNotExist:
         raise Http404("No se encontró la venta.") from None
-    if sale.vendor_id != user.pk and not is_administrator(user):
+    if sale.vendor_id != user.pk and not has_permission(user, "sales.view_all"):
         raise Http404("No se encontró la venta.")
     return sale
 
@@ -1032,7 +1047,7 @@ def _my_sales_empty_message(state: MySalesListState, has_any_sales: bool) -> str
     return "No tienes ventas que coincidan con estos filtros."
 
 
-@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+@method_decorator(SALES_VIEW_OWN_PERMISSION, name="dispatch")
 class VendorMySalesListView(View):
     """List of the current Vendor's own Sales ("Mis ventas", US 41).
 
@@ -1151,15 +1166,15 @@ def _as_transition(entry: AuditLog) -> SaleTransition:
     )
 
 
-@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+@method_decorator(SALES_VIEW_OWN_PERMISSION, name="dispatch")
 class VendorSaleDetailView(View):
     """Detail of one of the current Vendor's Sales (US 42).
 
     Shows the line items with product, quantity, frozen unit_price, and
     subtotal. Modification and cancellation actions are offered only while
     the Sale is not cancelled (cancelled sales are read-only everywhere) and
-    only to an actor who effectively holds ``sales.update`` / ``sales.cancel``
-    - the buttons are hidden, the service still refuses.
+    only to an actor who effectively holds ``sales.update_own`` /
+    ``sales.cancel_own`` - the buttons are hidden, the service still refuses.
 
     Also the one place a Vendor can reach the Receipt of a sale they
     registered: ``sales:admin_sale_receipt`` applies the same ownership rule
@@ -1173,14 +1188,14 @@ class VendorSaleDetailView(View):
         ctx = {
             "sale": sale,
             "transitions": _sale_transitions(sale),
-            "can_update": has_permission(user, "sales.update"),
-            "can_cancel": has_permission(user, "sales.cancel"),
+            "can_update": has_permission(user, "sales.update_own"),
+            "can_cancel": has_permission(user, "sales.cancel_own"),
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
 
 
-@method_decorator(SALES_UPDATE_PERMISSION, name="dispatch")
+@method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
 class VendorModifySaleView(View):
     """Edit an existing Sale's quantities, drop lines, and add new ones (US 43-46).
 
@@ -1327,7 +1342,7 @@ class VendorModifySaleView(View):
         return ctx
 
 
-@method_decorator(SALES_UPDATE_PERMISSION, name="dispatch")
+@method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
 class ModifyProductListView(View):
     """HTMX fragment listing the Products addable to a Sale being modified.
 
@@ -1336,8 +1351,9 @@ class ModifyProductListView(View):
     historical lines, even deactivated ones, are never offered. Re-rendered
     as the Vendor types in the search box.
 
-    Gated on ``sales.update``, the permission of the modification this
-    fragment feeds, not on ``sales.create``: the base Vendor group holds both
+    Gated on the update scope (``sales.update_own`` or ``sales.update_all``,
+    resolved for the actor by the shared modify gate), not on ``sales.create``:
+    the base Vendor group holds ``sales.create`` and ``sales.update_own``
     today, so nothing changes for them, but a grant/revoke configuration that
     separates the two would otherwise let a create-only Vendor open the
     product picker of a modification they cannot submit.
@@ -1360,7 +1376,7 @@ class ModifyProductListView(View):
         )
 
 
-@method_decorator(SALES_CANCEL_PERMISSION, name="dispatch")
+@method_decorator(SALES_CANCEL_SHARED_PERMISSION, name="dispatch")
 class VendorCancelSaleView(View):
     """Cancel a Sale, collecting why before doing it (US 48).
 
@@ -1479,7 +1495,7 @@ def _compute_totals(queryset: QuerySet[Sale]) -> dict[str, int]:
     return {"count": int(agg["count"] or 0), "total": int(agg["total"] or 0)}
 
 
-@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+@method_decorator(SALES_VIEW_ALL_PERMISSION, name="dispatch")
 class AdminSalesListView(View):
     """Administrator's view of all sales with filters and aggregated totals.
 
@@ -1529,25 +1545,30 @@ class AdminSalesListView(View):
         return render(request, "sales/admin_sales_list.html", ctx)
 
 
-@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+@method_decorator(SALES_VIEW_SHARED_PERMISSION, name="dispatch")
 class AdminSaleDetailView(View):
     """Detail view for a single sale, showing all line items.
 
-    The cancellation trigger is offered to an Administrator who holds
-    ``sales.cancel``: FR-021 lets an Administrator act on any Sale, and the
+    The cancellation trigger is offered to whoever holds the matching
+    cancellation scope: ``sales.cancel_all`` (an Administrator, any Sale,
+    FR-021) or ``sales.cancel_own`` (a Vendor viewing their own Sale). The
     same dedicated cancellation screen serves both roles.
 
-    Despite the "Admin" name the route is reachable by any ``sales.view``
-    holder - the base Vendor group has it - so ownership is enforced by
-    ``_load_sale_for_actor`` (BR-007) rather than by the URL or a hidden link.
+    The route name says "Admin" but the gate is the shared own-or-all view
+    scope (``sales.view_own`` or ``sales.view_all``), so ownership is enforced
+    by ``_load_sale_for_actor`` (BR-007) rather than by the URL or a hidden
+    link: a Vendor reaches only their own Sales (404 otherwise), an
+    Administrator any.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render sale detail with all SaleItems."""
         sale = _load_sale_for_actor(request, pk)
+        user = cast(User, request.user)
         ctx = {
             "sale": sale,
-            "can_cancel": has_permission(cast(User, request.user), "sales.cancel"),
+            "can_cancel": has_permission(user, "sales.cancel_all")
+            or has_permission(user, "sales.cancel_own"),
         }
         ctx.update(_shell_context(request, "sales:admin_sales_list", "Venta"))
         return render(
@@ -1557,7 +1578,7 @@ class AdminSaleDetailView(View):
         )
 
 
-@method_decorator(SALES_VIEW_PERMISSION, name="dispatch")
+@method_decorator(SALES_VIEW_SHARED_PERMISSION, name="dispatch")
 class AdminSaleReceiptView(View):
     """Receipt view: responsive, printable, with @media print stylesheet.
 
@@ -1628,9 +1649,11 @@ def _export_error_response(form: SalesExportForm) -> HttpResponse:
 class AdminSalesExportView(View):
     """POST endpoint producing the Administrator's sales consolidation (ADR 0011).
 
-    Gated on ``sales.export``, deliberately **not** on ``sales.view``: the base
-    Vendor group carries ``sales.view``, so an endpoint gated on it would let
-    any Vendor extract the whole business's sales history. Reading a Sale on
+    Gated on ``sales.export``, deliberately **not** on the salesman-scoped
+    view codenames: the base Vendor group carries ``sales.view_own`` (their
+    own Sales only), worse still ``sales.view_all``, so an endpoint gated on
+    either scope would be broadening the filter set or letting any Vendor
+    extract the whole business's sales history. Reading a Sale on
     screen and extracting the dataset out of the system are different
     capabilities (ADR 0011).
 

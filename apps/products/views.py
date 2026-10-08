@@ -71,7 +71,7 @@ PRODUCT_UPDATE_PERMISSION: list[ViewDecorator] = [
 
 PRODUCT_TOGGLE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    require_catalog_permission("products.delete"),
+    require_catalog_permission("products.deactivate"),
 ]
 
 DEFAULT_STATUS = "activos"
@@ -248,7 +248,7 @@ class AdminProductListView(View):
     ``page``): a fresh GET restores the same list, so the view holds no
     server-side state. Reading requires ``products.view``; the create and
     status-toggle affordances are additionally gated by ``products.create``
-    and ``products.delete``. The grid is a card shelf (not a table, per ADR
+    and ``products.deactivate``. The grid is a card shelf (not a table, per ADR
     0008 - Products carry a ``photo``), and live search swaps only
     ``#product-grid`` so the query input keeps focus. The Vendor catalog
     (``products:list``) is a separate, untouched surface.
@@ -310,7 +310,7 @@ class AdminProductListView(View):
             "total_count": paginator.count,
             "catalog_empty": not Product.objects.exists(),
             "can_create": has_permission(user, "products.create"),
-            "can_toggle": has_permission(user, "products.delete"),
+            "can_toggle": has_permission(user, "products.deactivate"),
         }
         return render(request, "products/admin_product_list.html", context)
 
@@ -388,7 +388,7 @@ class ProductDetailView(View):
     the PRODUCTOS sidebar item highlighted (``active_nav =
     "products:admin_list"``). Reading requires ``products.view``; the
     "Editar" and status-toggle affordances are additionally gated by
-    ``products.update`` and ``products.delete`` (the toggle endpoint lands
+    ``products.update`` and ``products.deactivate`` (the toggle endpoint lands
     in ticket 06, the edit screen in ticket 05). Because deactivation is a
     soft delete and history must stay consultable, an inactive Product
     still renders (200); only an unknown UUID 404s. The module never
@@ -406,7 +406,7 @@ class ProductDetailView(View):
                 **_shell_context(request, "products:admin_list", "Detalle de producto"),
                 "product": product,
                 "can_edit": has_permission(user, "products.update"),
-                "can_toggle": has_permission(user, "products.delete"),
+                "can_toggle": has_permission(user, "products.deactivate"),
             },
         )
 
@@ -546,7 +546,7 @@ class ProductStatusToggleView(View):
     ``list`` returns a fresh card for ``#product-card-<pk>``, ``detail``
     returns the Product's status area (badge + toggle + a flash describing
     what happened, including an explicit "no changes" message for a no-op).
-    Both directions are gated by ``products.delete``.
+    Both directions are gated by ``products.deactivate``.
 
     Resolution order is deliberate: the Product is fetched first, so an
     unknown UUID is a 404 regardless of ``action``/``scope`` (no "400 for a

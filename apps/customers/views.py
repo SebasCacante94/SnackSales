@@ -305,7 +305,7 @@ class AdminClientListView(View):
     ``direction``, ``page``): a fresh GET restores the same list, so the view
     holds no server-side state. Reading requires ``customers.view``; the
     create and status-toggle affordances are additionally gated by
-    ``customers.create`` and ``customers.delete``. The Vendor cartera
+    ``customers.create`` and ``customers.deactivate``. The Vendor cartera
     (``customers:list``) is a separate, untouched surface.
     """
 
@@ -366,7 +366,7 @@ class AdminClientListView(View):
             "total_count": paginator.count,
             "catalog_empty": not Client.objects.exists(),
             "can_create": has_permission(user, "customers.create"),
-            "can_toggle": has_permission(user, "customers.delete"),
+            "can_toggle": has_permission(user, "customers.deactivate"),
         }
         return render(request, "customers/admin_client_list.html", context)
 
@@ -379,7 +379,7 @@ class AdminClientDetailView(View):
     CLIENTES sidebar item highlighted (``active_nav = "customers:admin_list"``).
     Reading requires ``customers.view``; the "Editar" and status-toggle
     affordances are additionally gated by ``customers.update`` and
-    ``customers.delete`` (their destinations arrive in their own tickets -
+    ``customers.deactivate`` (their destinations arrive in their own tickets -
     this view implements neither editing nor state changes). Because
     deactivation is a soft delete and history must stay consultable, an
     inactive Client still renders (200); only an unknown UUID 404s.
@@ -399,14 +399,14 @@ class AdminClientDetailView(View):
                 **_shell_context(request, "customers:admin_list", "Detalle de cliente"),
                 "client": client,
                 "can_edit": has_permission(user, "customers.update"),
-                "can_toggle": has_permission(user, "customers.delete"),
+                "can_toggle": has_permission(user, "customers.deactivate"),
             },
         )
 
 
 CLIENT_TOGGLE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    require_catalog_permission("customers.delete"),
+    require_catalog_permission("customers.deactivate"),
 ]
 
 VALID_TOGGLE_ACTIONS = frozenset({"activate", "deactivate"})
@@ -425,7 +425,7 @@ class ClientStatusToggleView(View):
     ``list`` returns a fresh ``<tr>`` for the row, ``detail`` returns the
     Client's status area (badge + toggle + a flash describing what happened,
     including an explicit "no changes" message for a no-op). Both directions
-    are gated by ``customers.delete``.
+    are gated by ``customers.deactivate``.
 
     Resolution order is deliberate: the Client is fetched first, so an
     unknown UUID is a 404 regardless of ``action``/``scope`` (no "400 for a

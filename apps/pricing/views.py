@@ -82,11 +82,26 @@ PRICE_LIST_UPDATE_PERMISSION: list[ViewDecorator] = [
     require_catalog_permission("price_lists.update"),
 ]
 
-# ``price_lists.delete`` is the catalog's soft-deactivation verb: the state
+# Managing a list's prices is its own verb: the price grid is the module's
+# widest write surface, and a rename permission must not become a price editor.
+PRICE_LIST_MANAGE_ITEMS_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("price_lists.manage_items"),
+]
+
+# Promoting a list is its own verb too: ``set_default_pricelist`` is the only
+# way the default ever changes (FR-028), and it is deliberately separate from
+# renaming a list or editing its prices.
+PRICE_LIST_SET_DEFAULT_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("price_lists.set_default"),
+]
+
+# ``price_lists.deactivate`` is the catalog's soft-deactivation verb: the state
 # toggle only ever activates or deactivates a list (BR-009/BR-013/BR-014).
 PRICE_LIST_TOGGLE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
-    require_catalog_permission("price_lists.delete"),
+    require_catalog_permission("price_lists.deactivate"),
 ]
 
 ACTIVE_NAV = "pricing:admin_list"
@@ -367,9 +382,10 @@ class PriceListAdminListView(View):
 
     Fully query-string driven (``q``, ``status``, ``page``): a fresh GET
     restores the same table, so the view holds no server-side state. Reading
-    requires ``price_lists.view``; the create, edit, promotion and
-    state-toggle entries are additionally gated by ``price_lists.create``,
-    ``price_lists.update`` and ``price_lists.delete``.
+    requires ``price_lists.view``; each operation entry carries its own
+    codename (``price_lists.create``, ``price_lists.update``,
+    ``price_lists.deactivate``, ``price_lists.set_default``), so module
+    access never enables an operation by itself.
 
     The active-quota occupancy is computed here and handed to the template as
     two numbers, together with ``MAX_ACTIVE_PRICELISTS`` from the domain: the
@@ -395,7 +411,8 @@ class PriceListAdminListView(View):
 
         can_create = has_permission(user, "price_lists.create")
         can_update = has_permission(user, "price_lists.update")
-        can_toggle = has_permission(user, "price_lists.delete")
+        can_toggle = has_permission(user, "price_lists.deactivate")
+        can_set_default = has_permission(user, "price_lists.set_default")
         context = {
             **_shell_context(request, "Gestión de listas de precios"),
             "q": state.q,
@@ -422,6 +439,7 @@ class PriceListAdminListView(View):
             "can_create": can_create,
             "can_update": can_update,
             "can_toggle": can_toggle,
+            "can_set_default": can_set_default,
             "toggle_scope": TOGGLE_SCOPE_LIST,
         }
         return render(request, "pricing/admin_price_list.html", context)
@@ -434,10 +452,11 @@ class PriceListDetailView(View):
     The stable reading surface of a list: its identity (name, code, the
     "Predeterminada" and "Activa"/"Inactiva" badges, creation date), the
     active-quota occupancy, an informative price summary, and the Clients
-    currently assigned to it. Reading requires ``price_lists.view``; the three
-    ``price_lists.update`` entries (edit name/code, manage prices, promote to
-    default) and the ``price_lists.delete`` state toggle are each authorized by
-    their own codename, so access to the module never enables an operation.
+    currently assigned to it. Reading requires ``price_lists.view``; the
+    entries are each authorized by their own codename (``price_lists.update``
+    for the edit screen, ``price_lists.manage_items`` for the price grid,
+    ``price_lists.set_default`` for the promotion, ``price_lists.deactivate``
+    for the state toggle), so access to the module never enables an operation.
 
     The screen is read-only by construction: it writes nothing and calls no
     service. The assigned Clients are *information* - reassignment belongs to
@@ -460,7 +479,9 @@ class PriceListDetailView(View):
         user = cast(User, request.user)
         price_list = get_object_or_404(_annotated_price_lists(), pk=pk)
         can_update = has_permission(user, "price_lists.update")
-        can_toggle = has_permission(user, "price_lists.delete")
+        can_toggle = has_permission(user, "price_lists.deactivate")
+        can_manage_items = has_permission(user, "price_lists.manage_items")
+        can_set_default = has_permission(user, "price_lists.set_default")
         return render(
             request,
             "pricing/price_list_detail.html",
@@ -478,6 +499,8 @@ class PriceListDetailView(View):
                 "status_area_id": DETAIL_STATUS_AREA_ID,
                 "can_update": can_update,
                 "can_toggle": can_toggle,
+                "can_manage_items": can_manage_items,
+                "can_set_default": can_set_default,
                 "toggle_scope": TOGGLE_SCOPE_DETAIL,
             },
         )
@@ -594,8 +617,10 @@ class PriceListUpdateView(View):
 
     Renders the editing form inside the Application Shell with the LISTAS DE
     PRECIOS sidebar item highlighted (``active_nav = "pricing:admin_list"``).
-    Editing requires ``price_lists.update``, the same verb that promotes a list
-    to default - the screen introduces no new codename.
+    Editing requires ``price_lists.update`` - renaming a list is its own
+    verb, deliberately separate from promoting it to default
+    (``price_lists.set_default``) and from editing its prices
+    (``price_lists.manage_items``).
 
     The form preloads the list's current name and code and edits only those, so
     the screen can only ever delegate to ``update_pricelist``; ``is_active`` and
@@ -820,14 +845,14 @@ def _current_item(price_list: PriceList, product: Product) -> PriceListItem | No
     return PriceListItem.objects.filter(price_list=price_list, product=product).first()
 
 
-@method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
+@method_decorator(PRICE_LIST_MANAGE_ITEMS_PERMISSION, name="dispatch")
 class PriceListManageItemsView(View):
     """Per-row price grid for one PriceList (ticket 05).
 
     The module's deep screen and its only writer of ``PriceListItem`` rows, so
-    it is gated by ``price_lists.update`` on *both* verbs: managing prices is
-    the same verb that promotes a list to default, and a POST that only checked
-    ``price_lists.view`` would hand every viewer a write.
+    it is gated by ``price_lists.manage_items`` - its own codename, never the
+    rename verb - and a POST that only checked ``price_lists.view`` would hand
+    every viewer a write.
 
     A row is a fixed Product holding a single price, never a bulk editor and
     never a way to change which product a row edits. The grid is a ``Product``
@@ -1029,7 +1054,7 @@ class PriceListStatusToggleView(View):
     ``#price-list-row-<pk>``, ``detail`` returns the list's status area (badge,
     state entry and a flash describing what happened, including an explicit
     "no hay cambios" message for a no-op). Both directions are gated by
-    ``price_lists.delete``, the catalog's soft-deactivation verb.
+    ``price_lists.deactivate``, the catalog's soft-deactivation verb.
 
     The view never touches ``is_active``: the lifecycle and every rule about it
     stay in the services, which audit a real transition atomically and treat a
@@ -1063,10 +1088,11 @@ class PriceListStatusToggleView(View):
 
         user = cast(User, request.user)
         # Derived, not assumed True: the gate proves the actor holds
-        # ``price_lists.delete``, and a fragment that hardcodes the flag would
-        # silently claim an entry the view never actually authorized.
-        can_toggle = has_permission(user, "price_lists.delete")
+        # ``price_lists.deactivate``, and a fragment that hardcodes the flag
+        # would silently claim an entry the view never actually authorized.
+        can_toggle = has_permission(user, "price_lists.deactivate")
         can_update = has_permission(user, "price_lists.update")
+        can_set_default = has_permission(user, "price_lists.set_default")
         was_active = price_list.is_active
         try:
             if action == TOGGLE_DEACTIVATE:
@@ -1096,6 +1122,7 @@ class PriceListStatusToggleView(View):
                     # the page never showed.
                     "can_toggle": can_toggle,
                     "can_update": can_update,
+                    "can_set_default": can_set_default,
                     "status_flash": status_flash,
                     # The fragment is the table row, so it announces the same
                     # scope the page it replaces did - from the constant, for
@@ -1114,24 +1141,24 @@ class PriceListStatusToggleView(View):
                 # depends on the state this swap just changed), so the fragment
                 # must answer for its own gate rather than assume the page's.
                 "can_update": can_update,
+                "can_set_default": can_set_default,
                 "status_flash": status_flash,
                 "toggle_scope": TOGGLE_SCOPE_DETAIL,
             },
         )
 
 
-@method_decorator(PRICE_LIST_UPDATE_PERMISSION, name="dispatch")
+@method_decorator(PRICE_LIST_SET_DEFAULT_PERMISSION, name="dispatch")
 class PriceListSetDefaultView(View):
     """POST-only "mark as default" endpoint (ticket 06).
 
     Delegates to ``set_default_pricelist``, the *only* way the system ever
     changes which list is the default (FR-028): the previous default loses the
     flag in the same transaction and both lists are audited, so the system never
-    holds two defaults or none. The verb is ``price_lists.update`` - the same one
-    that edits a list and manages its prices, so no new codename is introduced -
-    and the endpoint answers a redirect rather than a fragment, because a
-    promotion moves the badge and the blocking reasons of two rows across the
-    whole table.
+    holds two defaults or none. The verb is ``price_lists.set_default`` - its
+    own catalog codename, never the rename verb - and the endpoint answers a
+    redirect rather than a fragment, because a promotion moves the badge and
+    the blocking reasons of two rows across the whole table.
 
     The redirect target is always ``pricing:admin_list``, never "back to where
     the Administrator came from": the confirmation is a plain form POST with no
