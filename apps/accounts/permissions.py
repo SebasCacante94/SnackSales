@@ -1,12 +1,21 @@
 """Declarative permission catalog and permission-management services.
 
 The permission catalog is defined in code (spec-mvp "Permission catalog",
-US 59-62): 23 ``Permission`` entries with explicit dotted codenames such
-as ``sales.create``. Roles map to Django's built-in ``Group`` model -
-``Administrador`` holds every catalog permission and ``Usuario general``
-holds the base four - and a User's effective permissions are the union
-of their Groups' permissions and their direct ``user_permissions`` grants
-(FR-005, FR-006, BR-010).
+US 59-62): 28 ``Permission`` entries with explicit dotted codenames such
+as ``sales.create``, declared as pure data in
+``apps.accounts.permission_catalog``. Roles map to Django's built-in
+``Group`` model - the two seed Groups and their exact composition live in
+``GROUP_PERMISSIONS``, the single source of truth for group grants, the
+codenames the permission management screen may touch, and the catalog seed.
+A User's effective permissions are the union of their Groups' permissions
+and their direct ``user_permissions`` grants (FR-005, FR-006, BR-010).
+
+The sale permissions are split by scope: the ``*_own`` codenames
+(``sales.view_own``, ``sales.update_own``, ``sales.cancel_own``) cover a
+Vendor's own Sales and belong to the ``Usuario general`` group, while the
+``*_all`` codenames cover every Sale and belong to the ``Administrador``
+group. ``sales.create`` also belongs to ``Usuario general`` only: the
+Vendor registers Sales; the Administrator reviews them.
 
 Overrides are three-way, which Django's boolean M2M storage cannot express
 on its own: direct grants live in ``user.user_permissions`` (positive),
@@ -19,10 +28,25 @@ deterministic state string (``none``, ``group``, ``grant``, ``group+grant``,
 ``revoke``, ``group+revoke``, ``grant+revoke``, ``group+grant+revoke``)
 rather than a true/false pair.
 
-``sync_permission_catalog`` is the shared, idempotent seed called by the
-``0003`` data migration: it creates missing catalog Permissions and the two
-role Groups and adds missing grants. It is conservative - it never deletes
-and never rewrites memberships an operator assigned manually.
+``sync_permission_catalog`` is the shared, idempotent and *bidirectional*
+seed called by the ``0003`` and ``0006`` data migrations: it creates any
+missing catalog Permission, ensures both role Groups exist, and reconciles
+each declared Group's permissions to exactly its composition in
+``GROUP_PERMISSIONS`` (adding missing grants and removing grants that do not
+belong). Only Group memberships are reconciled - direct
+``user_permissions`` grants and ``UserPermissionOverride`` rows are never
+touched by the seed, because they are individual overrides, not group
+composition.
+
+The permission management services (``set_user_permission``,
+``clear_user_permission``, ``restore_user_permission``) only ever operate
+on ``Usuario general`` targets. The target guard runs first: an
+Administrator, a superuser, or any other non-General User is rejected with
+``PermissionNotEligibleForGroupError`` before a write happens, because the
+module manages General Users, not administrative accounts. Then the
+codename guard runs: a General User can legitimately hold only its six
+base codenames plus individual overrides of them, so any other codename is
+rejected with the same error (``GENERAL_USER_ELIGIBLE_PERMISSIONS``).
 
 Concurrency note: the permission management screen (``accounts:user_permissions``)
 is an admin-only, low-concurrency interface. The service functions read the
@@ -50,81 +74,43 @@ from django.db import transaction
 from django.http import HttpRequest
 
 from apps.accounts.exceptions import (
-    CannotRevokeOwnAdminPermissionError,
     PermissionManagementNotAllowedError,
+    PermissionNotEligibleForGroupError,
     PermissionNotInCatalogError,
 )
 from apps.accounts.models import User, UserPermissionOverride
+from apps.accounts.permission_catalog import (
+    ADMINISTRATOR_GROUP_NAME,
+    CATALOG_CODENAMES,
+    CATALOG_MODEL_LABELS,
+    CATALOG_PERMISSION_NAMES,
+    DEFAULT_GROUP_NAME,
+    GENERAL_USER_ELIGIBLE_PERMISSIONS,
+    GROUP_PERMISSIONS,
+    PERMISSION_CATALOG,
+    PERMISSIONS_MANAGEMENT_CODENAME,
+)
 from apps.accounts.services import USER_ENTITY_TYPE
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 
-ADMINISTRATOR_GROUP_NAME = "Administrador"
-DEFAULT_GROUP_NAME = "Usuario general"
-PERMISSIONS_MANAGEMENT_CODENAME = "users.permissions"
-
-# Natural primary model of each catalog prefix. The full logical identifier
-# lives in the Permission codename (e.g. ``sales.create``) and the
-# content_type anchors that codename to a real Django model, so Django's
-# own permission machinery and ``Permission.user_overrides`` reverse
-# relations keep working. Models are resolved lazily via the app registry
-# so this module does not import sibling domain models.
-CATALOG_MODEL_LABELS = {
-    "sales": "sales.Sale",
-    "customers": "customers.Client",
-    "products": "products.Product",
-    "price_lists": "pricing.PriceList",
-    "users": "accounts.User",
-    "audit": "audit.AuditLog",
-}
-
-# (codename, user-facing Spanish name), in catalog order for display.
-PERMISSION_CATALOG: tuple[tuple[str, str], ...] = (
-    ("sales.create", "Registrar ventas"),
-    ("sales.view", "Ver ventas"),
-    ("sales.update", "Modificar ventas"),
-    ("sales.cancel", "Anular ventas"),
-    ("sales.export", "Exportar ventas"),
-    ("customers.view", "Ver clientes"),
-    ("customers.create", "Crear clientes"),
-    ("customers.update", "Editar clientes"),
-    ("customers.delete", "Eliminar clientes"),
-    ("products.view", "Ver productos"),
-    ("products.create", "Crear productos"),
-    ("products.update", "Editar productos"),
-    ("products.delete", "Eliminar productos"),
-    ("price_lists.view", "Ver listas de precios"),
-    ("price_lists.create", "Crear listas de precios"),
-    ("price_lists.update", "Editar listas de precios"),
-    ("price_lists.delete", "Eliminar listas de precios"),
-    ("users.view", "Ver usuarios"),
-    ("users.create", "Crear usuarios"),
-    ("users.update", "Editar usuarios"),
-    ("users.deactivate", "Desactivar usuarios"),
-    ("users.permissions", "Gestionar permisos"),
-    ("audit.view", "Ver auditoría"),
-)
-
-CATALOG_CODENAMES = frozenset(codename for codename, _name in PERMISSION_CATALOG)
-
-_PERMISSION_NAMES = dict(PERMISSION_CATALOG)
-
-#: The base grant set of the ``Usuario general`` group. ``sales.update`` and
-#: ``sales.cancel`` are included because FR-020 already promises a Vendor the
-#: ability to modify or cancel their own Sales; gating those actions on a
-#: codename the base group does not hold would silently remove a capability
-#: the PRD already grants. Adding them here is what keeps the permission
-#: split honest rather than a silent regression.
-DEFAULT_GROUP_PERMISSIONS = frozenset(
-    {
-        "sales.create",
-        "sales.view",
-        "sales.update",
-        "sales.cancel",
-        "customers.view",
-        "products.view",
-    }
-)
+#: Explicit re-exports of the pure catalog data. ``permissions.py`` keeps the
+#: catalog names as its own public API (every existing ``from
+#: apps.accounts.permissions import ...`` site is unchanged) while the data
+#: itself lives in ``permission_catalog`` so the runtime module and the data
+#: migrations share one source of truth. ``__all__`` marks them as exports
+#: for mypy strict (``--no-implicit-reexport``).
+__all__ = [
+    "ADMINISTRATOR_GROUP_NAME",
+    "CATALOG_CODENAMES",
+    "CATALOG_MODEL_LABELS",
+    "CATALOG_PERMISSION_NAMES",
+    "DEFAULT_GROUP_NAME",
+    "GENERAL_USER_ELIGIBLE_PERMISSIONS",
+    "GROUP_PERMISSIONS",
+    "PERMISSIONS_MANAGEMENT_CODENAME",
+    "PERMISSION_CATALOG",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,18 +187,25 @@ def _catalog_permission(codename: str) -> Permission:
     permission, _created = Permission.objects.get_or_create(
         codename=codename,
         content_type=_content_type_for_prefix(_prefix_of(codename)),
-        defaults={"name": _PERMISSION_NAMES[codename]},
+        defaults={"name": CATALOG_PERMISSION_NAMES[codename]},
     )
     return permission
 
 
 def sync_permission_catalog() -> None:
-    """Seed the catalog Permissions and role Groups, conservatively.
+    """Seed the catalog Permissions and reconcile role Groups, bidirectionally.
 
-    Creates any missing catalog Permission, ensures both role Groups exist,
-    and adds the permissions each role is defined to hold. It never deletes
-    rows and never removes a membership, so an operator's manual edits to a
-    group's permission set are preserved across a re-run.
+    For every catalog codename it creates the Permission row if absent, then
+    for each role Group declared in ``GROUP_PERMISSIONS`` it sets the Group's
+    permissions to exactly the declared composition - adding missing grants
+    and *removing* grants that do not belong. This is the "remove" half of
+    bidirectional: when the catalog changes a role's composition (e.g. a
+    codename split or rename), re-running the seed leaves the Group matching
+    the declaration instead of accumulating stale grants forever.
+
+    Direct ``user_permissions`` grants and ``UserPermissionOverride`` rows
+    are never touched - they are individual overrides, not group composition,
+    and reconciliation must not silently free anyone's explicit choices.
 
     Design note: this function lives in the runtime permission module (not a
     separate migration-only module) because:
@@ -222,9 +215,8 @@ def sync_permission_catalog() -> None:
       the migration to run before every owned app's schema migrations without
       importing domain models - a standard Django pattern for data migrations
       that create Permission rows.
-    - It is conservative and idempotent, so calling it at runtime (e.g. for
-      self-healing in an environment where the seed migration hasn't run) is
-      safe and does not rewrite manual Group memberships.
+    - It is idempotent, so calling it at runtime (e.g. for self-healing in an
+      environment where the seed migration hasn't run) is safe.
     """
     for codename, name in PERMISSION_CATALOG:
         Permission.objects.get_or_create(
@@ -232,14 +224,9 @@ def sync_permission_catalog() -> None:
             content_type=_content_type_for_prefix(_prefix_of(codename)),
             defaults={"name": name},
         )
-    administrator_group, _ = Group.objects.get_or_create(name=ADMINISTRATOR_GROUP_NAME)
-    administrator_group.permissions.add(
-        *Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-    )
-    general_group, _ = Group.objects.get_or_create(name=DEFAULT_GROUP_NAME)
-    general_group.permissions.add(
-        *Permission.objects.filter(codename__in=DEFAULT_GROUP_PERMISSIONS)
-    )
+    for group_name, composition in GROUP_PERMISSIONS.items():
+        group, _created = Group.objects.get_or_create(name=group_name)
+        group.permissions.set(Permission.objects.filter(codename__in=composition))
 
 
 def _state_of(user: User, codename: str) -> PermissionState:
@@ -255,7 +242,7 @@ def _state_of(user: User, codename: str) -> PermissionState:
     )
     return PermissionState(
         codename=codename,
-        name=_PERMISSION_NAMES[codename],
+        name=CATALOG_PERMISSION_NAMES[codename],
         group_grants=group_names,
         direct_grant=user.user_permissions.filter(codename=codename).exists(),
         revoked=user.permission_overrides.filter(
@@ -383,6 +370,36 @@ def require_catalog_permission(
     return decorator
 
 
+def require_any_catalog_permission(
+    *codenames: str,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Raise 403 unless ``request.user`` effectively holds one of ``codenames``.
+
+    The sales split makes an operation reachable through two codenames with
+    different scopes: ``sales.view_own`` (a Vendor, scoped to their own
+    Sales) and ``sales.view_all`` (an Administrator, any Sale). A shared
+    route that serves both roles gates on either with this decorator and
+    leaves the ownership decision to the view (``_load_sale_for_actor``),
+    which must not rely on the URL naming a role.
+
+    Like ``require_catalog_permission`` it consults only the Ticket 12
+    catalog via ``has_permission`` (never Django's auto-generated model
+    permissions); place it after ``login_required``.
+    """
+
+    def decorator(view_func: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(view_func)
+        def wrapper(request: Any, *args: Any, **kwargs: Any) -> Any:
+            user = cast(User, request.user)
+            if not any(has_permission(user, codename) for codename in codenames):
+                raise PermissionDenied
+            return view_func(request, *args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
 class CatalogPermissionAdminMixin:
     """Re-root Django Admin permission hooks onto catalog codenames.
 
@@ -445,24 +462,40 @@ def _require_permission_manager(actor: User | None) -> None:
         raise PermissionManagementNotAllowedError()
 
 
-def _guard_self_permission_loss(
-    user: User,
-    codename: str,
-    *,
-    actor: User | None,
-    resulting_effective: bool,
-) -> None:
-    """Prevent a non-superuser Administrator from stranding their own account.
+def _require_eligible_for_general_user(user: User, codename: str) -> None:
+    """Raise unless ``user`` is a manageable General User and ``codename`` fits.
 
-    An Administrator who could remove their own effective ``users.permissions``
-    would lock themselves out of permission management with no recovery path
-    except another Administrator. Superusers always bypass the guard because
-    ``is_superuser`` re-grants every permission independently of the storage.
+    Two guards, in order:
+
+    1. The target guard: only ``Usuario general`` Users are managed by the
+       permission services. An Administrator, a superuser, or any other
+       non-General User is rejected, regardless of the codename.
+    2. The codename guard: a General User can legitimately hold only
+       ``GENERAL_USER_ELIGIBLE_PERMISSIONS``; any other catalog codename is
+       rejected so the target is never silently escalated into a second role.
+
+    Both failures raise ``PermissionNotEligibleForGroupError`` and happen
+    before any write is attempted.
     """
-    if actor is None or actor.is_superuser or actor.pk != user.pk:
-        return
-    if codename == PERMISSIONS_MANAGEMENT_CODENAME and not resulting_effective:
-        raise CannotRevokeOwnAdminPermissionError()
+    if not is_general_user(user) or codename not in GENERAL_USER_ELIGIBLE_PERMISSIONS:
+        raise PermissionNotEligibleForGroupError(codename)
+
+
+def is_general_user(user: User) -> bool:
+    """Return whether ``user`` is a General User managed by the Usuarios module.
+
+    A General User is a ``Usuario general`` group member who is not a
+    superuser and does not simultaneously hold the ``Administrador`` group.
+    Only these Users are managed by the module's screens and can receive
+    activation links; the module's routes 404 for any other target.
+    """
+    if user.is_superuser:
+        return False
+    group_names = set(user.groups.values_list("name", flat=True))
+    return (
+        DEFAULT_GROUP_NAME in group_names
+        and ADMINISTRATOR_GROUP_NAME not in group_names
+    )
 
 
 def _set_override(user: User, codename: str) -> None:
@@ -524,10 +557,12 @@ def set_user_permission(
     permission is already effective, or a revoke when it is already not,
     performs no write and emits no AuditLog row.
 
-    Each real change is recorded inside the same transaction as the write,
-    with the acting Administrator as ``user`` and the affected User as the
-    ``entity``. A non-superuser Administrator cannot remove their own
-    effective ``users.permissions`` (``CannotRevokeOwnAdminPermissionError``).
+    Because these services manage General Users only, ``permission_codename``
+    must be one of ``GENERAL_USER_ELIGIBLE_PERMISSIONS``
+    (``PermissionNotEligibleForGroupError``); the management screen exposes
+    grant/revoke actions only on those rows. Each real change is recorded
+    inside the same transaction as the write, with the acting Administrator
+    as ``user`` and the affected User as the ``entity``.
 
     Args:
         user: The User whose permission is being changed.
@@ -542,16 +577,17 @@ def set_user_permission(
     Raises:
         PermissionNotInCatalogError: If ``permission_codename`` is not part
             of the catalog.
+        PermissionNotEligibleForGroupError: If ``permission_codename`` is not
+            eligible for a General User.
         PermissionManagementNotAllowedError: If ``actor`` is None or does not
             hold ``users.permissions``.
-        CannotRevokeOwnAdminPermissionError: If a non-superuser ``actor``
-            would remove their own effective ``users.permissions``.
     """
     state = _state_of(user, permission_codename)
+    _require_eligible_for_general_user(user, permission_codename)
+    _require_permission_manager(actor)
     if grant:
         if state.effective:
             return user
-        _require_permission_manager(actor)
         with transaction.atomic():
             _clear_override(user, permission_codename)
             user.user_permissions.add(_catalog_permission(permission_codename))
@@ -578,18 +614,14 @@ def clear_user_permission(
     lives here: any direct grant is removed and a revoke override is
     recorded, so the permission stays revoked even if a Group later grants
     it (and on read, "revoke overrides grant"). Idempotent when the
-    permission is already not effective.
+    permission is already not effective. ``permission_codename`` must be
+    one of ``GENERAL_USER_ELIGIBLE_PERMISSIONS``.
     """
     state = _state_of(user, permission_codename)
+    _require_eligible_for_general_user(user, permission_codename)
+    _require_permission_manager(actor)
     if not state.effective:
         return user
-    _require_permission_manager(actor)
-    _guard_self_permission_loss(
-        user,
-        permission_codename,
-        actor=actor,
-        resulting_effective=False,
-    )
     with transaction.atomic():
         user.user_permissions.remove(_catalog_permission(permission_codename))
         _set_override(user, permission_codename)
@@ -630,23 +662,16 @@ def restore_user_permission(
     Raises:
         PermissionNotInCatalogError: If ``permission_codename`` is not part
             of the catalog.
+        PermissionNotEligibleForGroupError: If ``permission_codename`` is not
+            eligible for a General User.
         PermissionManagementNotAllowedError: If ``actor`` is None or does not
             hold ``users.permissions``.
-        CannotRevokeOwnAdminPermissionError: If clearing the overrides would
-            leave a non-superuser ``actor`` without effective
-            ``users.permissions``.
     """
     state = _state_of(user, permission_codename)
+    _require_eligible_for_general_user(user, permission_codename)
+    _require_permission_manager(actor)
     if not state.direct_grant and not state.revoked:
         return user
-    _require_permission_manager(actor)
-    resulting_effective = bool(state.group_grants)
-    _guard_self_permission_loss(
-        user,
-        permission_codename,
-        actor=actor,
-        resulting_effective=resulting_effective,
-    )
     with transaction.atomic():
         user.user_permissions.remove(_catalog_permission(permission_codename))
         _clear_override(user, permission_codename)
