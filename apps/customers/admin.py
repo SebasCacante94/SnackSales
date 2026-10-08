@@ -111,7 +111,7 @@ class ClientAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignor
     catalog_view_codename = "customers.view"
     catalog_add_codename = "customers.create"
     catalog_change_codename = "customers.update"
-    catalog_delete_codename = "customers.delete"
+    catalog_delete_codename = "customers.deactivate"
     list_display = (
         "display_name",
         "code",

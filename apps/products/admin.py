@@ -97,7 +97,7 @@ class ProductAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: igno
     catalog_view_codename = "products.view"
     catalog_add_codename = "products.create"
     catalog_change_codename = "products.update"
-    catalog_delete_codename = "products.delete"
+    catalog_delete_codename = "products.deactivate"
     list_display = ("name", "code", "is_active", "created_at")
     list_filter = ("is_active",)
     search_fields = ("name", "code")

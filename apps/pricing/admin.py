@@ -29,7 +29,7 @@ must be routed through the ``pricing`` services. Here:
   active quota, and the actions surface each rejection as an error message
   naming the reason.
 - Physical deletion is not a supported operation here. The individual
-  delete flow is gated by the catalog codename ``price_lists.delete``
+  delete flows remain gated by the catalog codename ``price_lists.deactivate``.
   (``CatalogPermissionAdminMixin``) and every delete path delegates to
   ``deactivate_pricelist``: holders who use it only ever soft-deactivate,
   and the domain rejections (default list / lists with Clients) are
@@ -376,7 +376,7 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
     ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
     (not Django's auto model perms) decide who reaches the module. Delete is
     never physical: ``has_delete_permission`` is gated on
-    ``price_lists.delete`` and every delete path delegates to
+    ``price_lists.deactivate`` and every delete path delegates to
     ``deactivate_pricelist``, which either soft-deactivates or rejects the
     default/list-with-clients cases with a domain error that ``delete_view``
     surfaces as a message instead of a 500.
@@ -390,7 +390,7 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
     catalog_view_codename = "price_lists.view"
     catalog_add_codename = "price_lists.create"
     catalog_change_codename = "price_lists.update"
-    catalog_delete_codename = "price_lists.delete"
+    catalog_delete_codename = "price_lists.deactivate"
     form = PriceListForm
     list_display = (
         "name",
@@ -441,7 +441,7 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
     ) -> Any:
         """Catch guarded-deactivation rejections so delete never 500s.
 
-        ``has_delete_permission`` (the mixin, gated on ``price_lists.delete``)
+        ``has_delete_permission`` (the mixin, gated on ``price_lists.deactivate``)
         makes the individual delete flow reachable. ``delete_model`` then
         delegates to ``deactivate_pricelist``, which raises
         ``CannotDeactivateDefaultPriceListError`` or
@@ -485,7 +485,7 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
         """Route the individual delete flow to guarded soft deactivation.
 
         ``delete_view`` calls this after the confirmation POST; visitors who
-        hold ``price_lists.delete`` soft-deactivate a list through
+        hold ``price_lists.deactivate`` soft-deactivate a list through
         ``deactivate_pricelist``, which either deactivates (if allowed) or
         raises the domain error for the default list / client-assigned lists
         (surfaced by the ``delete_view`` guard). Physical deletion never
