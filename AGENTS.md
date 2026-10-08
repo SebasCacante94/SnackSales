@@ -491,28 +491,42 @@ For the custom (non-Admin) views, keep them disciplined:
   `Permission` entries with explicit codenames, per `docs/spec-mvp.md`:
 
   ```
-  sales.create, sales.view, sales.update, sales.cancel, sales.export
-  customers.view, customers.create, customers.update, customers.delete
-  products.view, products.create, products.update, products.delete
-  price_lists.view, price_lists.create, price_lists.update, price_lists.delete
+  sales.create, sales.view_own, sales.update_own, sales.cancel_own
+  sales.view_all, sales.update_all, sales.cancel_all, sales.export
+  customers.view, customers.create, customers.update, customers.deactivate
+  products.view, products.create, products.update, products.deactivate
+  price_lists.view, price_lists.create, price_lists.update,
+  price_lists.manage_items, price_lists.deactivate, price_lists.set_default
   users.view, users.create, users.update, users.deactivate, users.permissions
   audit.view
   ```
 
-  `Administrador` group: all permissions. `Usuario general` group:
-  `sales.create`, `sales.view`, `sales.update`, `sales.cancel`,
-  `customers.view`, `products.view`. This keeps the catalog extensible
-  (NFR-005) without a bespoke permissions model - adding a permission
-  means adding a codename here, not migrating a custom schema.
-  `sales.export` (ADR 0011) is Administrator-only: extracting the sales
-  dataset out of the system is a distinct capability from reading a Sale
-  on screen, so a Vendor holding `sales.view` is still denied the
+  The sale permissions are split by scope: the `*_own` codenames cover a
+  Vendor's own Sales (BR-007), the `*_all` codenames cover every Sale, and
+  `sales.create` is Vendor-only - the Vendor registers Sales, the
+  Administrator reviews them. `Administrador` group: every catalog codename
+  **except** `sales.create` and the three `sales.*_own` (24 permissions).
+  `Usuario general` group: `sales.create`, `sales.view_own`,
+  `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`
+  (6 permissions). This keeps the catalog extensible (NFR-005) without a
+  bespoke permissions model - adding a permission means adding a codename in
+  `apps/accounts/permission_catalog.py` (the single source of truth shared
+  by the runtime module and the data migrations), not migrating a custom
+  schema. `sales.export` (ADR 0011) is Administrator-only: extracting the
+  sales dataset out of the system is a distinct capability from reading a
+  Sale on screen, so a Vendor holding `sales.view_own` is still denied the
   `sales:export` endpoint (403).
 - **Ownership and runtime resolution live in `apps/accounts/permissions.py`,**
-  not in `services.py` or scattered views. It holds the catalog constants,
-  `sync_permission_catalog()` (idempotent seed called by data migration
-  `accounts.0003`; it never deletes permissions or manual memberships),
-  the state model, and the services: `has_permission(user, codename)`,
+  not in `services.py` or scattered views. The catalog data itself lives in
+  `apps/accounts/permission_catalog.py` (pure constants, no ORM imports), so
+  the runtime module and the `accounts.0003`/`accounts.0006` data migrations
+  share one source of truth. `permissions.py` re-exports those constants and
+  holds `sync_permission_catalog()` (idempotent, **bidirectional** seed
+  called by data migrations `accounts.0003` and `accounts.0006`; it creates
+  missing Permissions, ensures both role Groups exist, reconciles each
+  declared Group's permissions to exactly its `GROUP_PERMISSIONS`
+  composition - never touching direct grants or overrides), the state
+  model, and the services: `has_permission(user, codename)`,
   `get_effective_permissions(user)`, `permission_states(user)`,
   `set_user_permission`, `clear_user_permission`, `restore_user_permission`.
   Effective permissions are `(Group union direct grants) minus explicit
@@ -525,17 +539,21 @@ For the custom (non-Admin) views, keep them disciplined:
   for inactive Users; enforce with it (not Django's auto-perms, which carry
   `codename`s like `sales.view_sale`) in Admin/`ModelAdmin` hooks and custom
   views that gate catalog permissions. Custom (non-Admin) views use the
-  shared `require_catalog_permission(codename)` decorator
-  (`accounts/permissions.py`) after `login_required` - it raises `403`
-  unless the catalog codename is effectively held, and it is the only
-  permission decorator used by the custom sales/customers/products views;
+  shared `require_catalog_permission(codename)` /
+  `require_any_catalog_permission(*codenames)` decorators
+  (`accounts/permissions.py`) after `login_required` - they raise `403`
+  unless the catalog codename is effectively held, and they are the only
+  permission decorators used by the custom sales/customers/products views;
   never substitute `permission_required`/`add_`/`view_` codenames.
+  Ownership decisions for shared routes (an `*_own` Vendor vs. an
+  `*_all` Administrator on the same URL) are resolved in the view via
+  `_load_sale_for_actor`, never by the URL naming a role.
 - **Django Admin modules gate on catalog codenames via `CatalogPermissionAdminMixin`** (`apps/accounts/permissions.py`). Each `ModelAdmin` that owns a catalog domain (Users, Clients, Products, PriceLists) inherits this mixin and declares four `catalog_*_codename` attributes mapping the standard Admin hooks (`has_view_permission`, `has_add_permission`, `has_change_permission`, `has_delete_permission`) to the corresponding catalog codenames. This re-roots Django Admin's permission checks onto the Ticket 12 catalog instead of Django's auto-generated model permissions, so a non-superuser `Administrador` (who holds only catalog codenames via the `Administrador` group) can actually reach the Admin modules. The mapping is:
   - `users.view/create/update/deactivate` (no `users.delete`; delete maps to soft deactivation)
-  - `customers.view/create/update/delete`
-  - `products.view/create/update/delete`
-  - `price_lists.view/create/update/delete`
-  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.delete` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both   surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008):
+  - `customers.view/create/update/deactivate`
+  - `products.view/create/update/deactivate`
+  - `price_lists.view/create/update/deactivate`
+  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.deactivate` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both   surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008):
   the primary workflow is the custom "Gestión de productos" screens and the
   Admin sidebar (and soon the README navigation) points to
   `products:admin_list`; the same `products.*` codenames gate both surfaces.

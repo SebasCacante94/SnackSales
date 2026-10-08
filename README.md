@@ -60,8 +60,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 ### Autenticación y usuarios
 - Usuario personalizado (`AbstractUser`) con `email` como `USERNAME_FIELD` y UUIDv7 como PK.
 - `first_name` y `last_name` obligatorios (aparecen en los comprobantes).
-- Dos grupos semilla: `Administrador` (todos los permisos del catálogo) y `Usuario general` (base: `sales.create`, `sales.view`, `sales.update`, `sales.cancel`, `customers.view`, `products.view`).
-- Catálogo de 23 permisos declarativos en código (`apps/accounts/permissions.py`).
+- Dos grupos semilla: `Administrador` (24 permisos: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
+- Catálogo de 28 permisos declarativos en código (`apps/accounts/permission_catalog.py`); los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
 - Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
 - Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con botones grant/revoke/restore y auditoría `PERMISSION_CHANGED`.
 - Desactivación de usuarios (soft delete, preserva histórico); **no** invalida sesiones existentes.
@@ -93,7 +93,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Validación de cliente activo **en confirmación** (no solo en selección).
 
 ### Exportación de ventas (ADR 0011)
-- Botón "Exportar" en el listado administrativo de ventas, con su propio diálogo; la disponibilidad la exige el permiso `sales.export`, **no** `sales.view` (todo vendedor tiene `sales.view`).
+- Botón "Exportar" en el listado administrativo de ventas, con su propio diálogo; la disponibilidad la exige el permiso `sales.export`, **no** los `sales.view_*` (el vendedor solo tiene `sales.view_own`, restringido a sus propias ventas).
 - El diálogo reutiliza los filtros del listado (`SalesExportForm` hereda de `SalesFilterForm`), pero el rango de fechas es **obligatorio** y uno invertido se rechaza; el alcance mostrado junto al botón ("N ventas por $X del filtro activo") lo calculan los mismos agregados del listado.
 - Formatos CSV (predeterminado) y XLSX, servidos como descarga adjunta (`FileResponse`, `as_attachment=True`). Sin paginación: el archivo es todo el queryset filtrado.
 - Una fila por `SaleItem` y sin fila de totales, fórmulas ni gráficos: los datos identificables salen de los snapshots congelados de `Sale`/`SaleItem`, así que renombrar o anular una venta no reescribe un archivo ya entregado al contador.
@@ -501,19 +501,21 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ### Componentes
 
-1. **Catálogo de Permisos** (23 codenames, `apps/accounts/permissions.py:PERMISSION_CATALOG`):
+1. **Catálogo de Permisos** (28 codenames, `apps/accounts/permission_catalog.py:PERMISSION_CATALOG`):
    ```
-   sales.create, sales.view, sales.update, sales.cancel, sales.export
-   customers.view, customers.create, customers.update, customers.delete
-   products.view, products.create, products.update, products.delete
-   price_lists.view, price_lists.create, price_lists.update, price_lists.delete
+   sales.create, sales.view_own, sales.update_own, sales.cancel_own
+   sales.view_all, sales.update_all, sales.cancel_all, sales.export
+   customers.view, customers.create, customers.update, customers.deactivate
+   products.view, products.create, products.update, products.deactivate
+   price_lists.view, price_lists.create, price_lists.update,
+   price_lists.manage_items, price_lists.deactivate, price_lists.set_default
    users.view, users.create, users.update, users.deactivate, users.permissions
    audit.view
    ```
 
 2. **Grupos (Roles)**:
-   - `Administrador`: todos los 23 permisos.
-   - `Usuario general`: `sales.create`, `sales.view`, `sales.update`, `sales.cancel`, `customers.view`, `products.view` (deliberadamente sin `sales.export`).
+   - `Administrador`: 24 permisos — todo el catálogo salvo `sales.create` y los tres `sales.*_own`.
+   - `Usuario general`: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view` (deliberadamente sin `sales.export`).
 
 3. **Direct Grants**: `user.user_permissions.add(permission)` — concesión individual.
 
