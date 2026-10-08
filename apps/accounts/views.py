@@ -23,8 +23,8 @@ from django.urls import reverse_lazy
 from django.views import View
 
 from apps.accounts.exceptions import (
-    CannotRevokeOwnAdminPermissionError,
     PermissionManagementNotAllowedError,
+    PermissionNotEligibleForGroupError,
     PermissionNotInCatalogError,
 )
 from apps.accounts.forms import LoginForm, PermissionActionForm
@@ -240,7 +240,7 @@ class UserPermissionsView(LoginRequiredMixin, View):
             except (
                 PermissionNotInCatalogError,
                 PermissionManagementNotAllowedError,
-                CannotRevokeOwnAdminPermissionError,
+                PermissionNotEligibleForGroupError,
             ) as exc:
                 messages.error(request, str(exc))
         else:

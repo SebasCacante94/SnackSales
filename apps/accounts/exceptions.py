@@ -45,17 +45,18 @@ class PermissionManagementNotAllowedError(SnackSalesError):
         super().__init__("No tiene permiso para gestionar permisos de usuarios.")
 
 
-class CannotRevokeOwnAdminPermissionError(SnackSalesError):
-    """Raised when an Administrator would strip their own permission-management power.
+class PermissionNotEligibleForGroupError(SnackSalesError):
+    """Raised when a codename is not eligible for the User being managed.
 
-    A non-superuser Administrator must never be able to remove their own
-    effective ``users.permissions`` capability, or the account would have no
-    path back to management without another Administrator's help.
+    The permission services only manage ``Usuario general`` Users, whose
+    legitimate codenames are exactly their group composition
+    (``GENERAL_USER_ELIGIBLE_PERMISSIONS``). Granting any other catalog
+    codename (e.g. ``customers.create``) would silently escalate the target
+    into a second role, so the write is rejected.
     """
 
-    def __init__(self) -> None:
-        """Initialize with a user-facing message."""
+    def __init__(self, codename: str) -> None:
+        """Initialize with a user-facing message naming the codename."""
         super().__init__(
-            "No puede quitarse a sí mismo la gestión de permisos. "
-            "Solo otro administrador puede modificar sus permisos."
+            f"El permiso '{codename}' no puede asignarse a un usuario general."
         )

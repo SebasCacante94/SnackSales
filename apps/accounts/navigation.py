@@ -64,7 +64,7 @@ class SidebarGroup:
 
 OPERATIONAL_NAV: tuple[NavItem, ...] = (
     NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
-    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag"),
+    NavItem("sales.view_own", "Mis ventas", "sales:my_sales", "shopping-bag"),
     NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),
     NavItem("products.view", "Productos", "products:list", "cube"),
 )
@@ -79,7 +79,7 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
         "admin:pricing_pricelist_changelist",
         "tag",
     ),
-    NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag"),
+    NavItem("sales.view_all", "Ventas", "sales:admin_sales_list", "shopping-bag"),
     NavItem("audit.view", "Auditoría", "admin:audit_auditlog_changelist", "document"),
 )
 
@@ -88,17 +88,15 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
 # codename is a stand-in that every Administrator effectively holds; the
 # item only ever renders in the admin catalog, which is selected by role.
 #
-# "Mis ventas" is here because an Administrator can register sales too, and
-# ``sales:created`` sends them to that surface: without the item the
-# post-registration flow ends in a dead end with no navigation out. It reuses
-# ``sales.view`` rather than a new codename - navigation is not a security
-# boundary, and the Administrator already reached every sale through the
-# "Ventas" item next to it.
+# There is no "Nueva venta" or "Mis ventas" here: an Administrator holds
+# neither ``sales.create`` nor the ``sales.*_own`` codenames. Registering and
+# managing their own Sales is the Vendor's job; the Administrator reviews
+# every Sale through ``sales.view_all`` and the "Ventas" item.
 SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
-    NavItem("sales.view", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
-    NavItem("sales.create", "Nueva venta", "sales:create", "plus", "VENTAS"),
-    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag", "VENTAS"),
-    NavItem("sales.view", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"),
+    NavItem("sales.view_all", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
+    NavItem(
+        "sales.view_all", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"
+    ),
     NavItem("products.view", "Productos", "products:admin_list", "cube", "CATÁLOGO"),
     NavItem(
         "price_lists.view",
@@ -127,7 +125,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
 # Sidebar catalog for a Vendor: flat, no categories, vendor-flavoured URLs.
 SIDEBAR_VENDOR_NAV: tuple[NavItem, ...] = (
     NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
-    NavItem("sales.view", "Mis ventas", "sales:my_sales", "shopping-bag"),
+    NavItem("sales.view_own", "Mis ventas", "sales:my_sales", "shopping-bag"),
     NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),
     NavItem("products.view", "Productos", "products:list", "cube"),
 )
