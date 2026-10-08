@@ -81,10 +81,7 @@ from apps.sales.models import (
     SaleItem,
 )
 
-ADMINISTRATOR_GROUP_NAME = "Administrador"
 SALE_ENTITY_TYPE = "sales.sale"
-SALE_UPDATE_CODENAME = "sales.update"
-SALE_CANCEL_CODENAME = "sales.cancel"
 
 
 class SaleItemInput(TypedDict):
@@ -275,26 +272,37 @@ def current_price_for(client: Client, product: Product) -> int | None:
     return resolve_price_or_none(client, product)
 
 
-def is_administrator(user: User) -> bool:
-    """Return whether ``user`` holds administrator powers over sales.
+def _require_sale_authorization(sale: Sale, actor: User, action: str) -> None:
+    """Raise unless ``actor`` may modify/cancel ``sale``.
 
-    An Administrator - the superuser or a member of the ``Administrador``
-    group - may modify or cancel any Sale regardless of which Vendor
-    registered it (FR-021), while a regular Vendor is limited to their own
-    sales (BR-007). The check is done against the effective roles so it
-    keeps working after the permission-catalog ticket (12) later redefines
-    roles on top of Django groups.
+    A Vendor may only modify or cancel Sales they registered (BR-007); an
+    actor holding the corresponding ``sales.*_all`` catalog codename (an
+    Administrator) may act on any Sale (FR-021). The rule is enforced here,
+    in the service, so a Vendor is denied at the service call - not merely
+    because the UI happened to omit the action.
 
     Args:
-        user: The acting User.
+        sale: The Sale being targeted.
+        actor: The acting User.
+        action: The operation's short verb - ``"update"`` or ``"cancel"`` -
+            selecting the ``sales.<action>_own`` / ``sales.<action>_all``
+            codenames.
 
-    Returns:
-        True if the user is a superuser or belongs to the Administrator
-        group; False otherwise.
+    Raises:
+        SaleOperationNotPermittedError: If ``actor`` effectively holds
+            neither the ``*_own`` nor the ``*_all`` codename for ``action``.
+        SaleNotOwnedByVendorError: If ``actor`` holds only the ``*_own``
+            codename and is not the registering Vendor.
     """
-    if user.is_superuser:
-        return True
-    return user.groups.filter(name=ADMINISTRATOR_GROUP_NAME).exists()
+    if has_permission(actor, f"sales.{action}_all"):
+        return
+    if not has_permission(actor, f"sales.{action}_own"):
+        raise SaleOperationNotPermittedError(f"sales.{action}_own")
+    if sale.vendor_id != actor.pk:
+        raise SaleNotOwnedByVendorError(
+            str(sale.pk),
+            actor.get_full_name() or actor.email,
+        )
 
 
 def _validate_quantities(
@@ -327,25 +335,6 @@ def _validate_quantities(
             raise InvalidQuantityError(quantity)
         if quantity > MAX_ITEM_QUANTITY:
             raise QuantityAboveMaximumError(quantity)
-
-
-def _require_permission(actor: User, codename: str) -> None:
-    """Raise unless ``actor`` effectively holds ``codename``.
-
-    Views gate each screen with ``require_catalog_permission``, but the
-    service is the authority: a caller that reaches ``modify_sale`` or
-    ``cancel_sale`` without the catalog codename is denied at the call, not
-    merely because the UI happened to omit the button (AGENTS.md, Section 15).
-
-    Args:
-        actor: The acting User.
-        codename: The catalog codename the operation requires.
-
-    Raises:
-        SaleOperationNotPermittedError: If ``actor`` does not hold it.
-    """
-    if not has_permission(actor, codename):
-        raise SaleOperationNotPermittedError(codename)
 
 
 def _client_snapshot(client: Client) -> dict[str, str]:
@@ -606,29 +595,6 @@ def _next_receipt_number(year: int) -> str:
         return f"{year:04d}-{sequence.last_number:05d}"
 
 
-def _enforce_ownership(sale: Sale, actor: User) -> None:
-    """Raise unless ``actor`` may modify/cancel ``sale``.
-
-    A Vendor may only modify or cancel Sales they registered (BR-007); an
-    Administrator may act on any Sale (FR-021). The rule is enforced here,
-    in the service, so a Vendor is denied at the service call - not merely
-    because the UI happened to omit the action.
-
-    Args:
-        sale: The Sale being targeted.
-        actor: The acting User.
-
-    Raises:
-        SaleNotOwnedByVendorError: If ``actor`` is neither the registering
-            Vendor nor an Administrator.
-    """
-    if sale.vendor_id != actor.pk and not is_administrator(actor):
-        raise SaleNotOwnedByVendorError(
-            str(sale.pk),
-            actor.get_full_name() or actor.email,
-        )
-
-
 def modify_sale(
     *,
     sale: Sale,
@@ -687,9 +653,9 @@ def modify_sale(
 
     Raises:
         SaleOperationNotPermittedError: If ``actor`` does not effectively
-            hold ``sales.update``.
-        SaleNotOwnedByVendorError: If ``actor`` is not the registering
-            Vendor and not an Administrator (BR-007 / FR-021).
+            hold ``sales.update_own`` nor ``sales.update_all``.
+        SaleNotOwnedByVendorError: If ``actor`` holds only the ``*_own``
+            codename and is not the registering Vendor (BR-007 / FR-021).
         CannotModifyCancelledSaleError: If the Sale is already cancelled.
         SaleVersionConflictError: If ``expected_version`` does not match the
             stored version.
@@ -703,8 +669,7 @@ def modify_sale(
         UnresolvablePriceError: If a new Product has no price for the
             Sale's Client (BR-006).
     """
-    _require_permission(actor, SALE_UPDATE_CODENAME)
-    _enforce_ownership(sale, actor)
+    _require_sale_authorization(sale, actor, "update")
     _validate_quantities(items)
 
     with transaction.atomic():
@@ -851,14 +816,13 @@ def cancel_sale(
 
     Raises:
         SaleOperationNotPermittedError: If ``actor`` does not effectively
-            hold ``sales.cancel``.
-        SaleNotOwnedByVendorError: If ``actor`` is not the registering
-            Vendor and not an Administrator (BR-007 / FR-021).
+            hold ``sales.cancel_own`` nor ``sales.cancel_all``.
+        SaleNotOwnedByVendorError: If ``actor`` holds only the ``*_own``
+            codename and is not the registering Vendor (BR-007 / FR-021).
         InvalidCancellationReasonError: If ``reason`` is outside the closed
             vocabulary or ``otro`` carries no note.
     """
-    _require_permission(actor, SALE_CANCEL_CODENAME)
-    _enforce_ownership(sale, actor)
+    _require_sale_authorization(sale, actor, "cancel")
 
     with transaction.atomic():
         locked: Sale = Sale.objects.select_for_update().get(pk=sale.pk)
