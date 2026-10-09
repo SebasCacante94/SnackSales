@@ -25,7 +25,7 @@ urlpatterns = [
     ),
     path(
         "usuarios/<uuid:pk>/editar/",
-        views.UserUpdatePlaceholderView.as_view(),
+        views.UserUpdateView.as_view(),
         name="users_update",
     ),
     path(

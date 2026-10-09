@@ -399,6 +399,51 @@ def update_user(
     return user
 
 
+def update_general_user(
+    user: User,
+    *,
+    email: str,
+    first_name: str,
+    last_name: str,
+    actor: User | None = None,
+) -> User:
+    """Update a General User's identity fields, never its state or privileges.
+
+    Thin wrapper over ``update_user`` for the "Editar usuario" screen
+    (ticket 06): it preserves the existing per-field ``USER_UPDATED`` audit
+    wiring unchanged and keeps the ``update_user`` contract intact for its
+    other consumers (Django Admin). It forces ``is_staff=False`` and
+    ``is_superuser=False`` - a no-op for a General User, which is exactly why
+    it never trips ``PrivilegeChangeNotAllowedError`` even when the actor is
+    a non-superuser - and leaves ``is_active`` untouched: state changes are a
+    separate lifecycle operation routed through ``activate_user`` /
+    ``deactivate_user``.
+
+    Args:
+        user: The persisted User to update.
+        email: The new login email (lowercased and stripped).
+        first_name: The new first name (required).
+        last_name: The new last name (required).
+        actor: The Administrator performing the update.
+
+    Returns:
+        The updated, already-persisted User.
+
+    Raises:
+        UserNameRequiredError: If any required name field is blank after
+            stripping surrounding whitespace.
+    """
+    return update_user(
+        user,
+        email=email,
+        first_name=first_name,
+        last_name=last_name,
+        is_staff=False,
+        is_superuser=False,
+        actor=actor,
+    )
+
+
 def apply_user_permissions(
     user: User,
     *,

@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block title %}Editar {{ target_user.get_full_name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-6">
+    {# ── Header with back link ─────────────────────────────────────── #}
+    <div class="flex items-center justify-between">
+      <a href="{% url 'accounts:users_detail' target_user.pk %}"
+         class="text-sm text-gray-600 hover:text-gray-900">
+        ← Volver al detalle
+      </a>
+    </div>
+
+    {# ── Edit form ─────────────────────────────────────────────────── #}
+    <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-6 space-y-6">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Editar usuario</h2>
+        <p class="mt-2 text-sm text-gray-600">
+          Se editan solo Nombre, Apellido y Correo. La contraseña, el grupo,
+          los permisos y el estado no cambian desde esta pantalla.
+        </p>
+      </div>
+
+      <form method="post" class="space-y-4" novalidate>
+        {% csrf_token %}
+
+        {# ── Nombre ───────────────────────────────────────────────── #}
+        <div>
+          <label for="{{ form.first_name.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            Nombre <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          {{ form.first_name }}
+          {% if form.first_name.errors %}
+            <p class="mt-1 text-sm text-red-600" role="alert">
+              {{ form.first_name.errors.0 }}
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Apellido ─────────────────────────────────────────────── #}
+        <div>
+          <label for="{{ form.last_name.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            Apellido <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          {{ form.last_name }}
+          {% if form.last_name.errors %}
+            <p class="mt-1 text-sm text-red-600" role="alert">
+              {{ form.last_name.errors.0 }}
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Correo electrónico ────────────────────────────────────── #}
+        <div>
+          <label for="{{ form.email.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            Correo electrónico <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          {{ form.email }}
+          <p class="mt-1 text-sm text-amber-700">Si cambias el correo, los enlaces de activación que ya hayas copiado dejarán de funcionar.</p>
+          {% if form.email.errors %}
+            <p class="mt-1 text-sm text-red-600" role="alert">
+              {{ form.email.errors.0 }}
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Actions ───────────────────────────────────────────────── #}
+        <div class="pt-4 border-t border-gray-200 flex justify-end gap-3">
+          <a href="{% url 'accounts:users_detail' target_user.pk %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Guardar cambios
+          </button>
+        </div>
+      </form>
+    </section>
+  </div>
+{% endblock %}

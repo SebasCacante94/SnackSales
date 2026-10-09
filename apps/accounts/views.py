@@ -4,6 +4,8 @@ Login, logout, password reset, the vendor dashboard, and the
 permission-management screen.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from functools import reduce
@@ -62,6 +64,7 @@ from apps.accounts.services import (
     apply_user_status_filter,
     create_general_user,
     general_user_queryset,
+    update_general_user,
     user_status,
 )
 from apps.audit.models import AuditLog
@@ -537,18 +540,112 @@ class UserCreateForm(forms.Form):
         return value
 
 
+class UserUpdateForm(UserCreateForm):
+    """Form for editing a General User's identity fields (ticket 06).
+
+    Reuses the create form's three fields and name cleaners unchanged. Only
+    Nombre, Apellido and Correo are editable and they are preloaded from the
+    target. Password, group, permissions and state (``is_active``) are never
+    form fields, so a tampered POST carrying them is ignored by binding and
+    can never change them from this screen - the service
+    ``update_general_user`` forces the privilege flags and never rewrites
+    ``is_active``.
+
+    ``instance`` is the persisted target only to exclude it from the
+    email-uniqueness check; the form never persists through the model.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        instance: User | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Bind the form and remember the target for the uniqueness check."""
+        super().__init__(*args, **kwargs)
+        self.instance = instance
+
+    def clean_email(self) -> str:
+        """Ensure the email is unique among Users other than the target."""
+        email = str(self.cleaned_data["email"]).strip().lower()
+        duplicates = User.objects.filter(email__iexact=email)
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise forms.ValidationError(
+                "Ya existe un usuario con este correo electrónico."
+            )
+        return email
+
+
 @method_decorator(USER_UPDATE_PERMISSION, name="dispatch")
-class UserUpdatePlaceholderView(View):
-    """Placeholder for ``accounts:users_update`` (ticket 06)."""
+class UserUpdateView(View):
+    """Edit a General User's identity fields (ticket 06).
+
+    Requires ``users.update`` (the backend is the barrier; the "Editar"
+    button in the detail page is only a convenience affordance). The shared
+    target guard (``_load_general_user``) 404s for anything that is not a
+    manageable General User - Administrators, superusers, the actor and
+    unknown UUIDs alike. GET preloads Nombre/Apellido/Correo; POST persists
+    them through ``update_general_user`` and then PRGs to the detail screen
+    with a success message. A tampered POST carrying ``is_active``,
+    ``is_staff``/``is_superuser`` or group/permission fields is ignored -
+    those are not form fields, and the service forces the privilege flags
+    while never touching ``is_active``. Invalid submissions re-render the
+    same page with inline errors, values preserved.
+    """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the edit placeholder for a manageable General User."""
+        """Render the edit form preloaded with the target's current values."""
         target = _load_general_user(pk, cast(User, request.user))
-        return _render_user_stub(
+        return self._render(
             request,
-            "Editar usuario",
-            f"La edición de {target.get_full_name()} estará disponible próximamente.",
+            target,
+            UserUpdateForm(
+                instance=target,
+                initial=_user_form_initial(target),
+            ),
         )
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Persist the edit and PRG, or re-render with inline form errors."""
+        target = _load_general_user(pk, cast(User, request.user))
+        form = UserUpdateForm(request.POST, instance=target)
+        if not form.is_valid():
+            return self._render(request, target, form)
+        update_general_user(
+            target,
+            email=form.cleaned_data["email"],
+            first_name=form.cleaned_data["first_name"],
+            last_name=form.cleaned_data["last_name"],
+            actor=cast(User, request.user),
+        )
+        messages.success(request, "Usuario actualizado correctamente.")
+        return redirect("accounts:users_detail", pk=target.pk)
+
+    @staticmethod
+    def _render(
+        request: HttpRequest, target: User, form: UserUpdateForm
+    ) -> HttpResponse:
+        """Render the update page for GET or a rejected POST."""
+        return render(
+            request,
+            "accounts/user_update.html",
+            {
+                **_shell_context(request, "Editar usuario"),
+                "target_user": target,
+                "form": form,
+            },
+        )
+
+
+def _user_form_initial(target: User) -> dict[str, str]:
+    """Return the target's editable identity values for form preloading."""
+    return {
+        "first_name": target.first_name,
+        "last_name": target.last_name,
+        "email": target.email,
+    }
 
 
 @method_decorator(USER_LIST_PERMISSION, name="dispatch")

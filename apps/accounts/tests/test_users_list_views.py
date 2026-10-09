@@ -25,28 +25,14 @@ from django.urls import reverse
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.services import UserStatus
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.http_auth import _admin_with, _login
 from apps.accounts.views import UserListState
-
-PASSWORD = "password123"
 
 pytestmark = pytest.mark.django_db
 
 # A permission every General User may be revoked from; used as an override
 # target because the Permisos column counts overrides, not their subject.
 OVERRIDE_CODENAMES = ("products.view", "customers.view")
-
-
-def _admin_with(*codenames: str) -> User:
-    """Return a non-superuser Administrator holding exactly ``codenames``."""
-    admin = cast(User, AdminFactory(is_superuser=False))
-    admin.user_permissions.add(*Permission.objects.filter(codename__in=codenames))
-    return admin
-
-
-def _login(user: User) -> Client:
-    http = Client()
-    assert http.login(email=user.email, password=PASSWORD)
-    return http
 
 
 def _pending_invitation_user() -> User:
