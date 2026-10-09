@@ -20,7 +20,7 @@ urlpatterns = [
     path("usuarios/", views.UserListView.as_view(), name="users_list"),
     path(
         "usuarios/nuevo/",
-        views.UserCreatePlaceholderView.as_view(),
+        views.UserCreateView.as_view(),
         name="users_create",
     ),
     path(
@@ -40,7 +40,7 @@ urlpatterns = [
     ),
     path(
         "usuarios/<uuid:pk>/",
-        views.UserDetailPlaceholderView.as_view(),
+        views.UserDetailView.as_view(),
         name="users_detail",
     ),
     # Password reset

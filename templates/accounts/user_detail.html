@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+
+{% block title %}Detalle de {{ target_user.get_full_name }} - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-3xl mx-auto space-y-6">
+    {# ── Header with back link ─────────────────────────────────────── #}
+    <div class="flex items-center justify-between">
+      <a href="{% url 'accounts:users_list' %}"
+         class="text-sm text-gray-600 hover:text-gray-900">
+        ← Volver a la gestión de usuarios
+      </a>
+      <div class="flex items-center gap-3">
+        {% if can_update %}
+          <a href="{% url 'accounts:users_update' target_user.pk %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Editar
+          </a>
+        {% endif %}
+        {% if can_manage_permissions %}
+          <a href="{% url 'accounts:user_permissions' target_user.pk %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Gestionar permisos
+          </a>
+        {% endif %}
+        {% if status == "pending_invitation" and can_view_audit %}
+          <a href="{% url 'accounts:users_activation' target_user.pk %}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Copiar enlace de activación
+          </a>
+        {% endif %}
+      </div>
+    </div>
+
+    {# ── User card ─────────────────────────────────────────────────── #}
+    <section id="user-detail-root" class="rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="px-6 py-4 border-b border-gray-200">
+        <div class="flex flex-wrap items-baseline justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-semibold text-gray-900">{{ target_user.get_full_name }}</h2>
+            <p class="text-sm text-gray-500">{{ target_user.email }}</p>
+          </div>
+          <div class="flex items-center gap-2">
+            {% if status == "active" %}
+              <span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-sm font-medium text-green-800">Activo</span>
+            {% elif status == "pending_invitation" %}
+              <span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">Invitación pendiente</span>
+            {% else %}
+              <span class="inline-flex rounded-full bg-gray-200 px-3 py-1 text-sm font-medium text-gray-700">Inactivo</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="p-6 space-y-4">
+        {# ── Identity fields ────────────────────────────────────────── #}
+        <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Nombre</dt>
+            <dd class="mt-1 text-sm text-gray-900">{{ target_user.first_name }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Apellido</dt>
+            <dd class="mt-1 text-sm text-gray-900">{{ target_user.last_name }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Correo</dt>
+            <dd class="mt-1 text-sm text-gray-900">{{ target_user.email }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Fecha de creación</dt>
+            <dd class="mt-1 text-sm text-gray-900">{{ target_user.date_joined|date:"d/m/Y H:i" }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Estado</dt>
+            <dd class="mt-1 text-sm text-gray-900">{{ status.label }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Último acceso</dt>
+            <dd class="mt-1 text-sm text-gray-900">
+              {% if target_user.last_login %}
+                {{ target_user.last_login|date:"d/m/Y H:i" }}
+              {% else %}
+                <span class="text-gray-500">Nunca</span>
+              {% endif %}
+            </dd>
+          </div>
+        </dl>
+
+        {# ── Revocation summary ────────────────────────────────────── #}
+        <div class="pt-4 border-t border-gray-200">
+          <h3 class="text-lg font-medium text-gray-900">Permisos revocados</h3>
+          {% if has_revocations %}
+            <p class="mt-2 text-sm text-gray-600">
+              Este usuario tiene {{ revocations|length }} permiso{{ revocations|pluralize }} revocado{{ revocations|pluralize:"s" }} de forma individual:
+            </p>
+            <dl class="mt-4 space-y-3">
+              {% for rev in revocations %}
+                <div class="flex flex-wrap items-start gap-3">
+                  <dt class="flex-shrink-0 w-full sm:w-48 text-sm font-medium text-gray-900">
+                    {{ rev.name }} <span class="text-gray-400">({{ rev.codename }})</span>
+                  </dt>
+                  <dd class="flex-1 text-sm text-gray-600">
+                    Revocado el {{ rev.created_at|date:"d/m/Y H:i" }}
+                    {% if rev.author %}
+                      por {{ rev.author.get_full_name|default:rev.author.email }}
+                    {% else %}
+                      (autor no disponible)
+                    {% endif %}
+                  </dd>
+                </div>
+              {% endfor %}
+            </dl>
+          {% else %}
+            <p class="mt-2 text-sm text-gray-600">
+              Usa los permisos por defecto de Usuario general.
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Audit link ────────────────────────────────────────────── #}
+        {% if can_view_audit %}
+          <div class="pt-4 border-t border-gray-200">
+            <a href="{% url 'admin:audit_auditlog_changelist' %}?user__id__exact={{ target_user.pk }}"
+               hx-boost="false"
+               class="inline-flex items-center text-sm text-blue-600 hover:text-blue-700">
+              <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+              </svg>
+              Ver historial de cambios en Auditoría
+            </a>
+          </div>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+{% endblock %}

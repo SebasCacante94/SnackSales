@@ -188,6 +188,60 @@ def create_user(
     return user
 
 
+def create_general_user(
+    *,
+    email: str,
+    first_name: str,
+    last_name: str,
+    actor: User | None = None,
+) -> User:
+    """Create a new General User (Vendor) with an unusable password and audit.
+
+    The account is created active but with an unusable password, so it enters
+    the "Invitación pendiente" state. The user is assigned to the
+    ``Usuario general`` group which carries the base Vendor catalog
+    permissions. No password is generated or exposed; the created user must
+    activate their account via the activation link flow.
+
+    Args:
+        email: Login email (lowercased and stripped, must be unique).
+        first_name: Required first name.
+        last_name: Required last name.
+        actor: The Administrator performing the creation.
+
+    Returns:
+        The newly created, already-persisted User in the "Invitación pendiente"
+        state (active, unusable password, member of ``Usuario general``).
+
+    Raises:
+        UserNameRequiredError: If any required name field is blank after
+            stripping surrounding whitespace.
+    """
+    stripped_first_name = first_name.strip()
+    stripped_last_name = last_name.strip()
+    if not stripped_first_name or not stripped_last_name:
+        raise UserNameRequiredError()
+
+    user = User()
+    user.email = email.strip().lower()
+    user.first_name = stripped_first_name
+    user.last_name = stripped_last_name
+    user.is_active = True
+    user.set_unusable_password()
+
+    default_group = Group.objects.get(name=DEFAULT_GROUP_NAME)
+    with transaction.atomic():
+        user.save()
+        user.groups.add(default_group)
+        log_action(
+            user=actor,
+            action=AuditLog.Action.USER_CREATED,
+            entity_type=USER_ENTITY_TYPE,
+            entity_id=user.pk,
+        )
+    return user
+
+
 def deactivate_user(user: User, *, actor: User | None = None) -> User:
     """Soft-deactivate a User so they cannot log in anymore.
 

@@ -12,6 +12,7 @@ from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+from django import forms
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
@@ -36,7 +37,7 @@ from apps.accounts.exceptions import (
     PermissionNotInCatalogError,
 )
 from apps.accounts.forms import LoginForm, PermissionActionForm
-from apps.accounts.models import User
+from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import (
     ADMIN_MODULE_NAV,
     OPERATIONAL_NAV,
@@ -45,6 +46,7 @@ from apps.accounts.navigation import (
     sidebar_groups_for,
 )
 from apps.accounts.permissions import (
+    CATALOG_PERMISSION_NAMES,
     PERMISSIONS_MANAGEMENT_CODENAME,
     PermissionState,
     ViewDecorator,
@@ -58,9 +60,11 @@ from apps.accounts.permissions import (
 from apps.accounts.services import (
     UserStatus,
     apply_user_status_filter,
+    create_general_user,
     general_user_queryset,
     user_status,
 )
+from apps.audit.models import AuditLog
 from apps.reports.services import dashboard_metrics
 
 SECTION_TITLES = {
@@ -367,31 +371,170 @@ def _render_user_stub(
     )
 
 
-@method_decorator(USER_CREATE_PERMISSION, name="dispatch")
-class UserCreatePlaceholderView(View):
-    """Placeholder for ``accounts:users_create`` (ticket 05)."""
-
-    def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the create-user placeholder."""
-        return _render_user_stub(
-            request,
-            "Nuevo usuario",
-            "La pantalla de alta de usuario estará disponible próximamente.",
-        )
-
-
 @method_decorator(USER_LIST_PERMISSION, name="dispatch")
-class UserDetailPlaceholderView(View):
-    """Placeholder for ``accounts:users_detail`` (ticket 04)."""
+class UserDetailView(View):
+    """Read-only detail of a manageable General User (ticket 04).
+
+    Requires ``users.view``. The target guard (``_load_general_user``) 404s
+    for non-General Users, superusers, Administrators and the actor.
+    Displays identity fields, derived state badge, permission-aware actions
+    and a revocation summary with optional audit author links.
+    """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the detail placeholder for a manageable General User."""
-        target = _load_general_user(pk, cast(User, request.user))
-        return _render_user_stub(
-            request,
-            "Detalle de usuario",
-            f"El detalle de {target.get_full_name()} estará disponible próximamente.",
+        """Render the detail screen for a manageable General User."""
+        actor = cast(User, request.user)
+        target = _load_general_user(pk, actor)
+        status = user_status(target)
+
+        # Permission checks for action buttons
+        can_update = has_permission(actor, "users.update")
+        can_manage_permissions = has_permission(actor, "users.permissions")
+        can_deactivate = has_permission(actor, "users.deactivate")
+        can_view_audit = has_permission(actor, "audit.view")
+
+        # Build revocation summary with audit author (no N+1)
+        # We prefetch the overrides and their permissions in one query,
+        # then attach the latest audit author per revoked permission.
+        overrides = (
+            UserPermissionOverride.objects.filter(user=target)
+            .select_related("permission")
+            .order_by("permission__codename")
         )
+
+        revocations = []
+        if overrides:
+            # Fetch audit authors for these revocations in a single query
+            # AuditLog rows for PERMISSION_CHANGED with field="permission.<codename>"
+            audit_logs = AuditLog.objects.filter(
+                action=AuditLog.Action.PERMISSION_CHANGED,
+                entity_type="accounts.user",
+                entity_id=target.pk,
+                field__in=[f"permission.{o.permission.codename}" for o in overrides],
+            ).order_by("field", "-created_at")
+
+            # Map field -> first (latest) audit log user
+            audit_authors: dict[str, User | None] = {}
+            for log in audit_logs:
+                if log.field is not None and log.field not in audit_authors:
+                    audit_authors[log.field] = log.user
+
+            for override in overrides:
+                field_key = f"permission.{override.permission.codename}"
+                revocations.append(
+                    {
+                        "codename": override.permission.codename,
+                        "name": CATALOG_PERMISSION_NAMES.get(
+                            override.permission.codename, override.permission.codename
+                        ),
+                        "created_at": override.created_at,
+                        "author": audit_authors.get(field_key),
+                    }
+                )
+
+        context = {
+            **_shell_context(request, f"Detalle de {target.get_full_name()}"),
+            "target_user": target,
+            "status": status,
+            "can_update": can_update,
+            "can_manage_permissions": can_manage_permissions,
+            "can_deactivate": can_deactivate,
+            "can_view_audit": can_view_audit,
+            "revocations": revocations,
+            "has_revocations": bool(revocations),
+        }
+        return render(request, "accounts/user_detail.html", context)
+
+
+@method_decorator(USER_CREATE_PERMISSION, name="dispatch")
+class UserCreateView(View):
+    """Create a new General User (Vendor) via invitation (ticket 05).
+
+    Requires ``users.create``. Renders a form with Nombre, Apellido and Correo
+    (all required, email unique). No password, group or permission fields.
+    On success, creates the user via ``create_general_user`` (active, unusable
+    password, assigned to ``Usuario general`` group, ``USER_CREATED`` audit)
+    and PRGs to the detail screen with a success message.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the create-user form."""
+        context = {
+            **_shell_context(request, "Nuevo usuario"),
+            "form": UserCreateForm(),
+        }
+        return render(request, "accounts/user_create.html", context)
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Process the create-user form."""
+        actor = cast(User, request.user)
+        form = UserCreateForm(request.POST)
+        if form.is_valid():
+            user = create_general_user(
+                email=form.cleaned_data["email"],
+                first_name=form.cleaned_data["first_name"],
+                last_name=form.cleaned_data["last_name"],
+                actor=actor,
+            )
+            messages.success(
+                request,
+                f"Usuario {user.get_full_name()} creado correctamente. "
+                "Está en estado 'Invitación pendiente'.",
+            )
+            return redirect("accounts:users_detail", pk=user.pk)
+        context = {
+            **_shell_context(request, "Nuevo usuario"),
+            "form": form,
+        }
+        return render(request, "accounts/user_create.html", context)
+
+
+class UserCreateForm(forms.Form):
+    """Form for creating a new General User (invitation flow).
+
+    Validates required Nombre, Apellido and unique Correo. No password field;
+    the service sets an unusable password.
+    """
+
+    first_name = forms.CharField(
+        label="Nombre",
+        max_length=150,
+        required=True,
+        widget=forms.TextInput(attrs={"autofocus": True}),
+    )
+    last_name = forms.CharField(
+        label="Apellido",
+        max_length=150,
+        required=True,
+    )
+    email = forms.EmailField(
+        label="Correo electrónico",
+        required=True,
+        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
+    )
+
+    def clean_email(self) -> str:
+        """Ensure the email is unique."""
+        email = str(self.cleaned_data["email"]).strip().lower()
+        if User.objects.filter(email__iexact=email).exists():
+            raise forms.ValidationError(
+                "Ya existe un usuario con este correo electrónico."
+            )
+        return email
+
+    def clean_first_name(self) -> str:
+        """Ensure first_name is not blank after stripping."""
+        value = str(self.cleaned_data["first_name"]).strip()
+        if not value:
+            raise forms.ValidationError("El nombre es obligatorio.")
+        return value
+
+    def clean_last_name(self) -> str:
+        """Ensure last_name is not blank after stripping."""
+        value = str(self.cleaned_data["last_name"]).strip()
+        if not value:
+            raise forms.ValidationError("El apellido es obligatorio.")
+        return value
 
 
 @method_decorator(USER_UPDATE_PERMISSION, name="dispatch")
