@@ -15,10 +15,33 @@ urlpatterns = [
     path("login/", views.LoginView.as_view(), name="login"),
     path("cerrar-sesion/", views.LogoutView.as_view(), name="logout"),
     path("panel/", views.DashboardView.as_view(), name="dashboard"),
+    # Gestión de usuarios (custom Administrator surface). Specific sub-routes
+    # are declared before the bare detail route so they are never swallowed.
+    path("usuarios/", views.UserListView.as_view(), name="users_list"),
+    path(
+        "usuarios/nuevo/",
+        views.UserCreatePlaceholderView.as_view(),
+        name="users_create",
+    ),
+    path(
+        "usuarios/<uuid:pk>/editar/",
+        views.UserUpdatePlaceholderView.as_view(),
+        name="users_update",
+    ),
+    path(
+        "usuarios/<uuid:pk>/activacion/",
+        views.UserActivationPlaceholderView.as_view(),
+        name="users_activation",
+    ),
     path(
         "usuarios/<uuid:pk>/permisos/",
         views.UserPermissionsView.as_view(),
         name="user_permissions",
+    ),
+    path(
+        "usuarios/<uuid:pk>/",
+        views.UserDetailPlaceholderView.as_view(),
+        name="users_detail",
     ),
     # Password reset
     path(

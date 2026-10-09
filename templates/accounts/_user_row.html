@@ -1,0 +1,62 @@
+<tr id="user-row-{{ row.user.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
+  <td class="px-3 py-2">
+    <a href="{% url 'accounts:users_detail' row.user.pk %}"
+       class="font-medium text-gray-900 hover:text-blue-600">
+      {{ row.user.get_full_name|default:row.user.email }}
+    </a>
+  </td>
+  <td class="px-3 py-2 text-gray-600">{{ row.user.email }}</td>
+  <td class="px-3 py-2">
+    {% if row.status == "active" %}
+      <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
+    {% elif row.status == "pending_invitation" %}
+      <span class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">Invitación pendiente</span>
+    {% else %}
+      <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Inactivo</span>
+    {% endif %}
+  </td>
+  <td class="px-3 py-2 text-gray-600">
+    {% if row.user.revoked_count %}{{ row.user.revoked_count }} revocado{{ row.user.revoked_count|pluralize:"s" }}{% endif %}
+  </td>
+  <td class="px-3 py-2">
+    <div class="flex flex-wrap items-center gap-2">
+      {% if can_view %}
+        <a href="{% url 'accounts:users_detail' row.user.pk %}"
+           class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Ver</a>
+      {% endif %}
+      {% if can_update %}
+        <a href="{% url 'accounts:users_update' row.user.pk %}"
+           class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Editar</a>
+      {% endif %}
+      {% if can_manage_permissions %}
+        <a href="{% url 'accounts:user_permissions' row.user.pk %}"
+           class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Gestionar permisos</a>
+      {% endif %}
+      {% if row.status == "pending_invitation" and can_view %}
+        <a href="{% url 'accounts:users_activation' row.user.pk %}"
+           class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Copiar enlace de activación</a>
+      {% endif %}
+      {% if can_deactivate %}
+        {% comment %}
+          The state action is rendered but not yet wired: the HTMX toggle
+          endpoint and its confirmation belong to ticket 07, which swaps this
+          button for the shared modal trigger. Until then it carries the
+          stable hook and does nothing.
+        {% endcomment %}
+        {% if row.status == "inactive" %}
+          <button type="button"
+                  data-user-status-toggle
+                  data-user-status-action="activate"
+                  data-user-status-target="#user-row-{{ row.user.pk }}"
+                  class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Activar</button>
+        {% else %}
+          <button type="button"
+                  data-user-status-toggle
+                  data-user-status-action="deactivate"
+                  data-user-status-target="#user-row-{{ row.user.pk }}"
+                  class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Desactivar</button>
+        {% endif %}
+      {% endif %}
+    </div>
+  </td>
+</tr>

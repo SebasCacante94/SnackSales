@@ -151,7 +151,7 @@ class TestUserPermissionsViewShellContext:
         sidebar_nav = response.context["sidebar_nav"]
         assert isinstance(sidebar_nav, tuple)
         assert len(sidebar_nav) > 0
-        assert response.context["active_nav"] == "admin:accounts_user_changelist"
+        assert response.context["active_nav"] == "accounts:users_list"
         assert "Juan" in response.context["page_title"]
         assert "Pérez" in response.context["page_title"]
 

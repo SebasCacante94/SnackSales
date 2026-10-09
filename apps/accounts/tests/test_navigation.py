@@ -91,6 +91,14 @@ class TestAdminModuleNav:
 
         assert url_names["Listas de precios"] == ("admin:pricing_pricelist_changelist")
 
+    def test_usuarios_module_card_points_to_users_list(self) -> None:
+        """User management moves into the shell (ticket 03): the module grid
+        and the sidebar converge on the custom list, not the Admin changelist.
+        """
+        url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
+
+        assert url_names["Usuarios"] == "accounts:users_list"
+
     def test_usuario_general_holds_only_permitted_module_items(
         self, usuario_general: User
     ) -> None:
@@ -179,6 +187,12 @@ class TestNavItemFields:
         labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
 
         assert labels["Listas de precios"] == "pricing:admin_list"
+
+    def test_sidebar_usuarios_points_to_users_list(self) -> None:
+        """User management stays inside the shell (ticket 03)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Usuarios"] == "accounts:users_list"
 
 
 class TestSidebarGroups:

@@ -4,14 +4,21 @@ Login, logout, password reset, the vendor dashboard, and the
 permission-management screen.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+from functools import reduce
+from operator import or_
 from typing import Any, cast
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
+from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.paginator import Paginator
+from django.db.models import Count, Q, QuerySet
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -19,7 +26,8 @@ from django.http import (
     HttpResponseForbidden,
 )
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
+from django.utils.decorators import method_decorator
 from django.views import View
 
 from apps.accounts.exceptions import (
@@ -39,11 +47,19 @@ from apps.accounts.navigation import (
 from apps.accounts.permissions import (
     PERMISSIONS_MANAGEMENT_CODENAME,
     PermissionState,
+    ViewDecorator,
     clear_user_permission,
     has_permission,
     permission_states,
+    require_catalog_permission,
     restore_user_permission,
     set_user_permission,
+)
+from apps.accounts.services import (
+    UserStatus,
+    apply_user_status_filter,
+    general_user_queryset,
+    user_status,
 )
 from apps.reports.services import dashboard_metrics
 
@@ -74,6 +90,337 @@ def _group_states_by_section(
         else:
             sections.append((prefix, title, [state]))
     return sections
+
+
+# ── Gestión de usuarios (custom Administrator surface) ──────────────────────
+#
+# The module leaves Django Admin the same way Clients (ADR 0007), Products
+# (ADR 0008) and Price Lists (ADR 0009) did, and it manages exclusively
+# General Users: Administrators and superusers are never a target. The
+# derived-state and queryset predicates that make that shared by every
+# screen live in ``services.py`` (ticket 01); these views only read, render,
+# and let each entry carry its own catalog codename.
+
+ACTIVE_NAV = "accounts:users_list"
+
+USERS_LIST_PAGE_SIZE = 10
+DEFAULT_USER_STATUS = "activos"
+
+# The search field set: the fields an Administrator identifies a person by,
+# combined token-AND by ``_token_query``.
+USER_SEARCH_FIELDS: tuple[str, ...] = ("first_name", "last_name", "email")
+
+# (value, Spanish label) for the status filter select; "activos" is default.
+USER_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("activos", "Activos"),
+    ("inactivos", "Inactivos"),
+    ("pendientes", "Invitación pendiente"),
+    ("todos", "Todos"),
+)
+
+# Each query-string status maps to the shared derived-state predicate, so the
+# list, the badges and the detail screen speak one vocabulary; "todos" is no
+# narrowing.
+USER_STATUS_FILTERS: dict[str, UserStatus | None] = {
+    "activos": UserStatus.ACTIVE,
+    "inactivos": UserStatus.INACTIVE,
+    "pendientes": UserStatus.PENDING_INVITATION,
+    "todos": None,
+}
+
+USER_LIST_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("users.view"),
+]
+
+USER_CREATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("users.create"),
+]
+
+USER_UPDATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("users.update"),
+]
+
+
+def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
+    """Build the Application Shell context shared by the Usuarios views.
+
+    Every screen of the module declares the same ``active_nav`` - the
+    ``Usuarios`` sidebar item - so the highlight is an exact-match reflection
+    of one value, never a URL heuristic (ADR 0006).
+    """
+    user = cast(User, request.user)
+    return {
+        "sidebar_nav": sidebar_groups_for(user),
+        "active_nav": ACTIVE_NAV,
+        "page_title": page_title,
+    }
+
+
+def _token_query(token: str, fields: tuple[str, ...]) -> Q:
+    """Return the combined ``icontains`` OR for one token across ``fields``."""
+    return reduce(or_, (Q(**{f"{field}__icontains": token}) for field in fields))
+
+
+@dataclass(frozen=True, slots=True)
+class UserListState:
+    """The canonical query-string state of the Usuarios table.
+
+    Only three keys, because the list offers no column sorting in v1: ``q``
+    (search), ``status`` and ``page``. Every interaction preserves this state,
+    so a fresh GET with the same query string restores the same table and the
+    screen holds no server-side state at all.
+    """
+
+    q: str = ""
+    status: str = DEFAULT_USER_STATUS
+    page: str = "1"
+
+    def query(self, **overrides: str) -> str:
+        """Return the URL-encoded query string for this state, with overrides.
+
+        ``status`` is always serialized so the URL is self-describing; an
+        empty ``q`` and a default ``page`` of 1 are omitted because a fresh
+        GET restores them. Pagination links pass ``page`` as an override, so
+        they survive; the search and filter forms submit neither, which is
+        what resets pagination to page 1 on any search/filter change. The
+        "Limpiar filtros" link points at the bare URL.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        parts: list[tuple[str, str]] = []
+        if data["q"]:
+            parts.append(("q", data["q"]))
+        parts.append(("status", data["status"]))
+        if data["page"] != "1":
+            parts.append(("page", data["page"]))
+        return urlencode(parts)
+
+    def url(self, **overrides: str) -> str:
+        """Return the absolute ``accounts:users_list`` URL for this state."""
+        query = self.query(**overrides)
+        base = reverse("accounts:users_list")
+        return f"{base}?{query}" if query else base
+
+
+@dataclass(frozen=True, slots=True)
+class UserListRow:
+    """One table row: a General User plus the derived state shown for it.
+
+    The single presentation-side shape behind every row render, so the badge
+    and the action matrix cannot disagree: the state is derived once through
+    ``user_status`` and carried alongside the User instead of being
+    re-derived in the template.
+    """
+
+    user: User
+    status: UserStatus
+
+
+def _pagination_links(
+    paginator: Paginator[Any], current_page: int, url: Callable[..., str]
+) -> list[dict[str, Any]]:
+    """Return the template-ready page links of ``paginator``.
+
+    Every link preserves the list's own query-string state (each screen passes
+    its own ``state.url`` as the builder), and the ellipsis marker is flagged
+    instead of rendered because a disabled ellipsis is a dead control.
+    """
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            links.append(
+                {
+                    "number": item,
+                    "href": url(page=str(item)),
+                    "is_current": item == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
+
+
+def _parse_user_list_state(request: HttpRequest) -> UserListState:
+    """Build the canonical list state from a GET query string.
+
+    An unknown ``status`` and a non-numeric ``page`` fall back to their
+    defaults, so a junk parameter is never echoed back into the list's links.
+    """
+    get = request.GET
+    status = get.get("status", DEFAULT_USER_STATUS)
+    if status not in USER_STATUS_FILTERS:
+        status = DEFAULT_USER_STATUS
+    page = get.get("page", "1")
+    return UserListState(
+        q=get.get("q", "").strip(),
+        status=status,
+        page=page if page.isdigit() else "1",
+    )
+
+
+def _admin_list_queryset(state: UserListState, actor: User) -> QuerySet[User]:
+    """Return the filtered, deterministically ordered General User queryset.
+
+    Built on the shared helpers: ``general_user_queryset`` restricts to
+    manageable General Users and excludes the actor, and
+    ``apply_user_status_filter`` narrows by the one derived-state predicate.
+    ``revoked_count`` is annotated so the Permisos column costs no query per
+    row; ordering is by email with ``pk`` as a tie-breaker so pagination is
+    stable.
+    """
+    queryset = apply_user_status_filter(
+        general_user_queryset(actor=actor), USER_STATUS_FILTERS[state.status]
+    )
+    for token in state.q.split():
+        queryset = queryset.filter(_token_query(token, USER_SEARCH_FIELDS))
+    return queryset.annotate(revoked_count=Count("permission_overrides")).order_by(
+        "email", "pk"
+    )
+
+
+def _load_general_user(pk: UUID, actor: User) -> User:
+    """Return the manageable General User ``pk``, or 404.
+
+    ``general_user_queryset`` already excludes non-General Users, superusers,
+    Administrators and the actor, so this single lookup is the module's shared
+    target guard: every target route 404s for anything else, and never
+    confuses "not manageable" with "not permitted" (the gate is separate).
+    """
+    return get_object_or_404(general_user_queryset(actor=actor), pk=pk)
+
+
+@method_decorator(USER_LIST_PERMISSION, name="dispatch")
+class UserListView(View):
+    """Administrator "Gestión de usuarios" table in the Application Shell.
+
+    Fully query-string driven (``q``, ``status``, ``page``): a fresh GET
+    restores the same table, so the view holds no server-side state. Reading
+    requires ``users.view``; every row entry carries its own codename
+    (``users.update``, ``users.permissions``, ``users.deactivate``), so module
+    access never enables an operation by itself.
+    """
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the filtered, paginated Administrator user table."""
+        actor = cast(User, request.user)
+        state = _parse_user_list_state(request)
+        paginator = Paginator(_admin_list_queryset(state, actor), USERS_LIST_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
+        # The state is derived once per visible row through the shared helper,
+        # so the badge, the action matrix and the detail screen never
+        # re-derive ``is_active`` + ``has_usable_password`` independently.
+        rows = [
+            UserListRow(user=person, status=user_status(person))
+            for person in page_obj.object_list
+        ]
+        context = {
+            **_shell_context(request, "Gestión de usuarios"),
+            "q": state.q,
+            "status": state.status,
+            "rows": rows,
+            "page_obj": page_obj,
+            "status_choices": USER_STATUS_CHOICES,
+            "page_links": _pagination_links(paginator, page_obj.number, state.url),
+            "previous_url": (
+                state.url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                state.url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
+            "clear_url": reverse("accounts:users_list"),
+            "total_count": paginator.count,
+            "catalog_empty": not general_user_queryset(actor=actor).exists(),
+            "can_create": has_permission(actor, "users.create"),
+            "can_view": has_permission(actor, "users.view"),
+            "can_update": has_permission(actor, "users.update"),
+            "can_manage_permissions": has_permission(actor, "users.permissions"),
+            "can_deactivate": has_permission(actor, "users.deactivate"),
+        }
+        return render(request, "accounts/user_list.html", context)
+
+
+def _render_user_stub(
+    request: HttpRequest, page_title: str, message: str
+) -> HttpResponse:
+    """Render the in-shell placeholder for a Usuarios screen not yet built.
+
+    The list links to create/detail/edit/activation; those screens land in
+    later tickets, so each gets a real route and gate now and a placeholder
+    body, exactly as the Clients list did when it left Django Admin.
+    """
+    return render(
+        request,
+        "accounts/stub.html",
+        {**_shell_context(request, page_title), "message": message},
+    )
+
+
+@method_decorator(USER_CREATE_PERMISSION, name="dispatch")
+class UserCreatePlaceholderView(View):
+    """Placeholder for ``accounts:users_create`` (ticket 05)."""
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the create-user placeholder."""
+        return _render_user_stub(
+            request,
+            "Nuevo usuario",
+            "La pantalla de alta de usuario estará disponible próximamente.",
+        )
+
+
+@method_decorator(USER_LIST_PERMISSION, name="dispatch")
+class UserDetailPlaceholderView(View):
+    """Placeholder for ``accounts:users_detail`` (ticket 04)."""
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the detail placeholder for a manageable General User."""
+        target = _load_general_user(pk, cast(User, request.user))
+        return _render_user_stub(
+            request,
+            "Detalle de usuario",
+            f"El detalle de {target.get_full_name()} estará disponible próximamente.",
+        )
+
+
+@method_decorator(USER_UPDATE_PERMISSION, name="dispatch")
+class UserUpdatePlaceholderView(View):
+    """Placeholder for ``accounts:users_update`` (ticket 06)."""
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the edit placeholder for a manageable General User."""
+        target = _load_general_user(pk, cast(User, request.user))
+        return _render_user_stub(
+            request,
+            "Editar usuario",
+            f"La edición de {target.get_full_name()} estará disponible próximamente.",
+        )
+
+
+@method_decorator(USER_LIST_PERMISSION, name="dispatch")
+class UserActivationPlaceholderView(View):
+    """Placeholder for ``accounts:users_activation`` (ticket 08)."""
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Render the activation-link placeholder for a manageable User."""
+        target = _load_general_user(pk, cast(User, request.user))
+        return _render_user_stub(
+            request,
+            "Enlace de activación",
+            f"El enlace de activación de {target.get_full_name()} "
+            "estará disponible próximamente.",
+        )
 
 
 class LoginView(auth_views.LoginView):
@@ -216,7 +563,7 @@ class UserPermissionsView(LoginRequiredMixin, View):
                 "effective_count": effective_count,
                 "total_count": len(states),
                 "sidebar_nav": sidebar_groups_for(actor),
-                "active_nav": "admin:accounts_user_changelist",
+                "active_nav": ACTIVE_NAV,
                 "page_title": f"Permisos de {target.get_full_name()}",
             },
         )

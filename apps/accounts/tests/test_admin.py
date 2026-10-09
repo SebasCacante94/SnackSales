@@ -312,6 +312,28 @@ class TestUserAdminPrivilegeFieldVisibility:
 
 
 @pytest.mark.django_db
+class TestUserAdminActions:
+    """The permission-management action moved to the custom screen (ticket 03).
+
+    Managing a User's permissions is now the dedicated
+    ``accounts:user_permissions`` screen, reachable from the Usuarios list, so
+    the Admin changelist no longer offers the shortcut.
+    """
+
+    def test_manage_user_permissions_action_is_removed(self) -> None:
+        admin = _make_admin()
+
+        assert "manage_user_permissions" not in admin.get_actions(_actor_request())
+
+    def test_state_change_actions_remain(self) -> None:
+        admin = _make_admin()
+
+        actions = admin.get_actions(_actor_request())
+        assert "deactivate_selected" in actions
+        assert "activate_selected" in actions
+
+
+@pytest.mark.django_db
 class TestUserAdminHttp:
     """HTTP integration through the real admin change view."""
 

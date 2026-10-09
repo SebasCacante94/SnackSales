@@ -70,7 +70,7 @@ OPERATIONAL_NAV: tuple[NavItem, ...] = (
 )
 
 ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
-    NavItem("users.view", "Usuarios", "admin:accounts_user_changelist", "user-circle"),
+    NavItem("users.view", "Usuarios", "accounts:users_list", "user-circle"),
     NavItem("customers.view", "Clientes", "admin:customers_client_changelist", "users"),
     NavItem("products.view", "Productos", "admin:products_product_changelist", "cube"),
     NavItem(
@@ -109,7 +109,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     NavItem(
         "users.view",
         "Usuarios",
-        "admin:accounts_user_changelist",
+        "accounts:users_list",
         "user-circle",
         "ADMINISTRACIÓN",
     ),

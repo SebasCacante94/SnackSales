@@ -335,6 +335,17 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("pricing:admin_list", 1)
 
+    def test_admin_users_list_highlights_usuarios_item(
+        self, administrador: User
+    ) -> None:
+        """User management moves into the shell (ticket 03): the sidebar
+        "Usuarios" entry highlights on ``accounts:users_list``."""
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("accounts:users_list")).content.decode()
+
+        assert _active_nav_state(html) == ("accounts:users_list", 1)
+
 
 class TestCollapsedSidebar:
     """Collapsed sidebar renders icons only with tooltip/aria-label."""
@@ -502,6 +513,7 @@ class TestShellPersistsAcrossCustomViews:
 
         urls = [
             reverse("accounts:dashboard"),
+            reverse("accounts:users_list"),
             reverse("sales:admin_sales_list"),
             reverse("sales:admin_sale_detail", args=[sale.pk]),
             reverse("accounts:user_permissions", args=[target.pk]),
