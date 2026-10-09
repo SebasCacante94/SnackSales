@@ -27,7 +27,7 @@ from django.urls import reverse
 from apps.accounts.admin import UserAdmin
 from apps.accounts.models import User
 from apps.accounts.services import create_user
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory
 from apps.audit.models import AuditLog
 
 
@@ -247,6 +247,68 @@ class TestUserAdminSaveRelated:
             field="group.Vendedor",
         )
         assert (row.old_value, row.new_value) == ("true", "false")
+
+
+@pytest.mark.django_db
+class TestUserAdminPrivilegeFieldVisibility:
+    """is_staff/is_superuser are hidden from non-superuser actors (ticket 02).
+
+    The hiding is complementary: the real boundary is the ``update_user``
+    guard, but a non-superuser Administrator should not even be offered
+    fields they can never change. Both the edit and the add form are checked.
+    """
+
+    def test_change_form_when_actor_is_not_superuser_should_hide_privilege_fields(
+        self, administrador: User
+    ) -> None:
+        target = UserFactory()
+        http = AdminClient()
+        http.force_login(administrador)
+
+        response = http.get(
+            reverse("admin:accounts_user_change", args=[str(target.pk)])
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "id_is_staff" not in content
+        assert "id_is_superuser" not in content
+
+    def test_change_form_when_actor_is_superuser_should_expose_privilege_fields(
+        self,
+    ) -> None:
+        target = UserFactory()
+        http = AdminClient()
+        http.force_login(AdminFactory())
+
+        response = http.get(
+            reverse("admin:accounts_user_change", args=[str(target.pk)])
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "id_is_staff" in content
+        assert "id_is_superuser" in content
+
+    def test_add_form_when_actor_is_not_superuser_should_hide_is_staff(
+        self, administrador: User
+    ) -> None:
+        http = AdminClient()
+        http.force_login(administrador)
+
+        response = http.get(reverse("admin:accounts_user_add"))
+
+        assert response.status_code == 200
+        assert "id_is_staff" not in response.content.decode()
+
+    def test_add_form_when_actor_is_superuser_should_expose_is_staff(self) -> None:
+        http = AdminClient()
+        http.force_login(AdminFactory())
+
+        response = http.get(reverse("admin:accounts_user_add"))
+
+        assert response.status_code == 200
+        assert "id_is_staff" in response.content.decode()
 
 
 @pytest.mark.django_db

@@ -7,21 +7,41 @@ operation can never commit without its audit trail. Permission-catalog
 management is deliberately out of scope for this module - it belongs to
 the permissions ticket (12).
 
+The Usuarios module's read seam lives here too: ``user_status`` derives the
+one account state the screens, badges and action matrices speak, and the
+queryset helpers (``general_user_queryset``, ``apply_user_status_filter``)
+reproduce ``is_general_user`` and the Invitación-pendiente predicate in the
+database without diverging from their Python twins.
+
 ``user = actor, not subject`` applies here: the acting Administrator is
 the AuditLog ``user``, while the affected User is the ``entity``.
 """
 
 from __future__ import annotations
 
+from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
 from django.contrib.auth.models import Group, Permission
 from django.db import transaction
+from django.db.models import QuerySet, TextChoices
 
-from apps.accounts.exceptions import UserNameRequiredError
+from apps.accounts.exceptions import (
+    PrivilegeChangeNotAllowedError,
+    UserNameRequiredError,
+)
 from apps.accounts.models import User
+from apps.accounts.permission_catalog import (
+    ADMINISTRATOR_GROUP_NAME,
+    DEFAULT_GROUP_NAME,
+)
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 
 USER_ENTITY_TYPE = "accounts.user"
+
+#: Fields that grant or take away administrative power. Only a superuser
+#: may change them (ticket 02); changing them is a privilege escalation, not
+#: an ordinary profile edit.
+PRIVILEGE_FIELDS = ("is_staff", "is_superuser")
 
 
 USER_UPDATE_ACTIONS: dict[str, AuditLog.Action] = {
@@ -31,6 +51,78 @@ USER_UPDATE_ACTIONS: dict[str, AuditLog.Action] = {
     "is_staff": AuditLog.Action.PERMISSION_CHANGED,
     "is_superuser": AuditLog.Action.PERMISSION_CHANGED,
 }
+
+
+class UserStatus(TextChoices):
+    """Derived account state the Usuarios module displays.
+
+    The stored facts are ``is_active`` and whether the password is usable;
+    this is the single vocabulary turning them into the three states the
+    list, detail and action matrix speak, so no template re-derives the
+    condition.
+    """
+
+    ACTIVE = "active", "Activo"
+    PENDING_INVITATION = "pending_invitation", "Invitación pendiente"
+    INACTIVE = "inactive", "Inactivo"
+
+
+def user_status(user: User) -> UserStatus:
+    """Return the derived account state of ``user``.
+
+    ``INACTIVE`` wins over the password dimension: a deactivated account is
+    Inactivo whether or not it ever had a usable password. An active account
+    whose password is not usable has not completed its activation yet
+    (Invitación pendiente); an active one with a usable password is Activo.
+    """
+    if not user.is_active:
+        return UserStatus.INACTIVE
+    if user.has_usable_password():
+        return UserStatus.ACTIVE
+    return UserStatus.PENDING_INVITATION
+
+
+def general_user_queryset(*, actor: User | None = None) -> QuerySet[User]:
+    """Return the Users the Usuarios module manages.
+
+    The queryset twin of ``is_general_user``: members of the ``Usuario
+    general`` group that neither hold the ``Administrador`` group nor are
+    superusers. ``actor`` (the acting Administrator) is excluded so the list
+    never offers to manage the person looking at it; pass ``None`` to skip
+    that exclusion.
+    """
+    queryset = (
+        User.objects.filter(groups__name=DEFAULT_GROUP_NAME)
+        .exclude(is_superuser=True)
+        .exclude(groups__name=ADMINISTRATOR_GROUP_NAME)
+    )
+    if actor is not None:
+        queryset = queryset.exclude(pk=actor.pk)
+    return queryset
+
+
+def apply_user_status_filter(
+    queryset: QuerySet[User], status: UserStatus | None
+) -> QuerySet[User]:
+    """Narrow ``queryset`` to one derived account state.
+
+    ``None`` is the "Todos" option and performs no narrowing. ``ACTIVE`` is
+    ``is_active=True`` and therefore *includes* Invitación pendiente, which
+    is the list's default view. ``PENDING_INVITATION`` is an active account
+    whose password is not usable, expressed as "the stored hash starts with
+    Django's unusable-password prefix" - the queryset twin of ``not
+    has_usable_password()``, using Django's own constant rather than a copied
+    literal.
+    """
+    if status is None:
+        return queryset
+    if status is UserStatus.ACTIVE:
+        return queryset.filter(is_active=True)
+    if status is UserStatus.INACTIVE:
+        return queryset.filter(is_active=False)
+    return queryset.filter(
+        is_active=True, password__startswith=UNUSABLE_PASSWORD_PREFIX
+    )
 
 
 def create_user(
@@ -184,6 +276,12 @@ def update_user(
     exactly once. ``is_staff`` / ``is_superuser`` are permission-scoped and
     therefore recorded as ``PERMISSION_CHANGED`` (one row per changed field).
 
+    Changing either privilege flag is an escalation, so it is rejected unless
+    the actor is a superuser (``actor=None`` is not one). The guard fires
+    only on a *real* change: resubmitting the current value is a no-op and
+    passes, which is what lets a General-User edit force both flags to
+    ``False`` without tripping it.
+
     This function diffs the given instance against the submitted values, so
     the caller must hand over the *persisted* row (Django Admin re-fetches
     it, since the form-bound instance already holds the new values) - the
@@ -205,6 +303,8 @@ def update_user(
     Raises:
         UserNameRequiredError: If any required name field is blank after
             stripping surrounding whitespace.
+        PrivilegeChangeNotAllowedError: If a privilege flag actually changes
+            and ``actor`` is not a superuser. Nothing is written or audited.
     """
     stripped_email = email.strip().lower()
     stripped_first_name = first_name.strip()
@@ -222,6 +322,9 @@ def update_user(
     changed_fields = [
         field for field in new_values if getattr(user, field) != new_values[field]
     ]
+    changes_a_privilege = any(field in changed_fields for field in PRIVILEGE_FIELDS)
+    if changes_a_privilege and (actor is None or not actor.is_superuser):
+        raise PrivilegeChangeNotAllowedError()
     old_values = {field: getattr(user, field) for field in changed_fields}
     for field in changed_fields:
         setattr(user, field, new_values[field])

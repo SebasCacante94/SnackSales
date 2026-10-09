@@ -11,6 +11,24 @@ class UserNameRequiredError(SnackSalesError):
         super().__init__("El nombre y apellido del usuario son obligatorios.")
 
 
+class PrivilegeChangeNotAllowedError(SnackSalesError):
+    """Raised when a non-superuser actor tries to change an administrative flag.
+
+    ``is_staff`` and ``is_superuser`` decide who rules the system, so only a
+    superuser may change them. The guard lives in ``update_user`` (the real
+    boundary) and fires only on a real change: resubmitting the current value
+    is a no-op and passes, which is what lets the General-User edit services
+    force both flags to ``False`` without tripping it.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a user-facing message."""
+        super().__init__(
+            "Solo un superusuario puede modificar el acceso al panel de "
+            "administración o los privilegios de superusuario."
+        )
+
+
 class PermissionNotInCatalogError(SnackSalesError):
     """Raised when a permission codename is not part of the declarative catalog.
 

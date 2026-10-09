@@ -34,6 +34,7 @@ from django.urls import reverse
 from apps.accounts.models import User
 from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.accounts.services import (
+    PRIVILEGE_FIELDS,
     activate_user,
     apply_user_permissions,
     create_user,
@@ -176,6 +177,36 @@ class UserAdmin(CatalogPermissionAdminMixin, DjangoUserAdmin):  # type: ignore[t
     def get_queryset(self, request: HttpRequest) -> QuerySet[User]:
         """Optimize query to fetch groups in a single query (prevents N+1)."""
         return super().get_queryset(request).prefetch_related("groups")
+
+    def get_fieldsets(self, request: HttpRequest, obj: User | None = None) -> Any:
+        """Hide the privilege flags from non-superuser Administrators.
+
+        ``is_staff`` / ``is_superuser`` are only changeable by a superuser
+        (enforced in ``update_user``); a non-superuser Administrator should
+        not even be offered fields they can never save. Filtering them out
+        here removes them from both the change form and the add form (Django
+        builds the add form from ``add_fieldsets`` through this same hook),
+        and from the bound form too, so a crafted POST carrying those keys
+        is ignored rather than tripping the service guard. This is
+        complementary to - never a replacement for - the service boundary.
+        """
+        fieldsets = super().get_fieldsets(request, obj)
+        if request.user.is_superuser:
+            return fieldsets
+        return tuple(
+            (
+                name,
+                {
+                    **options,
+                    "fields": tuple(
+                        field
+                        for field in options["fields"]
+                        if field not in PRIVILEGE_FIELDS
+                    ),
+                },
+            )
+            for name, options in fieldsets
+        )
 
     @admin.display(description="Grupos")
     def get_groups_display(self, obj: User) -> str:
