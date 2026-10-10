@@ -1,268 +1,369 @@
-"""HTTP tests for the user permission-management screen (ticket 12).
+"""HTTP tests for the redesigned permission-toggle screen (ticket 09).
 
 The screen is a custom Django view (not Django Admin) because it needs an
-interaction model Admin cannot express: a catalog table with per-row
-grant/revoke/restore actions. These tests pin the access gate
-(``users.permissions``), the rendered output, and that POST actions flow
-through the permission services with audit and PRG redirects.
+interaction model Admin cannot express: one revoke/restore switch per eligible
+permission, with an HTMX row swap and a PRG fallback. These tests pin the
+access gate (``users.permissions``), the 404 target guard, the six eligible
+rows only, revoke/restore-only POSTs, the fragment vs PRG response shapes,
+revocation metadata (date and optional audit author), the absence of the
+removed legacy, and that the query count is bounded regardless of how many
+permissions are revoked.
 """
 
+import re
 from typing import cast
 
 import pytest
 from django.contrib.auth.models import Group, Permission
 from django.contrib.messages import get_messages
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.permissions import (
-    ADMINISTRATOR_GROUP_NAME,
     DEFAULT_GROUP_NAME,
-    PERMISSIONS_MANAGEMENT_CODENAME,
+    GENERAL_USER_ELIGIBLE_PERMISSIONS,
+    clear_user_permission,
     has_permission,
-    sync_permission_catalog,
 )
-from apps.accounts.tests.factories import UserFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.http_auth import _admin_with, _login
 from apps.audit.models import AuditLog
+from tests.markup import confirm_trigger_count, page_body
+
+#: The exact copy the screen must show, pinned verbatim by ticket 09.
+INTRO = (
+    "Estos son los permisos base de Usuario general. Puedes revocar "
+    "individualmente los que no quieras que tenga. Puedes restaurarlos en "
+    "cualquier momento."
+)
+
+
+def _url(user: User) -> str:
+    """Return the permission screen URL for ``user``."""
+    return reverse("accounts:user_permissions", args=[user.pk])
+
+
+def _row(markup: str, codename: str) -> str:
+    """Return the rendered ``<tr>`` for ``codename`` (rows never nest)."""
+    match = re.search(
+        rf'<tr[^>]*data-permission-row="{re.escape(codename)}".*?</tr>',
+        markup,
+        re.DOTALL,
+    )
+    assert match is not None, f"no rendered row for {codename}"
+    return match.group(0)
+
+
+def _general_user() -> User:
+    """Return a General User explicitly joined to the ``Usuario general`` group."""
+    return cast(User, UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)]))
+
+
+def _permission(codename: str) -> Permission:
+    """Return the seeded catalog Permission row for ``codename``."""
+    return Permission.objects.get(codename=codename)
 
 
 @pytest.mark.django_db
 class TestUserPermissionsViewAccess:
-    """Access is gated by the ``users.permissions`` catalog permission."""
+    """GET and POST are gated by ``users.permissions``; the target is guarded."""
 
     def test_anonymous_should_be_redirected_to_login(self) -> None:
         """Unauthenticated visitors are sent to the login page."""
-        target = UserFactory()
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        response = Client().get(url)
+        response = Client().get(_url(_general_user()))
         assert response.status_code == 302
         assert "login" in response["Location"]
 
     def test_vendor_without_permission_should_get_403(self) -> None:
         """A logged-in Vendor without users.permissions is denied."""
-        target = UserFactory()
-        vendor = UserFactory()
-        client = Client()
-        client.force_login(vendor)
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        assert client.get(url).status_code == 403
+        vendor = cast(User, VendorFactory())
+        assert _login(vendor).get(_url(_general_user())).status_code == 403
 
     def test_administrator_with_permission_should_get_200(self) -> None:
         """A non-superuser Administrator holding users.permissions passes."""
-        sync_permission_catalog()
-        target = UserFactory()
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
-        )
-        client = Client()
-        client.force_login(administrator)
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        assert client.get(url).status_code == 200
+        admin = _admin_with("users.permissions")
+        assert _login(admin).get(_url(_general_user())).status_code == 200
 
     def test_missing_user_should_return_404(self) -> None:
         """An unknown target user is a 404, not a 200."""
-        sync_permission_catalog()
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
+        admin = _admin_with("users.permissions")
+        response = _login(admin).get(
+            reverse(
+                "accounts:user_permissions",
+                args=["00000000-0000-7000-8000-000000000000"],
+            )
         )
-        client = Client()
-        client.force_login(administrator)
-        url = reverse(
-            "accounts:user_permissions",
-            args=["00000000-0000-7000-8000-000000000000"],
+        assert response.status_code == 404
+
+    def test_administrator_target_should_return_404(self) -> None:
+        """A non-General target (an Administrator) is not manageable."""
+        target = cast(User, AdminFactory(is_superuser=False))
+        admin = _admin_with("users.permissions")
+        assert _login(admin).get(_url(target)).status_code == 404
+
+    def test_superuser_target_should_return_404(self) -> None:
+        """A superuser target is never manageable."""
+        target = cast(User, AdminFactory())
+        admin = _admin_with("users.permissions")
+        assert _login(admin).get(_url(target)).status_code == 404
+
+    def test_actor_target_should_return_404(self) -> None:
+        """The actor can never target themselves, even if also a General User."""
+        actor = cast(
+            User,
+            VendorFactory(user_permissions=[_permission("users.permissions")]),
         )
-        assert client.get(url).status_code == 404
+        assert _login(actor).get(_url(actor)).status_code == 404
+
+    def test_403_and_404_are_not_confused(self) -> None:
+        """Missing permission is 403; a non-manageable target is 404."""
+        without_permission = _admin_with("users.view")
+        target = cast(User, AdminFactory(is_superuser=False))
+        assert _login(without_permission).get(_url(target)).status_code == 403
+
+    def test_post_without_permission_should_get_403(self) -> None:
+        """The gate covers POST too: no permission means no write."""
+        target = _general_user()
+        vendor = cast(User, VendorFactory())
+        response = _login(vendor).post(
+            _url(target), {"permission": "sales.create", "action": "revoke"}
+        )
+        assert response.status_code == 403
+        assert not UserPermissionOverride.objects.filter(user=target).exists()
 
 
 @pytest.mark.django_db
 class TestUserPermissionsViewRender:
-    """The screen renders the catalog with source, state, and actions."""
+    """The screen renders the six eligible rows and nothing else."""
 
-    def _granted_view(self) -> tuple[Client, User]:
-        """Return a logged-in management-capable client and the target user."""
-        sync_permission_catalog()
-        target = UserFactory()
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
-        )
-        client = Client()
-        client.force_login(administrator)
-        return client, cast(User, target)
+    def test_page_renders_exactly_the_six_eligible_rows(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        assert body.count('data-permission-row="') == 6
+        for codename in GENERAL_USER_ELIGIBLE_PERMISSIONS:
+            assert f'data-permission-row="{codename}"' in body
 
-    def test_page_should_render_catalog_sections_and_rows(self) -> None:
-        """All six sections and all 28 catalog rows are present."""
-        client, target = self._granted_view()
-        response = client.get(
-            reverse("accounts:user_permissions", args=[str(target.pk)])
-        )
-        content = response.content.decode()
-        for title in (
-            "Ventas",
-            "Clientes",
-            "Productos",
-            "Listas de precios",
-            "Usuarios",
-            "Auditoría",
+    def test_page_omits_ineligible_catalog_rows(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        for codename in (
+            "sales.view_all",
+            "sales.update_all",
+            "sales.cancel_all",
+            "sales.export",
+            "customers.create",
+            "price_lists.view",
+            "users.view",
+            "audit.view",
         ):
-            assert title in content
-        assert content.count('<input type="hidden" name="permission"') == 28
-        assert target.get_full_name() in content
-        assert "Otorgar" in content
+            assert f'data-permission-row="{codename}"' not in body
 
-    def test_page_should_show_superuser_banner(self) -> None:
-        """Superuser targets display the bypass banner instead of a bare count."""
-        sync_permission_catalog()
-        superuser = UserFactory(
-            is_superuser=True,
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)],
-        )
-        client = Client()
-        client.force_login(superuser)
-        response = client.get(
-            reverse("accounts:user_permissions", args=[str(superuser.pk)])
-        )
-        assert "superusuario" in response.content.decode()
+    def test_page_shows_the_intro_copy(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        assert INTRO in body
 
-    def test_page_should_show_effective_grant_state(self) -> None:
-        """An effectively held permission shows Otorgar/Restaurar state controls."""
-        sync_permission_catalog()
-        target = UserFactory(groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)])
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
-        )
-        client = Client()
-        client.force_login(administrator)
-        response = client.get(
-            reverse("accounts:user_permissions", args=[str(target.pk)])
-        )
-        content = response.content.decode()
-        assert "Efectivo" in content
-        assert "Revocar" in content
-        assert 'value="restore"' not in content  # no overrides to restore
+    def test_default_rows_are_switch_on_and_ask_to_revoke(self) -> None:
+        """Without overrides every eligible permission is effective (on)."""
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        assert body.count('role="switch"') == 6
+        assert body.count('aria-checked="true"') == 6
+        assert body.count('value="revoke"') == 6
+        assert 'value="restore"' not in body
 
-    def test_page_should_show_restore_for_an_overridden_permission(self) -> None:
-        """A revoked permission surfaces a Restaurar button."""
-        sync_permission_catalog()
-        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
-        from apps.accounts.permissions import clear_user_permission
+    def test_revoked_row_is_switch_off_and_asks_to_restore(self) -> None:
+        target = _general_user()
+        UserPermissionOverride.objects.create(
+            user=target, permission=_permission("sales.create")
+        )
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        row = _row(body, "sales.create")
+        assert 'aria-checked="false"' in row
+        assert 'value="restore"' in row
+        assert 'value="revoke"' not in row
+        assert body.count('aria-checked="true"') == 5
 
-        clear_user_permission(
-            target, "sales.create", actor=UserFactory(is_superuser=True)
+    def test_revoked_row_shows_date_and_audit_author(self) -> None:
+        target = _general_user()
+        actor = _admin_with("users.permissions")
+        clear_user_permission(target, "sales.create", actor=actor)
+        body = page_body(_login(actor).get(_url(target)).content.decode())
+        row = _row(body, "sales.create")
+        assert "Revocado el" in row
+        assert f"por {actor.get_full_name()}" in row
+
+    def test_revoked_row_without_audit_omits_the_author(self) -> None:
+        target = _general_user()
+        UserPermissionOverride.objects.create(
+            user=target, permission=_permission("sales.create")
         )
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
-        )
-        client = Client()
-        client.force_login(administrator)
-        response = client.get(
-            reverse("accounts:user_permissions", args=[str(target.pk)])
-        )
-        assert 'value="restore"' in response.content.decode()
+        admin = _admin_with("users.permissions")
+        body = page_body(_login(admin).get(_url(target)).content.decode())
+        row = _row(body, "sales.create")
+        assert "Revocado el" in row
+        assert admin.get_full_name() not in row
+
+    def test_removed_legacy_is_absent(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        full = _login(admin).get(_url(target)).content.decode()
+        body = page_body(full)
+        assert "superusuario" not in body
+        assert "efectivos" not in body
+        assert "Otorgar" not in body
+        assert 'value="grant"' not in body
+        assert "Sin asignar" not in body
+        assert "Efectivo" not in body
+        assert "Guardar" not in body
+        assert confirm_trigger_count(full) == 0
+        assert "Ver ficha del usuario" not in body
+        assert reverse("admin:accounts_user_changelist") not in body
+
+    def test_query_count_is_bounded_regardless_of_revocations(self) -> None:
+        """Rendering N revoked rows costs a constant number of queries."""
+        admin = _admin_with("users.permissions")
+        http = _login(admin)
+
+        lean = _general_user()
+        for codename in ("sales.create", "products.view"):
+            UserPermissionOverride.objects.create(
+                user=lean, permission=_permission(codename)
+            )
+
+        loaded = _general_user()
+        for codename in GENERAL_USER_ELIGIBLE_PERMISSIONS:
+            UserPermissionOverride.objects.create(
+                user=loaded, permission=_permission(codename)
+            )
+
+        with CaptureQueriesContext(connection) as baseline:
+            http.get(_url(lean))
+        with CaptureQueriesContext(connection) as inflated:
+            http.get(_url(loaded))
+
+        assert len(inflated.captured_queries) == len(baseline.captured_queries)
 
 
 @pytest.mark.django_db
 class TestUserPermissionsViewActions:
-    """POST applies one permission action through the services (PRG + audit)."""
+    """POST applies one revoke/restore through the services."""
 
-    def _management_setup(self) -> tuple[Client, User, User]:
-        """Return (client, administrator, target) with the screen accessible."""
-        sync_permission_catalog()
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
+    def test_post_revoke_prg_redirects_and_records_override(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        response = _login(admin).post(
+            _url(target), {"permission": "sales.create", "action": "revoke"}
         )
-        target = UserFactory()
-        client = Client()
-        client.force_login(administrator)
-        return client, cast(User, administrator), cast(User, target)
 
-    def test_post_grant_should_persist_audit_and_redirect(self) -> None:
-        """Granting a catalog permission persists, audits, and PRG-redirects."""
-        client, _administrator, _ = self._management_setup()
-        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
-        UserPermissionOverride.objects.create(
-            user=target,
-            permission=Permission.objects.get(codename="sales.create"),
-        )
-        assert has_permission(target, "sales.create") is False
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        response = client.post(url, {"permission": "sales.create", "action": "grant"})
         assert response.status_code == 302
-        assert response["Location"].endswith(url)
-        target.refresh_from_db()
-        assert target.user_permissions.filter(codename="sales.create").exists()
-        assert (
-            AuditLog.objects.filter(
-                action=AuditLog.Action.PERMISSION_CHANGED,
-                entity_id=target.pk,
-                field="permission.sales.create",
-            ).count()
-            == 1
-        )
-
-    def test_post_revoke_should_add_override_and_redirect(self) -> None:
-        """Revoking an inherited permission records an override (PRG)."""
-        client, _administrator, _target = self._management_setup()
-        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        response = client.post(url, {"permission": "sales.create", "action": "revoke"})
-        assert response.status_code == 302
+        assert response["Location"].endswith(_url(target))
         assert UserPermissionOverride.objects.filter(
             user=target, permission__codename="sales.create"
         ).exists()
         assert not has_permission(target, "sales.create")
 
-    def test_post_restore_should_clear_overrides_and_redirect(self) -> None:
-        """Restoring a revoked permission removes the override (PRG)."""
-        sync_permission_catalog()
-        administrator = UserFactory(
-            groups=[Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)]
-        )
-        target = UserFactory(groups=[Group.objects.get(name=DEFAULT_GROUP_NAME)])
-        from apps.accounts.permissions import clear_user_permission
-
-        clear_user_permission(target, "sales.create", actor=administrator)
+    def test_post_restore_prg_redirects_and_clears_override(self) -> None:
+        target = _general_user()
+        actor = _admin_with("users.permissions")
+        clear_user_permission(target, "sales.create", actor=actor)
         assert UserPermissionOverride.objects.filter(user=target).exists()
-        client = Client()
-        client.force_login(administrator)
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
-        response = client.post(url, {"permission": "sales.create", "action": "restore"})
+
+        response = _login(actor).post(
+            _url(target), {"permission": "sales.create", "action": "restore"}
+        )
+
         assert response.status_code == 302
         assert not UserPermissionOverride.objects.filter(user=target).exists()
         assert has_permission(target, "sales.create")
 
-    def test_post_invalid_action_should_show_error_and_change_nothing(self) -> None:
-        """An unknown action is rejected with a message and no write."""
-        client, _administrator, target = self._management_setup()
-        url = reverse("accounts:user_permissions", args=[str(target.pk)])
+    def test_post_revoke_prg_shows_success_message(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        http = _login(admin)
+        response = http.post(
+            _url(target), {"permission": "sales.create", "action": "revoke"}
+        )
+        messages = list(get_messages(http.get(response["Location"]).wsgi_request))
+        assert any("Permiso revocado" in str(message) for message in messages)
+
+    def test_post_revoke_htmx_returns_the_updated_row_fragment(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+        response = _login(admin).post(
+            _url(target),
+            {"permission": "sales.create", "action": "revoke"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert "<html" not in body
+        row = _row(body, "sales.create")
+        assert 'aria-checked="false"' in row
+        assert 'value="restore"' in row
+        assert "Permiso revocado" in row
+        assert UserPermissionOverride.objects.filter(
+            user=target, permission__codename="sales.create"
+        ).exists()
+
+    def test_post_restore_htmx_returns_switch_on_again(self) -> None:
+        target = _general_user()
+        actor = _admin_with("users.permissions")
+        clear_user_permission(target, "sales.create", actor=actor)
+
+        response = _login(actor).post(
+            _url(target),
+            {"permission": "sales.create", "action": "restore"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        row = _row(response.content.decode(), "sales.create")
+        assert 'aria-checked="true"' in row
+        assert 'value="revoke"' in row
+        assert "Permiso restaurado" in row
+
+    def test_post_grant_is_rejected_and_changes_nothing(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
         before = AuditLog.objects.filter(entity_id=target.pk).count()
-        response = client.post(url, {"permission": "sales.create", "action": "bogus"})
-        followed = client.get(response["Location"])
-        messages = list(get_messages(followed.wsgi_request))
-        assert any("inválida" in str(message) for message in messages)
-        target.refresh_from_db()
-        assert not target.user_permissions.filter(codename="sales.create").exists()
+
+        response = _login(admin).post(
+            _url(target), {"permission": "sales.create", "action": "grant"}
+        )
+
+        assert response.status_code == 400
         assert not UserPermissionOverride.objects.filter(user=target).exists()
+        assert not target.user_permissions.filter(codename="sales.create").exists()
         assert AuditLog.objects.filter(entity_id=target.pk).count() == before
 
-    def test_post_self_revoke_of_admin_permission_should_show_error(self) -> None:
-        """The write-path guards reject an Administrator target from the UI.
+    def test_post_invalid_action_is_rejected_and_changes_nothing(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
 
-        ``users.permissions`` (like the whole Administrador composition) is
-        not eligible for the per-row write services, so revoking it targets
-        the self-protection rule indirectly: the service raises
-        ``PermissionNotEligibleForGroupError`` and no override is written.
-        """
-        client, administrator, _target = self._management_setup()
-        url = reverse("accounts:user_permissions", args=[str(administrator.pk)])
-        response = client.post(
-            url,
-            {"permission": PERMISSIONS_MANAGEMENT_CODENAME, "action": "revoke"},
+        response = _login(admin).post(
+            _url(target), {"permission": "sales.create", "action": "bogus"}
         )
-        followed = client.get(response["Location"])
-        messages = list(get_messages(followed.wsgi_request))
-        assert any(
-            "no puede asignarse a un usuario general" in str(message)
-            for message in messages
+
+        assert response.status_code == 400
+        assert not UserPermissionOverride.objects.filter(user=target).exists()
+
+    def test_post_ineligible_codename_is_rejected_and_changes_nothing(self) -> None:
+        target = _general_user()
+        admin = _admin_with("users.permissions")
+
+        response = _login(admin).post(
+            _url(target), {"permission": "sales.view_all", "action": "revoke"}
         )
-        assert has_permission(administrator, PERMISSIONS_MANAGEMENT_CODENAME)
+
+        assert response.status_code == 400
+        assert not UserPermissionOverride.objects.filter(user=target).exists()

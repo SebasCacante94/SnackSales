@@ -7,7 +7,8 @@ permission-management screen.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from functools import reduce
 from operator import or_
 from typing import Any, cast
@@ -29,7 +30,6 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseBadRequest,
-    HttpResponseBase,
     HttpResponseForbidden,
     HttpResponseNotAllowed,
 )
@@ -56,6 +56,7 @@ from apps.accounts.navigation import (
 )
 from apps.accounts.permissions import (
     CATALOG_PERMISSION_NAMES,
+    GENERAL_USER_ELIGIBLE_PERMISSIONS,
     PERMISSIONS_MANAGEMENT_CODENAME,
     PermissionState,
     ViewDecorator,
@@ -64,7 +65,6 @@ from apps.accounts.permissions import (
     permission_states,
     require_catalog_permission,
     restore_user_permission,
-    set_user_permission,
 )
 from apps.accounts.services import (
     USER_ENTITY_TYPE,
@@ -91,23 +91,120 @@ SECTION_TITLES = {
 }
 
 
-def _group_states_by_section(
-    states: Sequence[PermissionState],
-) -> list[tuple[str, str, list[PermissionState]]]:
-    """Group catalog states into display sections (label, Spanish title, rows).
+def _revocation_details(target: User) -> dict[str, dict[str, Any]]:
+    """Return revoke metadata per codename in a constant number of queries.
+
+    Maps each of the target's explicit revokes (``UserPermissionOverride``
+    rows) to its creation time and the latest ``PERMISSION_CHANGED`` audit
+    author when one exists. Overrides and their Permissions are fetched with
+    one ``select_related`` query and the authors with one more, so a screen
+    rendering any number of revoked permissions never fires a query per row.
+    The author is ``None`` for an override with no matching audit event, and
+    the screens render that as "no author" rather than a fabricated name.
+    """
+    overrides = list(
+        UserPermissionOverride.objects.filter(user=target)
+        .select_related("permission")
+        .order_by("permission__codename")
+    )
+    if not overrides:
+        return {}
+    fields = [f"permission.{override.permission.codename}" for override in overrides]
+    audit_logs = AuditLog.objects.filter(
+        action=AuditLog.Action.PERMISSION_CHANGED,
+        entity_type=USER_ENTITY_TYPE,
+        entity_id=target.pk,
+        field__in=fields,
+    ).order_by("field", "-created_at")
+    authors: dict[str, User | None] = {}
+    for log in audit_logs:
+        if log.field is not None and log.field not in authors:
+            authors[log.field] = log.user
+    return {
+        override.permission.codename: {
+            "name": CATALOG_PERMISSION_NAMES.get(
+                override.permission.codename, override.permission.codename
+            ),
+            "created_at": override.created_at,
+            "author": authors.get(f"permission.{override.permission.codename}"),
+        }
+        for override in overrides
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionToggleRow:
+    """One eligible permission rendered as a revoke/restore toggle.
+
+    ``state`` carries the live effective/revoked booleans; ``revoked_at`` and
+    ``author`` come from ``_revocation_details`` and ``feedback`` is the
+    one-shot HTMX confirmation (``None`` on a plain GET, so a freshly loaded
+    page never renders a stale message).
+    """
+
+    state: PermissionState
+    revoked_at: datetime | None = None
+    author: User | None = None
+    feedback: str | None = None
+
+    @property
+    def dom_id(self) -> str:
+        """Return the row's element id (codenames contain a dot)."""
+        return "user-permission-row-" + self.state.codename.replace(".", "-")
+
+
+def _permission_toggle_rows(target: User) -> list[PermissionToggleRow]:
+    """Build the six eligible toggle rows in catalog order, without N+1."""
+    details = _revocation_details(target)
+    return [
+        PermissionToggleRow(
+            state=state,
+            revoked_at=details.get(state.codename, {}).get("created_at"),
+            author=details.get(state.codename, {}).get("author"),
+        )
+        for state in permission_states(target)
+        if state.codename in GENERAL_USER_ELIGIBLE_PERMISSIONS
+    ]
+
+
+def _permission_toggle_row(
+    target: User, codename: str, *, feedback: str | None = None
+) -> PermissionToggleRow:
+    """Build one eligible toggle row for ``codename`` with fresh metadata."""
+    for row in _permission_toggle_rows(target):
+        if row.state.codename == codename:
+            return replace(row, feedback=feedback)
+    raise ValueError(f"not an eligible permission: {codename}")
+
+
+def _permission_rows_by_section(
+    rows: Sequence[PermissionToggleRow],
+) -> list[tuple[str, str, list[PermissionToggleRow]]]:
+    """Group toggle rows into (label, Spanish title, rows) sections.
 
     The catalog is declared in domain order (all sales entries first, then
-    customers, ...), so a linear scan yields stable, consecutive sections.
+    customers, products), so a linear scan yields stable, consecutive
+    sections.
     """
-    sections: list[tuple[str, str, list[PermissionState]]] = []
-    for state in states:
-        prefix = state.codename.split(".", 1)[0]
+    sections: list[tuple[str, str, list[PermissionToggleRow]]] = []
+    for row in rows:
+        prefix = row.state.codename.split(".", 1)[0]
         title = SECTION_TITLES.get(prefix, prefix)
         if sections and sections[-1][0] == prefix:
-            sections[-1][2].append(state)
+            sections[-1][2].append(row)
         else:
-            sections.append((prefix, title, [state]))
+            sections.append((prefix, title, [row]))
     return sections
+
+
+def _is_htmx(request: HttpRequest) -> bool:
+    """Return whether the request carries the HTMX header.
+
+    Reads the header directly rather than ``request.htmx`` because
+    django-htmx's attribute is not typed under mypy strict - the same helper
+    the sales views use.
+    """
+    return request.headers.get("HX-Request") == "true"
 
 
 # ── Gestión de usuarios (custom Administrator surface) ──────────────────────
@@ -165,6 +262,11 @@ USER_UPDATE_PERMISSION: list[ViewDecorator] = [
 USER_DEACTIVATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("users.deactivate"),
+]
+
+USER_PERMISSIONS_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission(PERMISSIONS_MANAGEMENT_CODENAME),
 ]
 
 
@@ -398,44 +500,12 @@ class UserDetailView(View):
         can_deactivate = has_permission(actor, "users.deactivate")
         can_view_audit = has_permission(actor, "audit.view")
 
-        # Build revocation summary with audit author (no N+1)
-        # We prefetch the overrides and their permissions in one query,
-        # then attach the latest audit author per revoked permission.
-        overrides = (
-            UserPermissionOverride.objects.filter(user=target)
-            .select_related("permission")
-            .order_by("permission__codename")
-        )
-
-        revocations = []
-        if overrides:
-            # Fetch audit authors for these revocations in a single query
-            # AuditLog rows for PERMISSION_CHANGED with field="permission.<codename>"
-            audit_logs = AuditLog.objects.filter(
-                action=AuditLog.Action.PERMISSION_CHANGED,
-                entity_type="accounts.user",
-                entity_id=target.pk,
-                field__in=[f"permission.{o.permission.codename}" for o in overrides],
-            ).order_by("field", "-created_at")
-
-            # Map field -> first (latest) audit log user
-            audit_authors: dict[str, User | None] = {}
-            for log in audit_logs:
-                if log.field is not None and log.field not in audit_authors:
-                    audit_authors[log.field] = log.user
-
-            for override in overrides:
-                field_key = f"permission.{override.permission.codename}"
-                revocations.append(
-                    {
-                        "codename": override.permission.codename,
-                        "name": CATALOG_PERMISSION_NAMES.get(
-                            override.permission.codename, override.permission.codename
-                        ),
-                        "created_at": override.created_at,
-                        "author": audit_authors.get(field_key),
-                    }
-                )
+        # Revocation summary with the optional audit author, in a constant
+        # number of queries (shared with the permission-toggle screen).
+        revocations = [
+            {"codename": codename, **detail}
+            for codename, detail in _revocation_details(target).items()
+        ]
 
         context = {
             **_shell_context(request, f"Detalle de {target.get_full_name()}"),
@@ -951,75 +1021,69 @@ class DashboardView(LoginRequiredMixin, View):
         return render(request, "accounts/workspace.html", context)
 
 
-class UserPermissionsView(LoginRequiredMixin, View):
-    """Management screen for one User's effective permissions.
+PERMISSION_TOGGLE_FEEDBACK: dict[str, str] = {
+    "revoke": "Permiso revocado",
+    "restore": "Permiso restaurado",
+}
 
-    Only Administrators who effectively hold the ``users.permissions``
-    catalog permission may open it; the check runs in ``dispatch`` so it
-    gates both GET and POST (AGENTS.md section 15: services and views both
-    enforce, not just UI hiding). GET renders the catalog table with each
-    permission's source and effective state; POST applies one per-row
-    action (grant/revoke/restore) through the permission services - which
-    own the transition, audit, and self-protection rules - then redirects
-    back to the same screen (PRG).
+
+@method_decorator(USER_PERMISSIONS_PERMISSION, name="dispatch")
+class UserPermissionsView(View):
+    """Permission toggles for one General User (ticket 09).
+
+    Requires ``users.permissions``; the target guard (``_load_general_user``)
+    404s for non-General Users, superusers, Administrators and the actor, so
+    an access failure is always 403 and a non-manageable target always 404.
+
+    GET renders exactly the six ``GENERAL_USER_ELIGIBLE_PERMISSIONS`` rows as
+    revoke/restore switches. POST accepts only ``revoke``/``restore`` (there is
+    no ``grant``: restoring is the exact inverse of revoking); with the HTMX
+    header it answers the affected row fragment for an ``outerHTML`` swap,
+    otherwise it PRG-redirects with a flash message. Both writes flow through
+    the permission services, which own the transition, the audit row and the
+    self-protection guards.
     """
 
-    login_url = "accounts:login"
-
-    def dispatch(
-        self, request: HttpRequest, *args: Any, **kwargs: Any
-    ) -> HttpResponseBase:
-        """Deny the screen to anyone without the management permission."""
-        if not request.user.is_authenticated:
-            return super().dispatch(request, *args, **kwargs)
-        if not has_permission(request.user, PERMISSIONS_MANAGEMENT_CODENAME):
-            return HttpResponseForbidden(
-                "No tiene permiso para gestionar permisos de usuarios."
-            )
-        return super().dispatch(request, *args, **kwargs)
-
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the catalog table for the target User."""
-        target = get_object_or_404(User, pk=pk)
-        states = permission_states(target)
-        effective_count = sum(1 for state in states if state.effective)
+        """Render the six eligible toggle rows for the target."""
         actor = cast(User, request.user)
-        return render(
-            request,
-            "accounts/user_permissions.html",
-            {
-                "target_user": target,
-                "sections": _group_states_by_section(states),
-                "effective_count": effective_count,
-                "total_count": len(states),
-                "sidebar_nav": sidebar_groups_for(actor),
-                "active_nav": ACTIVE_NAV,
-                "page_title": f"Permisos de {target.get_full_name()}",
-            },
-        )
+        target = _load_general_user(pk, actor)
+        context = {
+            **_shell_context(request, f"Permisos de {target.get_full_name()}"),
+            "target_user": target,
+            "sections": _permission_rows_by_section(_permission_toggle_rows(target)),
+        }
+        return render(request, "accounts/user_permissions.html", context)
 
     def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Apply one permission action and PRG back to the management screen."""
-        target = get_object_or_404(User, pk=pk)
-        form = PermissionActionForm(request.POST)
+        """Apply one revoke/restore toggle, swapping the row or PRG-redirecting."""
         actor = cast(User, request.user)
-        if form.is_valid():
-            codename = form.cleaned_data["permission"]
-            action = form.cleaned_data["action"]
-            try:
-                if action == "grant":
-                    set_user_permission(target, codename, grant=True, actor=actor)
-                elif action == "revoke":
-                    clear_user_permission(target, codename, actor=actor)
-                elif action == "restore":
-                    restore_user_permission(target, codename, actor=actor)
-                messages.success(request, f"Permiso actualizado: {codename}")
-            except (
-                PermissionNotInCatalogError,
-                PermissionManagementNotAllowedError,
-                PermissionNotEligibleForGroupError,
-            ) as exc:
-                messages.error(request, str(exc))
-        else:
-            messages.error(request, "Solicitud de acción de permiso inválida.")
+        target = _load_general_user(pk, actor)
+        form = PermissionActionForm(request.POST)
+        if not form.is_valid():
+            return HttpResponseBadRequest("Solicitud de acción de permiso inválida.")
+        codename = form.cleaned_data["permission"]
+        action = form.cleaned_data["action"]
+        try:
+            if action == "revoke":
+                clear_user_permission(target, codename, actor=actor)
+            else:
+                restore_user_permission(target, codename, actor=actor)
+        except (
+            PermissionNotInCatalogError,
+            PermissionNotEligibleForGroupError,
+        ) as exc:
+            return HttpResponseBadRequest(str(exc))
+        except PermissionManagementNotAllowedError as exc:
+            return HttpResponseForbidden(str(exc))
+
+        feedback = PERMISSION_TOGGLE_FEEDBACK[action]
+        if _is_htmx(request):
+            context = {
+                "target_user": target,
+                "row": _permission_toggle_row(target, codename, feedback=feedback),
+            }
+            return render(request, "accounts/_user_permission_row.html", context)
+
+        messages.success(request, feedback)
         return redirect("accounts:user_permissions", pk=pk)

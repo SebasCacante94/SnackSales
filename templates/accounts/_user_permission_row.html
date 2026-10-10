@@ -1,0 +1,63 @@
+{# ── One eligible permission as a revoke/restore toggle (ticket 09) ──────── #}
+{# This is the fragment every POST answers with, so its only contract is    #}
+{# ``row`` plus ``target_user`` (for the form URL). The page and the swap    #}
+{# render the very same thing from the same shape, so a submission needs no  #}
+{# page markup to work.                                                      #}
+{#                                                                           #}
+{# The switch is a real submit button, not a checkbox: it works with the     #}
+{# native form (PRG fallback) and HTMX intercepts the same submit to swap    #}
+{# just this row. ``role``/``aria-checked`` carry the toggle semantics the   #}
+{# plain button would otherwise lose. The action is pre-set to the opposite  #}
+{# of the current state, so one click flips it and the re-render offers the  #}
+{# reverse - there is no separate "grant".                                   #}
+<tr id="{{ row.dom_id }}"
+    data-permission-row="{{ row.state.codename }}"
+    class="border-b border-gray-100 last:border-0">
+  <td class="px-4 py-3">
+    <span class="font-medium text-gray-800">{{ row.state.name }}</span>
+    <span class="block text-xs text-gray-400">{{ row.state.codename }}</span>
+  </td>
+  <td class="px-4 py-3">
+    {% if row.state.revoked %}
+      <p class="text-sm text-red-700">
+        Revocado el {{ row.revoked_at|date:"d/m/Y H:i" }}{% if row.author %} por {{ row.author.get_full_name|default:row.author.email }}{% endif %}
+      </p>
+    {% else %}
+      <p class="text-sm text-gray-500">Activo</p>
+    {% endif %}
+  </td>
+  <td class="px-4 py-3 text-right">
+    <form method="post"
+          action="{% url 'accounts:user_permissions' target_user.pk %}"
+          hx-post="{% url 'accounts:user_permissions' target_user.pk %}"
+          hx-target="#{{ row.dom_id }}"
+          hx-swap="outerHTML"
+          {# The shell boosts every request with ``hx-select="#main-content"`` #}
+          {# (base.html); an inherited select would filter this bare ``<tr>``  #}
+          {# response down to nothing and swap the row away. ``unset`` keeps    #}
+          {# the whole fragment, which is the row.                             #}
+          hx-select="unset"
+          class="inline-flex">
+      {% csrf_token %}
+      <input type="hidden" name="permission" value="{{ row.state.codename }}">
+      <button type="submit"
+              name="action"
+              {% if row.state.effective %}value="revoke"{% else %}value="restore"{% endif %}
+              role="switch"
+              aria-checked="{% if row.state.effective %}true{% else %}false{% endif %}"
+              aria-label="{% if row.state.effective %}Revocar {{ row.state.name }}{% else %}Restaurar {{ row.state.name }}{% endif %}"
+              class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 {% if row.state.effective %}bg-blue-600{% else %}bg-gray-300{% endif %}">
+        <span class="{% if row.state.effective %}translate-x-5{% else %}translate-x-0.5{% endif %} inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform"></span>
+      </button>
+    </form>
+    {% if row.feedback %}
+      {# Row-local, self-hiding outcome of this submission: the next toggle  #}
+      {# replaces the whole row, so the confirmation never lingers.          #}
+      <p x-data="{ shown: true }"
+         x-show="shown"
+         x-init="setTimeout(() => shown = false, 2000)"
+         role="status"
+         class="mt-1 text-xs text-green-700">{{ row.feedback }}</p>
+    {% endif %}
+  </td>
+</tr>

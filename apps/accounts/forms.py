@@ -27,13 +27,16 @@ class LoginForm(AuthenticationForm):
 
 
 class PermissionActionForm(forms.Form):
-    """Validate one permission-management action from the per-row mini-forms.
+    """Validate one permission-toggle action from a per-row mini-form.
 
-    The permission screen posts one small form per catalog row carrying the
-    affected codename and the clicked action; this form rejects anything
-    that is not a well-formed grant/revoke/restore before the service is
-    reached. It validates shape only - permission semantics stay in the
-    accounts permission services (AGENTS.md dependency rules).
+    The permission screen posts one small form per eligible row carrying the
+    affected codename and the clicked action; this form rejects anything that
+    is not a well-formed ``revoke``/``restore`` before the service is reached.
+    There is deliberately no ``grant`` action: the screen exposes only the six
+    ``Usuario general`` base permissions, so revoking is the only mutation and
+    restoring is its exact inverse. It validates shape only - permission
+    semantics stay in the accounts permission services (AGENTS.md dependency
+    rules).
     """
 
     permission = forms.CharField(
@@ -42,7 +45,6 @@ class PermissionActionForm(forms.Form):
     )
     action = forms.ChoiceField(
         choices=(
-            ("grant", "grant"),
             ("revoke", "revoke"),
             ("restore", "restore"),
         ),

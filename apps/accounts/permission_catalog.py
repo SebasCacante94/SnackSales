@@ -112,13 +112,14 @@ GROUP_PERMISSIONS: dict[str, frozenset[str]] = {
     ),
 }
 
-#: The codenames a ``Usuario general`` target may be granted/revoked over.
+#: The codenames a ``Usuario general`` target may be revoked/restored over.
 #:
 #: The module's permission management screen only manages General Users, and
 #: a General User's legitimate codenames are exactly its group's composition;
 #: any other catalog codename (e.g. ``customers.create``) belongs to a role
-#: the General User never holds, so granting it would be a silent escalation
+#: the General User never holds, so exposing it would be a silent escalation
 #: to a second role. The permission services reject anything outside this set
-#: (``PermissionNotEligibleForGroupError``). The screen itself lists the whole
-#: catalog for visibility, but only these rows expose grant/revoke actions.
+#: (``PermissionNotEligibleForGroupError``). The screen renders exactly these
+#: six rows as revoke/restore toggles; the other 22 catalog codenames are
+#: never shown there.
 GENERAL_USER_ELIGIBLE_PERMISSIONS = GROUP_PERMISSIONS[DEFAULT_GROUP_NAME]

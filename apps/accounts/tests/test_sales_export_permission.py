@@ -14,7 +14,6 @@ distinct from reading a Sale on screen, so it gets its own catalog codename
 
 from __future__ import annotations
 
-import re
 from importlib import import_module
 from typing import Any, cast
 
@@ -30,6 +29,7 @@ from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     CATALOG_CODENAMES,
     DEFAULT_GROUP_NAME,
+    GENERAL_USER_ELIGIBLE_PERMISSIONS,
     GROUP_PERMISSIONS,
     PERMISSION_CATALOG,
     get_effective_permissions,
@@ -38,6 +38,7 @@ from apps.accounts.permissions import (
 )
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 from apps.sales.models import Sale
+from tests.markup import page_body
 
 EXPORT_CODENAME = "sales.export"
 
@@ -54,20 +55,6 @@ def _run_export_seed() -> None:
 def _group(name: str) -> Group:
     """Return the seeded role Group by name."""
     return Group.objects.get(name=name)
-
-
-def _row_for(markup: str, codename: str) -> str:
-    """Return the permission table row rendering ``codename``.
-
-    The screen renders one row per catalog entry, so the row is sliced out to
-    scope source/effective assertions to *this* permission instead of
-    matching anywhere in the page.
-    """
-    rows = re.finditer(r"<tr[^>]*>.*?</tr>", markup, re.DOTALL)
-    for match in rows:
-        if f'value="{codename}"' in match.group():
-            return match.group()
-    raise AssertionError(f"no row renders {codename}")
 
 
 @pytest.fixture(autouse=True)
@@ -209,13 +196,14 @@ class TestSalesExportSeedMigration:
 
 
 @pytest.mark.django_db
-class TestSalesExportOnThePermissionScreen:
-    """``accounts:user_permissions`` lists it with no changes of its own.
+class TestSalesExportIsNotToggledOnThePermissionScreen:
+    """The General-User screen never offers ``sales.export`` (ticket 09).
 
-    The screen iterates the catalog, so a new codename must appear by
-    itself; if it did not, the screen would be hiding a permission the
-    business can grant - which is how a capability silently becomes
-    unreachable.
+    The redesigned screen renders exactly the six
+    ``GENERAL_USER_ELIGIBLE_PERMISSIONS`` toggles, so an Administrator-only
+    capability must not leak in as a switch. Granting the export belongs to
+    the Administrator role, not to a Vendor's baseline, so the screen that
+    edits that baseline is the wrong place to reach for it.
     """
 
     def _screen(self, target: User) -> str:
@@ -230,24 +218,19 @@ class TestSalesExportOnThePermissionScreen:
         assert response.status_code == 200
         return response.content.decode()
 
-    def test_screen_should_list_it_with_its_spanish_name(self) -> None:
-        """It renders as a row in the Ventas section."""
-        content = self._screen(UserFactory())
-        assert "Exportar ventas" in content
-        assert '<input type="hidden" name="permission" value="sales.export">' in content
+    def _general_user(self) -> User:
+        """Return a General User the screen is willing to manage."""
+        return cast(User, UserFactory(groups=[_group(DEFAULT_GROUP_NAME)]))
 
-    def test_screen_should_show_the_group_source_for_an_administrator(self) -> None:
-        """A group-granted target shows the group as its source."""
-        target = cast(User, UserFactory())
-        target.groups.add(_group(ADMINISTRATOR_GROUP_NAME))
-        content = self._screen(target)
-        row = _row_for(content, EXPORT_CODENAME)
-        assert "Grupo: Administrador" in row
-        assert "Efectivo" in row
+    def test_screen_should_not_offer_the_export_toggle(self) -> None:
+        """Neither its Spanish name nor its codename appears on the screen."""
+        body = page_body(self._screen(self._general_user()))
+        assert "Exportar ventas" not in body
+        assert 'value="sales.export"' not in body
 
-    def test_screen_should_show_unassigned_for_a_vendor(self) -> None:
-        """A Vendor target shows it as unassigned, so the grant is visible."""
-        content = self._screen(VendorFactory())
-        row = _row_for(content, EXPORT_CODENAME)
-        assert "Sin asignar" in row
-        assert "Inactivo" in row
+    def test_screen_should_render_only_the_general_user_baseline(self) -> None:
+        """Exactly the six eligible permissions are offered as toggles."""
+        body = page_body(self._screen(self._general_user()))
+        assert body.count("data-permission-row=") == len(
+            GENERAL_USER_ELIGIBLE_PERMISSIONS
+        )
