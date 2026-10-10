@@ -23,7 +23,7 @@
             Gestionar permisos
           </a>
         {% endif %}
-        {% if status == "pending_invitation" and can_view_audit %}
+        {% if status == "pending_invitation" and can_view %}
           <a href="{% url 'accounts:users_activation' target_user.pk %}"
              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
             Copiar enlace de activación
@@ -41,13 +41,7 @@
             <p class="text-sm text-gray-500">{{ target_user.email }}</p>
           </div>
           <div class="flex items-center gap-2">
-            {% if status == "active" %}
-              <span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-sm font-medium text-green-800">Activo</span>
-            {% elif status == "pending_invitation" %}
-              <span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">Invitación pendiente</span>
-            {% else %}
-              <span class="inline-flex rounded-full bg-gray-200 px-3 py-1 text-sm font-medium text-gray-700">Inactivo</span>
-            {% endif %}
+            {% include "accounts/_user_detail_status.html" %}
           </div>
         </div>
       </div>

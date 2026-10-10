@@ -30,8 +30,13 @@ urlpatterns = [
     ),
     path(
         "usuarios/<uuid:pk>/activacion/",
-        views.UserActivationPlaceholderView.as_view(),
+        views.UserActivationView.as_view(),
         name="users_activation",
+    ),
+    path(
+        "usuarios/<uuid:pk>/estado/",
+        views.UserStatusToggleView.as_view(),
+        name="users_toggle_status",
     ),
     path(
         "usuarios/<uuid:pk>/permisos/",

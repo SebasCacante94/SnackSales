@@ -387,13 +387,15 @@ class TestRowActions:
         assert "Gestionar permisos" in content
 
     def test_deactivate_permission_shows_state_action(self) -> None:
-        cast(User, VendorFactory())
+        vendor = cast(User, VendorFactory())
         admin = _admin_with("users.view", "users.deactivate")
 
         content = _login(admin).get(reverse("accounts:users_list")).content.decode()
 
         assert "Desactivar" in content
-        assert "data-user-status-toggle" in content
+        assert 'data-confirm-field-action="deactivate"' in content
+        assert 'data-confirm-field-scope="list"' in content
+        assert reverse("accounts:users_toggle_status", args=[vendor.pk]) in content
 
     def test_inactive_user_offers_activate(self) -> None:
         cast(User, VendorFactory(is_active=False))

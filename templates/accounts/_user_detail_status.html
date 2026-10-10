@@ -1,0 +1,44 @@
+<div id="user-status-area" class="flex flex-wrap items-center gap-2">
+  {% if status == "active" %}
+    <span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-sm font-medium text-green-800">Activo</span>
+  {% elif status == "pending_invitation" %}
+    <span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">Invitación pendiente</span>
+  {% else %}
+    <span class="inline-flex rounded-full bg-gray-200 px-3 py-1 text-sm font-medium text-gray-700">Inactivo</span>
+  {% endif %}
+  {% if can_deactivate %}
+    {% if status == "inactive" %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Activar usuario"
+              data-confirm-entity="{{ target_user.get_full_name|default:target_user.email }}"
+              data-confirm-body="Podrá volver a iniciar sesión."
+              data-confirm-label="Activar"
+              data-confirm-url="{% url 'accounts:users_toggle_status' target_user.pk %}"
+              data-confirm-target="#user-status-area"
+              data-confirm-field-action="activate"
+              data-confirm-field-scope="detail"
+              class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Activar
+      </button>
+    {% else %}
+      <button type="button"
+              data-confirm-open
+              data-confirm-title="Desactivar usuario"
+              data-confirm-entity="{{ target_user.get_full_name|default:target_user.email }}"
+              data-confirm-body="No podrá iniciar sesión, pero su historial de ventas se conserva intacto."
+              data-confirm-label="Desactivar"
+              data-confirm-tone="danger"
+              data-confirm-url="{% url 'accounts:users_toggle_status' target_user.pk %}"
+              data-confirm-target="#user-status-area"
+              data-confirm-field-action="deactivate"
+              data-confirm-field-scope="detail"
+              class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Desactivar
+      </button>
+    {% endif %}
+  {% endif %}
+  {% if status_flash %}
+    <span class="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{{ status_flash }}</span>
+  {% endif %}
+</div>

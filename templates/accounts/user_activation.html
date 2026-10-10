@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}Enlace de activación - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-6"
+       x-data="{ copied: false, copyFailed: false, copyLink() { const el = this.$refs.activationLink; el.focus(); el.select(); el.setSelectionRange(0, el.value.length); const legacy = () => { let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } if (ok) { this.copied = true; this.copyFailed = false; } else { this.copyFailed = true; } }; if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(el.value).then(() => { this.copied = true; this.copyFailed = false; }).catch(legacy); } else { legacy(); } } }">
+    {# ── Header with back link ─────────────────────────────────────── #}
+    <div class="flex items-center justify-between">
+      <a href="{% url 'accounts:users_detail' target_user.pk %}"
+         class="text-sm text-gray-600 hover:text-gray-900">
+        ← Volver al detalle del usuario
+      </a>
+    </div>
+
+    {# ── Activation card ──────────────────────────────────────────── #}
+    <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-6 space-y-6">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Enlace de activación</h2>
+        <p class="mt-2 text-sm text-gray-600">
+          Comparte este enlace con
+          <span class="font-medium text-gray-900">{{ target_user.get_full_name }}</span>
+          (<span class="font-medium text-gray-900">{{ target_user.email }}</span>) para
+          que defina su contraseña y complete su acceso como vendedor.
+        </p>
+      </div>
+
+      {# ── Link field with copy button ───────────────────────────── #}
+      <div>
+        <label for="activation-link"
+               class="block text-sm font-medium text-gray-700">
+          Enlace de activación
+        </label>
+        <div class="mt-1 flex flex-col sm:flex-row gap-2">
+          <input id="activation-link"
+                 x-ref="activationLink"
+                 type="text"
+                 readonly
+                 value="{{ activation_url }}"
+                 class="flex-1 rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-900" />
+          <button type="button"
+                  @click="copyLink()"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Copiar enlace
+          </button>
+        </div>
+        <p class="mt-2 text-sm text-gray-600" x-show="copied" x-cloak>
+          Enlace copiado al portapapeles.
+        </p>
+        <p class="mt-2 text-sm text-red-600" x-show="copyFailed" x-cloak>
+          No se pudo copiar el enlace. Selecciónalo manualmente.
+        </p>
+      </div>
+
+      {# ── Explanation ───────────────────────────────────────────── #}
+      <div class="rounded bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 space-y-1">
+        <p>
+          El enlace expira en <span class="font-semibold">{{ expires_in }}</span> y solo
+          puede usarse una vez. Después de usarlo, el usuario deberá iniciar sesión
+          con su correo y la contraseña que defina.
+        </p>
+      </div>
+    </section>
+  </div>
+{% endblock %}

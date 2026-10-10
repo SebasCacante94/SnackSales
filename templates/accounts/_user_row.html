@@ -37,23 +37,30 @@
            class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Copiar enlace de activación</a>
       {% endif %}
       {% if can_deactivate %}
-        {% comment %}
-          The state action is rendered but not yet wired: the HTMX toggle
-          endpoint and its confirmation belong to ticket 07, which swaps this
-          button for the shared modal trigger. Until then it carries the
-          stable hook and does nothing.
-        {% endcomment %}
         {% if row.status == "inactive" %}
           <button type="button"
-                  data-user-status-toggle
-                  data-user-status-action="activate"
-                  data-user-status-target="#user-row-{{ row.user.pk }}"
+                  data-confirm-open
+                  data-confirm-title="Activar usuario"
+                  data-confirm-entity="{{ row.user.get_full_name|default:row.user.email }}"
+                  data-confirm-body="Podrá volver a iniciar sesión."
+                  data-confirm-label="Activar"
+                  data-confirm-url="{% url 'accounts:users_toggle_status' row.user.pk %}"
+                  data-confirm-target="#user-row-{{ row.user.pk }}"
+                  data-confirm-field-action="activate"
+                  data-confirm-field-scope="list"
                   class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Activar</button>
         {% else %}
           <button type="button"
-                  data-user-status-toggle
-                  data-user-status-action="deactivate"
-                  data-user-status-target="#user-row-{{ row.user.pk }}"
+                  data-confirm-open
+                  data-confirm-title="Desactivar usuario"
+                  data-confirm-entity="{{ row.user.get_full_name|default:row.user.email }}"
+                  data-confirm-body="No podrá iniciar sesión, pero su historial de ventas se conserva intacto."
+                  data-confirm-label="Desactivar"
+                  data-confirm-tone="danger"
+                  data-confirm-url="{% url 'accounts:users_toggle_status' row.user.pk %}"
+                  data-confirm-target="#user-row-{{ row.user.pk }}"
+                  data-confirm-field-action="deactivate"
+                  data-confirm-field-scope="list"
                   class="rounded border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Desactivar</button>
         {% endif %}
       {% endif %}

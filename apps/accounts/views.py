@@ -15,22 +15,29 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from django import forms
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.forms import AuthenticationForm, SetPasswordForm
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.tokens import default_token_generator
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Count, Q, QuerySet
 from django.http import (
     HttpRequest,
     HttpResponse,
+    HttpResponseBadRequest,
     HttpResponseBase,
     HttpResponseForbidden,
+    HttpResponseNotAllowed,
 )
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.decorators import method_decorator
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from django.views import View
 
 from apps.accounts.exceptions import (
@@ -60,14 +67,18 @@ from apps.accounts.permissions import (
     set_user_permission,
 )
 from apps.accounts.services import (
+    USER_ENTITY_TYPE,
     UserStatus,
+    activate_user,
     apply_user_status_filter,
     create_general_user,
+    deactivate_user,
     general_user_queryset,
     update_general_user,
     user_status,
 )
 from apps.audit.models import AuditLog
+from apps.audit.services import log_action
 from apps.reports.services import dashboard_metrics
 
 SECTION_TITLES = {
@@ -112,6 +123,7 @@ ACTIVE_NAV = "accounts:users_list"
 
 USERS_LIST_PAGE_SIZE = 10
 DEFAULT_USER_STATUS = "activos"
+DAY_IN_SECONDS = 86400
 
 # The search field set: the fields an Administrator identifies a person by,
 # combined token-AND by ``_token_query``.
@@ -148,6 +160,11 @@ USER_CREATE_PERMISSION: list[ViewDecorator] = [
 USER_UPDATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("users.update"),
+]
+
+USER_DEACTIVATE_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_catalog_permission("users.deactivate"),
 ]
 
 
@@ -358,22 +375,6 @@ class UserListView(View):
         return render(request, "accounts/user_list.html", context)
 
 
-def _render_user_stub(
-    request: HttpRequest, page_title: str, message: str
-) -> HttpResponse:
-    """Render the in-shell placeholder for a Usuarios screen not yet built.
-
-    The list links to create/detail/edit/activation; those screens land in
-    later tickets, so each gets a real route and gate now and a placeholder
-    body, exactly as the Clients list did when it left Django Admin.
-    """
-    return render(
-        request,
-        "accounts/stub.html",
-        {**_shell_context(request, page_title), "message": message},
-    )
-
-
 @method_decorator(USER_LIST_PERMISSION, name="dispatch")
 class UserDetailView(View):
     """Read-only detail of a manageable General User (ticket 04).
@@ -391,6 +392,7 @@ class UserDetailView(View):
         status = user_status(target)
 
         # Permission checks for action buttons
+        can_view = has_permission(actor, "users.view")
         can_update = has_permission(actor, "users.update")
         can_manage_permissions = has_permission(actor, "users.permissions")
         can_deactivate = has_permission(actor, "users.deactivate")
@@ -439,6 +441,7 @@ class UserDetailView(View):
             **_shell_context(request, f"Detalle de {target.get_full_name()}"),
             "target_user": target,
             "status": status,
+            "can_view": can_view,
             "can_update": can_update,
             "can_manage_permissions": can_manage_permissions,
             "can_deactivate": can_deactivate,
@@ -447,6 +450,98 @@ class UserDetailView(View):
             "has_revocations": bool(revocations),
         }
         return render(request, "accounts/user_detail.html", context)
+
+
+VALID_TOGGLE_ACTIONS: frozenset[str] = frozenset({"activate", "deactivate"})
+VALID_TOGGLE_SCOPES: frozenset[str] = frozenset({"list", "detail"})
+
+
+def _user_toggle_flash(was_active: bool, is_active: bool) -> str:
+    """Compose the inline detail-area message for a toggle POST.
+
+    A no-op POST is not an error and does not write or audit anything, but
+    still needs to say so - the button exists precisely because the row
+    already reflected the opposite state, and a repeated click deserves a
+    truthful confirmation rather than silence.
+    """
+    if was_active and not is_active:
+        return "Usuario desactivado."
+    if not was_active and is_active:
+        return "Usuario reactivado."
+    return (
+        "El usuario ya se encontraba inactivo, no hay cambios."
+        if not is_active
+        else "El usuario ya se encontraba activo, no hay cambios."
+    )
+
+
+def _user_row_action_context(actor: User) -> dict[str, bool]:
+    """The four permission flags the row template branches on."""
+    return {
+        "can_view": has_permission(actor, "users.view"),
+        "can_update": has_permission(actor, "users.update"),
+        "can_manage_permissions": has_permission(actor, "users.permissions"),
+        "can_deactivate": has_permission(actor, "users.deactivate"),
+    }
+
+
+@method_decorator(USER_DEACTIVATE_PERMISSION, name="dispatch")
+class UserStatusToggleView(View):
+    """POST-only activate/deactivate endpoint for a General User (ticket 07).
+
+    Requires ``users.deactivate``. The target guard (``_load_general_user``)
+    resolves first, so a request for a missing or non-manageable user is a
+    404 regardless of anything else in the payload; only then are
+    ``action``/``scope`` validated (400) and the matching service called.
+    Both state changes run through the idempotent service functions, so a
+    same-state POST neither writes nor audits. ``scope`` selects which
+    fragment is re-rendered: the shared row (``list``) or the detail status
+    area with an inline confirmation message (``detail``).
+    """
+
+    def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Reject GET with the allowed-method header, never 200."""
+        del request, pk
+        return HttpResponseNotAllowed(["POST"])
+
+    def post(self, request: HttpRequest, pk: UUID) -> HttpResponse:
+        """Process an activate/deactivate toggle for one General User."""
+        actor = cast(User, request.user)
+        target = _load_general_user(pk, actor)
+        action = request.POST.get("action", "")
+        scope = request.POST.get("scope", "")
+        if action not in VALID_TOGGLE_ACTIONS:
+            return HttpResponseBadRequest("Acción no válida.")
+        if scope not in VALID_TOGGLE_SCOPES:
+            return HttpResponseBadRequest("Alcance no válido.")
+
+        was_active = target.is_active
+        target = (
+            deactivate_user(target, actor=actor)
+            if action == "deactivate"
+            else activate_user(target, actor=actor)
+        )
+
+        if scope == "list":
+            target = (
+                general_user_queryset(actor=actor)
+                .filter(pk=target.pk)
+                .annotate(revoked_count=Count("permission_overrides"))
+                .get()
+            )
+            context = {
+                "row": UserListRow(user=target, status=user_status(target)),
+                **_user_row_action_context(actor),
+            }
+            return render(request, "accounts/_user_row.html", context)
+
+        context = {
+            "target_user": target,
+            "status": user_status(target),
+            "can_deactivate": has_permission(actor, "users.deactivate"),
+            "status_flash": _user_toggle_flash(was_active, target.is_active),
+        }
+        return render(request, "accounts/_user_detail_status.html", context)
 
 
 @method_decorator(USER_CREATE_PERMISSION, name="dispatch")
@@ -649,18 +744,74 @@ def _user_form_initial(target: User) -> dict[str, str]:
 
 
 @method_decorator(USER_LIST_PERMISSION, name="dispatch")
-class UserActivationPlaceholderView(View):
-    """Placeholder for ``accounts:users_activation`` (ticket 08)."""
+class UserActivationView(View):
+    """Share a General User's activation link (ticket 08).
+
+    Requires ``users.view`` (same gate as the detail screen that links here).
+    The target guard (``_load_general_user``) 404s for non-manageable users.
+    A target who already has a usable password no longer needs activation,
+    and an inactive target must be reactivated first - both cases PRG back
+    to the detail screen with an informative message. Only a user in the
+    ``pending_invitation`` state gets the link screen.
+
+    The link is minted exclusively from Django's own reset machinery
+    (``default_token_generator`` + the ``password_reset_confirm`` URL), so
+    there is exactly one token format in the system and no parallel flow.
+    Expiry is derived from ``settings.PASSWORD_RESET_TIMEOUT`` at request
+    time rather than hardcoded, so a change to the setting is reflected
+    here without code edits.
+    """
 
     def get(self, request: HttpRequest, pk: UUID) -> HttpResponse:
-        """Render the activation-link placeholder for a manageable User."""
-        target = _load_general_user(pk, cast(User, request.user))
-        return _render_user_stub(
-            request,
-            "Enlace de activación",
-            f"El enlace de activación de {target.get_full_name()} "
-            "estará disponible próximamente.",
+        """Render the activation-link screen for a manageable General User."""
+        actor = cast(User, request.user)
+        target = _load_general_user(pk, actor)
+        status = user_status(target)
+        if status is not UserStatus.PENDING_INVITATION:
+            if status is UserStatus.INACTIVE:
+                messages.info(
+                    request,
+                    f"{target.get_full_name()} está inactivo. "
+                    "Reactívalo antes de compartir un enlace de activación.",
+                )
+            else:
+                messages.info(
+                    request,
+                    f"{target.get_full_name()} ya tiene una contraseña activa.",
+                )
+            return redirect("accounts:users_detail", pk=target.pk)
+
+        uidb64 = urlsafe_base64_encode(force_bytes(target.pk))
+        token = default_token_generator.make_token(target)
+        reset_path = reverse(
+            "accounts:password_reset_confirm", kwargs={"uidb64": uidb64, "token": token}
         )
+        context = {
+            **_shell_context(request, "Enlace de activación"),
+            "target_user": target,
+            "activation_url": request.build_absolute_uri(reset_path),
+            "expires_in": _humanize_seconds(settings.PASSWORD_RESET_TIMEOUT),
+        }
+        return render(request, "accounts/user_activation.html", context)
+
+
+def _humanize_seconds(seconds: int) -> str:
+    """Render a duration in seconds as a short Spanish human phrase.
+
+    Chosen to degrade gracefully: exact days/hours/minutes read most
+    naturally, but any residue falls back to seconds rather than
+    inventing a rounded "about" phrasing.
+    """
+    if seconds % DAY_IN_SECONDS == 0:
+        days = seconds // DAY_IN_SECONDS
+        return f"{days} día" if days == 1 else f"{days} días"
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hora" if hours == 1 else f"{hours} horas"
+    if seconds % 60 == 0:
+        minutes = seconds // 60
+        return f"{minutes} minuto" if minutes == 1 else f"{minutes} minutos"
+    return f"{seconds} segundos"
 
 
 class LoginView(auth_views.LoginView):
@@ -721,10 +872,49 @@ class PasswordResetView(auth_views.PasswordResetView):
 
 
 class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
-    """Password reset confirmation view."""
+    """Shared public confirmation view for reset and activation links.
+
+    This one endpoint serves both the "forgot password" flow and the
+    invitation activation link the Administrator hands out (the same token
+    format is used on purpose, so there is no second flow to maintain). Two
+    deliberate deviations from Django's view:
+
+    - ``get_user`` treats an inactive account as an invalid link, so a
+      deactivated Vendor can never finish activation or reset while
+      blocked. Token validity, expiry, the standard password form and
+      single-use behavior are all inherited untouched.
+    - A successful save records exactly one ``USER_UPDATED`` audit row for
+      the ``password`` field, carrying no old/new value - the plaintext and
+      the hash are never stored. Wrapped in the same transaction as the
+      save, so a failed audit rolls the password change back. Opening the
+      page or failing validation writes nothing.
+    """
 
     template_name = "accounts/password_reset_confirm.html"
     success_url = reverse_lazy("accounts:password_reset_complete")
+
+    def get_user(self, uidb64: str) -> User | None:
+        """Resolve the token's user, treating inactive accounts as invalid."""
+        user = super().get_user(uidb64)
+        if user is not None and not user.is_active:
+            return None
+        return user
+
+    def form_valid(self, form: SetPasswordForm[User]) -> HttpResponse:
+        """Persist the new password and audit it atomically."""
+        target = cast(User, self.user)
+        with transaction.atomic():
+            response = super().form_valid(form)
+            log_action(
+                user=target,
+                action=AuditLog.Action.USER_UPDATED,
+                entity_type=USER_ENTITY_TYPE,
+                entity_id=target.pk,
+                field="password",
+                old_value=None,
+                new_value=None,
+            )
+        return response
 
 
 class DashboardView(LoginRequiredMixin, View):
