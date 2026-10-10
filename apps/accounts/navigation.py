@@ -80,7 +80,7 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
         "tag",
     ),
     NavItem("sales.view_all", "Ventas", "sales:admin_sales_list", "shopping-bag"),
-    NavItem("audit.view", "Auditoría", "admin:audit_auditlog_changelist", "document"),
+    NavItem("audit.view", "Auditoría", "audit:list", "document"),
 )
 
 # Sidebar catalog for administrators, grouped by category. Dashboard is a
@@ -116,7 +116,7 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     NavItem(
         "audit.view",
         "Auditoría",
-        "admin:audit_auditlog_changelist",
+        "audit:list",
         "document",
         "ADMINISTRACIÓN",
     ),

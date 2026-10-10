@@ -99,6 +99,14 @@ class TestAdminModuleNav:
 
         assert url_names["Usuarios"] == "accounts:users_list"
 
+    def test_auditoria_module_card_points_to_audit_list(self) -> None:
+        """Audit query moves into the shell (ADR 0012): the module grid and the
+        sidebar converge on the custom list, not the Admin changelist.
+        """
+        url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
+
+        assert url_names["Auditoría"] == "audit:list"
+
     def test_usuario_general_holds_only_permitted_module_items(
         self, usuario_general: User
     ) -> None:
@@ -193,6 +201,12 @@ class TestNavItemFields:
         labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
 
         assert labels["Usuarios"] == "accounts:users_list"
+
+    def test_sidebar_auditoria_points_to_audit_list(self) -> None:
+        """Audit query stays inside the shell (ADR 0012)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Auditoría"] == "audit:list"
 
 
 class TestSidebarGroups:

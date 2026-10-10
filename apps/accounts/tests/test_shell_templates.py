@@ -346,6 +346,17 @@ class TestActiveNavHighlight:
 
         assert _active_nav_state(html) == ("accounts:users_list", 1)
 
+    def test_admin_audit_list_highlights_auditoria_item(
+        self, administrador: User
+    ) -> None:
+        """Audit query moves into the shell (ADR 0012): the sidebar
+        "Auditoría" entry highlights on ``audit:list``."""
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("audit:list")).content.decode()
+
+        assert _active_nav_state(html) == ("audit:list", 1)
+
 
 class TestCollapsedSidebar:
     """Collapsed sidebar renders icons only with tooltip/aria-label."""
@@ -525,6 +536,7 @@ class TestShellPersistsAcrossCustomViews:
             reverse("pricing:admin_list"),
             reverse("pricing:create"),
             reverse("pricing:detail", args=[price_list.pk]),
+            reverse("audit:list"),
         ]
         for url in urls:
             self._assert_shell(client.get(url))
