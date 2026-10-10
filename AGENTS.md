@@ -65,11 +65,18 @@ explains how to build the system correctly.
   six `Usuario general` baseline permissions as revoke/restore toggles (no
   `grant`, no global Save). `UserAdmin` remains registered as a secondary
   surface.
-- **The rest of Administrator CRUD** (the audit log read-only view) is
-  built on a **customized Django Admin**, not custom
-  templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
-  a shortcut - it avoids building and maintaining CRUD screens the
-  framework already provides well.
+- **Administrator query of the AuditLog** (the "Auditoría" module:
+  `audit:list` and its read-only in-shell table) is built the same way
+  inside the Application Shell - the fifth and final module to leave Django
+  Admin. It consumes the immutable `AuditLog` (ADR 0002) and
+  `AuditLog.Action` as the authority; the screen never writes an audit row,
+  reclassifies history, or reimplements a rule. `AuditLogAdmin` remains
+  registered as a read-only secondary surface.
+- **Django Admin is now a secondary surface only**: for the catalog modules
+  (Users, Clients, Products, Price lists) and the read-only AuditLog. This
+  is a deliberate scope decision (`docs/spec-mvp.md`), not a shortcut - the
+  custom screens exist where the interaction model requires them, and the
+  Admin surfaces are retained where they are still useful.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -78,13 +85,14 @@ explains how to build the system correctly.
   role-aware navigation) Django Admin cannot express. All these screens
   share a persistent **Application Shell** (`templates/base.html`):
    sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
-   (audit, and any module whose custom screens have not landed yet)
+   (the secondary module surfaces and the read-only audit log)
    remains a separate
    system with its own shell; the transition between SnackSales and Admin
    is an intentional full-navigation seam. Client management migrated out
    of Admin first (ADR 0007), then Product management (ADR 0008), then
-  price list management (ADR 0009), then User management; the remaining
-  Admin modules stay until separate migration decisions.
+   price list management (ADR 0009), then User management, and finally the
+   read-only audit query (ADR 0012); Django Admin stays a secondary
+   surface only.
 
 ---
 
@@ -256,7 +264,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **metrics aggregation** - figures that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the role gate and navigation; `reports` owns only the numbers |
-| `audit` | `AuditLog` | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
+| `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
 put a single-domain concern (filtering `Sale`s) in a separate app purely in
@@ -446,8 +454,8 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (the read-only `audit` view, plus the
-secondary CRUD surfaces) or **custom Django
+project are either **Django Admin** (the secondary CRUD surfaces, including
+the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views, the client
 management screens `customers:admin_list | detail | create | update` plus
@@ -458,13 +466,15 @@ the `customers:toggle_status` endpoint, the product management screens
 `pricing:toggle_status` and `pricing:set_default` endpoints, the user
 management screens `accounts:users_list | users_detail | users_create |
 users_update | users_activation | user_permissions` plus the
-`accounts:users_toggle_status` endpoint, and the
+`accounts:users_toggle_status` endpoint, the read-only audit query
+`audit:list`, and the
 `reports` dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin still covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit. Client management is the
 first domain whose CRUD moved out of Admin into custom templates
 (ADR 0007); Product management is the second (ADR 0008); price list
-management is the third (ADR 0009); User management is the fourth.
+management is the third (ADR 0009); User management is the fourth; the
+read-only audit query is the fifth and last (ADR 0012).
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -580,6 +590,11 @@ For the custom (non-Admin) views, keep them disciplined:
   "Gestión de usuarios" screens and both the sidebar and the dashboard module
   grid point to `accounts:users_list`; the same `users.*` codenames gate both
   surfaces.
+  AuditLogAdmin follows the same pattern (ADR 0012): it stays registered as a
+  read-only secondary surface gated by `audit.view`, while the primary audit
+  query workflow is the custom "Auditoría" screen and both the sidebar and the
+  dashboard module grid point to `audit:list`; the same `audit.view` codename
+  gates both surfaces.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders exactly
   the six `Usuario general` baseline permissions

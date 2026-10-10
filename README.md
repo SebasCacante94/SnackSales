@@ -19,7 +19,7 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 
 SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
 
-- **Administración**: gestión de clientes, productos, listas de precios y usuarios en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009) + auditoría (Django Admin personalizado).
+- **Administración**: gestión de clientes, productos, listas de precios y usuarios en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009) + consulta de auditoría read-only en el shell (ADR 0012), con Django Admin como superficie secundaria.
 - **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
 
 El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN), ni gestión de inventario/stock, ni modo offline.
@@ -39,7 +39,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 ### Dos experiencias, por diseño
 
-- **Administrador**: Dashboard con métricas agregadas + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios y usuarios; vistas custom para ventas; Django Admin para la auditoría read-only y como superficie secundaria).
+- **Administrador**: Dashboard con métricas agregadas + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; Django Admin como superficie secundaria).
 - **Usuario general (Vendedor)**: Workspace operativo con acciones permitidas por sus permisos efectivos (Nueva venta, Mis ventas, Cartera de clientes, Productos).
 
 ---
@@ -117,7 +117,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 | Rol | Post-login (`/panel/`) | Acceso principal |
 |-----|------------------------|------------------|
-| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios y usuarios custom en el shell (ADR 0007, ADR 0008, ADR 0009) + Django Admin (Auditoría) + vistas custom de ventas |
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios, usuarios y consulta de auditoría custom en el shell (ADR 0007, ADR 0008, ADR 0009, ADR 0012) + vistas custom de ventas |
 | **Usuario general / Vendedor** | Workspace operativo con acciones según permisos efectivos | Nueva venta, Mis ventas, Cartera de clientes, Productos (solo lectura) |
 
 > **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
@@ -197,8 +197,8 @@ Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
 
 ### Django Admin vs Templates custom
-- **Django Admin**: Auditoría read-only como superficie principal y superficie secundaria para Usuarios, Clientes, Productos y Listas de precios. Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
-- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007), **Gestión de productos** (ADR 0008), **Gestión de listas de precios** (ADR 0009) y **Gestión de usuarios** (CRUD administrativo de Usuarios dentro del shell, cuarto módulo migrado, con su pantalla de permisos). `ClientAdmin`, `ProductAdmin`, `PriceListAdmin` y `UserAdmin` siguen registrados como superficie secundaria.
+- **Django Admin**: superficie secundaria para Usuarios, Clientes, Productos, Listas de precios y el AuditLog read-only. Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
+- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007), **Gestión de productos** (ADR 0008), **Gestión de listas de precios** (ADR 0009), **Gestión de usuarios** (CRUD administrativo de Usuarios dentro del shell, cuarto módulo migrado, con su pantalla de permisos) y **Auditoría** (consulta read-only dentro del shell, quinto y último módulo migrado, ADR 0012). `ClientAdmin`, `ProductAdmin`, `PriceListAdmin`, `UserAdmin` y `AuditLogAdmin` siguen registrados como superficie secundaria.
 
 ### Permisos (modelo efectivo)
 ```mermaid
@@ -216,6 +216,7 @@ flowchart LR
 - Emisión explícita desde servicios (`log_action`), parte de la transacción de negocio.
 - Una fila por campo modificado + acciones semánticas.
 - Inmutable: manager/queryset/modelo bloquean UPDATE/DELETE/bulk_create.
+- Consulta en una pantalla custom read-only dentro del shell (ADR 0012), con `AuditLogAdmin` como superficie secundaria.
 
 ---
 
@@ -551,7 +552,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 | `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
 | `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
 | `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope | Cómo se implementa el MVP (técnico) |
-| `docs/adr/` | ADR 0001–0005 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle) | Decisiones arquitectónicas vinculantes |
+| `docs/adr/` | ADR 0001–0012 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría) | Decisiones arquitectónicas vinculantes |
 
 > **Jerarquía de conflicto**: ADR > `spec-mvp.md` (implementation) > `PRD.md` (business rules) > `AGENTS.md`.
 
