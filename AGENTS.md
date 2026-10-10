@@ -35,7 +35,7 @@ Full functional scope, business rules, and acceptance criteria live in
 backlog live in `docs/spec-mvp.md`. This file does not duplicate them - it
 explains how to build the system correctly.
 
-**Three distinct presentation surfaces, by design:**
+**Distinct presentation surfaces, by design:**
 - **Administrator CRUD for Clients** (the "Gestión de clientes" module:
   `customers:admin_list` and its detail/create/update screens, plus the
   `customers:toggle_status` state-change modal) is built with **custom
@@ -54,7 +54,18 @@ explains how to build the system correctly.
   consumes `apps/pricing/services.py` as the authority; the screens never
   reimplement a lifecycle, quota or default-list rule. `PriceListAdmin`
   remains registered as a secondary surface.
-- **The rest of Administrator CRUD** (users, audit log read-only view) is
+- **Administrator CRUD for Users** (the "Gestión de usuarios" module:
+  `accounts:users_list` and its detail/create/update/activation screens, the
+  `accounts:users_toggle_status` endpoint, and the redesigned
+  `accounts:user_permissions` toggle screen) is built the same way inside the
+  Application Shell - the fourth module to leave Django Admin. It consumes
+  `apps/accounts/services.py` and `apps/accounts/permissions.py` as the
+  authority; the screens never reimplement a derived status, the invitation
+  or the effective-permission rule. The permission screen renders exactly the
+  six `Usuario general` baseline permissions as revoke/restore toggles (no
+  `grant`, no global Save). `UserAdmin` remains registered as a secondary
+  surface.
+- **The rest of Administrator CRUD** (the audit log read-only view) is
   built on a **customized Django Admin**, not custom
   templates. This is a deliberate scope decision (`docs/spec-mvp.md`), not
   a shortcut - it avoids building and maintaining CRUD screens the
@@ -67,13 +78,13 @@ explains how to build the system correctly.
   role-aware navigation) Django Admin cannot express. All these screens
   share a persistent **Application Shell** (`templates/base.html`):
    sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
-   (users, audit, and any module whose custom screens have not landed yet)
+   (audit, and any module whose custom screens have not landed yet)
    remains a separate
    system with its own shell; the transition between SnackSales and Admin
    is an intentional full-navigation seam. Client management migrated out
    of Admin first (ADR 0007), then Product management (ADR 0008), then
-  price list management (ADR 0009); the remaining Admin modules stay until
-  separate migration decisions.
+  price list management (ADR 0009), then User management; the remaining
+  Admin modules stay until separate migration decisions.
 
 ---
 
@@ -435,8 +446,8 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (Administrator CRUD - `accounts`,
-read-only `audit`) or **custom Django
+project are either **Django Admin** (the read-only `audit` view, plus the
+secondary CRUD surfaces) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views, the client
 management screens `customers:admin_list | detail | create | update` plus
@@ -444,13 +455,16 @@ the `customers:toggle_status` endpoint, the product management screens
 `products:admin_list | detail | create | update` plus the
 `products:toggle_status` endpoint, the price list management screens
 `pricing:admin_list | detail | create | update | manage_items` plus the
-`pricing:toggle_status` and `pricing:set_default` endpoints, and the
+`pricing:toggle_status` and `pricing:set_default` endpoints, the user
+management screens `accounts:users_list | users_detail | users_create |
+users_update | users_activation | user_permissions` plus the
+`accounts:users_toggle_status` endpoint, and the
 `reports` dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin still covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit. Client management is the
 first domain whose CRUD moved out of Admin into custom templates
 (ADR 0007); Product management is the second (ADR 0008); price list
-management is the third (ADR 0009).
+management is the third (ADR 0009); User management is the fourth.
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -543,7 +557,8 @@ For the custom (non-Admin) views, keep them disciplined:
   `require_any_catalog_permission(*codenames)` decorators
   (`accounts/permissions.py`) after `login_required` - they raise `403`
   unless the catalog codename is effectively held, and they are the only
-  permission decorators used by the custom sales/customers/products views;
+  permission decorators used by the custom sales/customers/products/users
+  views;
   never substitute `permission_required`/`add_`/`view_` codenames.
   Ownership decisions for shared routes (an `*_own` Vendor vs. an
   `*_all` Administrator on the same URL) are resolved in the view via
@@ -561,20 +576,30 @@ For the custom (non-Admin) views, keep them disciplined:
   the custom "Gestión de listas de precios" screens and the sidebar points to
   `pricing:admin_list`, while the dashboard module grid keeps pointing at the
   Admin changelist; the same `price_lists.*` codenames gate both surfaces.
+  UserAdmin follows the same pattern: the primary workflow is the custom
+  "Gestión de usuarios" screens and both the sidebar and the dashboard module
+  grid point to `accounts:users_list`; the same `users.*` codenames gate both
+  surfaces.
 - **Permission management is a custom screen, not a Django Admin form:**
-  `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders the
-  full catalog with each permission's source (Group/direct/sin asignar) and
-  effective state, per-row grant/revoke/restore buttons (PRG, no JS), a
-  superuser banner, and count summary. It is entered from a `UserAdmin`
-  action ("Ver y gestionar permisos del usuario") and gated at the view by
-  `users.permissions` (`dispatch` -> `403`), mirroring the service-layer
-  guard - an actor who does not effectively hold `users.permissions` (or is
-  `None`) raises `PermissionManagementNotAllowedError`, and a non-superuser
+  `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders exactly
+  the six `Usuario general` baseline permissions
+  (`GENERAL_USER_ELIGIBLE_PERMISSIONS`) as revoke/restore toggles - never
+  `*_all`, `sales.export`, admin codenames, nor the rest of the catalog. There
+  is no `grant` action and no global Save: restoring is the exact inverse of
+  revoking, so the effective rule (`(Group ∪ direct grants) − revokes`) is
+  preserved by construction. It is entered from the custom user detail and
+  gated at the view by `users.permissions` (a `require_catalog_permission`
+  decorator -> `403`), mirroring the service-layer guard - an actor who does
+  not effectively hold `users.permissions` (or is `None`) raises
+  `PermissionManagementNotAllowedError`, and a non-superuser
   Administrator cannot revoke their own `users.permissions` (raises
-  `CannotRevokeOwnAdminPermissionError`). Every real grant/revoke/restore
-  is audited atomically as one `PERMISSION_CHANGED` row with the before/after
+  `CannotRevokeOwnAdminPermissionError`). Each real revoke/restore is
+  audited atomically as one `PERMISSION_CHANGED` row with the before/after
   state in `AuditLog` (`entity_type="accounts.user"`,
-  `field="permission.<codename>"`).
+  `field="permission.<codename>"`); the screen shows "Revocado el [fecha] por
+  [autor]" when an audit author exists. The POST answers the affected row
+  fragment when the request carries the HTMX header (`hx-swap="outerHTML"`),
+  and falls back to a PRG redirect otherwise.
 - Password recovery uses Django's built-in token-based reset flow over
   email (`EMAIL_BACKEND` is pending a provider decision - see Section 21).
 - **Deactivating a `User` does not invalidate already-issued sessions.**

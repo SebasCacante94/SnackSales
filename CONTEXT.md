@@ -30,6 +30,14 @@ _Avoid_: permiso, derecho
 Marcador que revoca un Permission concreto para un User, de forma que permanece revocado aunque un Group lo conceda. Una revocación explícita siempre vence a una concesión (incluso directa); el código de resolución estatal es `PermissionState` (`effective` + `source`) en `apps/accounts/permissions.py`.
 _Avoid_: override (en español), excepción de permiso
 
+**Invitación pendiente**:
+Estado derivado de un User Usuario general creado pero que aún no ha establecido su contraseña: activo (`is_active=True`) con contraseña inutilizable (`set_unusable_password()`). El listado y el detalle lo muestran como estado propio y habilita la generación del Enlace de activación. Se distingue de Inactivo: desactivar gana sobre la dimensión de contraseña, así que un User inactivo es Inactivo aunque nunca haya tenido contraseña. El valor de código es `UserStatus.PENDING_INVITATION` (`apps/accounts/services.py`).
+_Avoid_: usuario sin contraseña, invitado, pendiente de alta
+
+**Enlace de activación**:
+URL absoluta de un solo uso con la que un User en Invitación pendiente establece su contraseña. Se genera con `default_token_generator` más `uidb64`/`token` de Django y apunta a `accounts:password_reset_confirm`; no hay flujo de tokens paralelo. Solo es válido mientras la cuenta esté activa: la pantalla de confirmación rechaza a un User inactivo. No se persiste ni se envía por correo (la entrega automática es Post-MVP); el Administrador lo copia desde la pantalla de activación.
+_Avoid_: link de invitación, enlace de contraseña, token de activación
+
 ### Business Entities
 
 **Client**:
