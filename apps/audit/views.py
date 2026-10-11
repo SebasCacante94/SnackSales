@@ -47,6 +47,7 @@ from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import ViewDecorator, require_catalog_permission
 from apps.audit.forms import MODULE_ENTITY_TYPES, AuditFilterForm
 from apps.audit.models import AuditLog
+from apps.audit.presentation import build_rows
 
 AUDIT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -306,7 +307,7 @@ class AuditListView(View):
             "active_nav": "audit:list",
             "page_title": "Auditoría",
             "form": form,
-            "logs": logs,
+            "rows": build_rows(logs, user),
             "history_empty": not AuditLog.objects.exists(),
             "clear_range_url": state.query(
                 date_from=None,

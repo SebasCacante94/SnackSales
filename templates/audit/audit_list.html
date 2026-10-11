@@ -123,7 +123,7 @@
       </div>
     </form>
 
-    {% if logs %}
+    {% if rows %}
       {# ── Results table ──────────────────────────────────────────── #}
       <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
         <table class="min-w-full text-sm">
@@ -138,19 +138,29 @@
             </tr>
           </thead>
           <tbody>
-            {% for log in logs %}
+            {% for row in rows %}
               <tr class="border-b border-gray-100 last:border-0">
                 <td class="px-3 py-2 whitespace-nowrap text-gray-700">
-                  {{ log.created_at|date:"d/m/Y H:i" }}
+                  {{ row.log.created_at|date:"d/m/Y H:i" }}
                 </td>
-                <td class="px-3 py-2 text-gray-900">{{ log.user|default:"Sistema" }}</td>
-                <td class="px-3 py-2 text-gray-700">{{ log.entity_type }}</td>
-                <td class="px-3 py-2 text-gray-700">{{ log.action }}</td>
-                <td class="px-3 py-2 text-gray-700">{{ log.entity_id|default:"—" }}</td>
+                <td class="px-3 py-2 text-gray-900">{{ row.log.user|default:"Sistema" }}</td>
+                <td class="px-3 py-2 text-gray-700">{{ row.log.entity_type }}</td>
+                <td class="px-3 py-2 text-gray-700">{{ row.log.action }}</td>
                 <td class="px-3 py-2 text-gray-700">
-                  {% if log.field %}
-                    <span class="font-medium">{{ log.field }}</span>:
-                    {{ log.old_value|default:"—" }} &rarr; {{ log.new_value|default:"—" }}
+                  {% if row.record %}
+                    {% if row.record.url %}
+                      <a href="{{ row.record.url }}" class="text-blue-600 hover:underline">{{ row.record.name }}</a>
+                    {% else %}
+                      {{ row.record.name }}
+                    {% endif %}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td class="px-3 py-2 text-gray-700">
+                  {% if row.log.field %}
+                    <span class="font-medium">{{ row.log.field }}</span>:
+                    {{ row.log.old_value|default:"—" }} &rarr; {{ row.log.new_value|default:"—" }}
                   {% else %}
                     —
                   {% endif %}
