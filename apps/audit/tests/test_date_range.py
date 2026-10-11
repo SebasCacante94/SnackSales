@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.audit.forms import FUTURE_DATE_ERROR, INVERTED_RANGE_ERROR
-from apps.audit.tests.http_auth import _login
+from apps.audit.tests.http_auth import _login, audit_list_html
 from apps.audit.tests.time_helpers import log_at
 from tests.markup import page_body
 
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.django_db
 
 def _get(user: User, params: dict[str, str] | None = None) -> str:
     """Return the rendered "Auditoría" screen for ``user`` with ``params``."""
-    return _login(user).get(reverse("audit:list"), params).content.decode()
+    return audit_list_html(user, params)
 
 
 class TestDefaultRange:

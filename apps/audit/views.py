@@ -5,28 +5,39 @@ Application Shell (ADR 0012): an immutable table of ``AuditLog`` rows.
 The view never writes - ``AuditLog`` keeps its single write gate
 (``apps.audit.services.log_action``) and its immutability (ADR 0002).
 
-The date-range filter (Ticket 02) lives in the query string:
-``AuditListState`` remembers what the user asked for and renders the URLs
-that preserve it, so the same query string always restores the same list.
-A bare URL means "the current calendar month in America/Bogota"; the
-``dates_in_url`` flag distinguishes that default from an explicit no-bound
-range produced by "Limpiar rango", which must show the whole history.
-``page`` is already part of the state contract (any filter change resets to
-page 1) even though numbered pagination arrives in a later ticket, which is
-why the state carries it and ``query()`` drops it when it is the default.
+The filters (Ticket 02 dates, Ticket 03 actor/module/action/values/search)
+live in the query string: ``AuditListState`` remembers what the user asked
+for and renders the URLs that preserve it, so the same query string always
+restores the same list. A bare URL means "the current calendar month in
+America/Bogota"; the ``dates_in_url`` flag distinguishes that default from an
+explicit no-bound range produced by "Limpiar rango", which must show the
+whole history. "Limpiar filtros" is the bare URL - the default month again,
+with every filter gone. ``page`` is already part of the state contract (any
+filter change resets to page 1) even though numbered pagination arrives in a
+later ticket, which is why the state carries it and ``query()`` drops it when
+it is the default.
+
+The extra dimension every other screen lacks: the text search. It is scoped
+to the record identifier (``entity_id``), the actor's name/email, and the
+action/field vocabulary - never to ``old_value``/``new_value``, which are not
+indexed and must not be promised as searchable.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from dataclasses import asdict, dataclass
+from functools import reduce
+from operator import or_
 from typing import Any, cast
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -34,13 +45,19 @@ from django.views import View
 from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import ViewDecorator, require_catalog_permission
-from apps.audit.forms import AuditFilterForm
+from apps.audit.forms import MODULE_ENTITY_TYPES, AuditFilterForm
 from apps.audit.models import AuditLog
 
 AUDIT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("audit.view"),
 ]
+
+#: The accepted ``action`` values in the query string: the real enum catalog,
+#: nothing invented. An unknown value is treated as "no action filter".
+_AUDIT_ACTION_VALUES: frozenset[str] = frozenset(
+    value for value, _ in AuditLog.Action.choices
+)
 
 
 @dataclass(frozen=True)
@@ -56,12 +73,23 @@ class AuditListState:
             explicitly. False means "bare URL, use the default month";
             True with both dates empty means "clear the range, whole
             history".
+        user: The actor UUID as a string, or "" for "Todos".
+        module: One of the five module keys, or "" for "Todos".
+        action: A real ``AuditLog.Action`` value, or "" for "Todas".
+        values: Whether the "solo eventos con cambio de valores" toggle
+            (``field IS NOT NULL``) is active.
+        q: The text search, or "" when empty.
     """
 
     date_from: dt.date | None
     date_to: dt.date | None
     page: str = "1"
     dates_in_url: bool = False
+    user: str = ""
+    module: str = ""
+    action: str = ""
+    values: bool = False
+    q: str = ""
 
     def query(self, **overrides: Any) -> str:
         """Render this state as a query string, substituting ``overrides``.
@@ -70,6 +98,9 @@ class AuditListState:
         and a "Limpiar rango" link never pin a page. When the date keys were
         explicitly supplied they are echoed even empty - that presence is the
         very signal that separates "clear the range" from "no dates given".
+        Every other dimension is echoed only when it is non-default, so an
+        empty state renders the bare URL, which the view reads as the
+        current-month default.
         """
         data = asdict(self)
         data.update(overrides)
@@ -79,6 +110,12 @@ class AuditListState:
             date_to = data["date_to"]
             pairs.append(("date_from", date_from.isoformat() if date_from else ""))
             pairs.append(("date_to", date_to.isoformat() if date_to else ""))
+        for key in ("user", "module", "action", "q"):
+            value = cast(str, data.get(key) or "")
+            if value:
+                pairs.append((key, value))
+        if data.get("values"):
+            pairs.append(("values", "1"))
         if data.get("page") != "1":
             pairs.append(("page", cast(str, data["page"])))
         return urlencode(pairs)
@@ -113,7 +150,10 @@ def _parse_state(get: QueryDict) -> AuditListState:
     of the URL: ``?date_from=&date_to=`` means "clear the range" (whole
     history), while a bare URL keeps the current-month default. ``page`` is
     carried only when it is a plain integer, so a crafted ``?page=abc``
-    degrades to page 1.
+    degrades to page 1. ``user`` is kept only when it is a valid UUID,
+    ``module`` only when it names one of the five surfaces and ``action``
+    only when it is a real enum value - a junk parameter is never echoed
+    back into the list's links.
     """
     dates_in_url = "date_from" in get or "date_to" in get
     if dates_in_url:
@@ -122,12 +162,31 @@ def _parse_state(get: QueryDict) -> AuditListState:
     else:
         date_from, date_to = _default_range()
     page = get.get("page", "1")
+    user = get.get("user", "")
+    module = get.get("module", "")
+    action = get.get("action", "")
+    values = get.get("values") == "1"
+    q = get.get("q", "").strip()
     return AuditListState(
         date_from=date_from,
         date_to=date_to,
         page=page if page.isdigit() else "1",
         dates_in_url=dates_in_url,
+        user=user if _is_uuid(user) else "",
+        module=module if module in MODULE_ENTITY_TYPES else "",
+        action=action if action in _AUDIT_ACTION_VALUES else "",
+        values=values,
+        q=q,
     )
+
+
+def _is_uuid(raw: str) -> bool:
+    """Return whether ``raw`` is a well-formed UUID string."""
+    try:
+        uuid.UUID(raw)
+    except ValueError:
+        return False
+    return True
 
 
 def _day_start(day: dt.date) -> dt.datetime:
@@ -140,20 +199,74 @@ def _day_end(day: dt.date) -> dt.datetime:
     return _day_start(day + dt.timedelta(days=1))
 
 
+def _actions_matching(token: str) -> list[str]:
+    """Return the real action values whose value or label contains ``token``.
+
+    The search speaks the vocabulary the services already write: the raw
+    action value (``SALE_CANCELLED``) or its Spanish label ("Venta
+    cancelada"). Matching in Python then filtering with ``action__in`` keeps
+    the query on the indexed column instead of a ``LIKE`` scan.
+    """
+    lowered = token.lower()
+    return [
+        value
+        for value, label in AuditLog.Action.choices
+        if lowered in value.lower() or lowered in label.lower()
+    ]
+
+
+def _q_token(token: str) -> Q:
+    """Return the OR-branch one search token must satisfy.
+
+    A token matches when it identifies the record (a full ``entity_id``
+    UUID), names the actor (first name, last name or email), appears in the
+    vocabulary of a real action (value or Spanish label) or in the ``field``
+    token. ``old_value``/``new_value`` are deliberately absent: they are not
+    indexed and searching them would promise text search the data model does
+    not provide.
+    """
+    branches: list[Q] = []
+    if _is_uuid(token):
+        branches.append(Q(entity_id=uuid.UUID(token)))
+    branches.append(
+        Q(user__first_name__icontains=token)
+        | Q(user__last_name__icontains=token)
+        | Q(user__email__icontains=token)
+    )
+    branches.append(Q(field__icontains=token))
+    matched_actions = _actions_matching(token)
+    if matched_actions:
+        branches.append(Q(action__in=matched_actions))
+    return reduce(or_, branches)
+
+
 def _filter_queryset(cleaned: dict[str, Any]) -> QuerySet[AuditLog]:
-    """Apply the validated date range over ``created_at`` with day-edge bounds.
+    """Apply the validated filters, one narrowing per non-empty dimension.
 
     Bounds are computed with :func:`_day_start`/:func:`_day_end`, never
     ``__date`` lookups, so the existing B-tree index on ``created_at``
     applies and a daytime event outside the range is neither dropped nor
     brought in by a timezone-boundary mixup. The stored instant is never
-    modified, only compared.
+    modified, only compared. The module filter maps one surface to its
+    stored ``entity_type`` values and the ``values`` toggle is a plain
+    ``field IS NOT NULL`` - independent dimensions that combine freely.
     """
     query = AuditLog.objects.select_related("user")
     if cleaned.get("date_from"):
         query = query.filter(created_at__gte=_day_start(cleaned["date_from"]))
     if cleaned.get("date_to"):
         query = query.filter(created_at__lt=_day_end(cleaned["date_to"]))
+    if cleaned.get("user"):
+        query = query.filter(user=cleaned["user"])
+    module = cleaned.get("module")
+    if module:
+        query = query.filter(entity_type__in=MODULE_ENTITY_TYPES[module])
+    if cleaned.get("action"):
+        query = query.filter(action=cleaned["action"])
+    if cleaned.get("values"):
+        query = query.filter(field__isnull=False)
+    for token in (cleaned.get("q") or "").split():
+        query = query.filter(_q_token(token))
     return query
 
 
@@ -170,7 +283,9 @@ class AuditListView(View):
     or model default: it is applied only when the URL carries no date keys,
     and the form is bound with those dates so the pickers show them.
     "Limpiar rango" submits empty date keys instead, which flips the state
-    to "whole history" without the page ever being pinned.
+    to "whole history" without the page ever being pinned, while "Limpiar
+    filtros" points at the bare URL - the default month with every filter
+    gone.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
@@ -194,7 +309,11 @@ class AuditListView(View):
             "logs": logs,
             "history_empty": not AuditLog.objects.exists(),
             "clear_range_url": state.query(
-                date_from=None, date_to=None, dates_in_url=True, page="1"
+                date_from=None,
+                date_to=None,
+                dates_in_url=True,
+                page="1",
             ),
+            "clear_filters_url": reverse("audit:list"),
         }
         return render(request, "audit/audit_list.html", context)

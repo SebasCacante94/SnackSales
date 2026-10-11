@@ -12,7 +12,7 @@
       </p>
     </div>
 
-    {# ── Range filter ───────────────────────────────────────────────── #}
+    {# ── Filters ──────────────────────────────────────────────────── #}
     {# The same two date rules the sales surfaces state: nothing after   #}
     {# today (the widgets' ``max``) and a range that does not run        #}
     {# backwards. Alpine mirrors what is typed so the inversion is       #}
@@ -20,6 +20,10 @@
     {# back out of the DOM instead of interpolating them, so a crafted   #}
     {# query string is data and never becomes JavaScript. The form never #}
     {# carries a ``page`` field - any filter change lands on page 1.     #}
+    {# The module/action/actor selects and the ``values`` toggle are      #}
+    {# plain bound widgets; "Limpiar filtros" returns to the bare URL     #}
+    {# (the default month again), while "Limpiar rango" only empties the  #}
+    {# two date bounds and preserves the rest.                            #}
     <form
       id="audit-filter-form"
       method="get"
@@ -68,23 +72,54 @@
             </div>
           {% endif %}
         </div>
+        <div>
+          <label for="id_user" class="block text-sm font-medium text-gray-700 mb-1">{{ form.user.label }}</label>
+          {{ form.user }}
+        </div>
+        <div>
+          <label for="id_module" class="block text-sm font-medium text-gray-700 mb-1">{{ form.module.label }}</label>
+          {{ form.module }}
+        </div>
+        <div>
+          <label for="id_action" class="block text-sm font-medium text-gray-700 mb-1">{{ form.action.label }}</label>
+          {{ form.action }}
+        </div>
+        <div>
+          <label for="id_values" class="mt-6 flex items-center gap-2 text-sm font-medium text-gray-700">
+            {{ form.values }}
+            {{ form.values.label }}
+          </label>
+        </div>
+        <div class="sm:col-span-2">
+          <label for="id_q" class="block text-sm font-medium text-gray-700 mb-1">{{ form.q.label }}</label>
+          {{ form.q }}
+          {% if form.q.errors %}
+            <div class="mt-1">
+              {% for error in form.q.errors %}
+                <p class="text-xs text-red-600" role="alert">{{ error }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
+        </div>
       </div>
       {# Same sentence the form's clean() enforces, verbatim. A disabled   #}
       {# button cannot explain itself, so the reason is stated next to it.  #}
       <p x-show="rangeInverted" x-cloak class="mt-3 text-sm text-red-600" role="alert">
         La fecha inicial no puede ser posterior a la fecha final.
       </p>
-      <div class="mt-4 flex gap-2">
+      <div class="mt-4 flex flex-wrap gap-2">
         <button
           type="submit"
           :disabled="!canFilter"
           class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
         >Filtrar</button>
+        {# "Limpiar filtros" is the bare URL: the default month again and   #}
+        {# every filter - including any inherited from a deep link - gone.  #}
+        <a href="{{ clear_filters_url }}" class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 text-sm">Limpiar filtros</a>
         {# "Limpiar rango" is distinct from "Limpiar filtros" (ticket 03):  #}
-        {# it empties both date keys so the whole history is shown, and it  #}
-        {# never pins a page. A bare link (no date keys) would restore the  #}
-        {# current-month default instead - that is exactly the difference.  #}
-        <a href="{{ clear_range_url }}" class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 text-sm">Limpiar rango</a>
+        {# it empties both date keys so the whole history is shown while    #}
+        {# the other filters survive, and it never pins a page.             #}
+        <a href="{{ clear_range_url }}" class="border border-gray-300 text-gray-700 px-4 py-2 rounded hover:bg-gray-50 text-sm">Limpiar rango</a>
       </div>
     </form>
 
