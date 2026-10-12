@@ -1,16 +1,24 @@
 """Presentation helpers for the read-only "Auditoría" screen (ADR 0012).
 
-The "Registro afectado" column turns each row's stored ``(entity_type,
-entity_id)`` pair into a readable name and, when a compatible detail screen
-exists and the querying actor effectively holds that module's view permission,
-a link to it. Resolution is batched per ``entity_type`` - one query per type
-for a whole page - so the table never grows a query per row.
+Two concerns live here, both strictly presentation:
 
-The ``audit`` app only observes the business domains, so the models are
-fetched at call time through ``django.apps.apps.get_model`` rather than
-imported here: this keeps the audit app free of import cycles with the apps it
-reports on. The helper is separate from persistence, reads stored rows without
-writing or reinterpreting them, and never touches the schema.
+- The "Registro afectado" column turns each row's stored ``(entity_type,
+  entity_id)`` pair into a readable name and, when a compatible detail screen
+  exists and the querying actor effectively holds that module's view permission,
+  a link to it. Resolution is batched per ``entity_type`` - one query per type
+  for a whole page - so the table never grows a query per row.
+- The "Evento" and "Cambio" columns (Ticket 05) turn the stored ``action`` and
+  ``field`` tokens into readable labels and the stored ``old_value``/
+  ``new_value`` text into an escaped, truncated and inline-expandable
+  before/after display.
+
+The ``audit`` app only observes the business domains, so the *business* models
+are fetched at call time through ``django.apps.apps.get_model`` rather than
+imported: this keeps the audit app free of import cycles with the apps it
+reports on. The app's own ``AuditLog`` (and its ``Action`` catalog) is imported
+directly - the labels come from the authoritative choices. Nothing here writes
+or reinterprets history: rows are read, labels are chosen, values are surfaced
+as stored.
 """
 
 from __future__ import annotations
@@ -23,12 +31,13 @@ from typing import TYPE_CHECKING, Any
 from django.apps import apps
 from django.urls import reverse
 
+from apps.accounts.permission_catalog import CATALOG_PERMISSION_NAMES
 from apps.accounts.permissions import has_permission
 from apps.accounts.services import general_user_queryset
+from apps.audit.models import AuditLog
 
 if TYPE_CHECKING:
     from apps.accounts.models import User
-    from apps.audit.models import AuditLog
 
 
 @dataclass(frozen=True)
@@ -54,10 +63,158 @@ class AuditRow:
         log: The stored ``AuditLog`` row.
         record: The resolved affected record, or None for an ``entity_id``-less
             event (which the template renders as a neutral dash).
+        action_label: The readable label of the stored action.
+        field_label: The readable name of the changed field, or None for an
+            entity-level event (no ``field``).
+        change: The before/after display of the field-level event, or None for
+            an entity-level event (which the template renders as "No aplica").
     """
 
     log: AuditLog
     record: ResolvedRecord | None
+    action_label: str
+    field_label: str | None
+    change: ChangeDisplay | None
+
+
+#: Spanish labels for the bare field tokens the writers already store. The map
+#: is presentation only: a missing key falls back to the raw stored token, so
+#: an unknown future field degrades to what the services wrote rather than
+#: vanishing. It never rewrites a stored value or an event.
+_FIELD_LABELS: dict[str, str] = {
+    "is_active": "Activo",
+    "is_default": "Predeterminada",
+    "price": "Precio",
+    "name": "Nombre",
+    "code": "Código",
+    "description": "Descripción",
+    "photo": "Foto",
+    "product": "Producto",
+    "price_list": "Lista de precios",
+    "status": "Estado",
+    "cancel_reason": "Motivo de cancelación",
+    "cancel_notes": "Notas de cancelación",
+    "password": "Contraseña",
+    "email": "Correo electrónico",
+    "is_staff": "Acceso a administración",
+    "is_superuser": "Superusuario",
+    "first_name": "Primer nombre",
+    "second_name": "Segundo nombre",
+    "first_last_name": "Primer apellido",
+    "second_last_name": "Segundo apellido",
+    "last_name": "Apellido",
+    "business_name": "Nombre comercial",
+    "phone": "Teléfono",
+    "address": "Dirección",
+    "municipality": "Municipio",
+    "department": "Departamento",
+    "contact_info": "Información de contacto",
+    "nit": "NIT",
+}
+
+#: Attribute labels for the ``item.<product_id>.<attribute>`` sale-line fields.
+_ITEM_ATTRIBUTE_LABELS: dict[str, str] = {
+    "quantity": "Cantidad",
+    "unit_price": "Precio unitario",
+    "removed": "Producto eliminado",
+}
+
+#: The action catalog is the single authoritative source of action labels.
+_ACTION_LABELS: dict[str, str] = dict(AuditLog.Action.choices)
+
+#: Values longer than this render truncated with an inline expand control.
+VALUE_PREVIEW_LENGTH = 80
+
+#: The neutral placeholder for a missing side of a change (never "None").
+_MISSING_VALUE = "-"
+
+#: The separator between the before and after values.
+_CHANGE_ARROW = "→"
+
+
+@dataclass(frozen=True)
+class ChangeDisplay:
+    """The rendered "antes → después" of a field-level event.
+
+    Attributes:
+        full: The complete text of both values, as stored.
+        preview: ``full`` truncated to :data:`VALUE_PREVIEW_LENGTH` with an
+            ellipsis when it does not fit.
+        truncated: Whether the preview differs from the full text.
+    """
+
+    full: str
+    preview: str
+    truncated: bool
+
+
+def action_label(action: str) -> str:
+    """Return the Spanish label of a stored action, or the raw token.
+
+    Args:
+        action: The stored ``AuditLog.action`` value.
+
+    Returns:
+        The catalog label for a known action; the raw token otherwise.
+    """
+    return _ACTION_LABELS.get(action, action)
+
+
+def field_label(field: str) -> str:
+    """Return a readable name for a stored ``AuditLog.field``.
+
+    Known bare fields use the presentation map; the three structured patterns
+    the services already write are formatted (``item.<product_id>.<attribute>``
+    to its attribute label, ``permission.<codename>`` to the catalog's Spanish
+    name, ``group.<name>`` to "Grupo <name>"); anything else falls back to the
+    raw token. The stored value is never changed.
+
+    Args:
+        field: The stored field name or dotted path.
+
+    Returns:
+        The readable label, or the raw token when nothing is recognized.
+    """
+    known = _FIELD_LABELS.get(field)
+    if known is not None:
+        return known
+    if field.startswith("item."):
+        parts = field.split(".")
+        if len(parts) == 3:
+            return _ITEM_ATTRIBUTE_LABELS.get(parts[2], parts[2])
+    elif field.startswith("permission."):
+        codename = field.removeprefix("permission.")
+        return CATALOG_PERMISSION_NAMES.get(codename, codename)
+    elif field.startswith("group."):
+        return f"Grupo {field.removeprefix('group.')}"
+    return field
+
+
+def build_change(log: AuditLog) -> ChangeDisplay | None:
+    """Return the before/after display of ``log``, or None without a field.
+
+    A missing side renders as the neutral placeholder, never the string
+    "None". The stored text is surfaced as-is and escaped by the template, so
+    a value that looks like markup renders as text rather than HTML.
+
+    Args:
+        log: The stored audit row.
+
+    Returns:
+        The change display, or None for an entity-level event (no ``field``).
+    """
+    if log.field is None:
+        return None
+    old_value = log.old_value if log.old_value is not None else _MISSING_VALUE
+    new_value = log.new_value if log.new_value is not None else _MISSING_VALUE
+    full = f"{old_value} {_CHANGE_ARROW} {new_value}"
+    if len(full) > VALUE_PREVIEW_LENGTH:
+        return ChangeDisplay(
+            full=full,
+            preview=full[:VALUE_PREVIEW_LENGTH] + "…",
+            truncated=True,
+        )
+    return ChangeDisplay(full=full, preview=full, truncated=False)
 
 
 #: A batch resolver for one ``entity_type``: given the distinct entity ids of
@@ -278,10 +435,16 @@ def build_rows(logs: Iterable[AuditLog], actor: User) -> list[AuditRow]:
     rows: list[AuditRow] = []
     for log in materialized:
         if log.entity_id is None:
-            rows.append(AuditRow(log=log, record=None))
+            record = None
         else:
-            resolved_record = resolved.get(log.entity_id) or ResolvedRecord(
-                str(log.entity_id)
+            record = resolved.get(log.entity_id) or ResolvedRecord(str(log.entity_id))
+        rows.append(
+            AuditRow(
+                log=log,
+                record=record,
+                action_label=action_label(log.action),
+                field_label=field_label(log.field) if log.field is not None else None,
+                change=build_change(log),
             )
-            rows.append(AuditRow(log=log, record=resolved_record))
+        )
     return rows

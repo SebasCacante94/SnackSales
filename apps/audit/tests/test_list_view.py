@@ -148,7 +148,12 @@ class TestNavigationTransition:
 
 
 class TestAuditListColumns:
-    """The six columns render the raw stored ``AuditLog`` fields."""
+    """The six columns render the stored context and the legible Evento.
+
+    The Módulo, Registro afectado and Usuario columns still read the stored
+    fields directly; the Evento and Cambio columns show the readable labels
+    and the before/after display (Ticket 05).
+    """
 
     def test_renders_six_column_headers(self, administrador: User) -> None:
         _seed_row()
@@ -164,19 +169,27 @@ class TestAuditListColumns:
         ):
             assert f">{header}<" in html
 
-    def test_rows_render_raw_stored_fields(self, administrador: User) -> None:
+    def test_row_when_seeded_should_render_stored_context(
+        self, administrador: User
+    ) -> None:
         _seed_row()
         html = _login(administrador).get(reverse("audit:list")).content.decode()
 
         assert "products.product" in html
-        assert "PRICE_CHANGED" in html
         assert "123e4567-e89b-12d3-a456-426614174000" in html
-        assert "price" in html
-        assert "1000" in html
-        assert "1500" in html
         assert "audit.actor@example.com" in html
 
-    def test_entity_level_event_shows_neutral_change_cell(
+    def test_row_when_seeded_should_render_legible_event_and_change(
+        self, administrador: User
+    ) -> None:
+        _seed_row()
+        html = _login(administrador).get(reverse("audit:list")).content.decode()
+
+        assert "Precio cambiado" in html
+        assert "Precio" in html
+        assert "1000 → 1500" in html
+
+    def test_row_when_entity_level_event_should_show_no_aplica(
         self, administrador: User
     ) -> None:
         AuditLogFactory(
@@ -188,8 +201,9 @@ class TestAuditListColumns:
         )
         html = _login(administrador).get(reverse("audit:list")).content.decode()
 
-        assert "SALE_CANCELLED" in html
+        assert "Venta cancelada" in html
         assert "sales.sale" in html
+        assert "No aplica" in html
 
     def test_empty_history_shows_neutral_message(self, administrador: User) -> None:
         html = _login(administrador).get(reverse("audit:list")).content.decode()

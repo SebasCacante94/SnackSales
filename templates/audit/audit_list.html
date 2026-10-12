@@ -145,7 +145,12 @@
                 </td>
                 <td class="px-3 py-2 text-gray-900">{{ row.log.user|default:"Sistema" }}</td>
                 <td class="px-3 py-2 text-gray-700">{{ row.log.entity_type }}</td>
-                <td class="px-3 py-2 text-gray-700">{{ row.log.action }}</td>
+                <td class="px-3 py-2 text-gray-700">
+                  <span class="font-medium text-gray-900">{{ row.action_label }}</span>
+                  {% if row.field_label %}
+                    <span class="block text-xs text-gray-500">{{ row.field_label }}</span>
+                  {% endif %}
+                </td>
                 <td class="px-3 py-2 text-gray-700">
                   {% if row.record %}
                     {% if row.record.url %}
@@ -157,12 +162,25 @@
                     —
                   {% endif %}
                 </td>
-                <td class="px-3 py-2 text-gray-700">
-                  {% if row.log.field %}
-                    <span class="font-medium">{{ row.log.field }}</span>:
-                    {{ row.log.old_value|default:"—" }} &rarr; {{ row.log.new_value|default:"—" }}
+                <td class="px-3 py-2 text-gray-700 align-top">
+                  {% if row.change %}
+                    {# The preview is the only text without ``x-cloak``: it is  #}
+                    {# what a JavaScript-less reader keeps, while the full text  #}
+                    {# and the expand control appear once Alpine initializes.    #}
+                    <span x-data="{ expanded: false }">
+                      <span x-show="!expanded">{{ row.change.preview }}</span>
+                      <span x-show="expanded" x-cloak>{{ row.change.full }}</span>
+                      {% if row.change.truncated %}
+                        <button
+                          type="button"
+                          x-cloak
+                          @click="expanded = !expanded"
+                          class="ml-1 whitespace-nowrap text-xs font-medium text-blue-600 hover:underline"
+                          x-text="expanded ? 'Ver menos' : 'Ver más'">Ver más</button>
+                      {% endif %}
+                    </span>
                   {% else %}
-                    —
+                    No aplica
                   {% endif %}
                 </td>
               </tr>
