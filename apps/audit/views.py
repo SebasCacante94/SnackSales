@@ -68,6 +68,20 @@ _AUDIT_ACTION_VALUES: frozenset[str] = frozenset(
     value for value, _ in AuditLog.Action.choices
 )
 
+#: The element HTMX swaps when a boosted navigation lands, and the one a
+#: failed fragment swap is retargeted at so the form's own errors can show.
+_MAIN_CONTENT = "#main-content"
+
+
+def _is_htmx(request: HttpRequest) -> bool:
+    """Return whether the request carries the HTMX header.
+
+    Reads the header directly rather than ``request.htmx`` because
+    django-htmx's attribute is not typed under mypy strict - the same helper
+    the sales and accounts views use.
+    """
+    return request.headers.get("HX-Request") == "true"
+
 
 @dataclass(frozen=True)
 class AuditListState:
@@ -379,7 +393,7 @@ class AuditListView(View):
                 else ""
             ),
             "history_empty": not AuditLog.objects.exists(),
-            "clear_range_url": state.query(
+            "clear_range_url": state.url(
                 date_from=None,
                 date_to=None,
                 dates_in_url=True,
@@ -387,4 +401,13 @@ class AuditListView(View):
             ),
             "clear_filters_url": reverse("audit:list"),
         }
-        return render(request, "audit/audit_list.html", context)
+        response = render(request, "audit/audit_list.html", context)
+        if _is_htmx(request) and form.errors:
+            # The filter form submits by fragment (``hx-select="#audit-results"``),
+            # but a rejected range renders its complaint in the form, outside
+            # that region (AGENTS.md section 9: errors stay inline next to the
+            # field). Retargeting the swap at the whole ``#main-content`` keeps
+            # the errors visible instead of swapping in stale results.
+            response["HX-Retarget"] = _MAIN_CONTENT
+            response["HX-Reselect"] = _MAIN_CONTENT
+        return response

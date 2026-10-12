@@ -11,7 +11,7 @@ sharing a root-level test helper module across apps would couple apps that do
 not depend on each other.
 """
 
-from typing import cast
+from typing import Any, cast
 
 from django.contrib.auth.models import Permission
 from django.test import Client
@@ -45,3 +45,23 @@ def audit_list_html(user: User, params: dict[str, str] | None = None) -> str:
     module.
     """
     return _login(user).get(reverse("audit:list"), params).content.decode()
+
+
+def audit_list_response(
+    user: User,
+    params: dict[str, str] | None = None,
+    *,
+    htmx: bool = False,
+) -> Any:
+    """Return the raw ``audit:list`` response for ``user`` with ``params``.
+
+    Unlike :func:`audit_list_html`, this keeps the whole response so a test can
+    read the status code and headers. The HTMX-parity suite (Ticket 07) needs
+    exactly that to assert the fragment target and the ``HX-Retarget`` on a
+    rejected form, so ``htmx`` sends the request header the view reads for
+    :func:`apps.audit.views._is_htmx`. The return is ``Any`` because
+    ``django-stubs`` types the test client's response as a private class that is
+    not exported for callers to name.
+    """
+    headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
+    return _login(user).get(reverse("audit:list"), params, **headers)

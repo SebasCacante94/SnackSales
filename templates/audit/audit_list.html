@@ -24,10 +24,23 @@
     {# plain bound widgets; "Limpiar filtros" returns to the bare URL     #}
     {# (the default month again), while "Limpiar rango" only empties the  #}
     {# two date bounds and preserves the rest.                            #}
+    {#                                                                    #}
+    {# Ticket 07: the whole form swaps only #audit-results, so submitting #}
+    {# a filter (or the debounced search) replaces the rows without       #}
+    {# touching the shell or the filters the user just set. HTMX answers  #}
+    {# with the full page and extracts the fragment client-side, so the   #}
+    {# full-page fallback and the boosted navigation are the same code    #}
+    {# path (no loose fragments for page-level navigation).               #}
     <form
       id="audit-filter-form"
       method="get"
+      action="{% url 'audit:list' %}"
       class="bg-white rounded-lg shadow p-4 mb-6"
+      hx-get="{% url 'audit:list' %}"
+      hx-target="#audit-results"
+      hx-select="#audit-results"
+      hx-swap="outerHTML"
+      hx-push-url="true"
       x-data="{
         dateFrom: '',
         dateTo: '',
@@ -92,7 +105,25 @@
         </div>
         <div class="sm:col-span-2">
           <label for="id_q" class="block text-sm font-medium text-gray-700 mb-1">{{ form.q.label }}</label>
-          {{ form.q }}
+          {# Hand-written rather than ``{{ form.q }}`` so the debounced live  #}
+          {# search can carry its HTMX contract; the widget class, the label  #}
+          {# target and the max length stay exactly what the field declares.  #}
+          <input
+            type="search"
+            id="id_q"
+            name="q"
+            value="{{ form.q.value|default:'' }}"
+            maxlength="100"
+            placeholder="Por ID del registro, usuario o acción…"
+            class="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+            hx-get="{% url 'audit:list' %}"
+            hx-trigger="input changed delay:300ms"
+            hx-include="closest form"
+            hx-target="#audit-results"
+            hx-select="#audit-results"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+          >
           {% if form.q.errors %}
             <div class="mt-1">
               {% for error in form.q.errors %}
@@ -115,138 +146,174 @@
         >Filtrar</button>
         {# "Limpiar filtros" is the bare URL: the default month again and   #}
         {# every filter - including any inherited from a deep link - gone.  #}
-        <a href="{{ clear_filters_url }}" class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 text-sm">Limpiar filtros</a>
+        {# Both clear actions are page-level navigation: they must swap the  #}
+        {# whole ``#main-content``, not the results fragment. Because they   #}
+        {# live inside the form, they would otherwise inherit its            #}
+        {# ``hx-target="#audit-results"`` and leave the filter form stale;   #}
+        {# their explicit ``hx-target``/``hx-select`` override that         #}
+        {# inheritance and fall back to the shell's own target.              #}
+        <a href="{{ clear_filters_url }}"
+           hx-target="#main-content"
+           hx-select="#main-content"
+           hx-swap="outerHTML"
+           class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 text-sm">Limpiar filtros</a>
         {# "Limpiar rango" is distinct from "Limpiar filtros" (ticket 03):  #}
         {# it empties both date keys so the whole history is shown while    #}
         {# the other filters survive, and it never pins a page.             #}
-        <a href="{{ clear_range_url }}" class="border border-gray-300 text-gray-700 px-4 py-2 rounded hover:bg-gray-50 text-sm">Limpiar rango</a>
+        <a href="{{ clear_range_url }}"
+           hx-target="#main-content"
+           hx-select="#main-content"
+           hx-swap="outerHTML"
+           class="border border-gray-300 text-gray-700 px-4 py-2 rounded hover:bg-gray-50 text-sm">Limpiar rango</a>
       </div>
     </form>
 
-    {% if rows %}
-      {# ── Results table ──────────────────────────────────────────── #}
-      <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-        <table class="min-w-full text-sm">
-          <thead>
-            <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
-              <th scope="col" class="px-3 py-2 font-semibold">Fecha y hora</th>
-              <th scope="col" class="px-3 py-2 font-semibold">Usuario</th>
-              <th scope="col" class="px-3 py-2 font-semibold">Módulo</th>
-              <th scope="col" class="px-3 py-2 font-semibold">Evento</th>
-              <th scope="col" class="px-3 py-2 font-semibold">Registro afectado</th>
-              <th scope="col" class="px-3 py-2 font-semibold">Cambio</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for row in rows %}
-              <tr class="border-b border-gray-100 last:border-0">
-                <td class="px-3 py-2 whitespace-nowrap text-gray-700">
-                  {{ row.log.created_at|date:"d/m/Y H:i" }}
-                </td>
-                <td class="px-3 py-2 text-gray-900">{{ row.log.user|default:"Sistema" }}</td>
-                <td class="px-3 py-2 text-gray-700">{{ row.log.entity_type }}</td>
-                <td class="px-3 py-2 text-gray-700">
-                  <span class="font-medium text-gray-900">{{ row.action_label }}</span>
-                  {% if row.field_label %}
-                    <span class="block text-xs text-gray-500">{{ row.field_label }}</span>
-                  {% endif %}
-                </td>
-                <td class="px-3 py-2 text-gray-700">
-                  {% if row.record %}
-                    {% if row.record.url %}
-                      <a href="{{ row.record.url }}" class="text-blue-600 hover:underline">{{ row.record.name }}</a>
-                    {% else %}
-                      {{ row.record.name }}
-                    {% endif %}
-                  {% else %}
-                    —
-                  {% endif %}
-                </td>
-                <td class="px-3 py-2 text-gray-700 align-top">
-                  {% if row.change %}
-                    {# The preview is the only text without ``x-cloak``: it is  #}
-                    {# what a JavaScript-less reader keeps, while the full text  #}
-                    {# and the expand control appear once Alpine initializes.    #}
-                    <span x-data="{ expanded: false }">
-                      <span x-show="!expanded">{{ row.change.preview }}</span>
-                      <span x-show="expanded" x-cloak>{{ row.change.full }}</span>
-                      {% if row.change.truncated %}
-                        <button
-                          type="button"
-                          x-cloak
-                          @click="expanded = !expanded"
-                          class="ml-1 whitespace-nowrap text-xs font-medium text-blue-600 hover:underline"
-                          x-text="expanded ? 'Ver menos' : 'Ver más'">Ver más</button>
-                      {% endif %}
-                    </span>
-                  {% else %}
-                    No aplica
-                  {% endif %}
-                </td>
+    {# ── Results: the one region filters, search and pagination swap. ── #}
+    {# Stable id so a fragment swap can target it without replacing the  #}
+    {# shell or the filter form above (Ticket 07).                       #}
+    <section id="audit-results" aria-live="polite" class="space-y-4">
+      {% if rows %}
+        {# ── Results table ────────────────────────────────────────── #}
+        <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+          <table class="min-w-full text-sm">
+            <thead>
+              <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                <th scope="col" class="px-3 py-2 font-semibold">Fecha y hora</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Usuario</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Módulo</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Evento</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Registro afectado</th>
+                <th scope="col" class="px-3 py-2 font-semibold">Cambio</th>
               </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {% for row in rows %}
+                <tr class="border-b border-gray-100 last:border-0">
+                  <td class="px-3 py-2 whitespace-nowrap text-gray-700">
+                    {{ row.log.created_at|date:"d/m/Y H:i" }}
+                  </td>
+                  <td class="px-3 py-2 text-gray-900">{{ row.log.user|default:"Sistema" }}</td>
+                  <td class="px-3 py-2 text-gray-700">{{ row.log.entity_type }}</td>
+                  <td class="px-3 py-2 text-gray-700">
+                    <span class="font-medium text-gray-900">{{ row.action_label }}</span>
+                    {% if row.field_label %}
+                      <span class="block text-xs text-gray-500">{{ row.field_label }}</span>
+                    {% endif %}
+                  </td>
+                  <td class="px-3 py-2 text-gray-700">
+                    {% if row.record %}
+                      {% if row.record.url %}
+                        <a href="{{ row.record.url }}" class="text-blue-600 hover:underline">{{ row.record.name }}</a>
+                      {% else %}
+                        {{ row.record.name }}
+                      {% endif %}
+                    {% else %}
+                      —
+                    {% endif %}
+                  </td>
+                  <td class="px-3 py-2 text-gray-700 align-top">
+                    {% if row.change %}
+                      {# The preview is the only text without ``x-cloak``: it is  #}
+                      {# what a JavaScript-less reader keeps, while the full text  #}
+                      {# and the expand control appear once Alpine initializes.    #}
+                      <span x-data="{ expanded: false }">
+                        <span x-show="!expanded">{{ row.change.preview }}</span>
+                        <span x-show="expanded" x-cloak>{{ row.change.full }}</span>
+                        {% if row.change.truncated %}
+                          <button
+                            type="button"
+                            x-cloak
+                            @click="expanded = !expanded"
+                            class="ml-1 whitespace-nowrap text-xs font-medium text-blue-600 hover:underline"
+                            x-text="expanded ? 'Ver menos' : 'Ver más'">Ver más</button>
+                        {% endif %}
+                      </span>
+                    {% else %}
+                      No aplica
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
 
-      {# ── Numbered pagination (preserves filters and search) ─────── #}
-      {# Every link comes from the view carrying the full active state,  #}
-      {# so paging never drops a filter. No page-size selector: one       #}
-      {# fixed size keeps the state small, and this is the list's own     #}
-      {# markup, not a shared pagination component (Ticket 06).           #}
-      {% if page_obj.paginator.num_pages > 1 %}
-        <nav aria-label="Paginación" class="flex items-center justify-between">
-          {% if previous_url %}
-            <a href="{{ previous_url }}"
-               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-              Anterior
-            </a>
-          {% else %}
-            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
-          {% endif %}
+        {# ── Numbered pagination (preserves filters and search) ─────── #}
+        {# Every link comes from the view carrying the full active state,  #}
+        {# so paging never drops a filter. Each link also swaps only       #}
+        {# #audit-results (Ticket 07) while keeping a real ``href`` for a  #}
+        {# JavaScript-less or middle-click reader. No page-size selector:  #}
+        {# one fixed size keeps the state small, and this is the list's    #}
+        {# own markup, not a shared pagination component (Ticket 06).      #}
+        {% if page_obj.paginator.num_pages > 1 %}
+          <nav aria-label="Paginación" class="flex items-center justify-between">
+            {% if previous_url %}
+              <a href="{{ previous_url }}"
+                 hx-get="{{ previous_url }}"
+                 hx-target="#audit-results"
+                 hx-select="#audit-results"
+                 hx-swap="outerHTML"
+                 hx-push-url="true"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                Anterior
+              </a>
+            {% else %}
+              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+            {% endif %}
 
-          <div class="flex items-center gap-1">
-            {% for link in page_links %}
-              {% if link.is_ellipsis %}
-                <span class="px-2 text-gray-400">...</span>
-              {% elif link.is_current %}
-                <span aria-current="page"
-                      class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
-              {% else %}
-                <a href="{{ link.href }}"
-                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
-              {% endif %}
-            {% endfor %}
-          </div>
+            <div class="flex items-center gap-1">
+              {% for link in page_links %}
+                {% if link.is_ellipsis %}
+                  <span class="px-2 text-gray-400">...</span>
+                {% elif link.is_current %}
+                  <span aria-current="page"
+                        class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                {% else %}
+                  <a href="{{ link.href }}"
+                     hx-get="{{ link.href }}"
+                     hx-target="#audit-results"
+                     hx-select="#audit-results"
+                     hx-swap="outerHTML"
+                     hx-push-url="true"
+                     class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                {% endif %}
+              {% endfor %}
+            </div>
 
-          {% if next_url %}
-            <a href="{{ next_url }}"
-               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-              Siguiente
-            </a>
-          {% else %}
-            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
-          {% endif %}
-        </nav>
-      {% endif %}
-    {% else %}
-      {# ── Empty states ─────────────────────────────────────────────── #}
-      {# Two empties, two replies: a fresh install gets a neutral note   #}
-      {# (nothing to clear), while an active filter that matched nothing #}
-      {# points back to the unfiltered list. The block carries a stable  #}
-      {# id so tests can scope to it - the filter form renders its own   #}
-      {# "Limpiar filtros" button above the results.                     #}
-      <div id="audit-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
-        {% if history_empty %}
-          <p class="text-gray-600">Aún no se ha registrado actividad.</p>
-        {% else %}
-          <p class="text-gray-600">No hay eventos que coincidan con los filtros.</p>
-          <a href="{{ clear_filters_url }}"
-             class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-            Limpiar filtros
-          </a>
+            {% if next_url %}
+              <a href="{{ next_url }}"
+                 hx-get="{{ next_url }}"
+                 hx-target="#audit-results"
+                 hx-select="#audit-results"
+                 hx-swap="outerHTML"
+                 hx-push-url="true"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                Siguiente
+              </a>
+            {% else %}
+              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+            {% endif %}
+          </nav>
         {% endif %}
-      </div>
-    {% endif %}
+      {% else %}
+        {# ── Empty states ─────────────────────────────────────────────── #}
+        {# Two empties, two replies: a fresh install gets a neutral note   #}
+        {# (nothing to clear), while an active filter that matched nothing #}
+        {# points back to the unfiltered list. The block carries a stable  #}
+        {# id so tests can scope to it - the filter form renders its own   #}
+        {# "Limpiar filtros" button above the results.                     #}
+        <div id="audit-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+          {% if history_empty %}
+            <p class="text-gray-600">Aún no se ha registrado actividad.</p>
+          {% else %}
+            <p class="text-gray-600">No hay eventos que coincidan con los filtros.</p>
+            <a href="{{ clear_filters_url }}"
+               class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Limpiar filtros
+            </a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </section>
   </div>
 {% endblock %}

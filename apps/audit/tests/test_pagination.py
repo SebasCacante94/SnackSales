@@ -31,8 +31,7 @@ runs on.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -43,37 +42,12 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
 from apps.audit.models import AuditLog
 from apps.audit.tests.http_auth import _login, audit_list_html
+from apps.audit.tests.list_helpers import row_ids, seed_many
 from apps.audit.tests.time_helpers import log_at
 from apps.audit.views import AUDIT_LIST_PAGE_SIZE
 from tests.markup import page_body
 
 pytestmark = pytest.mark.django_db
-
-
-def _seed_many(count: int, **overrides: Any) -> list[AuditLog]:
-    """Create ``count`` rows at distinct instants on the first of the month.
-
-    The instants are one minute apart, oldest first, so the default
-    ``-created_at`` order is the reverse of the returned list and every row
-    sits inside the current-month default range on any day of the month.
-    """
-    first = timezone.localdate().replace(day=1)
-    base = timezone.make_aware(datetime(first.year, first.month, first.day))
-    rows: list[AuditLog] = []
-    for index in range(count):
-        rows.append(
-            log_at(
-                base + timedelta(minutes=index + 1),
-                entity_id=uuid.uuid4(),
-                **overrides,
-            )
-        )
-    return rows
-
-
-def _row_ids(response: Any) -> list[uuid.UUID]:
-    """Return the ``AuditLog`` ids of the rendered page, in display order."""
-    return [row.log.id for row in response.context["rows"]]
 
 
 def _query(url: str) -> dict[str, str]:
@@ -108,21 +82,21 @@ class TestPageSize:
         assert AUDIT_LIST_PAGE_SIZE == 25
 
     def test_first_page_renders_page_size_rows(self, administrador: User) -> None:
-        _seed_many(AUDIT_LIST_PAGE_SIZE + 5)
+        seed_many(AUDIT_LIST_PAGE_SIZE + 5)
 
         response = _login(administrador).get(reverse("audit:list"))
 
         assert len(response.context["rows"]) == AUDIT_LIST_PAGE_SIZE
 
     def test_second_page_renders_the_remainder(self, administrador: User) -> None:
-        _seed_many(AUDIT_LIST_PAGE_SIZE + 5)
+        seed_many(AUDIT_LIST_PAGE_SIZE + 5)
 
         response = _login(administrador).get(reverse("audit:list"), {"page": "2"})
 
         assert len(response.context["rows"]) == 5
 
     def test_no_page_size_selector_is_offered(self, administrador: User) -> None:
-        _seed_many(AUDIT_LIST_PAGE_SIZE + 5)
+        seed_many(AUDIT_LIST_PAGE_SIZE + 5)
 
         body = page_body(audit_list_html(administrador))
 
@@ -138,7 +112,7 @@ class TestStableOrder:
 
         response = _login(administrador).get(reverse("audit:list"))
 
-        assert _row_ids(response) == [newer.id, older.id]
+        assert row_ids(response) == [newer.id, older.id]
 
     def test_same_instant_breaks_ties_by_id_descending(
         self, administrador: User
@@ -149,14 +123,14 @@ class TestStableOrder:
 
         response = _login(administrador).get(reverse("audit:list"))
 
-        assert _row_ids(response) == [newer.id, older.id]
+        assert row_ids(response) == [newer.id, older.id]
 
 
 class TestPaginationLinks:
     """Every page link preserves the active filters and search."""
 
     def test_numbered_links_render(self, administrador: User) -> None:
-        _seed_many(AUDIT_LIST_PAGE_SIZE + 5)
+        seed_many(AUDIT_LIST_PAGE_SIZE + 5)
 
         body = page_body(audit_list_html(administrador))
 
@@ -164,7 +138,7 @@ class TestPaginationLinks:
         assert ">2</a>" in body
 
     def test_next_link_preserves_module_and_action(self, administrador: User) -> None:
-        _seed_many(
+        seed_many(
             AUDIT_LIST_PAGE_SIZE + 5,
             action=AuditLog.Action.SALE_REGISTERED,
             entity_type="sales.sale",
@@ -182,7 +156,7 @@ class TestPaginationLinks:
 
     def test_next_link_preserves_search(self, administrador: User) -> None:
         actor = VendorFactory(email="page-search@example.com")
-        _seed_many(
+        seed_many(
             AUDIT_LIST_PAGE_SIZE + 5,
             action=AuditLog.Action.SALE_REGISTERED,
             entity_type="sales.sale",
@@ -196,7 +170,7 @@ class TestPaginationLinks:
         assert _query(response.context["next_url"])["q"] == "page-search"
 
     def test_next_link_preserves_the_explicit_range(self, administrador: User) -> None:
-        _seed_many(AUDIT_LIST_PAGE_SIZE + 5)
+        seed_many(AUDIT_LIST_PAGE_SIZE + 5)
 
         response = _login(administrador).get(
             reverse("audit:list"), {"date_from": "", "date_to": ""}
@@ -210,7 +184,7 @@ class TestPaginationLinks:
         self, administrador: User
     ) -> None:
         actor = VendorFactory(email="page-actor@example.com")
-        _seed_many(
+        seed_many(
             AUDIT_LIST_PAGE_SIZE + 5,
             action=AuditLog.Action.SALE_REGISTERED,
             entity_type="sales.sale",
@@ -228,7 +202,7 @@ class TestPaginationLinks:
         assert params["module"] == "sales"
 
     def test_numbered_page_link_preserves_state(self, administrador: User) -> None:
-        _seed_many(
+        seed_many(
             AUDIT_LIST_PAGE_SIZE + 5,
             action=AuditLog.Action.SALE_REGISTERED,
             entity_type="sales.sale",
