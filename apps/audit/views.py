@@ -12,10 +12,11 @@ restores the same list. A bare URL means "the current calendar month in
 America/Bogota"; the ``dates_in_url`` flag distinguishes that default from an
 explicit no-bound range produced by "Limpiar rango", which must show the
 whole history. "Limpiar filtros" is the bare URL - the default month again,
-with every filter gone. ``page`` is already part of the state contract (any
-filter change resets to page 1) even though numbered pagination arrives in a
-later ticket, which is why the state carries it and ``query()`` drops it when
-it is the default.
+with every filter gone. ``page`` is part of the state contract (any filter
+change resets to page 1) and ``query()`` drops it when it is the default; the
+list paginates numbered at :data:`AUDIT_LIST_PAGE_SIZE` rows, ordered
+``-created_at, -id`` so a page boundary is deterministic even for events in
+the same instant.
 
 The extra dimension every other screen lacks: the text search. It is scoped
 to the record identifier (``entity_id``), the actor's name/email, and the
@@ -34,6 +35,7 @@ from typing import Any, cast
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import render
@@ -53,6 +55,12 @@ AUDIT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("audit.view"),
 ]
+
+#: Rows per page. Twenty-five events is enough to scan a read-only table and
+#: few enough that the endpoint stops shipping the whole history on each GET.
+#: There is deliberately no page-size selector: one fixed size keeps the
+#: query-string state small and the screen predictable.
+AUDIT_LIST_PAGE_SIZE = 25
 
 #: The accepted ``action`` values in the query string: the real enum catalog,
 #: nothing invented. An unknown value is treated as "no action filter".
@@ -120,6 +128,19 @@ class AuditListState:
         if data.get("page") != "1":
             pairs.append(("page", cast(str, data["page"])))
         return urlencode(pairs)
+
+    def url(self, **overrides: Any) -> str:
+        """Render this state as the absolute ``audit:list`` URL.
+
+        The pagination links all go through here, so every page carries the
+        full active state: an Administrator on page 3 of a filtered, searched
+        range must reach page 4 without re-applying any of it. ``query()``
+        already drops ``page`` when it is the default, so a filter change -
+        which never passes ``page`` - lands back on page 1 for free.
+        """
+        query = self.query(**overrides)
+        base = reverse("audit:list")
+        return f"{base}?{query}" if query else base
 
 
 def _parse_date(raw: str) -> dt.date | None:
@@ -268,7 +289,38 @@ def _filter_queryset(cleaned: dict[str, Any]) -> QuerySet[AuditLog]:
         query = query.filter(field__isnull=False)
     for token in (cleaned.get("q") or "").split():
         query = query.filter(_q_token(token))
-    return query
+    return query.order_by("-created_at", "-id")
+
+
+def _page_links(
+    paginator: Paginator[AuditLog], current_page: int, state: AuditListState
+) -> list[dict[str, Any]]:
+    """Return the template-ready page links, each preserving the filters.
+
+    Every link is built from ``state.url(page=...)``, so paging through a
+    filtered or searched list keeps that state. The ellipsis marker is flagged
+    instead of rendered, because a disabled ellipsis is a dead control. This
+    is the list's own markup, not a shared pagination component (Ticket 06):
+    the shape is per-screen and the sibling screens each own their copy.
+    """
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            links.append(
+                {
+                    "number": item,
+                    "href": state.url(page=str(item)),
+                    "is_current": item == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
 
 
 @method_decorator(AUDIT_LIST_PERMISSION, name="dispatch")
@@ -287,6 +339,11 @@ class AuditListView(View):
     to "whole history" without the page ever being pinned, while "Limpiar
     filtros" points at the bare URL - the default month with every filter
     gone.
+
+    The filtered rows paginate numbered at :data:`AUDIT_LIST_PAGE_SIZE`,
+    ordered ``-created_at, -id``, and every page link carries the full active
+    state. The two empties are distinct: no history at all is neutral, while
+    an empty page under active filters points back to the unfiltered list.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
@@ -301,13 +358,26 @@ class AuditListView(View):
             data["date_to"] = state.date_to.isoformat()
         form = AuditFilterForm(data)
         form.is_valid()
-        logs = _filter_queryset(form.cleaned_data)
+        paginator = Paginator(_filter_queryset(form.cleaned_data), AUDIT_LIST_PAGE_SIZE)
+        page_obj = paginator.get_page(state.page)
         context: dict[str, Any] = {
             "sidebar_nav": sidebar_groups_for(user),
             "active_nav": "audit:list",
             "page_title": "Auditoría",
             "form": form,
-            "rows": build_rows(logs, user),
+            "page_obj": page_obj,
+            "rows": build_rows(page_obj.object_list, user),
+            "page_links": _page_links(paginator, page_obj.number, state),
+            "previous_url": (
+                state.url(page=str(page_obj.previous_page_number()))
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                state.url(page=str(page_obj.next_page_number()))
+                if page_obj.has_next()
+                else ""
+            ),
             "history_empty": not AuditLog.objects.exists(),
             "clear_range_url": state.query(
                 date_from=None,

@@ -188,13 +188,63 @@
           </tbody>
         </table>
       </div>
+
+      {# ── Numbered pagination (preserves filters and search) ─────── #}
+      {# Every link comes from the view carrying the full active state,  #}
+      {# so paging never drops a filter. No page-size selector: one       #}
+      {# fixed size keeps the state small, and this is the list's own     #}
+      {# markup, not a shared pagination component (Ticket 06).           #}
+      {% if page_obj.paginator.num_pages > 1 %}
+        <nav aria-label="Paginación" class="flex items-center justify-between">
+          {% if previous_url %}
+            <a href="{{ previous_url }}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Anterior
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+          {% endif %}
+
+          <div class="flex items-center gap-1">
+            {% for link in page_links %}
+              {% if link.is_ellipsis %}
+                <span class="px-2 text-gray-400">...</span>
+              {% elif link.is_current %}
+                <span aria-current="page"
+                      class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+              {% else %}
+                <a href="{{ link.href }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+              {% endif %}
+            {% endfor %}
+          </div>
+
+          {% if next_url %}
+            <a href="{{ next_url }}"
+               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Siguiente
+            </a>
+          {% else %}
+            <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+          {% endif %}
+        </nav>
+      {% endif %}
     {% else %}
-      {# ── Empty state ──────────────────────────────────────────────── #}
-      <div class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+      {# ── Empty states ─────────────────────────────────────────────── #}
+      {# Two empties, two replies: a fresh install gets a neutral note   #}
+      {# (nothing to clear), while an active filter that matched nothing #}
+      {# points back to the unfiltered list. The block carries a stable  #}
+      {# id so tests can scope to it - the filter form renders its own   #}
+      {# "Limpiar filtros" button above the results.                     #}
+      <div id="audit-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
         {% if history_empty %}
           <p class="text-gray-600">Aún no se ha registrado actividad.</p>
         {% else %}
           <p class="text-gray-600">No hay eventos que coincidan con los filtros.</p>
+          <a href="{{ clear_filters_url }}"
+             class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Limpiar filtros
+          </a>
         {% endif %}
       </div>
     {% endif %}
