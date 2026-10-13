@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from apps.accounts.models import User
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
+    DEFAULT_GROUP_NAME,
     get_effective_permissions,
 )
 
@@ -199,3 +200,27 @@ def can_access_admin_dashboard(user: User) -> bool:
     if user.is_superuser:
         return True
     return user.groups.filter(name=ADMINISTRATOR_GROUP_NAME).exists()
+
+
+def account_role(user: User) -> str:
+    """Return the visible Spanish role label for ``user``.
+
+    The label is derived from the account's real state - the ``is_superuser``
+    flag and the membership of the two seed groups - never from a stored
+    value, so the profile screen can neither show nor edit an invented role.
+    Precedence is fixed and exclusive: a superuser is "Superusuario" even
+    when they also sit in the ``Administrador`` group, and an
+    ``Administrador`` is "Administrador" even when they also belong to
+    ``Usuario general``. Anyone else is "Sin rol asignado".
+
+    This is a presentation helper, not a permission check: it adds no
+    codename, group or role to the model and grants nothing.
+    """
+    if user.is_superuser:
+        return "Superusuario"
+    group_names = set(user.groups.values_list("name", flat=True))
+    if ADMINISTRATOR_GROUP_NAME in group_names:
+        return "Administrador"
+    if DEFAULT_GROUP_NAME in group_names:
+        return "Usuario general"
+    return "Sin rol asignado"

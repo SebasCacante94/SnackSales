@@ -16,11 +16,13 @@ from apps.accounts.navigation import (
     OPERATIONAL_NAV,
     SIDEBAR_ADMIN_NAV,
     SidebarGroup,
+    account_role,
     can_access_admin_dashboard,
     nav_items_for,
     sidebar_groups_for,
 )
 from apps.accounts.permissions import (
+    ADMINISTRATOR_GROUP_NAME,
     DEFAULT_GROUP_NAME,
     set_user_permission,
 )
@@ -360,3 +362,46 @@ class TestSidebarGroups:
         vendor.save()
 
         assert sidebar_groups_for(vendor) == ()
+
+
+class TestAccountRole:
+    """The visible role label is derived from real account state only.
+
+    It is precedence-ordered (superuser, then Administrador, then Usuario
+    general) so a User belonging to more than one group, or a superuser who
+    also sits in the Administrador group, never shows an invented or
+    ambiguous role.
+    """
+
+    def test_superuser_should_be_superusuario(self) -> None:
+        assert account_role(AdminFactory()) == "Superusuario"
+
+    def test_administrador_group_member_should_be_administrador(
+        self, administrador: User
+    ) -> None:
+        assert account_role(administrador) == "Administrador"
+
+    def test_usuario_general_group_member_should_be_usuario_general(
+        self, usuario_general: User
+    ) -> None:
+        assert account_role(usuario_general) == "Usuario general"
+
+    def test_user_in_no_group_should_have_no_role(self) -> None:
+        assert account_role(UserFactory()) == "Sin rol asignado"
+
+    def test_superuser_also_in_administrador_group_should_be_superusuario(
+        self,
+    ) -> None:
+        superuser = AdminFactory()
+        superuser.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+
+        assert account_role(superuser) == "Superusuario"
+
+    def test_user_in_both_groups_should_be_administrador(self) -> None:
+        user = UserFactory()
+        user.groups.add(
+            Group.objects.get(name=DEFAULT_GROUP_NAME),
+            Group.objects.get(name=ADMINISTRATOR_GROUP_NAME),
+        )
+
+        assert account_role(user) == "Administrador"
