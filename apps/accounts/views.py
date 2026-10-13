@@ -45,11 +45,12 @@ from apps.accounts.exceptions import (
     PermissionNotEligibleForGroupError,
     PermissionNotInCatalogError,
 )
-from apps.accounts.forms import LoginForm, PermissionActionForm
+from apps.accounts.forms import LoginForm, PermissionActionForm, ProfileIdentityForm
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import (
     ADMIN_MODULE_NAV,
     OPERATIONAL_NAV,
+    account_role,
     can_access_admin_dashboard,
     nav_items_for,
     sidebar_groups_for,
@@ -75,6 +76,7 @@ from apps.accounts.services import (
     deactivate_user,
     general_user_queryset,
     update_general_user,
+    update_own_profile,
     user_status,
 )
 from apps.audit.models import AuditLog
@@ -270,17 +272,20 @@ USER_PERMISSIONS_PERMISSION: list[ViewDecorator] = [
 ]
 
 
-def _shell_context(request: HttpRequest, page_title: str) -> dict[str, Any]:
-    """Build the Application Shell context shared by the Usuarios views.
+def _shell_context(
+    request: HttpRequest, page_title: str, *, active_nav: str = ACTIVE_NAV
+) -> dict[str, Any]:
+    """Build the Application Shell context shared by the custom shell views.
 
-    Every screen of the module declares the same ``active_nav`` - the
-    ``Usuarios`` sidebar item - so the highlight is an exact-match reflection
-    of one value, never a URL heuristic (ADR 0006).
+    ``active_nav`` defaults to the ``Usuarios`` item - every screen of that
+    module declares it - and a view outside the module (``MyProfileView``)
+    passes its own value. Either way the highlight is an exact-match
+    reflection of one value, never a URL heuristic (ADR 0006).
     """
     user = cast(User, request.user)
     return {
         "sidebar_nav": sidebar_groups_for(user),
-        "active_nav": ACTIVE_NAV,
+        "active_nav": active_nav,
         "page_title": page_title,
     }
 
@@ -1019,6 +1024,85 @@ class DashboardView(LoginRequiredMixin, View):
         context["operational_nav"] = nav_items_for(user, OPERATIONAL_NAV)
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
+
+
+MY_PROFILE_ACTIVE_NAV = "accounts:my_profile"
+MY_PROFILE_PAGE_TITLE = "Mi perfil"
+
+#: The email-change help text keyed by the account's derived role. Only the two
+#: roles that must ask someone with authority get an instruction: a superuser
+#: can change their own email through Django Admin, and a User with no role has
+#: no Administrator to point at. The text is derived from ``account_role``, so
+#: the screen never invents a role.
+EMAIL_CHANGE_HELP_BY_ROLE: dict[str, str] = {
+    "Usuario general": "Para cambiar tu correo, contacta a tu Administrador.",
+    "Administrador": "Para cambiar tu correo, contacta a un superusuario.",
+}
+
+
+def _profile_initial(user: User) -> dict[str, str]:
+    """Return the actor's own editable name values for form preloading."""
+    return {"first_name": user.first_name, "last_name": user.last_name}
+
+
+class MyProfileView(LoginRequiredMixin, View):
+    """Self-service "Mi perfil" identity screen (ADR 0013).
+
+    Available to any authenticated User - it is a capability of every active
+    account, not a catalog permission, so it is deliberately **not** gated by
+    ``require_catalog_permission`` and adds nothing to the catalog. The
+    read-only block shows Nombre, Apellido, Correo and Rol (derived through
+    ``account_role``); the only write path edits the caller's own Nombre and
+    Apellido through ``update_own_profile``, whose narrow signature keeps
+    email, state, privileges, groups and permissions out of reach.
+
+    An invalid submission re-renders the full page with the error inline next
+    to the field, with no HTMX fragment; a valid one - even a no-op that
+    changed nothing - PRGs back to this same URL with a success message. The
+    edit target is always the User in session, never a value submitted in the
+    request.
+    """
+
+    login_url = "accounts:login"
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the profile with the identity form preloaded."""
+        actor = cast(User, request.user)
+        return self._render(
+            request, actor, ProfileIdentityForm(initial=_profile_initial(actor))
+        )
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Persist the actor's own names and PRG, or re-render with errors."""
+        actor = cast(User, request.user)
+        form = ProfileIdentityForm(request.POST)
+        if not form.is_valid():
+            return self._render(request, actor, form)
+        update_own_profile(
+            actor,
+            first_name=form.cleaned_data["first_name"],
+            last_name=form.cleaned_data["last_name"],
+            actor=actor,
+        )
+        messages.success(request, "Datos personales actualizados correctamente.")
+        return redirect("accounts:my_profile")
+
+    @staticmethod
+    def _render(
+        request: HttpRequest, actor: User, form: ProfileIdentityForm
+    ) -> HttpResponse:
+        """Render the profile page for a GET or a rejected POST."""
+        role = account_role(actor)
+        context = {
+            **_shell_context(
+                request, MY_PROFILE_PAGE_TITLE, active_nav=MY_PROFILE_ACTIVE_NAV
+            ),
+            "profile_user": actor,
+            "role": role,
+            "email_help": EMAIL_CHANGE_HELP_BY_ROLE.get(role, ""),
+            "form": form,
+        }
+        return render(request, "accounts/my_profile.html", context)
 
 
 PERMISSION_TOGGLE_FEEDBACK: dict[str, str] = {

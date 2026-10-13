@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Mi perfil - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-6">
+    {# ── Read-only identity block ─────────────────────────────────── #}
+    <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-6">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Datos personales</h2>
+        <p class="mt-2 text-sm text-gray-600">
+          Esta es la información de tu cuenta.
+        </p>
+      </div>
+
+      <dl class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
+        <div>
+          <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Nombre</dt>
+          <dd class="mt-1 text-sm text-gray-900">{{ profile_user.first_name }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Apellido</dt>
+          <dd class="mt-1 text-sm text-gray-900">{{ profile_user.last_name }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Correo</dt>
+          <dd class="mt-1 text-sm text-gray-900">{{ profile_user.email }}</dd>
+          {% if email_help %}
+            <p class="mt-1 text-xs text-gray-500">{{ email_help }}</p>
+          {% endif %}
+        </div>
+        <div>
+          <dt class="text-xs font-medium text-gray-500 uppercase tracking-wide">Rol</dt>
+          <dd class="mt-1 text-sm text-gray-900">{{ role }}</dd>
+        </div>
+      </dl>
+    </section>
+
+    {# ── Editable identity form ───────────────────────────────────── #}
+    <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-6">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Editar datos personales</h2>
+        <p class="mt-2 text-sm text-gray-600">
+          Se editan solo Nombre y Apellido. El correo y el rol no se cambian
+          desde esta pantalla.
+        </p>
+      </div>
+
+      <form method="post" class="mt-4 space-y-4" novalidate>
+        {% csrf_token %}
+
+        {# ── Nombre ───────────────────────────────────────────────── #}
+        <div>
+          <label for="{{ form.first_name.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            Nombre <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          {{ form.first_name }}
+          {% if form.first_name.errors %}
+            <p class="mt-1 text-sm text-red-600" role="alert">
+              {{ form.first_name.errors.0 }}
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Apellido ─────────────────────────────────────────────── #}
+        <div>
+          <label for="{{ form.last_name.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            Apellido <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          {{ form.last_name }}
+          {% if form.last_name.errors %}
+            <p class="mt-1 text-sm text-red-600" role="alert">
+              {{ form.last_name.errors.0 }}
+            </p>
+          {% endif %}
+        </div>
+
+        {# ── Actions ───────────────────────────────────────────────── #}
+        <div class="pt-4 border-t border-gray-200 flex justify-end">
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            Guardar cambios
+          </button>
+        </div>
+      </form>
+    </section>
+  </div>
+{% endblock %}

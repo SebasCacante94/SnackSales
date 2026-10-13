@@ -157,6 +157,33 @@ class TestUserPermissionsViewShellContext:
 
 
 # ===========================================================================
+# MyProfileView
+# ===========================================================================
+
+
+class TestMyProfileViewShellContext:
+    """MyProfileView passes sidebar, active_nav, and page_title.
+
+    The screen is not permission-gated, so a base Vendor sees it with the
+    shell context like any other authenticated page.
+    """
+
+    def test_passes_sidebar_nav_active_nav_and_page_title(
+        self, usuario_general: User
+    ) -> None:
+        client = Client()
+        _login(client, usuario_general.email)
+
+        response = client.get(reverse("accounts:my_profile"))
+
+        assert response.status_code == 200
+        sidebar_nav = response.context["sidebar_nav"]
+        assert isinstance(sidebar_nav, tuple)
+        assert response.context["active_nav"] == "accounts:my_profile"
+        assert response.context["page_title"] == "Mi perfil"
+
+
+# ===========================================================================
 # ClientListView
 # ===========================================================================
 

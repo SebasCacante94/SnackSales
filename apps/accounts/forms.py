@@ -1,7 +1,11 @@
 """Django Forms for the accounts application."""
 
+from __future__ import annotations
+
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm
+
+_INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
 
 
 class LoginForm(AuthenticationForm):
@@ -22,6 +26,38 @@ class LoginForm(AuthenticationForm):
                 "autocomplete": "email",
                 "placeholder": "correo@ejemplo.com",
             }
+        ),
+    )
+
+
+class ProfileIdentityForm(forms.Form):
+    """Form for the identity card of the "Mi perfil" screen.
+
+    Carries exactly the two fields a User may edit about themselves - Nombre
+    and Apellido, both required and stripped (``strip=True`` strips inside
+    ``to_python``, before validation, so a whitespace-only value is rejected
+    by the built-in required check). Email, ``is_active``,
+    ``is_staff``/``is_superuser``, groups and permissions are deliberately
+    absent: an adulterated POST carrying them has no field to bind to, so the
+    screen can never change them. The narrow shape mirrors the
+    ``update_own_profile`` service signature, which is the write barrier
+    (ADR 0013) and stays the authority on the non-blank-name invariant.
+    """
+
+    first_name = forms.CharField(
+        label="Nombre",
+        max_length=150,
+        strip=True,
+        widget=forms.TextInput(
+            attrs={"class": _INPUT_CLASS, "autocomplete": "given-name"}
+        ),
+    )
+    last_name = forms.CharField(
+        label="Apellido",
+        max_length=150,
+        strip=True,
+        widget=forms.TextInput(
+            attrs={"class": _INPUT_CLASS, "autocomplete": "family-name"}
         ),
     )
 

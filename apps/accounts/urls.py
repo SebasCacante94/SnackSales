@@ -15,6 +15,9 @@ urlpatterns = [
     path("login/", views.LoginView.as_view(), name="login"),
     path("cerrar-sesion/", views.LogoutView.as_view(), name="logout"),
     path("panel/", views.DashboardView.as_view(), name="dashboard"),
+    # Mi perfil (self-service identity + password, ADR 0013). A capability of
+    # every authenticated User, not a catalog-permission-gated surface.
+    path("mi-perfil/", views.MyProfileView.as_view(), name="my_profile"),
     # Gestión de usuarios (custom Administrator surface). Specific sub-routes
     # are declared before the bare detail route so they are never swallowed.
     path("usuarios/", views.UserListView.as_view(), name="users_list"),

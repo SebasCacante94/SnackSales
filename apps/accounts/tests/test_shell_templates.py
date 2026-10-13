@@ -502,6 +502,7 @@ class TestShellPersistsAcrossCustomViews:
 
         urls = [
             reverse("accounts:dashboard"),
+            reverse("accounts:my_profile"),
             reverse("sales:create"),
             reverse("sales:my_sales"),
             reverse("sales:detail", args=[sale.pk]),
@@ -525,6 +526,7 @@ class TestShellPersistsAcrossCustomViews:
         urls = [
             reverse("accounts:dashboard"),
             reverse("accounts:users_list"),
+            reverse("accounts:my_profile"),
             reverse("sales:admin_sales_list"),
             reverse("sales:admin_sale_detail", args=[sale.pk]),
             reverse("accounts:user_permissions", args=[target.pk]),
