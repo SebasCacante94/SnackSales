@@ -133,6 +133,14 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 82. As any authorized User, I want the Receipt to keep the Client, Product and Vendor names as they were at the moment of the Sale, so that renaming an entity never rewrites history
 83. As any authorized User, I want the Receipt to be rendered when it is requested rather than stored as HTML, so that a later template fix also reaches old receipts
 
+### Perfil propio (usuario autenticado)
+
+84. As an authenticated User, I want to edit my own first name and last name from a "Mi perfil" screen, so that I can keep my personal data current without an Administrator doing it on my behalf
+85. As an authenticated User, I want to change my own password from that screen, so that I can rotate it from inside the system instead of relying on the lost-access email reset flow
+86. As the system, I want each changed identity field and a password change to be recorded in the AuditLog with the User themselves as the actor, so that self-service changes stay accountable
+87. As an authenticated User, I want my current session to survive a password change while my other sessions are invalidated, so that I stay signed in here but an exposed session elsewhere does not
+88. As any authenticated User, including one with no effective catalog permission, I want a static "Mi perfil" entry in the sidebar (above "Cerrar sesión") and a desktop header link to it, so that the screen is always reachable
+
 ## Implementation Decisions
 
 ### Stack and architecture
@@ -142,7 +150,7 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - No DRF in MVP; all HTTP interactions via Django Views returning HTML (full pages or fragments)
 - Business logic decoupled from Views in service modules, enabling future DRF addition without moving logic
 - Django Admin as a secondary surface for users, clients, products, price lists and the read-only AuditLog; the primary audit query surface is the custom shell screen (ADR 0012)
-- Custom Templates + HTMX for sales flow and all non-Admin screens (vendor experience, admin dashboard, admin sale list, administrator user management, administrator client management - ADR 0007, administrator product management - ADR 0008, administrator price list management - ADR 0009, administrator audit query - ADR 0012)
+- Custom Templates + HTMX for sales flow and all non-Admin screens (vendor experience, admin dashboard, admin sale list, administrator user management, administrator client management - ADR 0007, administrator product management - ADR 0008, administrator price list management - ADR 0009, administrator audit query - ADR 0012, and the self-service profile screen - ADR 0013)
 - Language: English for code (models, variables, enums), Spanish for UI/messages
 
 ### Application Shell
@@ -183,6 +191,20 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 - Status toggle (`accounts:users_toggle_status`, gated by `users.deactivate`): `action=activate|deactivate` through `activate_user`/`deactivate_user` (idempotent, audited); confirmation uses the shared confirmation component.
 - Permissions screen (`accounts:user_permissions`, gated by `users.permissions`): exactly the six `Usuario general` baseline permissions rendered as revoke/restore toggles - see "Permission management screen" above. Each real change emits one `PERMISSION_CHANGED` AuditLog row; a revoked row shows "Revocado el [fecha] por [autor]" when an audit author exists. The POST answers the affected row fragment for an HTMX `outerHTML` swap and falls back to PRG without the HTMX header.
 - Access gates are the catalog codenames (`users.view`, `users.create`, `users.update`, `users.deactivate`, `users.permissions`) via the shared `require_catalog_permission` decorators, never Django's auto-generated model permissions.
+
+### Self-service profile ("Mi perfil", ADR 0013)
+
+- `accounts:my_profile` (`/mi-perfil/`, English URL name and Spanish path like the sibling modules) is a self-service surface inside the Application Shell, served by `MyProfileView`. It is **not** a module migrating out of Django Admin - it is a new capability of every active account. The screen declares `active_nav = "accounts:my_profile"` and `data-page-title` "Mi perfil"; an anonymous request is redirected to the login.
+- **Capability, not permission.** The screen is reachable by any authenticated User, including one who effectively holds no catalog permission. It is not gated by `require_catalog_permission`, adds no codename to the catalog and no role gate; authentication is the only barrier. The ADR 0013 reversal moves profile editing from Out of Scope into the MVP while keeping the "no `UserProfile`" decision (the identity fields already live on the custom `User`, ADR 0001).
+- **Read-only identity block.** Nombre, Apellido, Correo and Rol. Rol is derived from real account state through `account_role(user)` (precedence: superuser -> "Superusuario"; member of `Administrador` -> "Administrador"; member of `Usuario general` -> "Usuario general"; otherwise -> "Sin rol asignado"), never a stored value. Correo is read-only with role-dependent help text ("contacta a tu Administrador" for a Usuario general, "contacta a un superusuario" for an Administrador). No date_joined or last_login is shown.
+- **Identity write path, narrowed by construction.** `ProfileIdentityForm` carries only `first_name` and `last_name` (both required, stripped). The view calls `update_own_profile(user, *, first_name, last_name, actor)`, which delegates to `update_user` with the User's **current** email and current `is_staff`/`is_superuser`, so a superuser keeps their privileges and can never be demoted. It deliberately does not reuse `update_general_user` (which forces both flags to `False`). The service never changes email, `is_active`, `is_staff`, `is_superuser`, groups or permissions; extra POST keys are ignored by the signature; the edit target is always the User in session, never a value submitted in the request.
+- **Identity UX and no-op rule.** An invalid submission (blank name or last name) re-renders the full page with the error inline next to the field, with no HTMX fragment. A valid submission - whether or not anything actually changed - does PRG to `accounts:my_profile` with `messages.success("Datos personales actualizados correctamente.")`. A submission with no real change is a write-free, audit-free no-op but still confirms to the user.
+- **Identity audit.** Each changed field is recorded as one `USER_UPDATED` row with `field` = the changed field and `actor` = the User themselves; a no-op writes nothing.
+- **Password change, one URL, one discriminator.** The same screen carries a password card (current, new, confirmation). A hidden `form` field discriminates `identity` from `password`; a missing or unknown value answers HTTP 400 without writing or auditing. On GET both forms are unbound; on an invalid POST the submitted form is bound with its errors and the other is left unbound. The card uses Django's `PasswordChangeForm` (current password required, confirmation, the environment's effective validators) and renders the new-password help text from the form itself, never hardcoded rules; it reuses `templates/components/password_field.html` and its optional `errors` parameter.
+- **Atomicity and no secrets.** The password save and its single `USER_UPDATED` audit row (`field="password"`, `old_value`/`new_value` null) execute inside one `transaction.atomic()`, mirroring `PasswordResetConfirmView`. If the audit write fails the password change is rolled back and the exception surfaces. No password, hash or token appears in the audit rows or the HTML, on success or error, and no password value is ever repopulated after an error.
+- **Session semantics, native only.** A successful change conserves the current session and invalidates the account's other sessions through Django's own mechanism (`PasswordChangeForm.save()` plus `update_session_auth_hash`), with no bespoke session system. Success does PRG to `accounts:my_profile` with `messages.success("Contraseña actualizada correctamente.")` and `messages.info("Por seguridad, se cerraron tus otras sesiones activas.")`.
+- **Navigation, static and role-independent.** A static "Mi perfil" entry sits in the sidebar directly above "Cerrar sesión", present in both the Administrator and the Usuario general shells, with `data-nav-name="accounts:my_profile"` so the existing exact-match active highlight works; it reuses the existing user icon, the collapsed tooltip and the mobile drawer close. On desktop the header's user name links to `accounts:my_profile`; the mobile header is unchanged. The entry is deliberately not part of `sidebar_groups_for` (it is not permission-filtered) and adds nothing to the permission catalog.
+- **No schema change, no new permission, no new dependency.** No `UserProfile` model, no migration and no external library. `UserAdmin` remains registered and its access is unchanged; the shell screen is the primary self-service surface and Admin keeps the institutional edit paths a superuser still needs.
 
 ### Client management (Administrator)
 
@@ -405,6 +427,7 @@ Sale permissions are split by scope: `*_own` (a Vendor's own Sales, BR-007) belo
 - **Client PriceList reassignment service (`assign_client_pricelist`)**: valid reassignment to active list, rejects inactive target, idempotent on same list, allows inactive client, allows default as target, does not affect historical sales
 - **Client name structure (Opción C)**: create with all 5 name fields, validation of required fields (business_name, first_name, first_last_name), whitespace stripping, display_name and full_name properties
 - **Audit query screen (ADR 0012)**: HTTP-seam coverage for the filters (date range default/clear/invalid, actor, each module including the `pricing.pricelistitem` fold, action, the independent field-presence toggle, search scoped away from values), `audit.view` gating on both GET and HTMX, batch entity resolution without N+1, permission-aware links (including `accounts.user` only for a General User), label mapping and fallback, and the two empty states
+- **Self-service profile screen (ADR 0013)**: HTTP-seam coverage for access with no catalog permission, identity edits (inline errors, PRG and success message, no-op), the password card (current password required, confirmation, `form` discriminator 400, current session preserved and others invalidated, no secret repopulated after an error), per-changed-field audit rows, and the static navigation entry present in both shells and absent from `sidebar_groups_for`; a service seam for `update_own_profile` and `account_role`; no regression to login, logout, reset or activation
 - Prior art: project already configured with pytest markers (`unit`, `integration`, `e2e`) and factory-boy dependency
 
 ## Out of Scope
@@ -422,7 +445,7 @@ Sale permissions are split by scope: `*_own` (a Vendor's own Sales, BR-007) belo
 - Product codes with prefix format (field exists but no validation)
 - Automated email/WhatsApp receipt sending
 - Dashboards with charts or advanced analytics
-- Profile editing by users themselves (no UserProfile yet)
+- ~~Profile editing by users themselves~~ - **reversed by ADR 0013** (now in the MVP, see "Self-service profile ('Mi perfil')" below). The companion restriction stands: **no `UserProfile` model** is created - the identity fields already live on the custom `User` (ADR 0001).
 - Session invalidation on user deactivation
 - Backup policy (recommended in NFR but not implemented by the system)
 

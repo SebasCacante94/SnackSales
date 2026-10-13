@@ -72,6 +72,16 @@ explains how to build the system correctly.
   `AuditLog.Action` as the authority; the screen never writes an audit row,
   reclassifies history, or reimplements a rule. `AuditLogAdmin` remains
   registered as a read-only secondary surface.
+- **The self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013) is
+  built with custom Django Templates inside the Application Shell. Unlike the
+  five modules above, it is not a module leaving Django Admin: it is a new
+  self-service surface. It is a capability of every active account, not a
+  catalogued permission - it adds no codename, no role gate and no entry to
+  `sidebar_groups_for`. A User edits only their own first name and last name
+  (through `update_own_profile`, which never changes email, `is_staff`,
+  `is_superuser`, groups or permissions) and rotates their own password in
+  session; each real change is audited once under `USER_UPDATED`. `UserAdmin`
+  stays registered and its access is unchanged.
 - **Django Admin is now a secondary surface only**: for the catalog modules
   (Users, Clients, Products, Price lists) and the read-only AuditLog. This
   is a deliberate scope decision (`docs/spec-mvp.md`), not a shortcut - the
@@ -258,7 +268,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), role-gated Dashboard-vs-Workspace navigation |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`), **and the self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), self-service own-profile editing (name/last name + in-session password rotation - a capability of every active account, not a catalogued permission), role-gated Dashboard-vs-Workspace navigation |
 | `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
@@ -464,11 +474,12 @@ the `customers:toggle_status` endpoint, the product management screens
 `products:toggle_status` endpoint, the price list management screens
 `pricing:admin_list | detail | create | update | manage_items` plus the
 `pricing:toggle_status` and `pricing:set_default` endpoints, the user
-management screens `accounts:users_list | users_detail | users_create |
-users_update | users_activation | user_permissions` plus the
-`accounts:users_toggle_status` endpoint, the read-only audit query
-`audit:list`, and the
-`reports` dashboard). Do not build a parallel custom CRUD UI for
+  management screens `accounts:users_list | users_detail | users_create |
+  users_update | users_activation | user_permissions` plus the
+  `accounts:users_toggle_status` endpoint, the self-service profile screen
+  `accounts:my_profile`, the read-only audit query
+  `audit:list`, and the
+  `reports` dashboard). Do not build a parallel custom CRUD UI for
 anything Django Admin still covers per `docs/spec-mvp.md` - that would
 duplicate maintenance for no product benefit. Client management is the
 first domain whose CRUD moved out of Admin into custom templates
@@ -617,6 +628,26 @@ For the custom (non-Admin) views, keep them disciplined:
   and falls back to a PRG redirect otherwise.
 - Password recovery uses Django's built-in token-based reset flow over
   email (`EMAIL_BACKEND` is pending a provider decision - see Section 21).
+- **Self-service profile ("Mi perfil", ADR 0013).** `accounts:my_profile`
+  (`/mi-perfil/`) lets any authenticated User edit their own first name and
+  last name and rotate their own password in session. It is a capability of
+  every active account, not a catalogued permission: it adds no codename, no
+  role gate and no `sidebar_groups_for` entry, and the backend requires only
+  authentication. The identity write goes through `update_own_profile`, which
+  delegates to `update_user` with the User's own current email and
+  `is_staff`/`is_superuser`, so a privileged account can never be demoted and
+  the target is always the User in session - never a value from the request;
+  the service ignores email, `is_active`, `is_staff`, `is_superuser`, groups
+  and permissions. The password card posts the same URL with a hidden `form`
+  discriminator (`identity` | `password`); a missing or unknown value is
+  `400`. A password change conserves the current session and invalidates the
+  account's other sessions through Django's native mechanism
+  (`PasswordChangeForm.save()` plus `update_session_auth_hash`), the same
+  native pattern as the reset flow, with no bespoke session system. Each real
+  change is audited once as `USER_UPDATED` (one row per changed identity
+  field, `field="password"` with null values for the password) inside one
+  `transaction.atomic()`; no password, hash or token is ever stored or
+  repopulated.
 - **Deactivating a `User` does not invalidate already-issued sessions.**
   This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
   of Scope: "Session invalidation on user deactivation"), not an oversight
@@ -1183,10 +1214,12 @@ them for a decision first.
 deactivation, PDF receipts, draft sale state, time limits on modification,
 multi-tenancy, offline mode, DIAN integration, inventory, payment gateways,
 product categories, code-prefix validation, automated receipt delivery,
-chart-based dashboards, self-service profile editing, backup policy) are
-now **confirmed decisions**, not open questions - they are explicitly listed
-as "Out of Scope" in `docs/spec-mvp.md`. Do not re-litigate them without a
-new instruction from the business owner; treat that list as authoritative.
+chart-based dashboards, backup policy) are now **confirmed decisions**, not
+open questions - they are explicitly listed as "Out of Scope" in
+`docs/spec-mvp.md`. Do not re-litigate them without a new instruction from
+the business owner; treat that list as authoritative. (Self-service profile
+editing left this list: ADR 0013 reversed its exclusion and it is now in the
+MVP.)
 
 **Outbound email provider (password recovery, and later notifications).**
 - *Problem:* FR-002 requires password recovery by email; no provider is

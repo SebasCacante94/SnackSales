@@ -7,7 +7,7 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 ### Users and Access
 
 **User**:
-Persona con acceso al sistema (Administrador o Vendedor). Se autentica con correo y contraseña. Puede estar activa o inactiva; desactivar un usuario revoca acceso sin eliminar historial.
+Persona con acceso al sistema (Administrador o Vendedor). Se autentica con correo y contraseña. Puede estar activa o inactiva; desactivar un usuario revoca acceso sin eliminar historial. Cada User autenticado puede editar su propio perfil (nombre y apellido) y rotar su propia contraseña en sesión desde la pantalla "Mi perfil" (`accounts:my_profile`); es una capacidad de toda cuenta activa, no un permiso del catálogo, y nunca cambia el correo, el rol ni los permisos.
 _Avoid_: usuario, cuenta, empleado
 
 **Vendor**:
