@@ -9,7 +9,9 @@ the email help text, the inline error on an invalid submission, the PRG with
 its success message, the write-free no-op, the tamper-proof target (always the
 User in session) and the per-field audit trail.
 
-The password card is deliberately out of scope here: it lands in ticket 06.
+The password card is covered in ``test_my_profile_password.py``; this module
+owns the identity card, whose POSTs carry the shared ``form=identity``
+discriminator (a missing one is a 400, exercised in the password module).
 """
 
 from typing import cast
@@ -182,7 +184,12 @@ class TestMyProfilePostValid:
         http = signed_in_as(user)
 
         response = http.post(
-            _url(), data={"first_name": "Ana María", "last_name": "Gómez Pérez"}
+            _url(),
+            data={
+                "form": "identity",
+                "first_name": "Ana María",
+                "last_name": "Gómez Pérez",
+            },
         )
 
         user.refresh_from_db()
@@ -196,7 +203,10 @@ class TestMyProfilePostValid:
         user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
         http = signed_in_as(user)
 
-        response = http.post(_url(), data={"first_name": "Ana", "last_name": "Gómez"})
+        response = http.post(
+            _url(),
+            data={"form": "identity", "first_name": "Ana", "last_name": "Gómez"},
+        )
 
         assert response.status_code == 302
         assert not AuditLog.objects.filter(
@@ -214,6 +224,7 @@ class TestMyProfilePostValid:
         response = http.post(
             _url(),
             data={
+                "form": "identity",
                 "first_name": "Ana",
                 "last_name": "Gómez",
                 "email": "otro@example.com",
@@ -246,6 +257,7 @@ class TestMyProfilePostValid:
         response = http.post(
             _url(),
             data={
+                "form": "identity",
                 "pk": str(other.pk),
                 "id": str(other.pk),
                 "first_name": "Actor",
@@ -264,7 +276,8 @@ class TestMyProfilePostValid:
         user = cast(User, VendorFactory())
 
         signed_in_as(user).post(
-            _url(), data={"first_name": "Ana", "last_name": "Gómez"}
+            _url(),
+            data={"form": "identity", "first_name": "Ana", "last_name": "Gómez"},
         )
 
         rows = AuditLog.objects.filter(
@@ -283,7 +296,10 @@ class TestMyProfilePostInvalid:
         user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
         http = signed_in_as(user)
 
-        response = http.post(_url(), data={"first_name": "   ", "last_name": "Gómez"})
+        response = http.post(
+            _url(),
+            data={"form": "identity", "first_name": "   ", "last_name": "Gómez"},
+        )
 
         user.refresh_from_db()
         assert response.status_code == 200
@@ -296,7 +312,9 @@ class TestMyProfilePostInvalid:
         user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
         http = signed_in_as(user)
 
-        response = http.post(_url(), data={"first_name": "Ana", "last_name": ""})
+        response = http.post(
+            _url(), data={"form": "identity", "first_name": "Ana", "last_name": ""}
+        )
 
         user.refresh_from_db()
         assert response.status_code == 200
@@ -307,7 +325,30 @@ class TestMyProfilePostInvalid:
         user = cast(User, VendorFactory())
         http = signed_in_as(user)
 
-        response = http.post(_url(), data={"first_name": "", "last_name": ""})
+        response = http.post(
+            _url(), data={"form": "identity", "first_name": "", "last_name": ""}
+        )
 
         assert response.status_code == 200
         assert not AuditLog.objects.filter(entity_id=user.pk).exists()
+
+    def test_post_when_invalid_should_leave_the_password_form_unbound(self) -> None:
+        user = cast(User, VendorFactory())
+
+        response = signed_in_as(user).post(
+            _url(), data={"form": "identity", "first_name": "", "last_name": ""}
+        )
+
+        assert response.context["form"].is_bound is True
+        assert response.context["password_form"].is_bound is False
+
+    def test_post_when_discriminator_missing_should_return_400(self) -> None:
+        user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
+
+        response = signed_in_as(user).post(
+            _url(), data={"first_name": "Otro", "last_name": "Nombre"}
+        )
+
+        user.refresh_from_db()
+        assert response.status_code == 400
+        assert user.first_name == "Ana"

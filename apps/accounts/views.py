@@ -18,9 +18,14 @@ from uuid import UUID
 from django import forms
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import AuthenticationForm, SetPasswordForm
+from django.contrib.auth.forms import (
+    AuthenticationForm,
+    PasswordChangeForm,
+    SetPasswordForm,
+)
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.tokens import default_token_generator
 from django.core.paginator import Paginator
@@ -1039,45 +1044,150 @@ EMAIL_CHANGE_HELP_BY_ROLE: dict[str, str] = {
     "Administrador": "Para cambiar tu correo, contacta a un superusuario.",
 }
 
+#: The hidden discriminator that tells the screen's two cards apart on the one
+#: URL. A payload whose ``form`` value is neither identity nor password is a
+#: 400: the screen never guesses which card a submission meant.
+PROFILE_FORM_FIELD = "form"
+PROFILE_IDENTITY_FORM = "identity"
+PROFILE_PASSWORD_FORM = "password"
+
 
 def _profile_initial(user: User) -> dict[str, str]:
     """Return the actor's own editable name values for form preloading."""
     return {"first_name": user.first_name, "last_name": user.last_name}
 
 
-class MyProfileView(LoginRequiredMixin, View):
-    """Self-service "Mi perfil" identity screen (ADR 0013).
+def _unbound_password_form(user: User) -> PasswordChangeForm:
+    """Return a fresh, unbound password-change form for ``user``.
+
+    Built directly rather than through ``FormView.get_form()``: on an
+    identity POST the request carries data, so ``get_form()`` would bind the
+    password form to it and the card the user never submitted would arrive
+    with bogus errors. Only the discriminator decides which form is bound.
+    """
+    return PasswordChangeForm(user=user)
+
+
+class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
+    """Self-service "Mi perfil" identity and password screen (ADR 0013).
 
     Available to any authenticated User - it is a capability of every active
     account, not a catalog permission, so it is deliberately **not** gated by
     ``require_catalog_permission`` and adds nothing to the catalog. The
     read-only block shows Nombre, Apellido, Correo and Rol (derived through
-    ``account_role``); the only write path edits the caller's own Nombre and
-    Apellido through ``update_own_profile``, whose narrow signature keeps
-    email, state, privileges, groups and permissions out of reach.
+    ``account_role``); the write paths edit the caller's own Nombre and
+    Apellido through ``update_own_profile`` and rotate the caller's own
+    password through Django's native ``PasswordChangeForm``.
 
-    An invalid submission re-renders the full page with the error inline next
-    to the field, with no HTMX fragment; a valid one - even a no-op that
-    changed nothing - PRGs back to this same URL with a success message. The
-    edit target is always the User in session, never a value submitted in the
-    request.
+    Reusing ``PasswordChangeView`` buys the native mechanics without its page:
+    ``get_form`` supplies the current User and ``form.save()`` plus
+    ``update_session_auth_hash`` keep the current session while every other
+    session is invalidated (their stored auth hash no longer matches). The
+    view adds ``LoginRequiredMixin`` because the installed
+    ``PasswordChangeView`` does not require authentication on its own.
+
+    Both cards live on one URL behind a hidden ``form`` discriminator
+    (``identity`` | ``password``); a missing or unknown value is a 400 that
+    writes and audits nothing. On GET both forms are unbound; on a rejected
+    POST the submitted one is bound with its errors and the other is left
+    unbound. Neither write path touches email, state, privileges, groups or
+    permissions, and the edit target is always the User in session, never a
+    value submitted in the request.
     """
 
+    template_name = "accounts/my_profile.html"
+    success_url = reverse_lazy("accounts:my_profile")
     login_url = "accounts:login"
 
-    def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the profile with the identity form preloaded."""
-        actor = cast(User, request.user)
-        return self._render(
-            request, actor, ProfileIdentityForm(initial=_profile_initial(actor))
-        )
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        """Dispatch on the hidden discriminator, or 400 when it is invalid.
 
-    def post(self, request: HttpRequest) -> HttpResponse:
+        A missing or unknown ``form`` value answers 400 without reaching
+        either write path, so a stray POST can never change a password or a
+        name by accident.
+        """
+        discriminator = request.POST.get(PROFILE_FORM_FIELD)
+        if discriminator == PROFILE_IDENTITY_FORM:
+            return self._post_identity(request)
+        if discriminator == PROFILE_PASSWORD_FORM:
+            return super().post(request, *args, **kwargs)
+        return HttpResponseBadRequest("Formulario no válido.")
+
+    def form_valid(self, form: PasswordChangeForm) -> HttpResponse:
+        """Persist the password and its audit row atomically, then PRG.
+
+        The password save and its single ``USER_UPDATED`` row
+        (``field="password"``, no old/new value) run inside one
+        ``transaction.atomic()``: a failed audit write rolls the password
+        change back and surfaces, so a rotated password never exists without
+        its event. ``update_session_auth_hash`` is Django's own mechanism for
+        carrying the current session across the change.
+        """
+        target = cast(User, self.request.user)
+        with transaction.atomic():
+            form.save()
+            log_action(
+                user=target,
+                action=AuditLog.Action.USER_UPDATED,
+                entity_type=USER_ENTITY_TYPE,
+                entity_id=target.pk,
+                field="password",
+                old_value=None,
+                new_value=None,
+            )
+        update_session_auth_hash(self.request, target)
+        messages.success(self.request, "Contraseña actualizada correctamente.")
+        messages.info(
+            self.request, "Por seguridad, se cerraron tus otras sesiones activas."
+        )
+        return redirect(self.get_success_url())
+
+    def form_invalid(self, form: PasswordChangeForm) -> HttpResponse:
+        """Re-render the page with only the submitted password form bound."""
+        return self.render_to_response(self.get_context_data(form=form))
+
+    def get_context_data(
+        self,
+        *,
+        identity_form: ProfileIdentityForm | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Build the full-page context for a GET or a rejected POST.
+
+        The inherited ``get`` renders through here with the password form in
+        ``kwargs["form"]`` (unbound, since a GET carries no data), and
+        ``form_invalid`` passes the rejected password form the same way.
+        Whichever form is not supplied stays unbound, so a single submission
+        never shows the other card's phantom errors.
+        """
+        actor = cast(User, self.request.user)
+        role = account_role(actor)
+        password_form = kwargs.get("form")
+        return {
+            **_shell_context(
+                self.request, MY_PROFILE_PAGE_TITLE, active_nav=MY_PROFILE_ACTIVE_NAV
+            ),
+            "profile_user": actor,
+            "role": role,
+            "email_help": EMAIL_CHANGE_HELP_BY_ROLE.get(role, ""),
+            "form": (
+                identity_form
+                if identity_form is not None
+                else ProfileIdentityForm(initial=_profile_initial(actor))
+            ),
+            "password_form": (
+                password_form
+                if password_form is not None
+                else _unbound_password_form(actor)
+            ),
+        }
+
+    def _post_identity(self, request: HttpRequest) -> HttpResponse:
         """Persist the actor's own names and PRG, or re-render with errors."""
         actor = cast(User, request.user)
         form = ProfileIdentityForm(request.POST)
         if not form.is_valid():
-            return self._render(request, actor, form)
+            return self.render_to_response(self.get_context_data(identity_form=form))
         update_own_profile(
             actor,
             first_name=form.cleaned_data["first_name"],
@@ -1086,23 +1196,6 @@ class MyProfileView(LoginRequiredMixin, View):
         )
         messages.success(request, "Datos personales actualizados correctamente.")
         return redirect("accounts:my_profile")
-
-    @staticmethod
-    def _render(
-        request: HttpRequest, actor: User, form: ProfileIdentityForm
-    ) -> HttpResponse:
-        """Render the profile page for a GET or a rejected POST."""
-        role = account_role(actor)
-        context = {
-            **_shell_context(
-                request, MY_PROFILE_PAGE_TITLE, active_nav=MY_PROFILE_ACTIVE_NAV
-            ),
-            "profile_user": actor,
-            "role": role,
-            "email_help": EMAIL_CHANGE_HELP_BY_ROLE.get(role, ""),
-            "form": form,
-        }
-        return render(request, "accounts/my_profile.html", context)
 
 
 PERMISSION_TOGGLE_FEEDBACK: dict[str, str] = {
