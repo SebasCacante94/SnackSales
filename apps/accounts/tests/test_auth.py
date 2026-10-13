@@ -668,6 +668,68 @@ class TestPasswordFieldComponent:
     def test_value_is_rendered_when_given(self) -> None:
         assert 'value="hunter2"' in self._render(value="hunter2")
 
+    def test_no_error_markup_by_default(self) -> None:
+        """Without ``errors`` the render is byte-for-byte the old contract.
+
+        The parameter is optional and backwards compatible: login and the
+        reset screens pass nothing and must not grow an empty alert or
+        invalid-state attributes.
+        """
+        html = self._render()
+
+        assert "aria-invalid" not in html
+        assert "aria-describedby" not in html
+        assert 'role="alert"' not in html
+        assert "border-red-500" not in html
+
+    def test_empty_error_list_is_treated_as_no_errors(self) -> None:
+        """A bound-but-clean field passes an empty ``ErrorList``, not ``None``."""
+        html = self._render(errors=[])
+
+        assert "aria-invalid" not in html
+        assert 'role="alert"' not in html
+
+    def test_errors_render_below_the_field_with_role_alert_and_stable_id(
+        self,
+    ) -> None:
+        html = self._render(id="id_new1", errors=["Este campo es obligatorio."])
+
+        assert "Este campo es obligatorio." in html
+        assert 'role="alert"' in html
+        # The id is derived from the input it describes, so it is stable and
+        # unique across the several password fields on one screen.
+        assert 'id="id_new1-error"' in html
+
+    def test_errors_fall_back_to_the_default_field_id(self) -> None:
+        html = self._render(errors=["boom"])
+
+        assert 'id="id_password-error"' in html
+
+    def test_errors_mark_the_input_invalid_and_described(self) -> None:
+        html = self._render(id="id_new1", errors=["Este campo es obligatorio."])
+
+        assert 'aria-invalid="true"' in html
+        assert 'aria-describedby="id_new1-error"' in html
+        assert "border-red-500" in html
+
+    def test_each_error_message_renders(self) -> None:
+        html = self._render(errors=["Un error.", "Otro error."])
+
+        assert "Un error." in html
+        assert "Otro error." in html
+
+    def test_errors_never_synthesize_a_value(self) -> None:
+        """An error render must not put a value in the field by itself.
+
+        Passing ``errors`` is the case the login flow never hits, so if the
+        component ever echoed a value on the error path this is where it
+        would first appear. A caller that passes no ``value`` still gets
+        none back.
+        """
+        html = self._render(errors=["Este campo es obligatorio."])
+
+        assert "value=" not in html
+
 
 class TestLoginPagePasswordField:
     """The login screen uses the component and never echoes the password."""
