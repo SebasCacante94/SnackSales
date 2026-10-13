@@ -444,6 +444,58 @@ def update_general_user(
     )
 
 
+def update_own_profile(
+    user: User,
+    *,
+    first_name: str,
+    last_name: str,
+    actor: User,
+) -> User:
+    """Update a User's own name fields, and only their own.
+
+    The self-service seam of the "Mi perfil" screen (ADR 0013): a User edits
+    their own Nombre and Apellido without an Administrator. It delegates to
+    the existing ``update_user``, handing it the User's **current** email and
+    current ``is_staff``/``is_superuser`` flags, so those values never change
+    and the call cannot trip ``PrivilegeChangeNotAllowedError`` even when the
+    actor is not a superuser - and a superuser is never demoted on save.
+
+    It deliberately does **not** reuse ``update_general_user``, which forces
+    both flags to ``False`` and would degrade a privileged account. The
+    narrow signature is the security boundary: email, ``is_active``,
+    ``is_staff``, ``is_superuser``, groups and permissions are not accepted
+    as arguments, so an adulterated POST with extra keys is rejected rather
+    than applied. The edit target is the caller's own persisted row, never a
+    value submitted in the request.
+
+    Per-field ``USER_UPDATED`` audit rows come from ``update_user`` with
+    ``actor`` as the actor. A submission with no real change is a silent
+    no-op at the data boundary: nothing is written and nothing is audited.
+
+    Args:
+        user: The persisted User editing their own profile.
+        first_name: The new first name (required).
+        last_name: The new last name (required).
+        actor: The User performing the update (the account holder themselves).
+
+    Returns:
+        The updated, already-persisted User (or the unchanged one on a no-op).
+
+    Raises:
+        UserNameRequiredError: If any name field is blank after stripping
+            surrounding whitespace. Nothing is written or audited.
+    """
+    return update_user(
+        user,
+        email=user.email,
+        first_name=first_name,
+        last_name=last_name,
+        is_staff=user.is_staff,
+        is_superuser=user.is_superuser,
+        actor=actor,
+    )
+
+
 def apply_user_permissions(
     user: User,
     *,
