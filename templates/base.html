@@ -126,10 +126,12 @@
           {{ page_title|default:"SnackSales" }}
         </h1>
 
-        {# User name (desktop only) #}
-        <span class="hidden lg:block ml-auto text-sm text-gray-500">
+        {# User name (desktop only) - links to the self-service profile. #}
+        {# The mobile header carries no user name and is deliberately unchanged. #}
+        <a href="{% url 'accounts:my_profile' %}"
+           class="hidden lg:block ml-auto text-sm text-gray-500 hover:text-gray-900 transition-colors">
           {{ user.get_full_name|default:user.email }}
-        </span>
+        </a>
       </div>
     </header>
 

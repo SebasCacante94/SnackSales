@@ -15,6 +15,8 @@ from apps.accounts.navigation import (
     ADMIN_MODULE_NAV,
     OPERATIONAL_NAV,
     SIDEBAR_ADMIN_NAV,
+    SIDEBAR_VENDOR_NAV,
+    NavItem,
     SidebarGroup,
     account_role,
     can_access_admin_dashboard,
@@ -24,6 +26,7 @@ from apps.accounts.navigation import (
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     DEFAULT_GROUP_NAME,
+    PERMISSION_CATALOG,
     set_user_permission,
 )
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
@@ -362,6 +365,37 @@ class TestSidebarGroups:
         vendor.save()
 
         assert sidebar_groups_for(vendor) == ()
+
+
+class TestMyProfileNotPermissionFiltered:
+    """The self-service "Mi perfil" entry is not a permission-filtered item.
+
+    It is a capacity of every active account, not a catalogued permission, so
+    it never appears in the permission-driven navigation - neither in
+    ``sidebar_groups_for`` (the shell sidebar) nor in the flat catalogs that
+    feed the workspace and module grids. The sidebar template renders it
+    statically instead (My Profile ticket 07).
+    """
+
+    def _labels(self, groups: tuple[SidebarGroup, ...]) -> list[str]:
+        return [item.label for group in groups for item in group.items]
+
+    def test_absent_from_administrador_sidebar(self, administrador: User) -> None:
+        assert "Mi perfil" not in self._labels(sidebar_groups_for(administrador))
+
+    def test_absent_from_usuario_general_sidebar(self, usuario_general: User) -> None:
+        assert "Mi perfil" not in self._labels(sidebar_groups_for(usuario_general))
+
+    @pytest.mark.parametrize(
+        "catalog",
+        [OPERATIONAL_NAV, ADMIN_MODULE_NAV, SIDEBAR_ADMIN_NAV, SIDEBAR_VENDOR_NAV],
+    )
+    def test_absent_from_every_nav_catalog(self, catalog: tuple[NavItem, ...]) -> None:
+        assert all(item.url_name != "accounts:my_profile" for item in catalog)
+
+    def test_adds_no_codename_to_the_permission_catalog(self) -> None:
+        codenames = [codename for codename, _name in PERMISSION_CATALOG]
+        assert not any("profile" in codename for codename in codenames)
 
 
 class TestAccountRole:

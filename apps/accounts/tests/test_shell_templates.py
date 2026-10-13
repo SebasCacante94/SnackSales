@@ -33,7 +33,7 @@ from apps.accounts.permissions import (
     DEFAULT_GROUP_NAME,
     set_user_permission,
 )
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import PriceListFactory
@@ -58,6 +58,28 @@ def _active_nav_state(html: str) -> tuple[str, int]:
     assert match is not None, "main#main-content must declare data-active-nav"
     active = match.group(1)
     return active, html.count(f'data-nav-name="{active}"')
+
+
+def _sidebar_html(html: str) -> str:
+    """Return the ``#shell-sidebar`` region of a rendered page.
+
+    The active highlight is applied client-side against anchors inside this
+    element (``#shell-sidebar a[data-nav-name]``), so assertions about the
+    sidebar's own entries scope to it rather than the whole page.
+    """
+    return html[html.index('id="shell-sidebar"') : html.index("</aside>")]
+
+
+def _anchor_with_nav_name(html: str, nav_name: str) -> str:
+    """Return the whole ``<a>`` element carrying ``data-nav-name``.
+
+    Slices from the opening tag to the closing one so a test can assert the
+    trigger's own attributes without the sidebar's other anchors leaking in.
+    """
+    marker = html.index(f'data-nav-name="{nav_name}"')
+    start = html.rindex("<a", 0, marker)
+    end = html.index("</a>", marker) + len("</a>")
+    return html[start:end]
 
 
 def _login(django_client: Client, user: User) -> None:
@@ -455,6 +477,95 @@ class TestLogoutTrigger:
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
         assert 'hx-boost="false"' in html
+
+
+class TestMyProfileNavigationEntry:
+    """The static "Mi perfil" entry is a capability of every active account.
+
+    It sits directly above "Cerrar sesión" in both shells, is deliberately not
+    filtered by the permission catalogue (so a User with no effective
+    permission still sees it), and its active highlight reuses the exact
+    ``data-nav-name`` match every other sidebar item uses (My Profile ticket
+    07). The sidebar and header are shell chrome, so these read the full page,
+    not the ``#main-content`` region.
+    """
+
+    NAV_NAME = "accounts:my_profile"
+
+    def _dashboard_html(self, user: User) -> str:
+        client = Client()
+        _login(client, user)
+        return client.get(reverse("accounts:dashboard")).content.decode()
+
+    def test_vendor_shell_should_render_the_entry(self, usuario_general: User) -> None:
+        html = self._dashboard_html(usuario_general)
+
+        assert 'data-nav-name="accounts:my_profile"' in html
+        assert reverse("accounts:my_profile") in html
+        assert "Mi perfil" in html
+
+    def test_admin_shell_should_render_the_entry(self, administrador: User) -> None:
+        html = self._dashboard_html(administrador)
+
+        assert 'data-nav-name="accounts:my_profile"' in html
+        assert "Mi perfil" in html
+
+    def test_user_without_permissions_should_still_see_the_entry(self) -> None:
+        html = self._dashboard_html(cast(User, UserFactory()))
+
+        assert 'data-nav-name="accounts:my_profile"' in html
+        assert "Mi perfil" in html
+
+    def test_entry_should_sit_above_the_logout_trigger(
+        self, usuario_general: User
+    ) -> None:
+        sidebar = _sidebar_html(self._dashboard_html(usuario_general))
+
+        # Scoped to the sidebar and keyed on the logout endpoint, which only
+        # the trigger carries; the shared dialog's script mentions
+        # ``data-confirm-open`` but not this URL.
+        assert sidebar.index('data-nav-name="accounts:my_profile"') < sidebar.index(
+            reverse("accounts:logout")
+        )
+
+    def test_entry_should_close_the_mobile_drawer(self, usuario_general: User) -> None:
+        html = self._dashboard_html(usuario_general)
+
+        anchor = _anchor_with_nav_name(html, self.NAV_NAME)
+        assert '@click="mobileDrawerOpen = false"' in anchor
+
+    def test_entry_should_carry_tooltip_and_aria_label(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+
+        anchor = _anchor_with_nav_name(html, self.NAV_NAME)
+        assert 'title="Mi perfil"' in anchor
+        assert 'aria-label="Mi perfil"' in anchor
+
+    def test_profile_screen_should_highlight_the_entry(
+        self, usuario_general: User
+    ) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:my_profile")).content.decode()
+
+        assert _active_nav_state(html) == ("accounts:my_profile", 1)
+        # The highlight runs on ``#shell-sidebar a[data-nav-name]``, so the
+        # matched anchor must actually live inside the sidebar.
+        assert 'data-nav-name="accounts:my_profile"' in _sidebar_html(html)
+
+    def test_desktop_header_name_should_link_to_profile(
+        self, usuario_general: User, administrador: User
+    ) -> None:
+        for user in (usuario_general, administrador):
+            html = self._dashboard_html(user)
+
+            header = html[html.index('id="shell-header"') : html.index("</header>")]
+            assert f'href="{reverse("accounts:my_profile")}"' in header
+            assert user.get_full_name() in header
+            # Desktop-only: the mobile header has no user name to link.
+            assert "hidden lg:block" in header
 
 
 class TestAdminShellBoundary:
