@@ -147,7 +147,7 @@ Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva v
 _Avoid_: escritorio del vendedor, home del vendedor
 
 **Gestión de clientes (Client Management)**:
-Superficie administrativa de gestión de Clients dentro del Application Shell (ADR 0007): listado (`customers:admin_list` → `/clientes/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante un modal HTMX (`customers:toggle_status`). Independiente de la Cartera de clientes; es la interfaz principal que reemplazó el CRUD de Django Admin para Clients (que sigue registrado solo como superficie secundaria).
+Superficie administrativa de gestión de Clients dentro del Application Shell (ADR 0007): listado (`customers:admin_list` → `/clientes/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante un modal HTMX (`customers:toggle_status`). Independiente de la Cartera de clientes; es la interfaz principal que reemplazó el CRUD de Django Admin para Clients (que sigue registrado solo como consola técnica, exclusiva del Superusuario técnico; ADR 0014).
 _Avoid_: crm de clientes, panel de clientes, clients admin
 
 **Cartera de clientes (Client Cartera)**:
@@ -155,7 +155,7 @@ Superficie de consulta de Clients orientada al Vendor (`customers:list` → `/cl
 _Avoid_: listado de clientes, agenda de clientes
 
 **Gestión de productos (Product Management)**:
-Superficie administrativa de gestión de Products dentro del Application Shell (ADR 0008): listado en cuadrícula de tarjetas (`products:admin_list` → `/productos/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante el modal de estado compartido (`products:toggle_status`). Independiente del Catálogo de productos; es la interfaz principal que reemplazó el CRUD de Django Admin para Products (que sigue registrado solo como superficie secundaria). No muestra precios: pertenecen al dominio de Pricing.
+Superficie administrativa de gestión de Products dentro del Application Shell (ADR 0008): listado en cuadrícula de tarjetas (`products:admin_list` → `/productos/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante el modal de estado compartido (`products:toggle_status`). Independiente del Catálogo de productos; es la interfaz principal que reemplazó el CRUD de Django Admin para Products (que sigue registrado solo como consola técnica, exclusiva del Superusuario técnico; ADR 0014). No muestra precios: pertenecen al dominio de Pricing.
 _Avoid_: admin de productos, catálogo admin, products admin
 
 **Catálogo de productos (Product Catalog)**:

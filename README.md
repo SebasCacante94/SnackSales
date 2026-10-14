@@ -19,7 +19,7 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 
 SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
 
-- **Administración**: gestión de clientes, productos, listas de precios y usuarios en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009) + consulta de auditoría read-only en el shell (ADR 0012), con Django Admin como superficie secundaria.
+- **Administración**: gestión de clientes, productos, listas de precios y usuarios en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009) + consulta de auditoría read-only en el shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014).
 - **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
 
 El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN), ni gestión de inventario/stock, ni modo offline.
@@ -30,8 +30,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 |------|-----------|
 | **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), alta por invitación con enlace de activación, permisos efectivos con revocaciones explícitas |
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
-| **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008) con Django Admin como superficie secundaria |
-| **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009) con Django Admin como superficie secundaria |
+| **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
+| **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
 | **Ventas** | Registro, modificación y anulación (vendedor solo sobre las suyas; administrador sobre todas), estados `active`/`modified`/`cancelled`, precios congelados en SaleItem |
 | **Comprobantes** | Generación atómica en la misma transacción que la venta, número secuencial inmutable `YYYY-NNNNN`, HTML optimizado para pantalla e impresión |
 | **Auditoría** | Registro inmutable de operaciones sensibles (quién, cuándo, qué cambió, valores anterior/nuevo), acciones semánticas (`SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, etc.) |
@@ -39,7 +39,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 ### Dos experiencias, por diseño
 
-- **Administrador**: Dashboard con métricas agregadas + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; Django Admin como superficie secundaria).
+- **Administrador**: Dashboard con métricas agregadas + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
 - **Usuario general (Vendedor)**: Workspace operativo con acciones permitidas por sus permisos efectivos (Nueva venta, Mis ventas, Cartera de clientes, Productos).
 
 ---
@@ -63,7 +63,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Dos grupos semilla: `Administrador` (24 permisos: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
 - Catálogo de 28 permisos declarativos en código (`apps/accounts/permission_catalog.py`); los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
 - Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
-- Gestión de usuarios en el shell (`accounts:users_list`): listado con estados derivados (Activo / Invitación pendiente / Inactivo), detalle, alta por invitación, edición, toggle de estado y pantalla de activación; `UserAdmin` queda como superficie secundaria.
+- Gestión de usuarios en el shell (`accounts:users_list`): listado con estados derivados (Activo / Invitación pendiente / Inactivo), detalle, alta por invitación, edición, toggle de estado y pantalla de activación; `UserAdmin` queda como consola técnica, exclusiva del Superusuario técnico (ADR 0014).
 - Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con toggles de revocar/restaurar sobre los seis permisos base de Usuario general (sin `grant` ni Guardar global) y auditoría `PERMISSION_CHANGED`.
 - Desactivación de usuarios (soft delete, preserva histórico); **no** invalida sesiones existentes.
 
@@ -197,8 +197,8 @@ Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
 
 ### Django Admin vs Templates custom
-- **Django Admin**: superficie secundaria para Usuarios, Clientes, Productos, Listas de precios y el AuditLog read-only. Personalizado con `CatalogPermissionAdminMixin` para mapear hooks de Admin al catálogo de permisos.
-- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007), **Gestión de productos** (ADR 0008), **Gestión de listas de precios** (ADR 0009), **Gestión de usuarios** (CRUD administrativo de Usuarios dentro del shell, cuarto módulo migrado, con su pantalla de permisos) y **Auditoría** (consulta read-only dentro del shell, quinto y último módulo migrado, ADR 0012). `ClientAdmin`, `ProductAdmin`, `PriceListAdmin`, `UserAdmin` y `AuditLogAdmin` siguen registrados como superficie secundaria.
+- **Django Admin**: consola exclusiva del Superusuario técnico (ADR 0014) para Usuarios, Clientes, Productos, Listas de precios y el AuditLog read-only. El `CatalogPermissionAdminMixin`, que mapeaba los hooks de Admin al catálogo de permisos, queda inerte bajo este Admin (un superusuario hace bypass del catálogo; ADR 0014).
+- **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007), **Gestión de productos** (ADR 0008), **Gestión de listas de precios** (ADR 0009), **Gestión de usuarios** (CRUD administrativo de Usuarios dentro del shell, cuarto módulo migrado, con su pantalla de permisos) y **Auditoría** (consulta read-only dentro del shell, quinto y último módulo migrado, ADR 0012). `ClientAdmin`, `ProductAdmin`, `PriceListAdmin`, `UserAdmin` y `AuditLogAdmin` siguen registrados como consola técnica exclusiva del Superusuario técnico (ADR 0014).
 
 ### Permisos (modelo efectivo)
 ```mermaid
@@ -216,7 +216,7 @@ flowchart LR
 - Emisión explícita desde servicios (`log_action`), parte de la transacción de negocio.
 - Una fila por campo modificado + acciones semánticas.
 - Inmutable: manager/queryset/modelo bloquean UPDATE/DELETE/bulk_create.
-- Consulta en una pantalla custom read-only dentro del shell (ADR 0012), con `AuditLogAdmin` como superficie secundaria.
+- Consulta en una pantalla custom read-only dentro del shell (ADR 0012), con `AuditLogAdmin` como consola técnica exclusiva del Superusuario técnico (ADR 0014).
 
 ---
 
@@ -533,7 +533,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 6. **Autorización**:
    - Servicios: `has_permission(user, codename)` → `bool`.
    - Vistas custom: decorador `@require_catalog_permission("codename")` (403 si no).
-   - Django Admin: `CatalogPermissionAdminMixin` mapea `has_view/add/change/delete_permission` a codenames del catálogo.
+   - Django Admin: consola exclusiva del Superusuario técnico; el `CatalogPermissionAdminMixin`, que mapeaba `has_view/add/change/delete_permission` a codenames del catálogo, queda inerte (un superusuario hace bypass del catálogo; ADR 0014).
 
 7. **Gestión de permisos** (pantalla `accounts:user_permissions`):
    - Renderiza exactamente los seis permisos base de Usuario general como toggles de revocar/restaurar; nunca `*_all`, `sales.export` ni codenames de administración.

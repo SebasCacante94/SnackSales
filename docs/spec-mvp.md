@@ -6,7 +6,7 @@ Una microempresa de snacks opera con facturación física informal, sin formato 
 
 ## Solution
 
-Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend. La gestión administrativa de Usuarios (alta con invitación, edición, activación/desactivación y permisos individuales) y de Clientes, Productos y Listas de precios es una interfaz propia integrada al Application Shell (gestión de Usuarios y pantalla de permisos; ADR 0007, ADR 0008, ADR 0009). La consulta de auditoría es una pantalla de solo lectura dentro del mismo shell (ADR 0012), con Django Admin como superficie secundaria. Los vendedores registran ventas en campo desde su celular mediante una interfaz custom optimizada para velocidad. Cada venta genera atómicamente un comprobante digital HTML con número secuencial inmutable. Toda operación sensible queda registrada en un AuditLog inmutable.
+Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend. La gestión administrativa de Usuarios (alta con invitación, edición, activación/desactivación y permisos individuales) y de Clientes, Productos y Listas de precios es una interfaz propia integrada al Application Shell (gestión de Usuarios y pantalla de permisos; ADR 0007, ADR 0008, ADR 0009). La consulta de auditoría es una pantalla de solo lectura dentro del mismo shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014). Los vendedores registran ventas en campo desde su celular mediante una interfaz custom optimizada para velocidad. Cada venta genera atómicamente un comprobante digital HTML con número secuencial inmutable. Toda operación sensible queda registrada en un AuditLog inmutable.
 
 ## User Stories
 
