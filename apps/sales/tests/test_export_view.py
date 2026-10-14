@@ -36,7 +36,11 @@ from apps.accounts.permissions import (
     DEFAULT_GROUP_NAME,
     has_permission,
 )
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    AdministratorFactory,
+    VendorFactory,
+)
 from apps.audit.models import AuditLog
 from apps.customers.models import Client as ClientModel
 from apps.customers.tests.factories import ClientFactory
@@ -103,8 +107,8 @@ def _sale_at(sale: Sale, moment: datetime) -> Sale:
 
 
 def _administrator() -> User:
-    """Return a superuser Administrator, the default holder of ``sales.export``."""
-    return cast(User, AdminFactory())
+    """Return a non-superuser Administrator, the holder of ``sales.export``."""
+    return cast(User, AdministratorFactory())
 
 
 def _group_member(group_name: str) -> User:

@@ -23,7 +23,7 @@ from django.urls import reverse
 from PIL import Image
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdminFactory, AdministratorFactory
 from apps.audit.models import AuditLog
 from apps.products.exceptions import (
     PHOTO_FORMAT_MESSAGE,
@@ -89,10 +89,12 @@ class TestCreatePermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_form(self) -> None:
+    def test_superuser_is_denied_the_business_form(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(_create_url())
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestCreateShell:
@@ -124,9 +126,9 @@ class TestCreateShell:
         assert 'data-page-title="Crear producto"' in content
 
     def test_exactly_one_sidebar_item_highlighted(self) -> None:
-        superuser = cast(User, AdminFactory())
+        admin = AdministratorFactory()
 
-        content = _login(superuser).get(_create_url()).content.decode()
+        content = _login(admin).get(_create_url()).content.decode()
 
         assert content.count('data-nav-name="products:admin_list"') == 1
 

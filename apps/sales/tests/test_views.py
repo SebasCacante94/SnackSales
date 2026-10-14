@@ -9,7 +9,6 @@ integration tests exercising ORM queries and template rendering.
 import datetime
 
 import pytest
-from django.contrib.auth.models import Permission
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -17,7 +16,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdministratorFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.customers.models import Client as ClientModel
 from apps.customers.services import create_client
 from apps.customers.tests.factories import ClientFactory
@@ -39,10 +42,8 @@ def _default_pricelist() -> PriceList:
 
 
 def _make_admin() -> User:
-    """Create a persisted admin user granted the sales.view catalog perm."""
-    admin = AdminFactory(email=ADMIN_EMAIL)
-    admin.user_permissions.add(*Permission.objects.filter(codename="sales.view"))
-    return admin  # type: ignore[return-value]
+    """Create a persisted non-superuser Administrator for business screens."""
+    return AdministratorFactory(email=ADMIN_EMAIL)  # type: ignore[return-value]
 
 
 def _login_admin() -> Client:
@@ -65,6 +66,17 @@ def _make_sale(
         client=client,
         items=[{"product": product, "quantity": quantity}],
     )
+
+
+def _sale_with_items(actor: User, item_count: int) -> Sale:
+    """Register a sale with ``item_count`` distinct products."""
+    client = ClientFactory()
+    items = []
+    for _ in range(item_count):
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        items.append({"product": product, "quantity": 2})
+    return register_sale(actor=actor, client=client, items=items)
 
 
 @pytest.mark.django_db
@@ -738,39 +750,48 @@ class TestAdminSaleDetailPrefetch:
     """The detail view prefetches items and products to avoid N+1 queries."""
 
     def test_detail_prefetches_items_and_products(self) -> None:
-        """The detail view issues a bounded number of queries."""
-        vendor = VendorFactory()
-        client_obj = ClientFactory()
-        product = ProductFactory()
-        add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
-
+        """The detail view's query count does not grow with item count."""
+        one = _sale_with_items(VendorFactory(), 1)
+        many = _sale_with_items(VendorFactory(), 5)
         admin = _login_admin()
-        with CaptureQueriesContext(connection) as ctx:
-            response = admin.get(
-                reverse("sales:admin_sale_detail", args=[sale.pk]),
+
+        with CaptureQueriesContext(connection) as small:
+            assert (
+                admin.get(reverse("sales:admin_sale_detail", args=[one.pk])).status_code
+                == 200
             )
-        assert response.status_code == 200
+        with CaptureQueriesContext(connection) as large:
+            assert (
+                admin.get(
+                    reverse("sales:admin_sale_detail", args=[many.pk])
+                ).status_code
+                == 200
+            )
+
         # Without prefetch_related, each item triggers a separate product
-        # query (N+1). With prefetch_related, the count stays bounded
-        # regardless of item count. The exact number depends on middleware
-        # and template context processors.
-        assert len(ctx) <= 10
+        # query (N+1), so the 5-item render would issue more queries than the
+        # 1-item one. Prefetched, both are bounded to the same fixed cost.
+        assert len(large) == len(small)
 
     def test_receipt_prefetches_items_and_products(self) -> None:
-        """The receipt view prefetches items and products to avoid N+1."""
-        vendor = VendorFactory()
-        client_obj = ClientFactory()
-        product = ProductFactory()
-        add_pricelist_item(client_obj.price_list, product, 1500)
-        sale = _make_sale(actor=vendor, client=client_obj, product=product, quantity=2)
-
+        """The receipt view's query count does not grow with item count."""
+        one = _sale_with_items(VendorFactory(), 1)
+        many = _sale_with_items(VendorFactory(), 5)
         admin = _login_admin()
-        with CaptureQueriesContext(connection) as ctx:
-            response = admin.get(
-                reverse("sales:admin_sale_receipt", args=[sale.pk]),
+
+        with CaptureQueriesContext(connection) as small:
+            assert (
+                admin.get(
+                    reverse("sales:admin_sale_receipt", args=[one.pk])
+                ).status_code
+                == 200
             )
-        assert response.status_code == 200
-        # With prefetch_related, query count stays bounded.
-        assert len(ctx) <= 10
-        assert response.status_code == 200
+        with CaptureQueriesContext(connection) as large:
+            assert (
+                admin.get(
+                    reverse("sales:admin_sale_receipt", args=[many.pk])
+                ).status_code
+                == 200
+            )
+
+        assert len(large) == len(small)

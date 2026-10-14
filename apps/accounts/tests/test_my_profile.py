@@ -89,12 +89,14 @@ class TestMyProfileReadOnlyBlock:
         assert "Gómez Pérez" in markup
         assert user.email in markup
 
-    def test_get_when_superuser_should_show_superusuario_role(self) -> None:
+    def test_get_when_superuser_should_redirect_to_admin(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         user = cast(User, AdminFactory())
 
-        markup = screen_markup(signed_in_as(user).get(_url()))
+        response = signed_in_as(user).get(_url())
 
-        assert "Superusuario" in markup
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
     def test_get_when_administrador_should_show_administrador_role(
         self, administrador: User

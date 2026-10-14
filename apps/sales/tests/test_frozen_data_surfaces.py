@@ -21,7 +21,7 @@ from django.test import Client as HttpClient
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList
@@ -106,7 +106,7 @@ def _vendor_session(vendor: User) -> HttpClient:
 
 def _admin_session() -> HttpClient:
     """Return an HTTP client authenticated as a persisted Administrator."""
-    admin = AdminFactory(email="frozen-admin@example.com")
+    admin = AdministratorFactory(email="frozen-admin@example.com")
     http = HttpClient()
     assert http.login(email=admin.email, password=ADMIN_PASSWORD)
     return http

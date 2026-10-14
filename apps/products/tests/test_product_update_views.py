@@ -103,12 +103,14 @@ class TestUpdatePermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_form(self) -> None:
+    def test_superuser_is_denied_the_business_form(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         product = ProductFactory()
 
         response = _login(cast(User, AdminFactory())).get(_update_url(product.pk))
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestUpdateShell:

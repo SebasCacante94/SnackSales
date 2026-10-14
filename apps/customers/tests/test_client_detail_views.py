@@ -7,15 +7,13 @@ Gestión de clientes list (ticket 01).
 """
 
 import re
-from typing import cast
 from uuid import uuid4
 
 import pytest
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.customers.tests.test_admin_list_views import _admin_with, _login
 from apps.pricing.tests.factories import PriceListFactory
@@ -132,7 +130,7 @@ class TestClientDetailShell:
         assert match.group(1) == "customers:admin_list"
 
     def test_exactly_one_sidebar_item_highlighted(self) -> None:
-        admin = cast(User, AdminFactory())
+        admin = AdministratorFactory()
         client_obj = ClientFactory()
 
         response = _login(admin).get(_detail_url(client_obj.pk))

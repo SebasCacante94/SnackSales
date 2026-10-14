@@ -16,8 +16,8 @@ from django.urls import reverse
 
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import ADMIN_MODULE_NAV, OPERATIONAL_NAV, SidebarGroup
-from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.permissions import DEFAULT_GROUP_NAME
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
 from apps.products.tests.factories import ProductFactory
@@ -63,7 +63,7 @@ class TestDashboardViewShellContext:
     """DashboardView passes the full Application Shell context."""
 
     def test_admin_dashboard_passes_sidebar_nav(self) -> None:
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 
@@ -75,7 +75,7 @@ class TestDashboardViewShellContext:
         assert all(isinstance(g, SidebarGroup) for g in sidebar_nav)
 
     def test_admin_dashboard_passes_active_nav(self) -> None:
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 
@@ -102,7 +102,7 @@ class TestDashboardViewShellContext:
         assert response.context["active_nav"] == ""
 
     def test_admin_dashboard_passes_admin_nav(self) -> None:
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 
@@ -137,8 +137,7 @@ class TestUserPermissionsViewShellContext:
     """UserPermissionsView passes sidebar, active_nav, and contextual page_title."""
 
     def test_passes_sidebar_nav_active_nav_and_page_title(self) -> None:
-        admin = AdminFactory()
-        admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
+        admin = AdministratorFactory()
         target = VendorFactory(first_name="Juan", last_name="Pérez")
         target.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
 
@@ -313,10 +312,7 @@ class TestSalesFlowViewShellContext:
         assert response.context["active_nav"] == "sales:my_sales"
 
     def test_admin_sales_list_passes_sidebar_nav_and_active_nav(self) -> None:
-        admin = AdminFactory()
-        admin.user_permissions.add(
-            *Permission.objects.filter(codename="sales.view_all")
-        )
+        admin = AdministratorFactory()
 
         client = Client()
         _login(client, admin.email)
@@ -330,10 +326,7 @@ class TestSalesFlowViewShellContext:
         assert response.context["active_nav"] == "sales:admin_sales_list"
 
     def test_admin_sale_detail_passes_sidebar_nav_and_active_nav(self) -> None:
-        admin = AdminFactory()
-        admin.user_permissions.add(
-            *Permission.objects.filter(codename="sales.view_all")
-        )
+        admin = AdministratorFactory()
         vendor = VendorFactory()
         sale = _register_sale(vendor)
 
@@ -358,10 +351,7 @@ class TestAdminReceiptViewNoShellContext:
     """AdminSaleReceiptView does NOT pass shell context (standalone receipt)."""
 
     def test_receipt_does_not_pass_sidebar_nav(self) -> None:
-        admin = AdminFactory()
-        admin.user_permissions.add(
-            *Permission.objects.filter(codename="sales.view_all")
-        )
+        admin = AdministratorFactory()
         vendor = VendorFactory()
         sale = _register_sale(vendor)
 

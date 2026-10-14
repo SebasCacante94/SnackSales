@@ -152,10 +152,12 @@ class TestCreatePermissions:
         assert response.status_code == 403
         assert not PriceList.objects.filter(name=NEW_NAME).exists()
 
-    def test_superuser_can_reach_form(self) -> None:
+    def test_superuser_is_denied_the_business_form(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(_create_url())
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestCreatePlacement:

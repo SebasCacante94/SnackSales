@@ -24,7 +24,7 @@ from django.utils import timezone
 from PIL import Image
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdminFactory, AdministratorFactory
 from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import _admin_with, _login
 from tests.markup import confirm_trigger_count, page_body
@@ -98,12 +98,14 @@ class TestProductDetailPermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_detail(self) -> None:
+    def test_superuser_is_denied_the_business_detail(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         product = ProductFactory()
 
         response = _login(cast(User, AdminFactory())).get(_detail_url(product.pk))
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestProductDetailResolution:
@@ -167,7 +169,7 @@ class TestProductDetailShell:
         assert 'data-page-title="Detalle de producto"' in content
 
     def test_exactly_one_sidebar_item_highlighted(self) -> None:
-        admin = cast(User, AdminFactory())
+        admin = AdministratorFactory()
         product = ProductFactory()
 
         response = _login(admin).get(_detail_url(product.pk))

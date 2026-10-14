@@ -11,24 +11,18 @@ a fixture named ``client`` here - it would shadow Django's test client.
 from typing import cast
 
 import pytest
-from django.contrib.auth.models import Group
 
 from apps.accounts.models import User
-from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 
 
 @pytest.fixture
 def usuario_general() -> User:
     """A Vendor member of the ``Usuario general`` group."""
-    vendor = cast(User, VendorFactory())
-    vendor.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
-    return vendor
+    return cast(User, VendorFactory())
 
 
 @pytest.fixture
 def administrador() -> User:
     """A non-superuser Administrator member of the ``Administrador`` group."""
-    admin = cast(User, AdminFactory(is_superuser=False))
-    admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
-    return admin
+    return cast(User, AdministratorFactory())

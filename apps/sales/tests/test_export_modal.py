@@ -32,7 +32,11 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, has_permission
-from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    AdministratorFactory,
+    VendorFactory,
+)
 from apps.customers.tests.factories import ClientFactory
 from apps.sales.forms import (
     FUTURE_DATE_ERROR,
@@ -164,7 +168,7 @@ class TestExportTriggerIsPermissionGated:
     """The button appears with ``sales.export`` and not without it."""
 
     def test_trigger_should_appear_for_a_sales_export_holder(self) -> None:
-        assert export_trigger_count(render_list(AdminFactory())) == 1
+        assert export_trigger_count(render_list(AdministratorFactory())) == 1
 
     def test_a_vendor_cannot_reach_the_export_surface(self) -> None:
         """A Vendor has no ``sales.view_all``, so the list refuses them.
@@ -204,11 +208,11 @@ class TestExportTriggerContract:
     """The whole trigger contract travels as data attributes."""
 
     def test_trigger_should_carry_a_title(self) -> None:
-        assert "data-export-title=" in render_list(AdminFactory())
+        assert "data-export-title=" in render_list(AdministratorFactory())
 
     def test_trigger_should_preselect_csv(self) -> None:
         """CSV is the documented default: the most universal reader."""
-        assert 'data-export-default-format="csv"' in render_list(AdminFactory())
+        assert 'data-export-default-format="csv"' in render_list(AdministratorFactory())
 
     def test_trigger_should_not_carry_the_endpoint(self) -> None:
         """The dialog's form posts to ``sales:export`` itself.
@@ -216,7 +220,7 @@ class TestExportTriggerContract:
         A URL on the trigger would be a second source of truth that could point
         the dialog somewhere else - or nowhere, posting it to the list.
         """
-        assert "data-export-url" not in render_list(AdminFactory())
+        assert "data-export-url" not in render_list(AdministratorFactory())
 
 
 class TestExportDialogPlacement:
@@ -224,7 +228,7 @@ class TestExportDialogPlacement:
 
     def test_dialog_should_render_once(self) -> None:
         """Two copies would open two dialogs stacked from a single click."""
-        assert render_list(AdminFactory()).count(MODAL_ID) == 1
+        assert render_list(AdministratorFactory()).count(MODAL_ID) == 1
 
     def test_dialog_should_not_render_without_the_permission(self) -> None:
         """Gated on the dialog, not only the trigger: nothing to open."""
@@ -237,7 +241,7 @@ class TestExportDialogPlacement:
         somewhere on the page: that is the reason for the ``page_modals``
         block in ``base.html``.
         """
-        markup = render_list(AdminFactory())
+        markup = render_list(AdministratorFactory())
         assert MODAL_ID in markup
         assert MODAL_ID not in page_body(markup)
 
@@ -269,36 +273,36 @@ class TestExportDialogAccessibility:
     """The same standard the confirmation dialog holds itself to (ADR 0009)."""
 
     def test_dialog_should_declare_its_modal_semantics(self) -> None:
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'role="dialog"' in dialog
         assert 'aria-modal="true"' in dialog
         assert 'aria-labelledby="export-modal-title"' in dialog
 
     def test_dialog_should_trap_focus(self) -> None:
         """Tab stays inside, the page behind is inert and stops scrolling."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'x-trap.inert.noscroll.noautofocus="open"' in dialog
 
     def test_exactly_one_focus_trap_should_be_declared(self) -> None:
         """A second trap would restore focus to whatever was focused at *its*
         activation instead of the trigger."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert dialog.count("x-trap") == 1
 
     def test_dialog_should_close_on_escape_and_backdrop(self) -> None:
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert '@keydown.escape.window="open = false"' in dialog
         assert '@click="close()"' in dialog
 
     def test_dialog_should_not_use_a_native_confirm(self) -> None:
         """``hx-confirm`` and ``window.confirm`` are banned everywhere."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "hx-confirm" not in dialog
         assert "window.confirm" not in dialog
 
     def test_dialog_should_not_reuse_the_confirmation_contract(self) -> None:
         """A separate component, so the shared dialog's triggers are unaffected."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "data-confirm-" not in dialog
 
 
@@ -318,7 +322,7 @@ class TestExportDialogDateBounds:
         the business runs on ``America/Bogota`` while the test host may not: a
         server on another clock must not shift what the picker offers.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         today = timezone.localdate().isoformat()
         capped = re.findall(r'<input[^>]*name="date_\w+"[^>]*>', dialog)
         assert len(capped) == 2
@@ -332,7 +336,7 @@ class TestExportDialogDateBounds:
         static ``min`` would be rendered once and never move, which is exactly
         the "value that looks valid but is not" case.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         end_field = re.search(r'<input[^>]*name="date_to"[^>]*>', dialog)
         start_field = re.search(r'<input[^>]*name="date_from"[^>]*>', dialog)
         assert end_field is not None
@@ -350,7 +354,7 @@ class TestExportDialogDateBounds:
         that a message exists: the note below them is what the Administrator
         reads, and a filled field with a normal border contradicts it.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         for name in ("date_from", "date_to"):
             tag = re.search(rf'<input[^>]*name="{name}"[^>]*>', dialog)
             assert tag is not None
@@ -364,7 +368,7 @@ class TestExportDialogForm:
 
     def test_form_should_post_natively_to_the_export_endpoint(self) -> None:
         """A native form with hx-boost off: the response is a file, not markup."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'method="post"' in dialog
         assert 'hx-boost="false"' in dialog
         assert f'action="{EXPORT_URL}"' in dialog
@@ -375,13 +379,13 @@ class TestExportDialogForm:
         Renaming a filter on the form must break this test rather than silently
         post a field nobody reads - the point of subclassing instead of copying.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         names = set(re.findall(r'\bname="([a-z_]+)"', dialog)) - {"csrfmiddlewaretoken"}
         assert names == set(SalesExportForm().fields)
 
     def test_field_ids_should_not_collide_with_the_list_filter(self) -> None:
         """Two elements sharing an id breaks every label pointing at it."""
-        markup = render_list(AdminFactory())
+        markup = render_list(AdministratorFactory())
         assert 'id="id_export_date_from"' in markup
         assert 'id="id_export_date_to"' in markup
         # The list's own filter still owns the unprefixed ids.
@@ -389,7 +393,7 @@ class TestExportDialogForm:
 
     def test_dialog_should_offer_both_formats_with_csv_checked(self) -> None:
         """Both formats are offered, and the default one is preselected."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         tags = re.findall(r'<input[^>]*name="format"[^>]*>', dialog)
         assert len(tags) == 2
 
@@ -406,12 +410,12 @@ class TestExportDialogForm:
         Asserted against ``FORMAT_CHOICES`` rather than a literal, so a format
         added to the vocabulary cannot ship without a name next to it either.
         """
-        names = format_choice_names(render_list(AdminFactory()))
+        names = format_choice_names(render_list(AdministratorFactory()))
         assert names == dict(SalesExportForm.FORMAT_CHOICES)
 
     def test_each_format_label_should_point_at_its_radio(self) -> None:
         """The visible name and the control it names are the same choice."""
-        markup = render_list(AdminFactory())
+        markup = render_list(AdministratorFactory())
         dialog = export_dialog(markup)
         # Each label's own ``for`` target must be the id of the input it wraps.
         # Django 6 drops a ``%s``-less ``auto_id`` prefix on subwidgets, so
@@ -434,7 +438,7 @@ class TestExportDialogForm:
         The attribute test must not match ``:disabled`` (Alpine's binding) or
         ``disabled:opacity-50`` (Tailwind's variant), hence the boundary.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         submit_button = re.search(r'<button[^>]*type="submit"[^>]*>', dialog)
         assert submit_button is not None
         assert ':disabled="!canSubmit"' in submit_button.group()
@@ -449,13 +453,13 @@ class TestExportDialogForm:
         browser-tested JS for these dialogs - there is no JS test here, only the
         wiring a reader can check.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "get canSubmit()" in dialog
         assert "this.hasDates && !this.rangeInverted && !this.submitting" in dialog
 
     def test_dialog_should_guard_against_a_double_submit(self) -> None:
         """A long export plus an impatient second click means two downloads."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "submitting = true" in dialog
         assert "!this.submitting" in dialog
 
@@ -465,12 +469,12 @@ class TestExportDialogForm:
         A disabled button fires no event, so a complaint gated on an attempt
         would be unreachable for the very case the ticket asks about.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'x-show="!hasDates"' in dialog
         assert "Indica la fecha inicial y la final: el rango es obligatorio." in dialog
 
     def test_dialog_should_report_an_inverted_range(self) -> None:
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'x-show="rangeInverted"' in dialog
         assert INVERTED_RANGE_ERROR in dialog
 
@@ -486,7 +490,7 @@ class TestExportDialogForm:
 
     def test_dialog_should_close_on_a_valid_submission(self) -> None:
         """The dialog closes and the browser handles the download."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "requestSubmit() {" in dialog
         assert "if (!this.canSubmit) return false;" in dialog
         assert "this.submitting = true;" in dialog
@@ -499,7 +503,7 @@ class TestExportDialogForm:
         The concrete totals live next to the Export button on the list, where
         they describe the filter actually on screen.
         """
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert "Se exportarán" not in dialog
         assert "totals." not in dialog
 
@@ -511,19 +515,23 @@ class TestExportFiltersArePrefilled:
         """ "Export what I am looking at" is the default use case."""
         client = ClientFactory()
 
-        dialog = export_dialog(render_list(AdminFactory(), f"client={client.pk}"))
+        dialog = export_dialog(
+            render_list(AdministratorFactory(), f"client={client.pk}")
+        )
         assert f'value="{client.pk}"' in dialog
 
     def test_active_date_range_should_be_preselected(self) -> None:
         dialog = export_dialog(
-            render_list(AdminFactory(), "date_from=2026-02-01&date_to=2026-02-28")
+            render_list(
+                AdministratorFactory(), "date_from=2026-02-01&date_to=2026-02-28"
+            )
         )
         assert 'value="2026-02-01"' in dialog
         assert 'value="2026-02-28"' in dialog
 
     def test_no_active_filter_should_leave_the_dates_empty(self) -> None:
         """No dates means no range chosen yet, which is what keeps the button off."""
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         assert 'value=""' in dialog
 
 
@@ -533,7 +541,7 @@ class TestExportScopeMatchesTheList:
     def test_scope_should_count_the_sales_the_export_will_contain(self) -> None:
         SaleFactory(total=125000)
 
-        summary = scope_summary(render_list(AdminFactory()))
+        summary = scope_summary(render_list(AdministratorFactory()))
 
         assert "1</span>" in summary
         # ``|floatformat:0`` is the app-wide money convention, shared with the
@@ -546,7 +554,9 @@ class TestExportScopeMatchesTheList:
         SaleFactory(total=125000)
 
         summary = scope_summary(
-            render_list(AdminFactory(), "date_from=1999-01-01&date_to=1999-12-31")
+            render_list(
+                AdministratorFactory(), "date_from=1999-01-01&date_to=1999-12-31"
+            )
         )
 
         assert "0</span>" in summary
@@ -554,7 +564,7 @@ class TestExportScopeMatchesTheList:
 
     def test_scope_should_sit_next_to_the_export_button(self) -> None:
         """The ticket puts the scope beside the trigger, in the list."""
-        body = page_body(render_list(AdminFactory()))
+        body = page_body(render_list(AdministratorFactory()))
         assert body.index("Se exportarán") < body.index("data-export-open")
 
 
@@ -567,7 +577,7 @@ class TestExportSubmissionFromTheDialog:
     """
 
     def test_the_dialogs_own_field_names_should_download_the_file(self) -> None:
-        dialog = export_dialog(render_list(AdminFactory()))
+        dialog = export_dialog(render_list(AdministratorFactory()))
         payload = {
             "date_from": "2026-02-01",
             "date_to": "2026-02-28",
@@ -579,7 +589,7 @@ class TestExportSubmissionFromTheDialog:
         assert set(payload) <= set(re.findall(r'\bname="([a-z_]+)"', dialog))
 
         http = Client()
-        http.force_login(AdminFactory())
+        http.force_login(AdministratorFactory())
         response = http.post(EXPORT_URL, payload)
 
         assert response.status_code == 200
@@ -736,7 +746,7 @@ class TestListFilterBoundsMatchTheExportDialog:
     """
 
     def test_both_date_inputs_should_refuse_the_future(self) -> None:
-        form_markup = list_filter_form(render_list(AdminFactory()))
+        form_markup = list_filter_form(render_list(AdministratorFactory()))
         today = timezone.localdate().isoformat()
         for name in ("date_from", "date_to"):
             assert _attr(date_input(form_markup, name), "max") == today
@@ -748,12 +758,12 @@ class TestListFilterBoundsMatchTheExportDialog:
         input this screen owns. ``min=""`` - an open start - is no bound at all,
         which is what keeps the list's open-ended range a legal filter.
         """
-        form_markup = list_filter_form(render_list(AdminFactory()))
+        form_markup = list_filter_form(render_list(AdministratorFactory()))
         assert _attr(date_input(form_markup, "date_to"), ":min") == "dateFrom"
 
     def test_the_start_date_should_carry_no_lower_bound(self) -> None:
         """Only the end follows the start; nothing sits before the range."""
-        form_markup = list_filter_form(render_list(AdminFactory()))
+        form_markup = list_filter_form(render_list(AdministratorFactory()))
         assert re.search(r'min="', date_input(form_markup, "date_from")) is None
 
     def test_the_filter_button_should_be_gated_on_the_range(self) -> None:
@@ -762,13 +772,13 @@ class TestListFilterBoundsMatchTheExportDialog:
         Markup only: this file claims no browser-tested JS, so the gate is
         pinned as the contract the template must keep, not as Alpine behavior.
         """
-        form_markup = list_filter_form(render_list(AdminFactory()))
+        form_markup = list_filter_form(render_list(AdministratorFactory()))
         assert 'x-init="syncDates()"' in form_markup
         assert ':disabled="!canFilter"' in form_markup
 
     def test_the_list_should_state_the_rule_in_the_dialogs_words(self) -> None:
         """One rule, one sentence: the same string, never a paraphrase."""
-        markup = render_list(AdminFactory())
+        markup = render_list(AdministratorFactory())
         assert list_filter_form(markup).count(INVERTED_RANGE_ERROR) == 1
         assert export_dialog(markup).count(INVERTED_RANGE_ERROR) == 1
 
@@ -859,7 +869,9 @@ class TestListFilterRefusesImpossibleRanges:
 
     def test_a_future_date_should_be_reported_against_both_fields(self) -> None:
         tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
-        markup = render_list(AdminFactory(), f"date_from={tomorrow}&date_to={tomorrow}")
+        markup = render_list(
+            AdministratorFactory(), f"date_from={tomorrow}&date_to={tomorrow}"
+        )
 
         in_form = list_filter_form(markup)
         assert in_form.count(FUTURE_DATE_ERROR) == 2
@@ -867,7 +879,9 @@ class TestListFilterRefusesImpossibleRanges:
     def test_an_inverted_range_should_be_reported_against_the_start(self) -> None:
         today = timezone.localdate().isoformat()
         yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
-        markup = render_list(AdminFactory(), f"date_from={today}&date_to={yesterday}")
+        markup = render_list(
+            AdministratorFactory(), f"date_from={today}&date_to={yesterday}"
+        )
 
         in_form = list_filter_form(markup)
         # Twice, and only twice: once as the field's own complaint from the
@@ -878,7 +892,9 @@ class TestListFilterRefusesImpossibleRanges:
     def test_a_valid_range_should_show_no_complaint(self) -> None:
         yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
         today = timezone.localdate().isoformat()
-        markup = render_list(AdminFactory(), f"date_from={yesterday}&date_to={today}")
+        markup = render_list(
+            AdministratorFactory(), f"date_from={yesterday}&date_to={today}"
+        )
 
         in_form = list_filter_form(markup)
         assert in_form.count(FUTURE_DATE_ERROR) == 0

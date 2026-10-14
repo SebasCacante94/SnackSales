@@ -17,7 +17,7 @@ from django.test import Client
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdminFactory, AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.tests.factories import PriceListFactory
 from tests.markup import confirm_trigger_count
@@ -85,12 +85,14 @@ class TestAdminListPermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_list(self) -> None:
+    def test_superuser_is_denied_the_business_list(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(
             reverse("customers:admin_list")
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestSearch:
@@ -567,11 +569,9 @@ class TestRowActions:
 
 class TestShellIntegration:
     def test_sidebar_clientes_points_to_admin_list(self) -> None:
-        superuser = cast(User, AdminFactory())
+        admin = AdministratorFactory()
 
-        content = (
-            _login(superuser).get(reverse("customers:admin_list")).content.decode()
-        )
+        content = _login(admin).get(reverse("customers:admin_list")).content.decode()
 
         assert 'data-nav-name="customers:admin_list"' in content
         assert 'data-nav-name="customers:list"' not in content

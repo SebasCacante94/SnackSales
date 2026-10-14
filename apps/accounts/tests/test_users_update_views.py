@@ -48,7 +48,8 @@ class TestUpdatePermissions:
 
         assert response.status_code == 403
 
-    def test_get_when_actor_is_superuser_should_return_200(self) -> None:
+    def test_get_when_actor_is_superuser_should_redirect_to_admin(self) -> None:
+        """The technical superuser is denied every business route (ADR 0014)."""
         vendor = cast(User, VendorFactory())
         admin = _admin_with()
         admin.is_superuser = True
@@ -56,7 +57,8 @@ class TestUpdatePermissions:
 
         response = _login(admin).get(_update_url(vendor))
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestUpdateTargetGuard:

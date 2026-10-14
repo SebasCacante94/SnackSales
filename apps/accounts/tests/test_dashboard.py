@@ -16,7 +16,7 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.navigation import ADMIN_MODULE_NAV, can_access_admin_dashboard
-from apps.accounts.tests.factories import AdminFactory, UserFactory
+from apps.accounts.tests.factories import AdministratorFactory, UserFactory
 from apps.sales.tests.factories import SaleFactory
 
 PASSWORD = "password123"
@@ -29,11 +29,11 @@ def _login(django_client: Client, email: str) -> None:
 
 
 class TestAdminDashboard:
-    def test_superuser_sees_metrics(self) -> None:
+    def test_administrator_sees_metrics(self) -> None:
         SaleFactory()
         SaleFactory()
 
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 
@@ -47,8 +47,8 @@ class TestAdminDashboard:
         assert "Clientes activos" in content
         assert "Productos activos" in content
 
-    def test_superuser_sees_no_vendor_quick_actions(self) -> None:
-        admin = AdminFactory()
+    def test_administrator_sees_no_vendor_quick_actions(self) -> None:
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 
@@ -91,7 +91,7 @@ class TestAdminDashboard:
 
     def test_admin_dashboard_render_fails_silently_when_no_sales(self) -> None:
         """An empty month renders zeroes instead of erroring."""
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = Client()
         _login(client, admin.email)
 

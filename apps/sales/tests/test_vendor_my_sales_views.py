@@ -18,7 +18,11 @@ from django.test import Client as HttpClient
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdministratorFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceList
@@ -287,21 +291,21 @@ class TestVendorSaleDetailContent:
         assert reverse("sales:cancel", args=[sale.pk]) not in content
 
 
-class TestVendorSaleDetailAdminAccess:
+class TestAdminSaleDetailAccess:
     """An Administrator can view any Sale's detail (FR-021)."""
 
     def test_admin_can_view_any_sale(self) -> None:
-        """A superuser can open the detail of another Vendor's Sale."""
+        """An Administrator can open the detail of another Vendor's Sale."""
         vendor = VendorFactory(email=OTHER_EMAIL)
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
-        response = client.get(reverse("sales:detail", args=[sale.pk]))
+        response = client.get(reverse("sales:admin_sale_detail", args=[sale.pk]))
 
         assert response.status_code == 200
         assert "Papas Limón" in _content(response)
@@ -319,7 +323,7 @@ class TestAdminModifyAnotherVendorSale:
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
         item = sale.items.get(product=product)
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.get(reverse("sales:modify", args=[sale.pk]))
@@ -338,7 +342,7 @@ class TestAdminModifyAnotherVendorSale:
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
         item = sale.items.get(product=product)
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
@@ -363,7 +367,7 @@ class TestAdminModifyAnotherVendorSale:
         add_pricelist_item(client_obj.price_list, new_product, 2000)
         sale = _registered_sale(vendor, client_obj, original, quantity=2)
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
@@ -391,7 +395,7 @@ class TestAdminCancelAnotherVendorSale:
         add_pricelist_item(client_obj.price_list, product, 1500)
         sale = _registered_sale(vendor, client_obj, product, quantity=2)
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
@@ -421,7 +425,7 @@ class TestAdminCancelAnotherVendorSale:
         sale.refresh_from_db()
         assert sale.status == Sale.Status.MODIFIED
 
-        AdminFactory(email=ADMIN_EMAIL)
+        AdministratorFactory(email=ADMIN_EMAIL)
         client = HttpClient()
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(

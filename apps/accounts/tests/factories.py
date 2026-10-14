@@ -5,7 +5,7 @@ from django.contrib.auth.models import Group
 from factory.django import DjangoModelFactory
 
 from apps.accounts.models import User
-from apps.accounts.permissions import DEFAULT_GROUP_NAME
+from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
 
 
 class UserFactory(DjangoModelFactory):
@@ -65,10 +65,38 @@ class VendorFactory(UserFactory):
 
 
 class AdminFactory(UserFactory):
-    """Factory for creating an Administrator user."""
+    """Factory for the technical superuser (the Django Admin console).
+
+    The superuser is not a business role (ADR 0014): it reaches only Django
+    Admin and is denied every business route. Business screens must be
+    exercised with :class:`AdministratorFactory` instead.
+    """
 
     email = factory.Sequence(lambda n: f"admin{n}@example.com")
     first_name = factory.Sequence(lambda n: f"Admin{n}")
     last_name = factory.Sequence(lambda n: f"User{n}")
     is_staff = True
     is_superuser = True
+
+
+class AdministratorFactory(UserFactory):
+    """Factory for the business Administrator, a member of ``Administrador``.
+
+    Unlike the technical superuser, this is the non-superuser account that
+    works in the Application Shell and holds the ``Administrador`` catalog
+    baseline. Joining the group here is what makes a factory-made
+    Administrator behave like a real one; without it every catalog-gated
+    screen and service would deny it.
+    """
+
+    email = factory.Sequence(lambda n: f"administrator{n}@example.com")
+    first_name = factory.Sequence(lambda n: f"Administrator{n}")
+    last_name = factory.Sequence(lambda n: f"User{n}")
+
+    @factory.post_generation
+    def _administrator_group(self, create, extracted, **kwargs):
+        del extracted, kwargs
+        if not create:
+            return
+        group, _ = Group.objects.get_or_create(name=ADMINISTRATOR_GROUP_NAME)
+        self.groups.add(group)

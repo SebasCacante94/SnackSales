@@ -265,12 +265,14 @@ class TestDetailPlacement:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_the_detail(self) -> None:
+    def test_superuser_is_denied_the_business_detail(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(
             _detail_url(PriceListFactory())
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestDetailResolution:

@@ -122,10 +122,12 @@ class TestUpdatePermissions:
         price_list.refresh_from_db()
         assert price_list.name == "Sin permiso"
 
-    def test_superuser_can_reach_form(self) -> None:
+    def test_superuser_is_denied_the_business_form(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(_edited()[1])
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestUpdatePlacement:

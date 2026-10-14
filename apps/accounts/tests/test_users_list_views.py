@@ -24,7 +24,12 @@ from django.urls import reverse
 
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.services import UserStatus
-from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    AdministratorFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.accounts.tests.http_auth import _admin_with, _login
 from apps.accounts.views import UserListState
 
@@ -82,12 +87,14 @@ class TestListPermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_superuser_can_reach_list(self) -> None:
+    def test_superuser_is_denied_the_business_list(self) -> None:
+        """The technical superuser never reaches a business screen (ADR 0014)."""
         response = _login(cast(User, AdminFactory())).get(
             reverse("accounts:users_list")
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
 
 
 class TestListInclusion:
@@ -96,7 +103,7 @@ class TestListInclusion:
         UserFactory(email="plain@example.com")
         admin_target = cast(User, AdminFactory(is_superuser=False))
         UserFactory(email="super@example.com", is_superuser=True)
-        actor = cast(User, AdminFactory())
+        actor = cast(User, AdministratorFactory())
 
         response = _login(actor).get(reverse("accounts:users_list"))
 

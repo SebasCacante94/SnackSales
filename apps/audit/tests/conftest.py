@@ -13,16 +13,12 @@ HTTP test client.
 from typing import cast
 
 import pytest
-from django.contrib.auth.models import Group
 
 from apps.accounts.models import User
-from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdministratorFactory
 
 
 @pytest.fixture
 def administrador() -> User:
     """A non-superuser Administrator member of the ``Administrador`` group."""
-    admin = cast(User, AdminFactory(is_superuser=False))
-    admin.groups.add(Group.objects.get(name=ADMINISTRATOR_GROUP_NAME))
-    return admin
+    return cast(User, AdministratorFactory())

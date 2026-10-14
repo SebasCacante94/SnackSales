@@ -10,15 +10,13 @@ active-target rule) in the same transaction. Domain rejection re-renders the
 same page preserving submitted data - never a bare error or a 500.
 """
 
-from typing import cast
 from uuid import uuid4
 
 import pytest
 from django.test import Client as DjangoTestClient
 from django.urls import reverse
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdministratorFactory
 from apps.audit.models import AuditLog
 from apps.customers.exceptions import NIT_INVALID_MESSAGE, PHONE_INVALID_MESSAGE
 from apps.customers.models import Client
@@ -186,10 +184,10 @@ class TestUpdateShell:
         assert match.group(1) == "customers:admin_list"
 
     def test_exactly_one_sidebar_item_highlighted(self) -> None:
-        superuser = cast(User, AdminFactory())
+        admin = AdministratorFactory()
         client_obj = ClientFactory()
 
-        response = _login(superuser).get(_update_url(client_obj.pk))
+        response = _login(admin).get(_update_url(client_obj.pk))
         content = response.content.decode()
 
         assert content.count('data-nav-name="customers:admin_list"') == 1

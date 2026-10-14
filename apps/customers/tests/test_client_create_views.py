@@ -20,8 +20,7 @@ from django.http import HttpResponse
 from django.test import Client as DjangoTestClient
 from django.urls import reverse
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.factories import AdministratorFactory
 from apps.audit.models import AuditLog
 from apps.customers.exceptions import (
     MUNICIPALITY_WITHOUT_DEPARTMENT_MESSAGE,
@@ -127,9 +126,9 @@ class TestCreateShell:
         assert match.group(1) == "customers:admin_list"
 
     def test_exactly_one_sidebar_item_highlighted(self) -> None:
-        superuser = cast(User, AdminFactory())
+        admin = AdministratorFactory()
 
-        response = _login(superuser).get(_create_url())
+        response = _login(admin).get(_create_url())
         content = response.content.decode()
 
         assert content.count('data-nav-name="customers:admin_list"') == 1
