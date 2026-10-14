@@ -63,6 +63,10 @@ FORBIDDEN_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 #: A signed-in superuser's password, matching the factories.
 PASSWORD = "password123"
 
+#: Path segments for a token-shaped ``password_reset_confirm`` URL. Shared by
+#: the two exemption tests so the reversed URL cannot drift between them.
+PASSWORD_RESET_CONFIRM_KWARGS = {"uidb64": "AA", "token": "set-password"}
+
 
 def _superuser_client() -> HttpClient:
     """Return an HTTP client signed in as the technical superuser."""
@@ -166,7 +170,7 @@ class TestBoundaryHttpSeam:
             reverse("accounts:password_reset_done"),
             reverse(
                 "accounts:password_reset_confirm",
-                kwargs={"uidb64": "AA", "token": "set-password"},
+                kwargs=PASSWORD_RESET_CONFIRM_KWARGS,
             ),
             reverse("accounts:password_reset_complete"),
         )
@@ -227,7 +231,7 @@ class TestProcessViewSeam:
         superuser = AdminFactory()
         for name in SUPERUSER_EXEMPT_URL_NAMES:
             kwargs = (
-                {"uidb64": "AA", "token": "set-password"}
+                PASSWORD_RESET_CONFIRM_KWARGS
                 if name == "accounts:password_reset_confirm"
                 else {}
             )

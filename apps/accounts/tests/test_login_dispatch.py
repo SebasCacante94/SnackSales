@@ -47,22 +47,40 @@ def _login_via_http(email: str) -> str:
     return response["Location"]
 
 
+def _logged_in(email: str) -> Client:
+    """Return a client carrying ``email``'s authenticated session.
+
+    The session is established through ``Client.login`` rather than the login
+    form: these tests read the destination reached *after* authentication, so
+    the POST seam is pinned separately by ``_login_via_http``.
+    """
+    http = Client()
+    assert http.login(email=email, password=PASSWORD)
+    return http
+
+
 class TestLoginDestination:
     """The dispatcher maps each account state to exactly one destination."""
 
-    def test_superuser_should_go_to_admin(self) -> None:
+    def test_login_destination_when_superuser_should_return_admin(self) -> None:
         assert login_destination(AdminFactory()) == "admin:index"
 
-    def test_administrador_should_go_to_business_hub(self) -> None:
+    def test_login_destination_when_administrator_should_return_business_hub(
+        self,
+    ) -> None:
         assert login_destination(AdministratorFactory()) == "accounts:dashboard"
 
-    def test_usuario_general_should_go_to_business_hub(self) -> None:
+    def test_login_destination_when_usuario_general_should_return_business_hub(
+        self,
+    ) -> None:
         assert login_destination(VendorFactory()) == "accounts:dashboard"
 
-    def test_no_role_account_should_go_to_business_hub(self) -> None:
+    def test_login_destination_when_no_role_should_return_business_hub(self) -> None:
         assert login_destination(UserFactory()) == "accounts:dashboard"
 
-    def test_member_of_both_groups_should_go_to_business_hub(self) -> None:
+    def test_login_destination_when_member_of_both_groups_should_return_hub(
+        self,
+    ) -> None:
         user = AdministratorFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
         assert login_destination(user) == "accounts:dashboard"
@@ -71,31 +89,31 @@ class TestLoginDestination:
 class TestLoginDispatchHttp:
     """The real login POST lands each account where the dispatcher says."""
 
-    def test_superuser_login_should_land_on_admin(self) -> None:
+    def test_login_when_superuser_should_land_on_admin(self) -> None:
         assert _login_via_http(AdminFactory().email) == reverse("admin:index")
 
-    def test_administrador_login_should_land_on_panel(self) -> None:
+    def test_login_when_administrator_should_land_on_panel(self) -> None:
         assert _login_via_http(AdministratorFactory().email) == reverse(
             "accounts:dashboard"
         )
 
-    def test_usuario_general_login_should_land_on_panel(self) -> None:
+    def test_login_when_usuario_general_should_land_on_panel(self) -> None:
         assert _login_via_http(VendorFactory().email) == reverse("accounts:dashboard")
 
-    def test_no_role_login_should_land_on_panel(self) -> None:
+    def test_login_when_no_role_should_land_on_panel(self) -> None:
         assert _login_via_http(UserFactory().email) == reverse("accounts:dashboard")
 
 
 class TestBothGroupsPrecedence:
     """A member of both groups resolves to ``Administrador``."""
 
-    def test_member_of_both_groups_reaches_the_administrator_dashboard(self) -> None:
+    def test_dashboard_when_member_of_both_groups_should_render_admin_metrics(
+        self,
+    ) -> None:
         user = AdministratorFactory()
         user.groups.add(Group.objects.get(name=DEFAULT_GROUP_NAME))
-        http = Client()
-        assert http.login(email=user.email, password=PASSWORD)
 
-        response = http.get(reverse("accounts:dashboard"))
+        response = _logged_in(user.email).get(reverse("accounts:dashboard"))
 
         assert response.status_code == 200
         content = response.content.decode()
@@ -106,26 +124,22 @@ class TestBothGroupsPrecedence:
 class TestNoRoleAccountAuthority:
     """Seeing the hub is not the same as being authorized to operate."""
 
-    def test_no_role_account_sees_the_empty_hub(self) -> None:
+    def test_dashboard_when_no_role_should_render_empty_workspace(self) -> None:
         user = UserFactory()
-        http = Client()
-        assert http.login(email=user.email, password=PASSWORD)
 
-        response = http.get(reverse("accounts:dashboard"))
+        response = _logged_in(user.email).get(reverse("accounts:dashboard"))
 
         assert response.status_code == 200
         content = response.content.decode()
         assert "Nueva venta" not in content
         assert "Auditor" not in content
 
-    def test_no_role_account_holds_no_effective_permission(self) -> None:
+    def test_effective_permissions_when_no_role_should_be_empty(self) -> None:
         assert get_effective_permissions(UserFactory()) == set()
 
-    def test_no_role_account_is_denied_a_business_operation_by_url(self) -> None:
+    def test_business_url_when_no_role_should_be_forbidden(self) -> None:
         user = UserFactory()
-        http = Client()
-        assert http.login(email=user.email, password=PASSWORD)
 
-        response = http.get(reverse("accounts:users_list"))
+        response = _logged_in(user.email).get(reverse("accounts:users_list"))
 
         assert response.status_code == 403
