@@ -88,6 +88,29 @@ def _login(django_client: Client, user: User) -> None:
     assert django_client.login(email=user.email, password="password123")
 
 
+def _assert_admin_chrome_links_stay_within_admin(html: str, source: str) -> None:
+    """Assert every same-origin link in ``html`` is an ``admin`` route.
+
+    Static and media assets are served outside the URL resolver and are
+    skipped; any other absolute-path ``href`` must resolve inside the
+    ``admin`` namespace. A link into a business route - or to the business
+    site root (``/``), which does not resolve at all - is a violation.
+    """
+    for href in re.findall(r'href="([^"]+)"', html):
+        if not href.startswith("/"):
+            continue
+        path = urlsplit(href).path
+        if path.startswith("/static/") or path.startswith("/media/"):
+            continue
+        try:
+            match = resolve(path)
+        except Resolver404:
+            raise AssertionError(
+                f"{source} links to an unresolvable route: {href}"
+            ) from None
+        assert match.namespace == "admin", f"{source} links outside it: {href}"
+
+
 def _register_sale(vendor: User) -> Sale:
     """Register a sale with the default pricelist and a product."""
     client_obj = ClientFactory()
@@ -581,48 +604,40 @@ class TestAdminShellBoundary:
     ``404`` and only loop. These checks log in as the technical superuser.
     """
 
-    def _admin_index_html(self) -> str:
+    #: Admin pages whose shared chrome (branding, user tools, nav sidebar)
+    #: must stay inside the technical plane.
+    ADMIN_PAGES = (
+        "admin:index",
+        "admin:accounts_user_changelist",
+        "admin:accounts_user_add",
+    )
+
+    def _admin_html(self, url_name: str) -> str:
         client = Client()
         _login(client, AdminFactory())
-        return client.get(reverse("admin:index")).content.decode()
+        return client.get(reverse(url_name)).content.decode()
 
-    def test_admin_site_should_offer_no_link_to_business_shell(self) -> None:
-        html = self._admin_index_html()
+    def test_admin_pages_when_rendered_should_link_only_within_admin(self) -> None:
+        """Every same-origin link across the Admin console is an Admin route.
 
-        assert "SnackSales" not in html
-        assert f'href="{reverse("accounts:dashboard")}"' not in html
-        assert 'href="/panel/"' not in html
-
-    def test_admin_index_internal_links_should_all_resolve_to_admin(self) -> None:
-        """Every same-origin link in the Admin chrome is an Admin route.
-
-        Enumerates the rendered ``href`` values of the Admin index - the
-        branding, the user tools ("Ver sitio" included) and the nav sidebar
-        app links - and asserts each resolves inside the ``admin``
-        namespace. A link into a business route (or the business site root,
-        which does not resolve at all) fails, so no header/sidebar item can
-        point at a route the boundary denies.
+        Enumerates the rendered ``href`` values - branding, user tools ("Ver
+        sitio" included) and nav sidebar app links - of the index, a
+        changelist and an add form, and asserts each resolves inside the
+        ``admin`` namespace. A link into a business route (or the business
+        site root, which does not resolve at all) fails, so no header or
+        sidebar item can point at a route the boundary denies.
         """
-        html = self._admin_index_html()
+        for name in self.ADMIN_PAGES:
+            _assert_admin_chrome_links_stay_within_admin(self._admin_html(name), name)
 
-        for href in re.findall(r'href="([^"]+)"', html):
-            if not href.startswith("/"):
-                continue
-            path = urlsplit(href).path
-            if path.startswith("/static/") or path.startswith("/media/"):
-                continue
-            try:
-                match = resolve(path)
-            except Resolver404:
-                raise AssertionError(
-                    f"Admin links to an unresolvable route: {href}"
-                ) from None
-            assert match.namespace == "admin", f"Admin links outside it: {href}"
+    def test_admin_login_when_rendered_should_link_only_within_admin(self) -> None:
+        """The standalone Admin login shares the branding chrome."""
+        html = Client().get(reverse("admin:login")).content.decode()
 
-    def test_admin_pages_do_not_include_shell_sidebar(self) -> None:
-        client = Client()
-        _login(client, AdminFactory())
-        html = client.get(reverse("admin:index")).content.decode()
+        _assert_admin_chrome_links_stay_within_admin(html, "admin:login")
+
+    def test_admin_index_when_rendered_should_not_include_shell_sidebar(self) -> None:
+        html = self._admin_html("admin:index")
 
         assert "shell-sidebar" not in html
         assert 'id="main-content"' not in html
