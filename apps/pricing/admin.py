@@ -28,14 +28,12 @@ must be routed through the ``pricing`` services. Here:
   deactivated; a list assigned to Clients cannot be deactivated) and the
   active quota, and the actions surface each rejection as an error message
   naming the reason.
-- Physical deletion is not a supported operation here. The individual
-  delete flows remain gated by the catalog codename ``price_lists.deactivate``.
-  (``CatalogPermissionAdminMixin``) and every delete path delegates to
-  ``deactivate_pricelist``: holders who use it only ever soft-deactivate,
-  and the domain rejections (default list / lists with Clients) are
-  surfaced by ``delete_view`` as error messages instead of 500s. The bulk
-  ``delete_selected`` action is never offered; state changes must flow
-  through the explicit desactivate/reactivate actions.
+- Physical deletion is not a supported operation here. Every delete path
+  delegates to ``deactivate_pricelist``: the superuser who uses it only
+  ever soft-deactivates, and the domain rejections (default list / lists
+  with Clients) are surfaced by ``delete_view`` as error messages instead
+  of 500s. The bulk ``delete_selected`` action is never offered; state
+  changes must flow through the explicit desactivate/reactivate actions.
 - Clients are never reassigned automatically: rejecting a deactivation of a
   list that has Clients does not touch their ``price_list`` assignment.
 - PriceListItem inline writes are routed through the service layer via
@@ -77,7 +75,6 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from apps.accounts.models import User
-from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.pricing.exceptions import (
     PriceListMaxActiveError,
     PriceListNameRequiredError,
@@ -369,17 +366,15 @@ def activate_selected(
 
 
 @admin.register(PriceList)
-class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignore[type-arg]
+class PriceListAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     """Admin for managing price lists and their per-product prices.
 
-    Admin access is gated on the ``price_lists.*`` catalog codenames via
-    ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
-    (not Django's auto model perms) decide who reaches the module. Delete is
-    never physical: ``has_delete_permission`` is gated on
-    ``price_lists.deactivate`` and every delete path delegates to
-    ``deactivate_pricelist``, which either soft-deactivates or rejects the
-    default/list-with-clients cases with a domain error that ``delete_view``
-    surfaces as a message instead of a 500.
+    Django Admin is superuser-only (ADR 0014), so access is decided by the
+    site boundary and the default Django model permissions; the catalog is
+    not consulted here. Delete is never physical: every delete path
+    delegates to ``deactivate_pricelist``, which either soft-deactivates or
+    rejects the default/list-with-clients cases with a domain error that
+    ``delete_view`` surfaces as a message instead of a 500.
 
     ``ModelAdmin`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
@@ -387,10 +382,6 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
     """
 
     model = PriceList
-    catalog_view_codename = "price_lists.view"
-    catalog_add_codename = "price_lists.create"
-    catalog_change_codename = "price_lists.update"
-    catalog_delete_codename = "price_lists.deactivate"
     form = PriceListForm
     list_display = (
         "name",
@@ -441,9 +432,9 @@ class PriceListAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ig
     ) -> Any:
         """Catch guarded-deactivation rejections so delete never 500s.
 
-        ``has_delete_permission`` (the mixin, gated on ``price_lists.deactivate``)
-        makes the individual delete flow reachable. ``delete_model`` then
-        delegates to ``deactivate_pricelist``, which raises
+        The individual delete flow is reachable in the superuser-only Admin
+        (ADR 0014). ``delete_model`` delegates to ``deactivate_pricelist``,
+        which raises
         ``CannotDeactivateDefaultPriceListError`` or
         ``PriceListAssignedToClientsError`` for the default list and for any
         list still assigned to Clients. Django Admin only catches

@@ -71,7 +71,6 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import HttpRequest
 
 from apps.accounts.exceptions import (
     PermissionManagementNotAllowedError,
@@ -398,56 +397,6 @@ def require_any_catalog_permission(
         return wrapper
 
     return decorator
-
-
-class CatalogPermissionAdminMixin:
-    """Re-root Django Admin permission hooks onto catalog codenames.
-
-    Django Admin gates every ModelAdmin through its four permission hooks,
-    which by default consult Django's auto-generated per-model permissions
-    (``view_client``, ``add_client``, ...). Those are not part of the
-    Ticket 12 catalog, so a non-superuser Administrator in the
-    ``Administrador`` group - which holds only catalog codenames - could
-    never open four of the six admin modules (AGENTS.md section 10). This
-    mixin maps each hook to a configurable catalog codename via
-    ``has_permission``, inheriting its semantics for free: inactive Users
-    are denied, superusers bypass to the full catalog, and revoke-wins
-    overrides still apply.
-
-    Subclasses set the four ``catalog_*_codename`` attributes. Delete maps
-    to the catalog's soft-deactivation verbs (e.g. ``users.deactivate``),
-    since every admin delete path delegates to the services that only
-    ever soft-deactivate. The audit admin is not changed: it overrides the
-    hooks itself to stay fully read-only (AGENTS.md section 10).
-    """
-
-    catalog_view_codename: str = ""
-    catalog_add_codename: str = ""
-    catalog_change_codename: str = ""
-    catalog_delete_codename: str = ""
-
-    def has_view_permission(self, request: HttpRequest, obj: Any | None = None) -> bool:
-        """Return whether the acting user holds the catalog view codename."""
-        del obj
-        return has_permission(cast(User, request.user), self.catalog_view_codename)
-
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        """Return whether the acting user holds the catalog create codename."""
-        return has_permission(cast(User, request.user), self.catalog_add_codename)
-
-    def has_change_permission(
-        self, request: HttpRequest, obj: Any | None = None
-    ) -> bool:
-        """Return whether the acting user holds the catalog update codename."""
-        del obj
-        return has_permission(cast(User, request.user), self.catalog_change_codename)
-
-    def has_delete_permission(
-        self, request: HttpRequest, obj: Any | None = None
-    ) -> bool:
-        """Return whether the acting user holds the catalog delete codename."""
-        del obj
-        return has_permission(cast(User, request.user), self.catalog_delete_codename)
 
 
 def _require_permission_manager(actor: User | None) -> None:

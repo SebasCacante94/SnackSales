@@ -197,7 +197,7 @@ Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
 
 ### Django Admin vs Templates custom
-- **Django Admin**: consola exclusiva del Superusuario técnico (ADR 0014) para Usuarios, Clientes, Productos, Listas de precios y el AuditLog read-only. El `CatalogPermissionAdminMixin`, que mapeaba los hooks de Admin al catálogo de permisos, queda inerte bajo este Admin (un superusuario hace bypass del catálogo; ADR 0014).
+- **Django Admin**: consola exclusiva del Superusuario técnico (ADR 0014) para Usuarios, Clientes, Productos, Listas de precios y el AuditLog read-only. El `CatalogPermissionAdminMixin`, que mapeaba los hooks de Admin al catálogo de permisos, fue retirado bajo este Admin (un superusuario hace bypass del catálogo; ADR 0014); los hooks vuelven a los permisos de modelo por defecto de Django.
 - **Templates custom + HTMX**: Flujo de ventas (registro, modificación, anulación), workspace del vendedor, cartera de clientes, catálogo de productos, dashboard administrador, **Gestión de clientes** (CRUD administrativo de Clientes dentro del shell, ADR 0007), **Gestión de productos** (ADR 0008), **Gestión de listas de precios** (ADR 0009), **Gestión de usuarios** (CRUD administrativo de Usuarios dentro del shell, cuarto módulo migrado, con su pantalla de permisos) y **Auditoría** (consulta read-only dentro del shell, quinto y último módulo migrado, ADR 0012). `ClientAdmin`, `ProductAdmin`, `PriceListAdmin`, `UserAdmin` y `AuditLogAdmin` siguen registrados como consola técnica exclusiva del Superusuario técnico (ADR 0014).
 
 ### Permisos (modelo efectivo)
@@ -533,7 +533,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 6. **Autorización**:
    - Servicios: `has_permission(user, codename)` → `bool`.
    - Vistas custom: decorador `@require_catalog_permission("codename")` (403 si no).
-   - Django Admin: consola exclusiva del Superusuario técnico; el `CatalogPermissionAdminMixin`, que mapeaba `has_view/add/change/delete_permission` a codenames del catálogo, queda inerte (un superusuario hace bypass del catálogo; ADR 0014).
+   - Django Admin: consola exclusiva del Superusuario técnico; el `CatalogPermissionAdminMixin`, que mapeaba `has_view/add/change/delete_permission` a codenames del catálogo, fue retirado (un superusuario hace bypass del catálogo; ADR 0014).
 
 7. **Gestión de permisos** (pantalla `accounts:user_permissions`):
    - Renderiza exactamente los seis permisos base de Usuario general como toggles de revocar/restaurar; nunca `*_all`, `sales.export` ni codenames de administración.

@@ -32,7 +32,6 @@ from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.accounts.services import (
     PRIVILEGE_FIELDS,
     activate_user,
@@ -75,15 +74,14 @@ def activate_selected(
 
 
 @admin.register(User)
-class UserAdmin(CatalogPermissionAdminMixin, DjangoUserAdmin):  # type: ignore[type-arg]
+class UserAdmin(DjangoUserAdmin):  # type: ignore[type-arg]
     """Admin for the custom User model with email as the primary field.
 
-    Admin access is gated on the ``users.*`` catalog codenames via
-    ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
-    (not Django's auto model perms) decide who reaches the module. Physical
-    delete maps to ``users.deactivate``: the delete hooks only ever
-    soft-deactivate (``delete_model``/``delete_queryset``), so the catalog's
-    "deactivate" verb is the correct gate.
+    Django Admin is superuser-only (ADR 0014), so access is decided by the
+    site boundary and the default Django model permissions; the catalog is
+    not consulted here. Physical delete maps to soft deactivation: the
+    delete hooks only ever deactivate (``delete_model``/``delete_queryset``),
+    never remove the row.
 
     ``UserAdmin`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
@@ -91,10 +89,6 @@ class UserAdmin(CatalogPermissionAdminMixin, DjangoUserAdmin):  # type: ignore[t
     """
 
     model = User
-    catalog_view_codename = "users.view"
-    catalog_add_codename = "users.create"
-    catalog_change_codename = "users.update"
-    catalog_delete_codename = "users.deactivate"
     list_display = (
         "email",
         "first_name",

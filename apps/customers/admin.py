@@ -44,7 +44,6 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from apps.accounts.models import User
-from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.customers.models import Client
 from apps.customers.services import (
     activate_client,
@@ -94,13 +93,13 @@ def activate_selected(
 
 
 @admin.register(Client)
-class ClientAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignore[type-arg]
+class ClientAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     """Admin for managing the client catalog.
 
-    Admin access is gated on the ``customers.*`` catalog codenames via
-    ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
-    (not Django's auto model perms) decide who reaches the module. Delete
-    routes through the services as a soft deactivation.
+    Django Admin is superuser-only (ADR 0014), so access is decided by the
+    site boundary and the default Django model permissions; the catalog is
+    not consulted here. Delete routes through the services as a soft
+    deactivation.
 
     ``ModelAdmin`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
@@ -108,10 +107,6 @@ class ClientAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignor
     """
 
     model = Client
-    catalog_view_codename = "customers.view"
-    catalog_add_codename = "customers.create"
-    catalog_change_codename = "customers.update"
-    catalog_delete_codename = "customers.deactivate"
     list_display = (
         "display_name",
         "code",

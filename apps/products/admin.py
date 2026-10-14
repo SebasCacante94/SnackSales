@@ -33,7 +33,6 @@ from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.permissions import CatalogPermissionAdminMixin
 from apps.products.models import Product
 from apps.products.services import (
     activate_product,
@@ -80,13 +79,13 @@ def activate_selected(
 
 
 @admin.register(Product)
-class ProductAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: ignore[type-arg]
+class ProductAdmin(admin.ModelAdmin):  # type: ignore[type-arg]
     """Admin for managing the snack product catalog.
 
-    Admin access is gated on the ``products.*`` catalog codenames via
-    ``CatalogPermissionAdminMixin`` so the Administrador group's permissions
-    (not Django's auto model perms) decide who reaches the module. Delete
-    routes through the services as a soft deactivation.
+    Django Admin is superuser-only (ADR 0014), so access is decided by the
+    site boundary and the default Django model permissions; the catalog is
+    not consulted here. Delete routes through the services as a soft
+    deactivation.
 
     ``ModelAdmin`` is generic in django-stubs but not subscriptable at
     runtime in Django 6.1, so the ``type-arg`` diagnostic cannot be
@@ -94,10 +93,6 @@ class ProductAdmin(CatalogPermissionAdminMixin, admin.ModelAdmin):  # type: igno
     """
 
     model = Product
-    catalog_view_codename = "products.view"
-    catalog_add_codename = "products.create"
-    catalog_change_codename = "products.update"
-    catalog_delete_codename = "products.deactivate"
     list_display = ("name", "code", "is_active", "created_at")
     list_filter = ("is_active",)
     search_fields = ("name", "code")

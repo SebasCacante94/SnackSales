@@ -2,7 +2,7 @@
 
 import re
 from itertools import count
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -20,6 +20,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 
 from apps.accounts.models import User
+from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.pricing.admin import (
@@ -635,30 +636,37 @@ class TestPriceListLifecycleAdmin:
         assert "delete_selected" not in _make_admin().get_actions(request)
 
     @pytest.mark.django_db
-    def test_has_delete_permission_requires_price_lists_deactivate(self) -> None:
-        """Delete is gated on the catalog price_lists.deactivate codename.
+    def test_has_delete_permission_when_superuser_should_be_allowed(self) -> None:
+        """Delete is not hard-disabled in the superuser-only Admin (ADR 0014).
 
-        A staff user without the grant is denied; once the codename is held
-        the hook passes - delete maps to the catalog instead of being
-        hard-disabled.
+        The former catalog-codename mapping was retired with the inert
+        ``CatalogPermissionAdminMixin``; Django's default model permission
+        now governs. The superuser - the only principal that reaches the
+        Admin - passes the hook.
         """
-        staff = User.objects.create_user(
-            email=f"staff{next(_SUPERUSER_SERIAL)}@snacksales.com",
-            password="s3cret-password",
-            first_name="Auxiliar",
-            last_name="Administrativo",
-            is_staff=True,
-        )
-        admin = _make_admin()
         request = HttpRequest()
-        request.user = staff
+        request.user = cast(User, AdminFactory())
 
-        assert admin.has_delete_permission(request) is False
+        assert _make_admin().has_delete_permission(request) is True
 
+    @pytest.mark.django_db
+    def test_has_delete_permission_when_catalog_holder_should_stay_denied(
+        self,
+    ) -> None:
+        """A catalog codename does not grant the Admin delete hook (ADR 0014).
+
+        Holding ``price_lists.deactivate`` is what the retired mixin mapped;
+        the default hook consults Django's ``pricing.delete_pricelist``
+        instead, so the catalog grant opens nothing here.
+        """
+        staff = cast(User, AdminFactory(is_superuser=False))
         staff.user_permissions.add(
             *Permission.objects.filter(codename="price_lists.deactivate")
         )
-        assert admin.has_delete_permission(request) is True
+        request = HttpRequest()
+        request.user = staff
+
+        assert _make_admin().has_delete_permission(request) is False
 
     @pytest.mark.django_db
     def test_delete_view_should_soft_deactivate_and_redirect(self) -> None:

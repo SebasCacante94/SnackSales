@@ -610,8 +610,8 @@ For the custom (non-Admin) views, keep them disciplined:
   `PriceListItem` inline) and the read-only `AuditLogAdmin` stay registered
   unchanged; no `Sale`/`SaleItem`/`Receipt` admin is added. The
   `CatalogPermissionAdminMixin` that once re-rooted Admin's permission hooks
-  onto the catalog codenames is **retired** (ADR 0014): a superuser bypasses
-  the catalog, so in a superuser-only Admin it is inert. Its removal is
+  onto the catalog codenames has been **removed** (ADR 0014): a superuser
+  bypasses the catalog, so in a superuser-only Admin it was inert. Its removal is
   dead-code elimination, **not** a security guarantee - Django's default model
   permissions depend on the acting user's *effective* permissions, and the real
   denial guarantee is the site-level `has_permission` boundary.

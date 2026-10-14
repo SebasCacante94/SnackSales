@@ -6,8 +6,9 @@ alone. These tests pin the two seams that encode that boundary - the site's
 ``has_permission`` hook and the Admin login form - and prove it end to end by
 walking every Admin module URL as a superuser, a non-superuser Administrator,
 a Vendor, and an inactive superuser. The SnackSales catalog permissions play
-no part in the Admin gate; they still gate the ``ModelAdmin`` hooks directly
-(until that mixin is retired), which is checked in the last class below.
+no part in the Admin gate: the retired ``CatalogPermissionAdminMixin`` no
+longer maps the ``ModelAdmin`` hooks, which now fall back to Django's default
+model permissions (checked in the last class below).
 """
 
 from typing import Any, cast
@@ -246,95 +247,52 @@ class TestAdminModuleAccess:
         assert reverse("admin:login") in response["Location"]
 
 
-class TestCatalogPermissionHookMapping:
-    """Direct checks that the four Admin hooks map onto catalog codenames.
+class TestModelAdminDefaultPermissionHooks:
+    """Django's default hooks govern the Admin modules; the catalog does not.
 
-    These ``ModelAdmin`` hooks are unreachable over HTTP once the site is
-    superuser-only; they remain here until the inert mixin is retired.
+    The ``CatalogPermissionAdminMixin`` was retired (ADR 0014): the
+    ``ModelAdmin`` hooks fell back to Django's default model permissions.
+    These hooks are unreachable over HTTP by anyone but the superuser (the
+    site boundary), so what matters is that a superuser passes every hook,
+    an anonymous request is denied every hook, and holding a catalog
+    codename does not open a module - the catalog is not the Admin gate.
     """
 
-    def test_user_admin_hooks_map_to_users_codenames(self) -> None:
-        viewer = cast(User, AdminFactory(is_superuser=False))
-        viewer.user_permissions.add(*Permission.objects.filter(codename="users.view"))
-        admin = UserAdmin(model=User, admin_site=site)
-        request = request_for(viewer)
+    MODEL_ADMINS = (
+        (UserAdmin, User),
+        (ClientAdmin, Client),
+        (ProductAdmin, Product),
+        (PriceListAdmin, PriceList),
+    )
 
-        assert admin.has_view_permission(request) is True
-        assert admin.has_add_permission(request) is False
-        assert admin.has_change_permission(request) is False
-        assert admin.has_delete_permission(request) is False
-
-    def test_user_admin_delete_maps_to_users_deactivate(self) -> None:
-        """users.delete does not exist; the delete hook uses users.deactivate."""
-        deactivator = cast(User, AdminFactory(is_superuser=False))
-        deactivator.user_permissions.add(
-            *Permission.objects.filter(codename="users.deactivate")
-        )
-        admin = UserAdmin(model=User, admin_site=site)
-        request = request_for(deactivator)
-
-        assert admin.has_delete_permission(request) is True
-        assert admin.has_view_permission(request) is False
-
-    def test_client_admin_hooks_map_to_customers_codenames(self) -> None:
-        creator = cast(User, AdminFactory(is_superuser=False))
-        creator.user_permissions.add(
-            *Permission.objects.filter(codename="customers.create")
-        )
-        admin = ClientAdmin(model=Client, admin_site=site)
-        request = request_for(creator)
-
-        assert admin.has_add_permission(request) is True
-        assert admin.has_view_permission(request) is False
-
-    def test_price_list_delete_requires_catalog_codename(self) -> None:
-        viewer = cast(User, AdminFactory(is_superuser=False))
-        viewer.user_permissions.add(
-            *Permission.objects.filter(codename="price_lists.view")
-        )
-        admin = PriceListAdmin(model=PriceList, admin_site=site)
-
-        assert admin.has_delete_permission(request_for(viewer)) is False
-
-        deleter = cast(User, AdminFactory(is_superuser=False))
-        deleter.user_permissions.add(
-            *Permission.objects.filter(codename="price_lists.deactivate")
-        )
-        assert admin.has_delete_permission(request_for(deleter)) is True
-
-    def test_product_admin_hooks_map_to_products_codenames(self) -> None:
-        editor = cast(User, AdminFactory(is_superuser=False))
-        editor.user_permissions.add(
-            *Permission.objects.filter(codename="products.update")
-        )
-        admin = ProductAdmin(model=Product, admin_site=site)
-
-        assert admin.has_change_permission(request_for(editor)) is True
-        assert admin.has_view_permission(request_for(editor)) is False
-
-    def test_superuser_bypasses_every_hook(self) -> None:
-        superuser = AdminFactory()
-        for modeladmin in (
-            UserAdmin(model=User, admin_site=site),
-            ClientAdmin(model=Client, admin_site=site),
-            ProductAdmin(model=Product, admin_site=site),
-            PriceListAdmin(model=PriceList, admin_site=site),
-        ):
-            request = request_for(superuser)
+    def test_default_hooks_when_actor_is_superuser_should_all_pass(self) -> None:
+        request = request_for(AdminFactory())
+        for model_admin_cls, model in self.MODEL_ADMINS:
+            modeladmin = model_admin_cls(model=model, admin_site=site)
             assert modeladmin.has_view_permission(request) is True
             assert modeladmin.has_add_permission(request) is True
             assert modeladmin.has_change_permission(request) is True
             assert modeladmin.has_delete_permission(request) is True
 
-    def test_anonymous_user_has_no_admin_permission(self) -> None:
+    def test_default_hooks_when_actor_is_anonymous_should_all_be_denied(
+        self,
+    ) -> None:
         anonymous = request_for(AnonymousUser())
-        for modeladmin in (
-            UserAdmin(model=User, admin_site=site),
-            ClientAdmin(model=Client, admin_site=site),
-            ProductAdmin(model=Product, admin_site=site),
-            PriceListAdmin(model=PriceList, admin_site=site),
-        ):
+        for model_admin_cls, model in self.MODEL_ADMINS:
+            modeladmin = model_admin_cls(model=model, admin_site=site)
             assert modeladmin.has_view_permission(anonymous) is False
             assert modeladmin.has_add_permission(anonymous) is False
             assert modeladmin.has_change_permission(anonymous) is False
             assert modeladmin.has_delete_permission(anonymous) is False
+
+    def test_default_hooks_when_actor_holds_catalog_permission_should_be_denied(
+        self,
+    ) -> None:
+        """Holding a catalog codename does not grant an Admin module (ADR 0014)."""
+        actor = cast(User, AdminFactory(is_superuser=False))
+        actor.user_permissions.add(
+            *Permission.objects.filter(codename="customers.view")
+        )
+        modeladmin = ClientAdmin(model=Client, admin_site=site)
+
+        assert modeladmin.has_view_permission(request_for(actor)) is False
