@@ -148,10 +148,19 @@ class TestBoundaryHttpSeam:
         assert not User.objects.filter(email="boundary-probe@example.com").exists()
 
     def test_auth_endpoints_when_superuser_should_not_be_boundary_denied(self) -> None:
-        """The six declared authentication endpoints stay reachable."""
+        """The six declared authentication endpoints stay reachable.
+
+        The login page is the one exception that cannot be read from the
+        response alone: an already-authenticated superuser is answered by the
+        login view's own dispatch, which redirects to the Admin (ADR 0014) -
+        the same URL the boundary uses, so ``_boundary_denied`` would report a
+        false positive. The login exemption is pinned unambiguously at the
+        ``process_view`` seam below; here every other endpoint is checked for
+        the boundary denial directly, and the login response is asserted to be
+        that intended dispatch (never a forbidden method).
+        """
         http = _superuser_client()
         urls = (
-            reverse("accounts:login"),
             reverse("accounts:logout"),
             reverse("accounts:password_reset"),
             reverse("accounts:password_reset_done"),
@@ -164,6 +173,10 @@ class TestBoundaryHttpSeam:
 
         for url in urls:
             assert not _boundary_denied(http.get(url)), url
+
+        login_response = http.get(reverse("accounts:login"))
+        assert login_response.status_code == 302
+        assert login_response["Location"] == reverse("admin:index")
 
 
 class TestProcessViewSeam:
@@ -202,6 +215,25 @@ class TestProcessViewSeam:
 
         assert response is not None
         assert response.status_code == 403
+
+    def test_process_view_when_auth_endpoint_should_delegate(self) -> None:
+        """Every declared auth exemption reaches its view, never the boundary.
+
+        The login exemption in particular cannot be observed from the HTTP
+        response (its own dispatch also redirects to the Admin), so it is
+        pinned here: ``process_view`` delegates for each declared name.
+        """
+        middleware = self._middleware()
+        superuser = AdminFactory()
+        for name in SUPERUSER_EXEMPT_URL_NAMES:
+            kwargs = (
+                {"uidb64": "AA", "token": "set-password"}
+                if name == "accounts:password_reset_confirm"
+                else {}
+            )
+            request = self._request("GET", reverse(name, kwargs=kwargs), superuser)
+
+            assert middleware.process_view(request, self._sentinel_view, [], {}) is None
 
     def test_process_view_when_business_actor_should_delegate(self) -> None:
         middleware = self._middleware()

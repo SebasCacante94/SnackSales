@@ -57,6 +57,7 @@ from apps.accounts.navigation import (
     OPERATIONAL_NAV,
     account_role,
     can_access_admin_dashboard,
+    login_destination,
     nav_items_for,
     sidebar_groups_for,
 )
@@ -908,8 +909,15 @@ class LoginView(auth_views.LoginView):
     redirect_authenticated_user = True
 
     def get_success_url(self) -> str:
-        """Return the URL to redirect to after successful login."""
-        return reverse_lazy("accounts:dashboard")  # type: ignore[return-value]
+        """Dispatch by account state after a successful login.
+
+        The destination is decided from the authenticated principal, not from
+        a ``next`` parameter: the technical superuser is sent to Django Admin
+        (the only surface they may reach), every business principal to the
+        role-aware hub. See ``login_destination``.
+        """
+        destination = login_destination(cast(User, self.request.user))
+        return reverse_lazy(destination)  # type: ignore[return-value]
 
     def form_invalid(self, form: AuthenticationForm) -> HttpResponse:
         """Report every authentication failure identically.

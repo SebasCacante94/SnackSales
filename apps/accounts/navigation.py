@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from apps.accounts.middleware import is_technical_superuser
 from apps.accounts.models import User
 from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
@@ -200,6 +201,36 @@ def can_access_admin_dashboard(user: User) -> bool:
     if user.is_superuser:
         return True
     return user.groups.filter(name=ADMINISTRATOR_GROUP_NAME).exists()
+
+
+#: The URL name the technical superuser is dispatched to after login. Django
+#: Admin is the only surface that principal may reach (ADR 0014).
+ADMIN_LOGIN_DESTINATION = "admin:index"
+
+#: The URL name every business principal is dispatched to after login: the
+#: role-aware hub, which resolves to the dashboard or the workspace.
+BUSINESS_LOGIN_DESTINATION = "accounts:dashboard"
+
+
+def login_destination(user: User) -> str:
+    """Return the URL name a freshly authenticated principal is sent to.
+
+    Dispatch is by account state, in a fixed precedence order (ADR 0014): the
+    technical superuser goes to Django Admin; every other authenticated account
+    - ``Administrador``, ``Usuario general``, a member of both groups, or none
+    - goes to the business hub ``/panel/``, where the page is chosen by role.
+
+    Being able to *open* the hub is not the same as being *authorized to
+    operate*: a no-role account reaches the empty workspace holding no
+    effective permission and is denied any business operation by URL. No "no
+    access" screen is introduced.
+
+    An anonymous or inactive principal is not a post-login state; it is sent to
+    the business hub so the dispatcher stays total and never invents a surface.
+    """
+    if is_technical_superuser(user):
+        return ADMIN_LOGIN_DESTINATION
+    return BUSINESS_LOGIN_DESTINATION
 
 
 def account_role(user: User) -> str:
