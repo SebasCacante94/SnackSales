@@ -15,8 +15,12 @@ User con permisos para registrar ventas en campo desde su celular. Su nombre com
 _Avoid_: vendedor, vendedora
 
 **Administrator**:
-User con control total del sistema: gestiona usuarios, clientes, productos, listas de precios, permisos y consulta ventas y auditoría.
+User con el control de negocio del sistema: gestiona usuarios, clientes, productos, listas de precios, permisos y consulta ventas y auditoría. Opera únicamente las superficies del Application Shell (gestión de clientes, productos, listas de precios, usuarios, auditoría y dashboard); **no** accede a Django Admin, reservado al Superusuario técnico. Representa al grupo `Administrador`.
 _Avoid_: admin, administrador (en código usar `admin`)
+
+**Superusuario técnico (Technical Superuser)**:
+Cuenta operativa del despliegue, distinta del grupo de negocio `Administrador`. Es la única que accede a Django Admin (`/admin/`) y exige `is_active=True` e `is_superuser=True` (no basta `is_staff`). No usa la interfaz de negocio: las rutas del shell le responden 302 a `/admin/` (GET/HEAD) y 403 (acciones). Es un concepto técnico de operación, no un rol de negocio ni un permiso del catálogo.
+_Avoid_: administrador, admin del sistema, superadmin
 
 **Group**:
 Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos Groups semilla son `Administrador` (todos los permisos del catálogo) y `Usuario general` (conjunto base). Los permisos efectivos de un User son la unión de los permisos de sus Groups y sus concesiones directas, menos las revocaciones explícitas.
@@ -135,7 +139,7 @@ Elemento de navegación en la sidebar. Contiene `codename` (permiso del catálog
 _Avoid_: item de navegación, entrada de menú
 
 **Dashboard**:
-Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users; el contenido divide en Dashboard (superusers o membresía del Group `Administrador`) y Workspace (el resto). El acceso al Dashboard es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
+Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users de negocio; el contenido divide en Dashboard (membresía del Group `Administrador`) y Workspace (el resto). El Superusuario técnico no usa este hub: se despacha a `/admin/` (ADR 0014). El acceso al Dashboard es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
 _Avoid_: home, inicio, home del admin
 
 **Workspace**:
@@ -181,6 +185,7 @@ _Avoid_: listado de productos, gestor de productos
 - Deactivating a User does not invalidate existing sessions.
 - A Sale always generates a Receipt atomically in the same transaction; a Sale without a Receipt cannot exist.
 - The effective permissions of a User are (Group permissions union direct grants) minus explicit revokes; a revoke always wins, even over a direct grant.
+- The Technical Superuser and the business `Administrador` are distinct principals: only the former reaches Django Admin, and the latter operates only the Application Shell surfaces.
 - Explicitly granting a permission clears any standing revoke; restoring removes both the direct grant and the revoke.
 - A non-superuser Administrator can never revoke their own `users.permissions` (management would strand the account).
 - A Client's NIT and phone are optional; when provided, each must be valid (NIT: correct verification digit; phone: valid Colombian number). An invalid value rejects the save; there is no "save with warning".

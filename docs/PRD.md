@@ -98,7 +98,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 
 ### Administrador
 
-**Descripción:** Usuario con control total del sistema. Es quien gestiona la operación administrativa del negocio.
+**Descripción:** Usuario con control de negocio del sistema. Es quien gestiona la operación administrativa del negocio. Opera exclusivamente la interfaz de negocio (Application Shell); no accede a Django Admin, reservado a la cuenta técnica de superusuario (ADR 0014).
 
 **Responsabilidades:**
 - Crear, editar y desactivar usuarios (vendedores).
@@ -113,7 +113,22 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 
 **Permisos:** Acceso completo por defecto a todos los módulos.
 
-**Restricciones:** Ninguna restricción funcional confirmada hasta el momento. *(Pregunta abierta: si existen operaciones que ni siquiera el administrador debería poder realizar bajo ciertas condiciones — no fue explorado en la entrevista; se documenta como pregunta abierta, no como ausencia confirmada de restricciones).*
+**Restricciones:**
+- No accede a Django Admin (`/admin/`), que queda reservado al Superusuario técnico (ADR 0014). Opera solo las superficies de negocio del Application Shell.
+- *(Pregunta abierta: si existen operaciones que ni siquiera el administrador debería poder realizar bajo ciertas condiciones — no fue explorado en la entrevista; se documenta como pregunta abierta, no como ausencia confirmada de restricciones).*
+
+### Superusuario técnico (cuenta de operación)
+
+**Descripción:** Cuenta técnica de operación del despliegue, distinta del rol de negocio Administrador. Es la única que accede a Django Admin (`/admin/`) y requiere `is_active=True` e `is_superuser=True` (no basta `is_staff`). No opera la interfaz de negocio.
+
+**Responsabilidades:**
+- Operación y mantenimiento técnico a través de Django Admin.
+- Gestión de las cuentas de Administrador y de sus privilegios.
+
+**Permisos:** Acceso a Django Admin. No es un rol de negocio ni un permiso del catálogo.
+
+**Restricciones:**
+- No accede a las superficies de negocio del Application Shell: las rutas de negocio le responden `302` a `/admin/` (GET/HEAD) o `403` (acciones), sin ejecutar la vista ni producir efectos secundarios (ADR 0014).
 
 ### Usuario general (Vendedor)
 
@@ -142,7 +157,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 
 **Restricciones:** N/A.
 
-*Nota: durante la entrevista no se identificaron otros actores (propietario separado del administrador, contador, repartidor, proveedor, etc.). Se documenta como confirmado que, por ahora, los únicos actores son Administrador, Usuario general y Cliente (pasivo).*
+*Nota: durante la entrevista no se identificaron otros actores (propietario separado del administrador, contador, repartidor, proveedor, etc.). Se documenta como confirmado que, por ahora, los únicos actores de negocio son Administrador, Usuario general y Cliente (pasivo); a ellos se suma la cuenta técnica de Superusuario, que no es un rol de negocio. La separación entre el Superusuario técnico y el rol Administrador se documenta en ADR 0014 y en `CONTEXT.md`.*
 
 ---
 

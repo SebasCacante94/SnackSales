@@ -53,7 +53,7 @@ explains how to build the system correctly.
   Application Shell (ADR 0009) - the third module to leave Django Admin. It
   consumes `apps/pricing/services.py` as the authority; the screens never
   reimplement a lifecycle, quota or default-list rule. `PriceListAdmin`
-  remains registered as a secondary surface.
+  remains registered as the technical-superuser-only surface (ADR 0014).
 - **Administrator CRUD for Users** (the "Gestión de usuarios" module:
   `accounts:users_list` and its detail/create/update/activation screens, the
   `accounts:users_toggle_status` endpoint, and the redesigned
@@ -63,15 +63,15 @@ explains how to build the system correctly.
   authority; the screens never reimplement a derived status, the invitation
   or the effective-permission rule. The permission screen renders exactly the
   six `Usuario general` baseline permissions as revoke/restore toggles (no
-  `grant`, no global Save). `UserAdmin` remains registered as a secondary
-  surface.
+  `grant`, no global Save). `UserAdmin` remains registered as the
+  technical-superuser-only surface (ADR 0014).
 - **Administrator query of the AuditLog** (the "Auditoría" module:
   `audit:list` and its read-only in-shell table) is built the same way
   inside the Application Shell - the fifth and final module to leave Django
   Admin. It consumes the immutable `AuditLog` (ADR 0002) and
   `AuditLog.Action` as the authority; the screen never writes an audit row,
   reclassifies history, or reimplements a rule. `AuditLogAdmin` remains
-  registered as a read-only secondary surface.
+  registered as a read-only technical-superuser-only surface (ADR 0014).
 - **The self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013) is
   built with custom Django Templates inside the Application Shell. Unlike the
   five modules above, it is not a module leaving Django Admin: it is a new
@@ -81,12 +81,16 @@ explains how to build the system correctly.
   (through `update_own_profile`, which never changes email, `is_staff`,
   `is_superuser`, groups or permissions) and rotates their own password in
   session; each real change is audited once under `USER_UPDATED`. `UserAdmin`
-  stays registered and its access is unchanged.
-- **Django Admin is now a secondary surface only**: for the catalog modules
-  (Users, Clients, Products, Price lists) and the read-only AuditLog. This
-  is a deliberate scope decision (`docs/spec-mvp.md`), not a shortcut - the
-  custom screens exist where the interaction model requires them, and the
-  Admin surfaces are retained where they are still useful.
+  stays registered; its Admin access follows the superuser-only boundary
+  (ADR 0014).
+- **Django Admin is a technical-superuser-only surface** (ADR 0014): it
+  remains registered for the catalog models (Users, Clients, Products, Price
+  lists) and the read-only AuditLog, but only the technical superuser
+  (`is_active` and `is_superuser`) may reach it. The business roles work
+  exclusively in the Application Shell. This is a deliberate scope decision
+  (`docs/spec-mvp.md`), not a shortcut - the custom screens exist where the
+  interaction model requires them, and the Admin surfaces are retained as the
+  operational console the superuser still needs.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -95,23 +99,31 @@ explains how to build the system correctly.
   role-aware navigation) Django Admin cannot express. All these screens
   share a persistent **Application Shell** (`templates/base.html`):
    sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
-   (the secondary module surfaces and the read-only audit log)
+   (the technical-superuser console and the read-only audit log)
    remains a separate
    system with its own shell; the transition between SnackSales and Admin
    is an intentional full-navigation seam. Client management migrated out
    of Admin first (ADR 0007), then Product management (ADR 0008), then
    price list management (ADR 0009), then User management, and finally the
-   read-only audit query (ADR 0012); Django Admin stays a secondary
-   surface only.
+   read-only audit query (ADR 0012); Django Admin remains the
+   technical-superuser-only console (ADR 0014).
 
 ---
 
 ## 2. Product Context
 
-Two roles operate the system:
+Two business roles operate the system, alongside one technical account:
 
-- **Administrator**: full control - manages users, clients, products, price
-  lists, permissions, and reviews all sales and audit history.
+- **Technical superuser**: a deployment-operations account, **not** a business
+  role. It is the only principal that reaches Django Admin (`/admin/`) and
+  requires `is_active=True` **and** `is_superuser=True` - `is_staff` alone is
+  not sufficient. It does not use the business UI: the shell routes deny it
+  (`302` to `/admin/` for `GET`/`HEAD`, `403` otherwise). See ADR 0014 and
+  `CONTEXT.md`.
+- **Administrator**: business control - manages users, clients, products,
+  price lists, permissions, and reviews all sales and audit history, entirely
+  through the Application Shell surfaces. It does **not** reach Django Admin,
+  which is reserved for the technical superuser.
 - **Vendor**: registers sales in the field from a phone, and can modify or
   cancel only the sales they themselves registered.
 
@@ -196,7 +208,8 @@ The dependency graph is strictly unidirectional. No layer bypasses another.
 
 **Presentation Layer** - Views, Forms, Templates, **and Django Admin**
 (`admin.py` per app). Django Admin is a second presentation entry point for
-Administrator CRUD (`docs/spec-mvp.md`), not a bypass of the layers below.
+the technical superuser's operations (`docs/spec-mvp.md`, ADR 0014), not a
+bypass of the layers below.
 - Parse the request, validate form input via Django Forms (or `ModelAdmin`
   forms), call a service, render a template, HTMX fragment, or the Admin's
   own change form.
@@ -268,7 +281,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`), **and the self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), self-service own-profile editing (name/last name + in-session password rotation - a capability of every active account, not a catalogued permission), role-gated Dashboard-vs-Workspace navigation |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`), **the self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013), **and the technical-superuser boundary** (the superuser-only `SnackSalesAdminSite` and the business-route middleware, ADR 0014) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), self-service own-profile editing (name/last name + in-session password rotation - a capability of every active account, not a catalogued permission), role-gated Dashboard-vs-Workspace navigation, superuser-only Django Admin and fail-closed denial of the business routes for the superuser |
 | `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
@@ -464,8 +477,8 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
 ## 9. API Guidelines
 
 There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
-project are either **Django Admin** (the secondary CRUD surfaces, including
-the read-only `AuditLogAdmin`) or **custom Django
+project are either **Django Admin** (the technical-superuser-only console,
+including the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views, the client
 management screens `customers:admin_list | detail | create | update` plus
@@ -479,13 +492,14 @@ the `customers:toggle_status` endpoint, the product management screens
   `accounts:users_toggle_status` endpoint, the self-service profile screen
   `accounts:my_profile`, the read-only audit query
   `audit:list`, and the
-  `reports` dashboard). Do not build a parallel custom CRUD UI for
-anything Django Admin still covers per `docs/spec-mvp.md` - that would
-duplicate maintenance for no product benefit. Client management is the
-first domain whose CRUD moved out of Admin into custom templates
-(ADR 0007); Product management is the second (ADR 0008); price list
-management is the third (ADR 0009); User management is the fourth; the
-read-only audit query is the fifth and last (ADR 0012).
+  `reports` dashboard). The business roles never reach Django Admin (ADR
+0014): the custom screens are their only CRUD surface, and the Admin
+registrations are retained solely as the technical-superuser console - do not
+add a *new* parallel CRUD UI beyond the custom screens already decided.
+Client management was the first domain whose CRUD moved out of Admin into
+custom templates (ADR 0007); Product management is the second (ADR 0008);
+price list management is the third (ADR 0009); User management is the fourth;
+the read-only audit query is the fifth and last (ADR 0012).
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -584,28 +598,51 @@ For the custom (non-Admin) views, keep them disciplined:
   Ownership decisions for shared routes (an `*_own` Vendor vs. an
   `*_all` Administrator on the same URL) are resolved in the view via
   `_load_sale_for_actor`, never by the URL naming a role.
-- **Django Admin modules gate on catalog codenames via `CatalogPermissionAdminMixin`** (`apps/accounts/permissions.py`). Each `ModelAdmin` that owns a catalog domain (Users, Clients, Products, PriceLists) inherits this mixin and declares four `catalog_*_codename` attributes mapping the standard Admin hooks (`has_view_permission`, `has_add_permission`, `has_change_permission`, `has_delete_permission`) to the corresponding catalog codenames. This re-roots Django Admin's permission checks onto the Ticket 12 catalog instead of Django's auto-generated model permissions, so a non-superuser `Administrador` (who holds only catalog codenames via the `Administrador` group) can actually reach the Admin modules. The mapping is:
-  - `users.view/create/update/deactivate` (no `users.delete`; delete maps to soft deactivation)
-  - `customers.view/create/update/deactivate`
-  - `products.view/create/update/deactivate`
-  - `price_lists.view/create/update/deactivate`
-  Delete hooks always map to the catalog's soft-deactivation verbs (e.g. `users.deactivate`, `price_lists.deactivate` routes to `deactivate_pricelist`) because every admin delete path delegates to the services that only ever soft-deactivate. The audit admin overrides hooks itself to stay fully read-only (`audit.view`). ClientAdmin remains registered but is a secondary surface: the primary client workflow is the custom "Gestión de clientes" screens (ADR 0007), and the Admin sidebar points to `customers:admin_list`; the same `customers.*` codenames gate both   surfaces. ProductAdmin likewise stays as the secondary surface (ADR 0008):
-  the primary workflow is the custom "Gestión de productos" screens and the
-  Admin sidebar (and soon the README navigation) points to
-  `products:admin_list`; the same `products.*` codenames gate both surfaces.
-  PriceListAdmin follows the same pattern (ADR 0009): the primary workflow is
-  the custom "Gestión de listas de precios" screens and the sidebar points to
-  `pricing:admin_list`, while the dashboard module grid keeps pointing at the
-  Admin changelist; the same `price_lists.*` codenames gate both surfaces.
-  UserAdmin follows the same pattern: the primary workflow is the custom
-  "Gestión de usuarios" screens and both the sidebar and the dashboard module
-  grid point to `accounts:users_list`; the same `users.*` codenames gate both
-  surfaces.
-  AuditLogAdmin follows the same pattern (ADR 0012): it stays registered as a
-  read-only secondary surface gated by `audit.view`, while the primary audit
-  query workflow is the custom "Auditoría" screen and both the sidebar and the
-  dashboard module grid point to `audit:list`; the same `audit.view` codename
-  gates both surfaces.
+- **Django Admin is superuser-only (ADR 0014).** Access requires
+  `is_active=True` **and** `is_superuser=True` - `is_staff` alone is not
+  sufficient. The mechanism is `SnackSalesAdminSite(AdminSite)`, registered
+  through `AdminConfig.default_site`, keeping the site name and the `admin`
+  namespace unchanged so existing URLs and registrations are untouched. It
+  overrides `has_permission` (covering direct access to every internal Admin
+  page) and `login_form` (so the Admin login rejects a non-superuser
+  explicitly - the stock `AdminAuthenticationForm` checks only `is_staff`).
+  `UserAdmin`, `ClientAdmin`, `ProductAdmin`, `PriceListAdmin` (with its
+  `PriceListItem` inline) and the read-only `AuditLogAdmin` stay registered
+  unchanged; no `Sale`/`SaleItem`/`Receipt` admin is added. The
+  `CatalogPermissionAdminMixin` that once re-rooted Admin's permission hooks
+  onto the catalog codenames is **retired** (ADR 0014): a superuser bypasses
+  the catalog, so in a superuser-only Admin it is inert. Its removal is
+  dead-code elimination, **not** a security guarantee - Django's default model
+  permissions depend on the acting user's *effective* permissions, and the real
+  denial guarantee is the site-level `has_permission` boundary.
+- **Business-route boundary, centralized and fail-closed (ADR 0014).** A
+  middleware implementing `process_view()` (registered after
+  `AuthenticationMiddleware`) denies the technical superuser every non-exempt,
+  non-Admin route by method: `GET`/`HEAD` redirect to `/admin/` (`302`);
+  `POST`/`PUT`/`PATCH`/`DELETE` return `403`; `OPTIONS` returns `403` and is
+  never redirected. The view is never executed and no side effect occurs.
+  Denial is the default, so a route added later is denied to the superuser
+  until deliberately exempted. The only exemptions are the `admin` namespace,
+  the six authentication endpoints (`accounts:login`, `accounts:logout`,
+  `accounts:password_reset`, `accounts:password_reset_done`,
+  `accounts:password_reset_confirm`, `accounts:password_reset_complete`) and
+  static assets (`WhiteNoiseMiddleware` serves them before URL resolution, so
+  the hook never sees them). The `MEDIA_URL` prefix is exempt in `DEBUG`
+  because Django Admin loads uploaded product photos (`ProductAdmin.photo`
+  renders `photo.url`); the exemption is strictly the media prefix and never
+  grants access to a business view. The general permission-catalog bypass in
+  `has_permission`/`get_effective_permissions` is **not** touched.
+- **Login dispatch by account state (ADR 0014).** After authentication the
+  destination is: superuser → `/admin/`; member of `Administrador` → `/panel/`
+  (administrative dashboard); member of `Usuario general` → `/panel/` (vendor
+  workspace); no business Group → `/panel/` with no effective business
+  privileges; member of both Groups → `Administrador` wins. Opening `/panel/`
+  is not the same as being authorized to perform business operations: a
+  no-role account may see the empty workspace but holds no effective permission
+  and cannot execute an operation through a direct business URL. No "no access"
+  screen is introduced. The target `is_staff` state matches the boundary:
+  technical superuser `True`; `Administrador`, `Usuario general` and no-role
+  `False`.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders exactly
   the six `Usuario general` baseline permissions
