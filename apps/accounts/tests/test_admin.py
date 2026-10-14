@@ -28,6 +28,7 @@ from apps.accounts.admin import UserAdmin
 from apps.accounts.models import User
 from apps.accounts.services import create_user
 from apps.accounts.tests.factories import AdminFactory, UserFactory
+from apps.accounts.tests.hook_requests import request_for
 from apps.audit.models import AuditLog
 
 
@@ -38,9 +39,7 @@ def _make_admin() -> UserAdmin:
 
 def _actor_request() -> HttpRequest:
     """Return an HttpRequest bound to a fresh admin user (the audit actor)."""
-    request = HttpRequest()
-    request.user = cast(User, AdminFactory())
-    return request
+    return request_for(cast(User, AdminFactory()))
 
 
 @pytest.mark.django_db
@@ -251,28 +250,43 @@ class TestUserAdminSaveRelated:
 
 @pytest.mark.django_db
 class TestUserAdminPrivilegeFieldVisibility:
-    """is_staff/is_superuser are hidden from non-superuser actors (ticket 02).
+    """is_staff/is_superuser are hidden from non-superuser actors.
 
     The hiding is complementary: the real boundary is the ``update_user``
-    guard, but a non-superuser Administrator should not even be offered
-    fields they can never change. Both the edit and the add form are checked.
+    guard, and since ADR 0014 a non-superuser cannot even reach the Admin
+    console. The ``get_fieldsets`` hook is still exercised directly - both the
+    add form (``obj is None`` -> ``add_fieldsets``) and the change form go
+    through it - so the filtering cannot silently regress, and the superuser
+    path is checked end to end over HTTP.
     """
 
-    def test_change_form_when_actor_is_not_superuser_should_hide_privilege_fields(
+    def _visible_fields(self, actor: User, obj: User | None = None) -> set[str]:
+        admin = _make_admin()
+        fieldsets = admin.get_fieldsets(request_for(actor), obj)
+        return {field for _name, options in fieldsets for field in options["fields"]}
+
+    def test_add_fieldsets_when_actor_is_not_superuser_should_hide_is_staff(
         self, administrador: User
     ) -> None:
-        target = UserFactory()
-        http = AdminClient()
-        http.force_login(administrador)
+        fields = self._visible_fields(administrador)
 
-        response = http.get(
-            reverse("admin:accounts_user_change", args=[str(target.pk)])
-        )
+        assert "is_staff" not in fields
+        assert "is_superuser" not in fields
 
-        assert response.status_code == 200
-        content = response.content.decode()
-        assert "id_is_staff" not in content
-        assert "id_is_superuser" not in content
+    def test_change_fieldsets_when_actor_is_not_superuser_should_hide_privileges(
+        self, administrador: User
+    ) -> None:
+        fields = self._visible_fields(administrador, UserFactory())
+
+        assert "is_staff" not in fields
+        assert "is_superuser" not in fields
+
+    def test_fieldsets_when_actor_is_superuser_should_expose_privileges(self) -> None:
+        superuser = cast(User, AdminFactory())
+
+        assert "is_staff" in self._visible_fields(superuser)
+        assert "is_staff" in self._visible_fields(superuser, UserFactory())
+        assert "is_superuser" in self._visible_fields(superuser, UserFactory())
 
     def test_change_form_when_actor_is_superuser_should_expose_privilege_fields(
         self,
@@ -289,17 +303,6 @@ class TestUserAdminPrivilegeFieldVisibility:
         content = response.content.decode()
         assert "id_is_staff" in content
         assert "id_is_superuser" in content
-
-    def test_add_form_when_actor_is_not_superuser_should_hide_is_staff(
-        self, administrador: User
-    ) -> None:
-        http = AdminClient()
-        http.force_login(administrador)
-
-        response = http.get(reverse("admin:accounts_user_add"))
-
-        assert response.status_code == 200
-        assert "id_is_staff" not in response.content.decode()
 
     def test_add_form_when_actor_is_superuser_should_expose_is_staff(self) -> None:
         http = AdminClient()

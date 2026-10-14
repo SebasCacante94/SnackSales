@@ -1,8 +1,10 @@
 """Tests for the read-only AuditLog Django Admin.
 
-Covers the two requirements that matter: the audit log is browsable
-only by superusers or users holding ``audit.view_auditlog``, and no
-add/change/delete surface exists for it (ADR 0002 / NFR-006).
+Covers the two requirements that matter: the audit log is browseable only
+from the superuser-only Admin console (ADR 0014; the ``audit.view`` catalog
+gate survives at the ``ModelAdmin`` level but is unreachable over HTTP once
+the site is superuser-only), and no add/change/delete surface exists for it
+(ADR 0002 / NFR-006).
 """
 
 import pytest
@@ -40,7 +42,7 @@ def _changelist_url() -> str:
 
 @pytest.mark.django_db
 class TestAuditLogAdminPermissions:
-    """The audit admin is gated by the audit.view_auditlog permission."""
+    """The audit admin is reachable only from the superuser-only console."""
 
     def test_anonymous_user_should_be_redirected_to_login(self) -> None:
         """Anonymous users cannot view the audit log."""
@@ -48,18 +50,19 @@ class TestAuditLogAdminPermissions:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_vendor_without_permission_should_get_403(self) -> None:
-        """A Vendor without audit.view permission is denied (403)."""
+    def test_non_superuser_should_be_redirected_to_login(self) -> None:
+        """A non-superuser is bounced from the Admin console (ADR 0014)."""
         vendor = VendorFactory(email="vendor-no-perm@example.com", is_staff=True)
         vendor.set_password(ADMIN_PASSWORD)
         vendor.save()
         client = Client()
         assert client.login(email=vendor.email, password=ADMIN_PASSWORD)
         response = client.get(_changelist_url())
-        assert response.status_code == 403
+        assert response.status_code == 302
+        assert "login" in response["Location"]
 
-    def test_admin_with_permission_should_view_changelist(self) -> None:
-        """A user holding audit.view_auditlog can browse the changelist."""
+    def test_changelist_should_render_audit_rows(self) -> None:
+        """The read-only changelist renders the seeded audit rows."""
         _make_audit_rows()
         admin = AdminFactory(email=ADMIN_EMAIL)
         admin.set_password(ADMIN_PASSWORD)
@@ -99,10 +102,8 @@ class TestAuditLogAdminPermissions:
         assert client.get(delete_url).status_code == 403
         assert client.post(delete_url, {"post": "yes"}).status_code == 403
 
-    def test_has_change_page_should_deny_non_listed_permission_holders(
-        self,
-    ) -> None:
-        """A Vendor without permission is denied the change page (403)."""
+    def test_change_page_should_deny_non_superusers(self) -> None:
+        """A non-superuser cannot reach an AuditLog change page (ADR 0014)."""
         _make_audit_rows()
         log = AuditLog.objects.first()
         assert log is not None
@@ -112,4 +113,6 @@ class TestAuditLogAdminPermissions:
         vendor.save()
         client = Client()
         assert client.login(email=vendor.email, password=ADMIN_PASSWORD)
-        assert client.get(change_url).status_code == 403
+        response = client.get(change_url)
+        assert response.status_code == 302
+        assert "login" in response["Location"]

@@ -569,21 +569,23 @@ class TestMyProfileNavigationEntry:
 
 
 class TestAdminShellBoundary:
-    """Django Admin stays outside the shell but keeps the SnackSales link."""
+    """Django Admin stays outside the shell but keeps the SnackSales link.
 
-    def test_admin_site_includes_snacksales_link(self, administrador: User) -> None:
+    The Admin console is superuser-only (ADR 0014), so these boundary checks
+    log in as the technical superuser rather than a business Administrator.
+    """
+
+    def test_admin_site_includes_snacksales_link(self) -> None:
         client = Client()
-        _login(client, administrador)
+        _login(client, AdminFactory())
         html = client.get(reverse("admin:index")).content.decode()
 
         assert "&larr; SnackSales" in html or "← SnackSales" in html
         assert reverse("accounts:dashboard") in html
 
-    def test_admin_pages_do_not_include_shell_sidebar(
-        self, administrador: User
-    ) -> None:
+    def test_admin_pages_do_not_include_shell_sidebar(self) -> None:
         client = Client()
-        _login(client, administrador)
+        _login(client, AdminFactory())
         html = client.get(reverse("admin:index")).content.decode()
 
         assert "shell-sidebar" not in html

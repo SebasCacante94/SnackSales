@@ -24,7 +24,7 @@ ALLOWED_HOSTS: list[str] = env.list("ALLOWED_HOSTS", default=["localhost", "127.
 
 # Application definition
 INSTALLED_APPS = [
-    "django.contrib.admin",
+    "config.admin.SnackSalesAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",

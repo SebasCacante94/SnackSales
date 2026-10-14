@@ -1,13 +1,13 @@
-"""Tests that Django Admin modules gate on the SnackSales catalog permissions.
+"""Tests for the superuser-only Django Admin boundary (ADR 0014).
 
-The Administrador Group holds every Ticket 12 catalog codename, but the
-Admin modules (Usuarios, Clientes, Productos, Listas de precios) were gated
-on Django's auto-generated per-model permissions, so a non-superuser
-Administrator could never open them (issue 13 hardening). Every module now
-maps its four permission hooks onto catalog codenames via
-``CatalogPermissionAdminMixin``; these tests prove the full effective-
-permission semantics: revoke-wins overrides, direct grants, role-less
-staff, non-staff denial, superuser bypass, and anonymous denial.
+Django Admin is an operational console reserved for the technical superuser:
+access requires ``is_active`` **and** ``is_superuser``, never ``is_staff``
+alone. These tests pin the two seams that encode that boundary - the site's
+``has_permission`` hook and the Admin login form - and prove it end to end by
+walking every Admin module URL as a superuser, a non-superuser Administrator,
+a Vendor, and an inactive superuser. The SnackSales catalog permissions play
+no part in the Admin gate; they still gate the ``ModelAdmin`` hooks directly
+(until that mixin is retired), which is checked in the last class below.
 """
 
 from typing import Any, cast
@@ -15,152 +15,237 @@ from typing import Any, cast
 import pytest
 from django.contrib.admin.sites import site
 from django.contrib.auth.models import AnonymousUser, Permission
-from django.http import HttpRequest
 from django.test import Client as HttpClient
+from django.test import RequestFactory
 from django.urls import reverse
 
 from apps.accounts.admin import UserAdmin
-from apps.accounts.models import User, UserPermissionOverride
-from apps.accounts.permissions import has_permission
+from apps.accounts.admin_site import SnackSalesAdminSite
+from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
+from apps.accounts.tests.hook_requests import request_for
+from apps.audit.models import AuditLog
 from apps.customers.admin import ClientAdmin
 from apps.customers.models import Client
-from apps.pricing.admin import PriceListAdmin
+from apps.pricing.admin import PriceListAdmin, PriceListItemInline
 from apps.pricing.models import PriceList
 from apps.products.admin import ProductAdmin
 from apps.products.models import Product
+from apps.sales.models import Receipt, Sale, SaleItem
 
 PASSWORD = "password123"
 
-SIX_MODULE_URL_NAMES = (
+ADMIN_MODULE_URL_NAMES = (
     "admin:accounts_user_changelist",
     "admin:customers_client_changelist",
     "admin:products_product_changelist",
     "admin:pricing_pricelist_changelist",
-    "sales:admin_sales_list",
     "admin:audit_auditlog_changelist",
 )
 
 pytestmark = pytest.mark.django_db
 
 
-def _request_for(user: Any) -> HttpRequest:
-    """Return a bare HttpRequest bound to ``user`` for exercising hooks."""
-    request = HttpRequest()
-    request.user = user
-    return request
+class TestAdminSiteIntegrity:
+    """The boundary keeps the site identity and the existing registrations.
+
+    Swapping ``django.contrib.admin`` for ``SnackSalesAdminConfig`` must not
+    rename the site, change the ``admin`` namespace, drop a registration, or
+    add a ``Sale``/``SaleItem``/``Receipt`` admin (ADR 0014).
+    """
+
+    def test_site_name_when_config_installed_should_stay_admin(self) -> None:
+        assert site.name == "admin"
+
+    def test_admin_url_when_config_installed_should_stay_namespaced(self) -> None:
+        assert reverse("admin:index").startswith("/admin/")
+
+    def test_catalog_models_when_admin_populates_should_be_registered(self) -> None:
+        for model in (User, Client, Product, PriceList, AuditLog):
+            assert model in site._registry
+
+    def test_price_list_admin_when_registered_should_keep_item_inline(self) -> None:
+        admin = cast(PriceListAdmin, site._registry[PriceList])
+        assert PriceListItemInline in admin.inlines
+
+    def test_sales_models_when_admin_populates_should_not_be_registered(self) -> None:
+        for model in (Sale, SaleItem, Receipt):
+            assert model not in site._registry
 
 
-def _assert_module_not_served(response: Any) -> None:
-    """Assert an Admin module is unreachable (redirect to admin login or 403)."""
-    assert response.status_code in (302, 403)
+class TestSiteHasPermission:
+    """``SnackSalesAdminSite.has_permission`` keys on is_active + is_superuser.
+
+    ``is_staff`` is deliberately irrelevant: it is a Django flag, not the
+    business/technical distinction, so it is never the gate.
+    """
+
+    def test_has_permission_when_active_superuser_should_be_allowed(self) -> None:
+        request = RequestFactory().get("/admin/")
+        request.user = cast(User, AdminFactory())
+        assert SnackSalesAdminSite().has_permission(request) is True
+
+    def test_has_permission_when_staff_non_superuser_should_be_denied(self) -> None:
+        request = RequestFactory().get("/admin/")
+        request.user = cast(User, AdminFactory(is_superuser=False, is_staff=True))
+        assert SnackSalesAdminSite().has_permission(request) is False
+
+    def test_has_permission_when_non_staff_non_superuser_should_be_denied(self) -> None:
+        request = RequestFactory().get("/admin/")
+        request.user = cast(User, AdminFactory(is_superuser=False, is_staff=False))
+        assert SnackSalesAdminSite().has_permission(request) is False
+
+    def test_has_permission_when_inactive_superuser_should_be_denied(self) -> None:
+        request = RequestFactory().get("/admin/")
+        request.user = cast(User, AdminFactory(is_active=False))
+        assert SnackSalesAdminSite().has_permission(request) is False
+
+    def test_has_permission_when_anonymous_should_be_denied(self) -> None:
+        request = RequestFactory().get("/admin/")
+        request.user = AnonymousUser()
+        assert SnackSalesAdminSite().has_permission(request) is False
 
 
-def _module_status(http: HttpClient, url_name: str) -> int:
-    """GET an admin module URL and return its status code."""
-    return http.get(reverse(url_name)).status_code
+class TestAdminLoginBoundary:
+    """The Admin login admits only active superusers (ADR 0014).
+
+    Django's stock form only checks ``is_staff``; a staff non-superuser would
+    authenticate. The custom form re-anchors the check on ``is_superuser``.
+    """
+
+    def _post_login(self, email: str, http: HttpClient) -> Any:
+        return http.post(
+            reverse("admin:login"),
+            {
+                "username": email,
+                "password": PASSWORD,
+                "next": reverse("admin:index"),
+            },
+        )
+
+    def _assert_invalid_login(self, response: Any) -> None:
+        """Assert the login form rejected the credentials as invalid_login."""
+        codes = {
+            error.code
+            for errors in response.context["form"].errors.as_data().values()
+            for error in errors
+        }
+        assert "invalid_login" in codes
+
+    def test_login_when_active_superuser_should_succeed(self) -> None:
+        superuser = AdminFactory()
+        http = HttpClient()
+
+        response = self._post_login(superuser.email, http)
+
+        assert response.status_code == 302
+        assert response["Location"] == reverse("admin:index")
+
+    def test_login_when_staff_non_superuser_should_be_rejected(self) -> None:
+        admin = cast(User, AdminFactory(is_superuser=False, is_staff=True))
+        http = HttpClient()
+
+        response = self._post_login(admin.email, http)
+
+        assert response.status_code == 200
+        self._assert_invalid_login(response)
+        assert http.get(reverse("admin:index")).status_code == 302
+
+    def test_login_when_vendor_should_be_rejected(self, usuario_general: User) -> None:
+        http = HttpClient()
+
+        response = self._post_login(usuario_general.email, http)
+
+        assert response.status_code == 200
+        self._assert_invalid_login(response)
+
+    def test_login_when_inactive_superuser_should_be_rejected(self) -> None:
+        superuser = cast(User, AdminFactory(is_active=False))
+        http = HttpClient()
+
+        response = self._post_login(superuser.email, http)
+
+        assert response.status_code == 200
+        self._assert_invalid_login(response)
 
 
 class TestAdminModuleAccess:
-    """End-to-end: the six modules serve exactly those who hold the catalog."""
+    """End to end: the Admin modules serve exactly active superusers."""
 
-    def test_administrador_can_open_all_six_modules(self, administrador: User) -> None:
+    def test_admin_modules_when_actor_is_superuser_should_all_open(self) -> None:
+        superuser = AdminFactory()
+        http = HttpClient()
+        assert http.login(email=superuser.email, password=PASSWORD)
+
+        for name in ADMIN_MODULE_URL_NAMES:
+            response = http.get(reverse(name))
+            assert response.status_code == 200, (
+                f"{name} returned {response.status_code}"
+            )
+
+    def test_admin_modules_when_actor_is_non_superuser_should_be_denied(
+        self, administrador: User
+    ) -> None:
+        """A business Administrator never reaches the Admin console."""
         http = HttpClient()
         assert http.login(email=administrador.email, password=PASSWORD)
 
-        for name in SIX_MODULE_URL_NAMES:
+        for name in ADMIN_MODULE_URL_NAMES:
             response = http.get(reverse(name))
-            assert response.status_code == 200, (
-                f"{name} returned {response.status_code}"
-            )
+            assert response.status_code == 302
+            assert reverse("admin:login") in response["Location"]
 
-    def test_superuser_can_open_all_six_modules(self) -> None:
-        admin = AdminFactory()
-        http = HttpClient()
-        assert http.login(email=admin.email, password=PASSWORD)
-
-        for name in SIX_MODULE_URL_NAMES:
-            response = http.get(reverse(name))
-            assert response.status_code == 200, (
-                f"{name} returned {response.status_code}"
-            )
-
-    def test_revoked_catalog_permission_blocks_the_module(
-        self, administrador: User
+    def test_admin_modules_when_actor_is_vendor_should_be_denied(
+        self, usuario_general: User
     ) -> None:
-        """Revoking the module's codenames wins over the Group grants (BR-010)."""
-        for codename in (
-            "price_lists.view",
-            "price_lists.create",
-            "price_lists.update",
-            "price_lists.deactivate",
+        http = HttpClient()
+        assert http.login(email=usuario_general.email, password=PASSWORD)
+
+        for name in (
+            "admin:customers_client_changelist",
+            "admin:accounts_user_changelist",
         ):
-            UserPermissionOverride.objects.create(
-                user=administrador,
-                permission=Permission.objects.get(codename=codename),
-            )
-        assert has_permission(administrador, "price_lists.view") is False
+            response = http.get(reverse(name))
+            assert response.status_code == 302
 
+    def test_admin_modules_when_superuser_is_inactive_should_be_denied(self) -> None:
+        superuser = cast(User, AdminFactory(is_active=False))
         http = HttpClient()
-        assert http.login(email=administrador.email, password=PASSWORD)
+        http.force_login(superuser)
 
-        assert _module_status(http, "admin:pricing_pricelist_changelist") in (302, 403)
-        assert _module_status(http, "admin:accounts_user_changelist") == 200
+        for name in ADMIN_MODULE_URL_NAMES:
+            response = http.get(reverse(name))
+            assert response.status_code == 302
 
-    def test_regrant_clears_revoke_and_restores_module_access(
-        self, administrador: User
+    def test_admin_modules_when_actor_holds_catalog_should_still_be_denied(
+        self,
     ) -> None:
-        """Removing the revoke override restores the inherited Group grant.
-
-        The write-path services only manage General Users, so the restore is
-        expressed directly against ``UserPermissionOverride`` - the group
-        already grants ``price_lists.view``, so once the revoke is gone the
-        module opens again.
-        """
-        UserPermissionOverride.objects.create(
-            user=administrador,
-            permission=Permission.objects.get(codename="price_lists.view"),
-        )
-        assert has_permission(administrador, "price_lists.view") is False
-        UserPermissionOverride.objects.filter(
-            user=administrador, permission__codename="price_lists.view"
-        ).delete()
-        assert has_permission(administrador, "price_lists.view") is True
-
-        http = HttpClient()
-        assert http.login(email=administrador.email, password=PASSWORD)
-        assert _module_status(http, "admin:pricing_pricelist_changelist") == 200
-
-    def test_single_direct_grant_opens_only_the_granted_module(self) -> None:
+        """Holding the exact catalog codenames is irrelevant to the Admin gate."""
         admin = cast(User, AdminFactory(is_superuser=False))
         admin.user_permissions.add(
             *Permission.objects.filter(codename="customers.view")
         )
-
         http = HttpClient()
         assert http.login(email=admin.email, password=PASSWORD)
 
-        assert _module_status(http, "admin:customers_client_changelist") == 200
-        assert _module_status(http, "admin:products_product_changelist") == 403
+        response = http.get(reverse("admin:customers_client_changelist"))
 
-    def test_usuario_general_denied_admin_modules(self, usuario_general: User) -> None:
-        http = HttpClient()
-        assert http.login(email=usuario_general.email, password=PASSWORD)
-
-        _assert_module_not_served(
-            http.get(reverse("admin:customers_client_changelist"))
-        )
-        _assert_module_not_served(http.get(reverse("admin:accounts_user_changelist")))
+        assert response.status_code == 302
+        assert reverse("admin:login") in response["Location"]
 
 
 class TestCatalogPermissionHookMapping:
-    """Direct checks that the four Admin hooks map onto catalog codenames."""
+    """Direct checks that the four Admin hooks map onto catalog codenames.
+
+    These ``ModelAdmin`` hooks are unreachable over HTTP once the site is
+    superuser-only; they remain here until the inert mixin is retired.
+    """
 
     def test_user_admin_hooks_map_to_users_codenames(self) -> None:
         viewer = cast(User, AdminFactory(is_superuser=False))
         viewer.user_permissions.add(*Permission.objects.filter(codename="users.view"))
         admin = UserAdmin(model=User, admin_site=site)
-        request = _request_for(viewer)
+        request = request_for(viewer)
 
         assert admin.has_view_permission(request) is True
         assert admin.has_add_permission(request) is False
@@ -174,7 +259,7 @@ class TestCatalogPermissionHookMapping:
             *Permission.objects.filter(codename="users.deactivate")
         )
         admin = UserAdmin(model=User, admin_site=site)
-        request = _request_for(deactivator)
+        request = request_for(deactivator)
 
         assert admin.has_delete_permission(request) is True
         assert admin.has_view_permission(request) is False
@@ -185,7 +270,7 @@ class TestCatalogPermissionHookMapping:
             *Permission.objects.filter(codename="customers.create")
         )
         admin = ClientAdmin(model=Client, admin_site=site)
-        request = _request_for(creator)
+        request = request_for(creator)
 
         assert admin.has_add_permission(request) is True
         assert admin.has_view_permission(request) is False
@@ -197,13 +282,13 @@ class TestCatalogPermissionHookMapping:
         )
         admin = PriceListAdmin(model=PriceList, admin_site=site)
 
-        assert admin.has_delete_permission(_request_for(viewer)) is False
+        assert admin.has_delete_permission(request_for(viewer)) is False
 
         deleter = cast(User, AdminFactory(is_superuser=False))
         deleter.user_permissions.add(
             *Permission.objects.filter(codename="price_lists.deactivate")
         )
-        assert admin.has_delete_permission(_request_for(deleter)) is True
+        assert admin.has_delete_permission(request_for(deleter)) is True
 
     def test_product_admin_hooks_map_to_products_codenames(self) -> None:
         editor = cast(User, AdminFactory(is_superuser=False))
@@ -212,8 +297,8 @@ class TestCatalogPermissionHookMapping:
         )
         admin = ProductAdmin(model=Product, admin_site=site)
 
-        assert admin.has_change_permission(_request_for(editor)) is True
-        assert admin.has_view_permission(_request_for(editor)) is False
+        assert admin.has_change_permission(request_for(editor)) is True
+        assert admin.has_view_permission(request_for(editor)) is False
 
     def test_superuser_bypasses_every_hook(self) -> None:
         superuser = AdminFactory()
@@ -223,14 +308,14 @@ class TestCatalogPermissionHookMapping:
             ProductAdmin(model=Product, admin_site=site),
             PriceListAdmin(model=PriceList, admin_site=site),
         ):
-            request = _request_for(superuser)
+            request = request_for(superuser)
             assert modeladmin.has_view_permission(request) is True
             assert modeladmin.has_add_permission(request) is True
             assert modeladmin.has_change_permission(request) is True
             assert modeladmin.has_delete_permission(request) is True
 
     def test_anonymous_user_has_no_admin_permission(self) -> None:
-        anonymous = _request_for(AnonymousUser())
+        anonymous = request_for(AnonymousUser())
         for modeladmin in (
             UserAdmin(model=User, admin_site=site),
             ClientAdmin(model=Client, admin_site=site),
