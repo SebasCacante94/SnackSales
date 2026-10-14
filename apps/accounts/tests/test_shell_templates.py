@@ -1,15 +1,16 @@
 """Integration tests for Application Shell template rendering.
 
 Verifies the external structure produced by ``base.html``,
-``components/sidebar.html``, and the ``admin/base_site.html`` override.
+``components/sidebar.html``, and Django Admin's own (out-of-shell) chrome.
 Only server-rendered HTML structure is checked - no Alpine.js/HTMX
 client-side behavior is tested.
 
 Three contracts are exercised here:
 - Every authenticated custom view renders inside the shell (sidebar +
   header + a single ``<main id="main-content">``); Django Admin pages stay
-  out of the shell (ADR 0006 boundary) while keeping the "Volver a
-  SnackSales" link.
+  out of the shell (ADR 0006 boundary) and offer no link back into the
+  business surfaces (ADR 0014: the superuser is denied every business
+  route, so such a link would only loop).
 - ``active_nav`` is a view-declared, server-side value that highlights
   exactly one sidebar item (matched by unique ``url_name``), never two.
 - The sidebar is filtered by effective catalog permissions (groups +
@@ -19,12 +20,13 @@ Three contracts are exercised here:
 
 import re
 from typing import cast
+from urllib.parse import urlsplit
 
 import pytest
 from django.contrib.auth.models import Group
 from django.template.loader import get_template
 from django.test import Client
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 
 from apps.accounts.models import User
 from apps.accounts.navigation import NavItem, SidebarGroup
@@ -569,19 +571,53 @@ class TestMyProfileNavigationEntry:
 
 
 class TestAdminShellBoundary:
-    """Django Admin stays outside the shell but keeps the SnackSales link.
+    """Django Admin stays outside the shell and links to no business route.
 
-    The Admin console is superuser-only (ADR 0014), so these boundary checks
-    log in as the technical superuser rather than a business Administrator.
+    The Admin console is superuser-only (ADR 0014), and the same boundary
+    denies the superuser every business route. The Admin chrome must
+    therefore offer no way back into the business surfaces: a link to
+    ``/panel/`` (the old "Volver a SnackSales" header link) or to the site
+    root ``/`` (Django's built-in "View site" link) would answer ``302`` or
+    ``404`` and only loop. These checks log in as the technical superuser.
     """
 
-    def test_admin_site_includes_snacksales_link(self) -> None:
+    def _admin_index_html(self) -> str:
         client = Client()
         _login(client, AdminFactory())
-        html = client.get(reverse("admin:index")).content.decode()
+        return client.get(reverse("admin:index")).content.decode()
 
-        assert "&larr; SnackSales" in html or "← SnackSales" in html
-        assert reverse("accounts:dashboard") in html
+    def test_admin_site_should_offer_no_link_to_business_shell(self) -> None:
+        html = self._admin_index_html()
+
+        assert "SnackSales" not in html
+        assert f'href="{reverse("accounts:dashboard")}"' not in html
+        assert 'href="/panel/"' not in html
+
+    def test_admin_index_internal_links_should_all_resolve_to_admin(self) -> None:
+        """Every same-origin link in the Admin chrome is an Admin route.
+
+        Enumerates the rendered ``href`` values of the Admin index - the
+        branding, the user tools ("Ver sitio" included) and the nav sidebar
+        app links - and asserts each resolves inside the ``admin``
+        namespace. A link into a business route (or the business site root,
+        which does not resolve at all) fails, so no header/sidebar item can
+        point at a route the boundary denies.
+        """
+        html = self._admin_index_html()
+
+        for href in re.findall(r'href="([^"]+)"', html):
+            if not href.startswith("/"):
+                continue
+            path = urlsplit(href).path
+            if path.startswith("/static/") or path.startswith("/media/"):
+                continue
+            try:
+                match = resolve(path)
+            except Resolver404:
+                raise AssertionError(
+                    f"Admin links to an unresolvable route: {href}"
+                ) from None
+            assert match.namespace == "admin", f"Admin links outside it: {href}"
 
     def test_admin_pages_do_not_include_shell_sidebar(self) -> None:
         client = Client()

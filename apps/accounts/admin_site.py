@@ -66,6 +66,12 @@ class SnackSalesAdminSite(AdminSite):
 
     login_form = SnackSalesAdminAuthenticationForm
 
+    #: Suppress Django's built-in "View site" link. It targets ``site_url``,
+    #: which defaults to ``/`` - the business site root the superuser is
+    #: denied by the business-route boundary. The Admin is a separate plane,
+    #: so no visible Admin link may point into the business shell (ADR 0014).
+    site_url: str | None = None
+
     def has_permission(self, request: HttpRequest) -> bool:
         """Allow only an active superuser; ``is_staff`` is not sufficient."""
         user = request.user

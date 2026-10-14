@@ -72,6 +72,18 @@ class TestAdminSiteIntegrity:
         for model in (Sale, SaleItem, Receipt):
             assert model not in site._registry
 
+    def test_admin_site_url_when_configured_should_not_point_to_business_root(
+        self,
+    ) -> None:
+        """The Admin chrome offers no "Ver sitio" link into the business shell.
+
+        Django's built-in "View site" link targets ``site_url``, which
+        defaults to ``/`` - the business site root the superuser is denied.
+        The console suppresses it so no visible Admin link leaves the
+        technical plane.
+        """
+        assert site.site_url is None
+
 
 class TestSiteHasPermission:
     """``SnackSalesAdminSite.has_permission`` keys on is_active + is_superuser.
