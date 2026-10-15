@@ -27,6 +27,7 @@ from apps.accounts.models import User
 from apps.accounts.permissions import sync_permission_catalog
 from apps.accounts.tests.factories import (
     AdminFactory,
+    AdministratorFactory,
     UserFactory,
     VendorFactory,
 )
@@ -182,7 +183,7 @@ class TestCancelSale:
     ) -> None:
         """A non-superuser member of the Administrador group may cancel any Sale."""
         vendor = VendorFactory()
-        admin = AdminFactory()
+        admin = AdministratorFactory()
         client = ClientFactory()
         product = ProductFactory()
         sale = _register_active_sale(
