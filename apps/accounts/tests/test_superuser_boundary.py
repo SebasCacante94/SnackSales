@@ -67,6 +67,24 @@ PASSWORD = "password123"
 #: the two exemption tests so the reversed URL cannot drift between them.
 PASSWORD_RESET_CONFIRM_KWARGS = {"uidb64": "AA", "token": "set-password"}
 
+#: The exact authentication endpoints the boundary must exempt, written out
+#: here as an independent expectation rather than read back from
+#: ``SUPERUSER_EXEMPT_URL_NAMES``. Read back, the both-direction check would be
+#: a tautology: the predicted set and the expected set would be built from the
+#: same source. Pinned independently, a name smuggled into the production set
+#: (or a new exemption branch in the predicate) surfaces as an extra, and a
+#: removed one as a missing.
+AUTH_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
+    {
+        "accounts:login",
+        "accounts:logout",
+        "accounts:password_reset",
+        "accounts:password_reset_done",
+        "accounts:password_reset_confirm",
+        "accounts:password_reset_complete",
+    }
+)
+
 
 def _superuser_client() -> HttpClient:
     """Return an HTTP client signed in as the technical superuser."""
@@ -176,7 +194,12 @@ class TestBoundaryHttpSeam:
         )
 
         for url in urls:
-            assert not _boundary_denied(http.get(url)), url
+            response = http.get(url)
+            assert not _boundary_denied(response), url
+            # A real view answered, not a boundary denial or a broken route:
+            # ``200`` is a page, ``302`` a view redirect (e.g. the reset
+            # confirm's token bootstrap) and ``405`` the POST-only logout.
+            assert response.status_code in (200, 302, 405), url
 
         login_response = http.get(reverse("accounts:login"))
         assert login_response.status_code == 302
@@ -263,12 +286,21 @@ class TestProcessViewSeam:
 
 
 class TestExemptionCoverage:
-    """The exempt set equals the legitimately reachable set, both ways."""
+    """The exempt set equals the legitimately reachable set, both ways.
+
+    Two independent checks pin the same invariant. The set test drives the
+    boundary predicate over the real resolver and compares its verdict against
+    the pinned ``AUTH_EXEMPT_URL_NAMES`` (plus the Admin namespace), so an
+    exemption that the predicate grants but the contract does not declare -
+    or the reverse - fails. The equality test pins the production constant
+    itself to the same literal, so a business route smuggled into it cannot
+    hide behind the predicate it feeds.
+    """
 
     def _routes(self) -> list[tuple[str, str, str]]:
         return list(_iter_routes("", "", get_resolver().url_patterns))
 
-    def test_exempt_set_should_equal_admin_plus_declared_names(self) -> None:
+    def test_exempt_set_should_equal_admin_plus_pinned_auth_names(self) -> None:
         routes = self._routes()
         exempt = {
             view_name
@@ -282,12 +314,22 @@ class TestExemptionCoverage:
             for namespace, view_name, _ in routes
             if namespace == ADMIN_NAMESPACE
         }
-        expected = admin_names | set(SUPERUSER_EXEMPT_URL_NAMES)
+        expected = admin_names | set(AUTH_EXEMPT_URL_NAMES)
 
         extra = exempt - expected
         missing = expected - exempt
         assert not extra, f"routes exempt but not declared: {sorted(extra)}"
         assert not missing, f"declared exemptions not in resolver: {sorted(missing)}"
+
+    def test_declared_exemptions_should_be_exactly_the_auth_endpoints(self) -> None:
+        """The production set equals the six pinned names, both directions.
+
+        This is the exemption's explicit signature: any addition (a business
+        route such as ``accounts:my_profile`` smuggled into the constant)
+        surfaces as an extra, any removal as a missing. It is what makes the
+        resolver test above more than a restatement of the predicate.
+        """
+        assert SUPERUSER_EXEMPT_URL_NAMES == AUTH_EXEMPT_URL_NAMES
 
     def test_declared_exemptions_should_all_exist(self) -> None:
         """A stale exemption for a removed route is a silent dead grant."""
