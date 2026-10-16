@@ -1,9 +1,20 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% block title %}Modificar venta - SnackSales{% endblock %}
 
 {% block extra_head %}
   <script>
+    // The running total is recomputed in the browser as the Vendor edits, so
+    // it must be formatted here too; otherwise the amount on screen would lose
+    // the "$ 1.250" shape as soon as a quantity changed. This mirrors the
+    // server-side ``money`` filter (dot thousands separators, "$ " prefix);
+    // it only formats the display and never touches the numeric value.
+    function formatCOP(value) {
+      var n = Math.round(Number(value) || 0);
+      return '$ ' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
     function recalcModifyTotal() {
       var total = 0;
       var rows = document.querySelectorAll('.js-sale-line');
@@ -16,7 +27,7 @@
         total += price * qty;
       }
       var el = document.getElementById('modify-total');
-      if (el) el.textContent = '$' + total;
+      if (el) el.textContent = formatCOP(total);
     }
 
     // A line marked for removal is not deleted from the DOM: the server has
@@ -48,7 +59,7 @@
       div.innerHTML =
         '<div class="flex-1 min-w-0">' +
           '<p class="font-semibold text-gray-900 truncate">' + name + '</p>' +
-          '<p class="text-sm text-gray-500">$' + price + ' c/u &middot; nuevo</p>' +
+          '<p class="text-sm text-gray-500">' + formatCOP(price) + ' c/u &middot; nuevo</p>' +
         '</div>' +
         '<label class="text-sm text-gray-500">Cant.</label>' +
         '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
@@ -115,7 +126,7 @@
           {{ row.remove_field }}
           <div class="flex-1 min-w-0 peer-checked:line-through peer-checked:text-gray-400">
             <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
-            <p class="text-sm text-gray-500">${{ row.item.unit_price|floatformat:0 }} c/u</p>
+            <p class="text-sm text-gray-500">{{ row.item.unit_price|money }} c/u</p>
             {% if row.field.errors %}
             <p class="text-xs text-red-600 mt-1">{{ row.field.errors|join:", " }}</p>
             {% endif %}
@@ -131,7 +142,7 @@
         <div class="js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50" data-price="{{ row.price }}">
           <div class="flex-1 min-w-0">
             <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
-            <p class="text-sm text-gray-500">${{ row.price }} c/u &middot; nuevo</p>
+            <p class="text-sm text-gray-500">{{ row.price|money }} c/u &middot; nuevo</p>
           </div>
           <label class="text-sm text-gray-500">Cant.</label>
           <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
@@ -165,7 +176,7 @@
       <div class="max-w-md mx-auto flex items-center justify-between gap-4">
         <div>
           <span class="block text-xs uppercase text-gray-500">Total</span>
-          <span class="block text-2xl font-bold text-gray-900" id="modify-total">${{ sale.total|floatformat:0 }}</span>
+          <span class="block text-2xl font-bold text-gray-900" id="modify-total">{{ sale.total|money }}</span>
         </div>
         <button type="submit" form="modify-form"
                 class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700">

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% block title %}Ventas - SnackSales{% endblock %}
 
@@ -100,7 +101,7 @@
     <div class="bg-white rounded-lg shadow p-4 mb-6 flex flex-wrap items-center justify-between gap-3">
       <div class="flex gap-6 text-sm">
         <span class="font-semibold">Ventas: <span class="text-blue-600">{{ totals.count }}</span></span>
-        <span class="font-semibold">Total: <span class="text-blue-600">${{ totals.total|floatformat:0 }}</span></span>
+        <span class="font-semibold">Total: <span class="text-blue-600">{{ totals.total|money }}</span></span>
       </div>
       {# Gated on the effective permission so nobody is offered a button that  #}
       {# can only end in a 403. The endpoint enforces sales.export itself;    #}
@@ -116,7 +117,7 @@
           <span class="text-sm text-gray-600">
             Se exportarán <span class="font-semibold text-gray-900">{{ totals.count }}</span>
             venta{{ totals.count|pluralize:"s" }} por
-            <span class="font-semibold text-gray-900">${{ totals.total|floatformat:0 }}</span>
+            <span class="font-semibold text-gray-900">{{ totals.total|money }}</span>
             del filtro activo
           </span>
           <button
@@ -156,7 +157,7 @@
             <td class="px-4 py-3 text-sm">
               {% include "components/sale_status_badge.html" %}
             </td>
-            <td class="px-4 py-3 text-sm text-gray-900 text-right">${{ sale.total|floatformat:0 }}</td>
+            <td class="px-4 py-3 text-sm text-gray-900 text-right">{{ sale.total|money }}</td>
             <td class="px-4 py-3 text-sm text-center">
               <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="text-blue-600 hover:underline">Ver</a>
             </td>

@@ -1,3 +1,4 @@
+{% load money %}
 <h3 class="text-sm font-semibold text-gray-700 mb-2">Productos disponibles</h3>
 <div class="grid grid-cols-1 gap-3 mb-6">
   {% for row in products %}
@@ -14,7 +15,7 @@
     {% endif %}
     <div class="flex-1 min-w-0">
       <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
-      <p class="text-sm text-gray-500">${{ row.price }}</p>
+      <p class="text-sm text-gray-500">{{ row.price|money }}</p>
     </div>
     {% if row.in_cart %}
     <form hx-post="{% url 'sales:add_item' %}"

@@ -401,7 +401,7 @@ class TestCardMarkup:
         card = _cards(screen_markup(_list(signed_in_as(vendor))))[0]
 
         assert sale.client_business_name in card
-        assert "3000" in card  # 2 x 1500 COP
+        assert "$ 3.000" in card  # 2 x $ 1.500 COP
         assert sale.created_at.astimezone().strftime("%d/%m/%Y") in card
 
     def test_the_total_is_visually_dominant(self) -> None:

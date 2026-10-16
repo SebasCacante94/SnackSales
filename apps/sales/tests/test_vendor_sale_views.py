@@ -208,7 +208,7 @@ class TestProductList:
 
         content = response.content.decode()
         assert "Papas Limón" in content
-        assert "1500" in content
+        assert "$ 1.500" in content
 
     def test_product_list_excludes_products_without_price(self) -> None:
         """A product without a resolvable price is not offered (BR-006)."""
@@ -259,8 +259,8 @@ class TestAddItemAndCart:
 
         content = response.content.decode()
         assert "Papas Limón" in content
-        assert "3 x $1500" in content
-        assert "4500" in content
+        assert "3 x $ 1.500" in content
+        assert "$ 4.500" in content
         assert "Confirmar venta" in content
 
     def test_total_accumulates_across_multiple_lines(self) -> None:
@@ -280,7 +280,7 @@ class TestAddItemAndCart:
         )
 
         content = response.content.decode()
-        assert "5000" in content
+        assert "$ 5.000" in content
 
     def test_remove_item_recomputes_total(self) -> None:
         """Removing a product line recomputes the running total."""
@@ -295,7 +295,7 @@ class TestAddItemAndCart:
 
         content = response.content.decode()
         assert "Agrega productos a la venta." in content
-        assert "$0" in content
+        assert "$ 0" in content
 
 
 class TestAddItemValidation:

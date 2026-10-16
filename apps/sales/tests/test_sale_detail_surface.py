@@ -52,6 +52,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import InvalidCancellationReasonError
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, modify_sale, register_sale
+from apps.sales.templatetags.money import format_cop
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -513,8 +514,8 @@ class TestMobileLinesAndPayment:
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
         assert item.product_name in body
-        assert "$1500" in body
-        assert "$3000" in body
+        assert "$ 1.500" in body
+        assert "$ 3.000" in body
 
     def test_the_total_matches_the_sum_of_subtotals(self) -> None:
         vendor = _vendor()
@@ -522,7 +523,8 @@ class TestMobileLinesAndPayment:
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
-        assert f"${sale.total}" in body
+        # sale.total is an int; the rendered total uses the shared money format.
+        assert format_cop(sale.total) in body
         assert sale.total == sum(item.subtotal for item in sale.items.all())
 
     def test_the_line_prices_are_the_frozen_ones(self) -> None:
@@ -541,8 +543,8 @@ class TestMobileLinesAndPayment:
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
-        assert "$1500" in body
-        assert "$9999" not in body
+        assert "$ 1.500" in body
+        assert "$ 9.999" not in body
 
 
 class TestTouchTargets:

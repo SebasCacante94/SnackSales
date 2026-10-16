@@ -125,7 +125,7 @@ class TestAdminSalesListContent:
         assert client_obj.business_name in content
         assert f"{vendor.first_name} {vendor.last_name}" in content
         assert "Activa" in content
-        assert "4500" in content
+        assert "$ 4.500" in content
 
     def test_empty_list_renders_without_error(self) -> None:
         """A list with no sales renders without error."""
@@ -429,8 +429,8 @@ class TestAdminSaleDetail:
         content = response.content.decode()
         assert "Papas Limón" in content
         assert "2" in content
-        assert "1500" in content
-        assert "3000" in content
+        assert "$ 1.500" in content
+        assert "$ 3.000" in content
 
     def test_detail_requires_permission(self) -> None:
         """A user without sales.view gets 403."""
@@ -572,8 +572,8 @@ class TestAdminSaleReceipt:
         )
         content = response.content.decode()
         assert product.name in content
-        assert "1500" in content
-        assert "4500" in content
+        assert "$ 1.500" in content
+        assert "$ 4.500" in content
 
     def test_receipt_has_print_media_style(self) -> None:
         """Receipt template includes @media print styles."""
@@ -619,7 +619,7 @@ class TestAdminSaleReceipt:
             reverse("sales:admin_sale_receipt", args=[sale.pk]),
         )
         content = response.content.decode()
-        assert "3000" in content
+        assert "$ 3.000" in content
 
 
 @pytest.mark.django_db

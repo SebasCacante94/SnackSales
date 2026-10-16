@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% block title %}Venta - SnackSales{% endblock %}
 
@@ -139,17 +140,17 @@ response away and land the Vendor on a blank page.
             {{ item.product_name }}
             {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
           </span>
-          <span class="text-sm font-medium text-gray-900 shrink-0">${{ item.subtotal|floatformat:0 }}</span>
+          <span class="text-sm font-medium text-gray-900 shrink-0">{{ item.subtotal|money }}</span>
         </div>
         <div class="flex justify-between text-xs text-gray-500 mt-1">
-          <span>{{ item.quantity }} und. &times; ${{ item.unit_price|floatformat:0 }}</span>
+          <span>{{ item.quantity }} und. &times; {{ item.unit_price|money }}</span>
         </div>
       </li>
       {% endfor %}
     </ul>
     <div class="flex justify-between px-4 py-4 bg-gray-50 border-t border-gray-200">
       <span class="font-semibold text-gray-900">Total</span>
-      <span class="font-semibold text-gray-900">${{ sale.total|floatformat:0 }}</span>
+      <span class="font-semibold text-gray-900">{{ sale.total|money }}</span>
     </div>
   </div>
 

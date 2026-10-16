@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% block title %}Anular venta - SnackSales{% endblock %}
 
@@ -22,7 +23,7 @@
       </div>
       <div class="flex justify-between">
         <span class="text-gray-500">Total:</span>
-        <span class="text-gray-900">${{ sale.total|floatformat:0 }}</span>
+        <span class="text-gray-900">{{ sale.total|money }}</span>
       </div>
     </div>
 

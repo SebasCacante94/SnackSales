@@ -163,7 +163,7 @@ class TestMySalesListContent:
 
         assert client_obj.business_name in content
         assert str(sale.pk) in content
-        assert "3000" in content
+        assert "$ 3.000" in content
         assert "Activa" in content
 
     def test_list_excludes_other_vendors_sales(self) -> None:
@@ -239,8 +239,8 @@ class TestVendorSaleDetailContent:
 
         assert "Papas Limón" in content
         assert "2" in content
-        assert "1500" in content
-        assert "3000" in content
+        assert "$ 1.500" in content
+        assert "$ 3.000" in content
         assert sale.receipt.number in content
 
     def test_detail_404_for_other_vendors_sale(self) -> None:

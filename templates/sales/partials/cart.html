@@ -1,3 +1,4 @@
+{% load money %}
 <div class="mb-24">
   {% if form and form.errors %}
   <div class="mb-4">
@@ -35,9 +36,9 @@
       <div class="flex-1 min-w-0">
         <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
         <p class="text-sm text-gray-500">
-          {{ line.quantity }} x ${{ line.unit_price }}
+          {{ line.quantity }} x {{ line.unit_price|money }}
         </p>
-        <p class="text-sm text-gray-500">= ${{ line.subtotal }}</p>
+        <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
       </div>
       <form hx-post="{% url 'sales:add_item' %}"
             hx-target="#cart"
@@ -64,7 +65,7 @@
     <div class="max-w-md mx-auto flex items-center justify-between gap-4">
       <div>
         <span class="block text-xs uppercase text-gray-500">Total</span>
-        <span class="block text-2xl font-bold text-gray-900">${{ summary.total }}</span>
+        <span class="block text-2xl font-bold text-gray-900">{{ summary.total|money }}</span>
       </div>
       <form method="post" action="{% url 'sales:confirm' %}">
         {% csrf_token %}

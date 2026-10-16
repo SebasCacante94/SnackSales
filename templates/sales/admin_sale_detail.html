@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% block title %}Venta #{{ sale.pk }} - SnackSales{% endblock %}
 
@@ -92,15 +93,15 @@
               {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
             </td>
             <td class="px-6 py-3 text-sm text-gray-900 text-right">{{ item.quantity }}</td>
-            <td class="px-6 py-3 text-sm text-gray-900 text-right">${{ item.unit_price|floatformat:0 }}</td>
-            <td class="px-6 py-3 text-sm text-gray-900 text-right">${{ item.subtotal|floatformat:0 }}</td>
+            <td class="px-6 py-3 text-sm text-gray-900 text-right">{{ item.unit_price|money }}</td>
+            <td class="px-6 py-3 text-sm text-gray-900 text-right">{{ item.subtotal|money }}</td>
           </tr>
           {% endfor %}
         </tbody>
         <tfoot class="bg-gray-50">
           <tr>
             <td colspan="3" class="px-6 py-3 text-sm font-semibold text-right">Total</td>
-            <td class="px-6 py-3 text-sm font-semibold text-right">${{ sale.total|floatformat:0 }}</td>
+            <td class="px-6 py-3 text-sm font-semibold text-right">{{ sale.total|money }}</td>
           </tr>
         </tfoot>
       </table>

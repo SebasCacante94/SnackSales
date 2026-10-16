@@ -1,3 +1,4 @@
+{% load money %}
     <div class="text-center mb-6">
       <h2 class="text-xl font-bold">SnackSales</h2>
       <p class="text-gray-500 text-sm">Comprobante de venta</p>
@@ -80,8 +81,8 @@
             {% if item.product_code %}<span class="text-gray-500">({{ item.product_code }})</span>{% endif %}
           </td>
           <td class="text-right py-2">{{ item.quantity }}</td>
-          <td class="text-right py-2">${{ item.unit_price|floatformat:0 }}</td>
-          <td class="text-right py-2">${{ item.subtotal|floatformat:0 }}</td>
+          <td class="text-right py-2">{{ item.unit_price|money }}</td>
+          <td class="text-right py-2">{{ item.subtotal|money }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -89,7 +90,7 @@
 
     <div class="flex justify-between font-bold text-lg border-t pt-4">
       <span>Total</span>
-      <span>${{ sale.total|floatformat:0 }}</span>
+      <span>{{ sale.total|money }}</span>
     </div>
 
     {% if sale.status == sale.Status.CANCELLED %}

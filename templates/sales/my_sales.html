@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load money %}
 
 {% comment %}
   Vendor "Mis ventas" (US 41). The list is query-string driven: every chip,
@@ -102,7 +103,7 @@
           </div>
           <div class="mt-3 flex justify-between items-baseline">
             <span class="text-sm text-gray-500">Total</span>
-            <span class="text-lg font-bold text-gray-900">${{ sale.total|floatformat:0 }}</span>
+            <span class="text-lg font-bold text-gray-900">{{ sale.total|money }}</span>
           </div>
           {# Stretched link: the whole card opens the detail. Never an  #}
           {# <a> wrapping a <button>, and never the reverse.          #}

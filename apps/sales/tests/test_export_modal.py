@@ -544,10 +544,10 @@ class TestExportScopeMatchesTheList:
         summary = scope_summary(render_list(AdministratorFactory()))
 
         assert "1</span>" in summary
-        # ``|floatformat:0`` is the app-wide money convention, shared with the
-        # list's own totals block; the point here is that it is the *filtered*
-        # aggregate, not a separate number.
-        assert "125000" in summary
+        # The ``money`` filter is the sales flow's money convention, also used
+        # by the list's own totals block; the point here is that it is the
+        # *filtered* aggregate, not a separate number.
+        assert "$ 125.000" in summary
 
     def test_scope_should_follow_the_active_filter(self) -> None:
         """A range that excludes the sale must show an empty export, not all of it."""
