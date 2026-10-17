@@ -2,57 +2,6 @@
 
 {% block title %}Registrar venta - SnackSales{% endblock %}
 
-{% block extra_head %}
-  <script>
-    // The cart's quantity controls resolve every edit to the *absolute*
-    // number of units the Vendor is asking for, and stamp the request with
-    // the line's sequence. The absolute target makes a superseded request
-    // harmless - a later tap already contains the earlier one - and the
-    // sequence lets the server reject a slower request that arrives after a
-    // newer one, so rapid taps and out-of-order responses always settle on
-    // the last quantity requested. The clamp is the 1..999 rule of BR-022:
-    // an emptied field snaps back instead of sending a surprise, and the
-    // controls do nothing when they are already at a bound.
-    //
-    // Values are written straight to the DOM before submitting, so the
-    // serialized form can never lag behind a batched Alpine update.
-    // The same counter also stamps the line's removal: it is bumped once
-    // more and written to the removal's own field, so a removal always
-    // outranks any edit already in flight for that line and the server
-    // never lets a slower edit resurrect a removed line.
-    function cartLineQuantity(initialQuantity, initialSequence) {
-      var MAX_QUANTITY = 999;
-      return {
-        qty: initialQuantity,
-        seq: initialSequence,
-        send: function (value) {
-          this.qty = Math.min(MAX_QUANTITY, Math.max(1, value));
-          this.seq += 1;
-          this.$refs.quantity.value = String(this.qty);
-          this.$refs.seq.value = String(this.seq);
-          this.$refs.quantity.form.requestSubmit();
-        },
-        step: function (delta) {
-          var next = Math.min(MAX_QUANTITY, Math.max(1, this.qty + delta));
-          if (next !== this.qty) this.send(next);
-        },
-        commit: function () {
-          var typed = parseInt(this.$refs.quantity.value, 10);
-          if (isNaN(typed)) {
-            this.$refs.quantity.value = String(this.qty);
-            return;
-          }
-          this.send(typed);
-        },
-        stampRemoval: function () {
-          this.seq += 1;
-          this.$refs.removeSeq.value = String(this.seq);
-        }
-      };
-    }
-  </script>
-{% endblock %}
-
 {% block content %}
   <div id="sale-workspace" class="max-w-md mx-auto pb-28">
     {% if summary %}

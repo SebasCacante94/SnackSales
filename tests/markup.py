@@ -69,6 +69,47 @@ def confirm_trigger_count(markup: str) -> int:
     return len(_TRIGGER_RE.findall(page_body(markup)))
 
 
+def submit_button_opening_tag(
+    markup: str, *, label: str | None = None, nth: int = 0
+) -> str:
+    """Return the whole opening tag of a submit button in *markup*.
+
+    Substring assertions on Alpine bindings (``:disabled``, ``@click``)
+    are ambiguous on the sale screens: a cart carries a plain confirm, the
+    HTMX dialog's accept button and the line-removal control, all
+    ``type="submit"``, and the shell adds the sidebar's sign-out. Slicing
+    the exact opening tag keeps the assertion bound to the control it
+    names.
+
+    Args:
+        markup: The markup to search. Pass ``page_body(...)`` for a full
+            shell page, or the raw fragment for an HTMX response, so the
+            sidebar's own submit button is never the one matched.
+        label: The visible text of the button to find. Omit it to address a
+            button by position only.
+        nth: Zero-based index among the matching submit buttons.
+
+    Returns:
+        The complete ``<button ... type="submit" ...>`` opening tag,
+        attributes and all, with the label following it when one was given.
+
+    Raises:
+        AssertionError: If no submit button matches, so a missing control
+            fails loudly instead of leaving the caller asserting on an
+            empty string.
+    """
+    if label is None:
+        pattern = r'<button\b[^>]*\btype="submit"[^>]*>'
+    else:
+        pattern = rf'<button\b[^>]*\btype="submit"[^>]*>\s*{re.escape(label)}'
+    matches: list[str] = re.findall(pattern, markup, re.DOTALL)
+    assert len(matches) > nth, (
+        f"no submit button {f'labelled {label!r} ' if label else ''}"
+        f"at position {nth} in the markup"
+    )
+    return matches[nth]
+
+
 def export_trigger_count(markup: str) -> int:
     """Count the sales-export triggers a screen itself renders.
 

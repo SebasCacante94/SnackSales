@@ -22,17 +22,11 @@ state - never through an internal helper.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import cast
 
 import pytest
-from django.http import HttpResponseBase
-from django.test import Client as HttpClient
 from django.urls import reverse
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import VendorFactory
-from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.exceptions import UnresolvablePriceError
@@ -42,8 +36,9 @@ from apps.pricing.tests.factories import default_price_list
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
+from apps.sales.tests.armed_cart import DEFAULT_UNIT_PRICE, ArmedSaleCart, arm_sale_cart
 from apps.sales.views import SESSION_CART_KEY
-from tests.sessions import screen_markup, signed_in_as
+from tests.sessions import screen_markup
 
 pytestmark = pytest.mark.django_db
 
@@ -56,8 +51,9 @@ DIFF_HEADING = "Algunos precios cambiaron"
 ACCEPT_LABEL = "Registrar con estos precios"
 
 #: The regular price paid by the fixture cart, and the amounts the tests
-#: move it through.
-ORIGINAL_PRICE = 1500
+#: move it through - the fixture's own default, so the price the tests
+#: change and the price the cart carries cannot drift apart.
+ORIGINAL_PRICE = DEFAULT_UNIT_PRICE
 FIRST_RAISE = 1800
 SECOND_RAISE = 2000
 
@@ -66,37 +62,7 @@ SECOND_RAISE = 2000
 OTHER_RAISE = 2800
 
 
-@dataclass(frozen=True)
-class _SaleSetup:
-    """A signed-in Vendor with one priced client and a two-unit cart line.
-
-    The cart is built through the real views rather than written into the
-    session: the accepted-price reference this ticket verifies is stamped by
-    those views, so the fixture has to be a cart the views created.
-    """
-
-    http: HttpClient
-    client_obj: Client
-    product: Product
-
-
-def _start_sale(vendor: User) -> _SaleSetup:
-    """Sign ``vendor`` in and leave them holding two Papas Limón."""
-    client_obj = ClientFactory(
-        price_list=default_price_list(), business_name="Tienda Doña Rosa"
-    )
-    product = cast(Product, ProductFactory(name="Papas Limón"))
-    add_pricelist_item(client_obj.price_list, product, ORIGINAL_PRICE)
-    http = signed_in_as(vendor)
-    http.post(reverse("sales:select_client", args=[client_obj.pk]))
-    http.post(
-        reverse("sales:add_item"),
-        {"product": str(product.pk), "quantity": "2"},
-    )
-    return _SaleSetup(http=http, client_obj=client_obj, product=product)
-
-
-def _reprice(setup: _SaleSetup, product: Product, price: int) -> None:
+def _reprice(setup: ArmedSaleCart, product: Product, price: int) -> None:
     """Move ``product``'s price in the client's list, as an Administrator would.
 
     Through the pricing service rather than a queryset write, so the test
@@ -110,7 +76,7 @@ def _reprice(setup: _SaleSetup, product: Product, price: int) -> None:
 
 
 def _cart_product(
-    setup: _SaleSetup, name: str, price: int, quantity: int = 1
+    setup: ArmedSaleCart, name: str, price: int, quantity: int = 1
 ) -> Product:
     """Add one more priced Product to the in-progress cart."""
     product = cast(Product, ProductFactory(name=name))
@@ -122,14 +88,9 @@ def _cart_product(
     return product
 
 
-def _stored_reference(setup: _SaleSetup) -> dict[str, int]:
+def _stored_reference(setup: ArmedSaleCart) -> dict[str, int]:
     """Return the cart's accepted-price reference as the session holds it."""
     return dict(setup.http.session[SESSION_CART_KEY]["accepted_prices"])
-
-
-def _submit_confirm(setup: _SaleSetup, **extra: str) -> HttpResponseBase:
-    """POST the confirmation, optionally carrying the explicit acceptance."""
-    return setup.http.post(reverse("sales:confirm"), extra)
 
 
 def _money(amount: int) -> str:
@@ -142,17 +103,25 @@ def _money(amount: int) -> str:
     return f"$ {amount:,}".replace(",", ".")
 
 
-def _button(markup: str, label: str) -> str:
-    """Return the opening tag of the submit button whose text is ``label``.
+def _guard_blocked_flag(markup: str, label: str) -> str:
+    """Return the double-submit guard's ``blocked`` flag for one control.
 
-    A whole-page substring assertion cannot tell "the button is disabled"
-    from "some unrelated element carries the attribute", and this screen
-    renders several submit buttons - so the tag the Vendor actually taps is
-    isolated before its attributes are asserted.
+    The confirm control is guarded by an Alpine component on its own form
+    (ticket 07), and the screen's own rule - an empty cart, an unavailable
+    line, a pending difference - is carried into that component as its
+    ``blocked`` argument, because the ``:disabled`` binding would otherwise
+    initialize the button back to enabled. So the flag is what decides
+    whether the control starts out dead; a substring test on ``disabled``
+    would match the binding on every button and prove nothing.
     """
-    match = re.search(rf"<button[^>]*>\s*{re.escape(label)}", markup)
-    assert match is not None, f"no button labelled {label!r} on the screen"
-    return match.group(0)
+    match = re.search(
+        rf'x-data="confirmSubmitGuard\((?:(true|false))?\)"(?:(?!<form).)*'
+        rf"<button[^>]*>\s*{re.escape(label)}",
+        markup,
+        re.DOTALL,
+    )
+    assert match is not None, f"no guarded submit button labelled {label!r}"
+    return match.group(1) or "false"
 
 
 class TestConfirmationWithoutPriceChange:
@@ -165,9 +134,9 @@ class TestConfirmationWithoutPriceChange:
         be invisible to the ordinary flow, right down to the totals and to the
         cart being retired with its idempotency key.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
 
-        response = _submit_confirm(setup)
+        response = setup.confirm()
 
         assert response.status_code == 302
         sale = Sale.objects.get()
@@ -177,7 +146,7 @@ class TestConfirmationWithoutPriceChange:
 
     def test_the_create_page_offers_no_difference_block(self) -> None:
         """A cart at parity renders the plain workspace, nothing added."""
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
 
         page = setup.http.get(reverse("sales:create"))
 
@@ -198,10 +167,10 @@ class TestPriceDifferenceBlocksConfirmation:
         are the ones the sale would have used - not a figure the browser
         supplied - and the updated total is the sum the new prices produce.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
 
-        response = _submit_confirm(setup)
+        response = setup.confirm()
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -219,12 +188,12 @@ class TestPriceDifferenceBlocksConfirmation:
         A partial list would be worse than none: the Vendor would accept a
         diff that does not describe the whole sale.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         other = _cart_product(setup, "Gaseosa Personal", 2500)
         _reprice(setup, setup.product, FIRST_RAISE)
         _reprice(setup, other, OTHER_RAISE)
 
-        _submit_confirm(setup)
+        setup.confirm()
 
         assert not Sale.objects.exists()
         body = screen_markup(setup.http.get(reverse("sales:create")))
@@ -238,11 +207,11 @@ class TestPriceDifferenceBlocksConfirmation:
         The explicit accept is the only way past a difference, so the plain
         confirmation must keep refusing it however many times it is sent.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
-        response = _submit_confirm(setup)
+        response = setup.confirm()
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -254,9 +223,9 @@ class TestPriceDifferenceBlocksConfirmation:
         the same decision, so the cart - and with it the idempotency key -
         outlives the refusal.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
         setup.http.get(reverse("sales:create"))
 
@@ -274,13 +243,13 @@ class TestExplicitPriceAcceptance:
         than a second sale: it lives in the untouched cart, so the accept
         reuses it and the service's idempotency still holds (BR-020).
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         idempotency_key = setup.http.session[SESSION_CART_KEY]["idempotency_key"]
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
         assert not Sale.objects.exists()
 
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         sale = Sale.objects.get()
@@ -296,9 +265,9 @@ class TestExplicitPriceAcceptance:
         no difference the accepted reference already equals the current
         price, so there is nothing to adopt and the sale registers normally.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
 
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         assert Sale.objects.get().total == 2 * ORIGINAL_PRICE
@@ -310,12 +279,12 @@ class TestExplicitPriceAcceptance:
         else: the sale still goes through ``register_sale``, which re-validates
         the Client and refuses it (ticket 06 US 45).
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
         deactivate_client(setup.client_obj)
 
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -329,15 +298,15 @@ class TestExplicitPriceAcceptance:
         so a difference elsewhere cannot be used to sneak an unsellable line
         into the registered sale.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         other = _cart_product(setup, "Gaseosa Personal", 2500)
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
         PriceListItem.objects.filter(
             price_list=setup.client_obj.price_list, product=other
         ).delete()
 
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -352,12 +321,12 @@ class TestExplicitPriceAcceptance:
         against them: when the price moves again in the meantime the system
         re-asks rather than registering an amount nobody agreed to.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
         _reprice(setup, setup.product, SECOND_RAISE)
 
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -365,7 +334,7 @@ class TestExplicitPriceAcceptance:
             setup.http.get(response["Location"])
         )
 
-        retried = _submit_confirm(setup, accept_prices="1")
+        retried = setup.confirm(accept_prices="1")
 
         assert retried.status_code == 302
         sale = Sale.objects.get()
@@ -383,7 +352,7 @@ class TestAcceptedPriceReference:
         would have no reference to differ from and the first change would go
         unreported.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
 
         assert _stored_reference(setup) == {str(setup.product.pk): ORIGINAL_PRICE}
 
@@ -395,7 +364,7 @@ class TestAcceptedPriceReference:
         the difference standing - and it is presented right there in the
         fragment the Vendor is looking at.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
 
         fragment = setup.http.post(
@@ -406,7 +375,7 @@ class TestAcceptedPriceReference:
 
         assert DIFF_HEADING in fragment.content.decode()
         assert _stored_reference(setup) == {str(setup.product.pk): ORIGINAL_PRICE}
-        assert _submit_confirm(setup).status_code == 302
+        assert setup.confirm().status_code == 302
         assert not Sale.objects.exists()
 
     def test_the_diff_render_does_not_advance_the_accepted_reference(self) -> None:
@@ -415,10 +384,10 @@ class TestAcceptedPriceReference:
         The screen also records the prices it just showed, which is what lets
         a later accept tell "still the same" from "moved again" (ticket 06 US 47).
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
 
-        _submit_confirm(setup)
+        setup.confirm()
 
         cart = setup.http.session[SESSION_CART_KEY]
         assert cart["accepted_prices"] == {str(setup.product.pk): ORIGINAL_PRICE}
@@ -436,15 +405,15 @@ class TestAcceptedPriceReference:
         what spares the Vendor accepting the very same prices a second time
         when the sale could not be registered for an unrelated reason.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
         def _refuse_registration(**_kwargs: object) -> Sale:
             raise UnresolvablePriceError("Papas Limón", "Tienda Doña Rosa")
 
         monkeypatch.setattr("apps.sales.views.register_sale", _refuse_registration)
-        response = _submit_confirm(setup, accept_prices="1")
+        response = setup.confirm(accept_prices="1")
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -453,7 +422,7 @@ class TestAcceptedPriceReference:
         assert "presented_prices" not in cart
 
         monkeypatch.undo()
-        accepted = _submit_confirm(setup)
+        accepted = setup.confirm()
 
         assert accepted.status_code == 302
         assert Sale.objects.get().total == 2 * FIRST_RAISE
@@ -465,17 +434,17 @@ class TestAcceptedPriceReference:
         difference, and the remaining lines keep confirming at the prices
         they always had.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         other = _cart_product(setup, "Gaseosa Personal", 2500)
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
         setup.http.post(
             reverse("sales:remove_item", args=[setup.product.pk]),
             {"seq": "2"},
             HTTP_HX_REQUEST="true",
         )
-        response = _submit_confirm(setup)
+        response = setup.confirm()
 
         assert response.status_code == 302
         sale = Sale.objects.get()
@@ -494,7 +463,7 @@ class TestAcceptedPriceReference:
         seen at stays on file, so coming back at a new one is a difference
         like any other (ticket 06 US 41).
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         PriceListItem.objects.filter(
             price_list=setup.client_obj.price_list, product=setup.product
         ).delete()
@@ -506,7 +475,7 @@ class TestAcceptedPriceReference:
 
         add_pricelist_item(setup.client_obj.price_list, setup.product, SECOND_RAISE)
 
-        response = _submit_confirm(setup)
+        response = setup.confirm()
 
         assert response.status_code == 302
         assert not Sale.objects.exists()
@@ -521,9 +490,9 @@ class TestAcceptedPriceReference:
         Client's prices or - worse - hide real ones behind the old Client's
         amounts.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
         other_client = ClientFactory(
             price_list=default_price_list(), business_name="Tienda El Recodo"
         )
@@ -545,9 +514,9 @@ class TestReconfirmationSurface:
         the moment the fragment swaps in, and the block's own action is the
         single step that both accepts and registers (ticket 06 US 44 / US 79).
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
         body = screen_markup(setup.http.get(reverse("sales:create")))
 
@@ -563,13 +532,17 @@ class TestReconfirmationSurface:
 
         Disabling the plain confirmation is a UX layer over the server rule,
         not the rule itself - the endpoint refuses it either way - but leaving
-        two competing buttons would invite the tap that does nothing.
+        two competing buttons would invite the tap that does nothing. Since
+        ticket 07 that state is carried by the double-submit guard's
+        ``blocked`` argument (the guard's ``:disabled`` binding would
+        otherwise initialize the button back to enabled), so that flag is
+        what is pinned here - on both controls.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
-        _submit_confirm(setup)
+        setup.confirm()
 
         body = screen_markup(setup.http.get(reverse("sales:create")))
 
-        assert "disabled" in _button(body, "Confirmar venta")
-        assert "disabled" not in _button(body, ACCEPT_LABEL)
+        assert _guard_blocked_flag(body, "Confirmar venta") == "true"
+        assert _guard_blocked_flag(body, ACCEPT_LABEL) == "false"

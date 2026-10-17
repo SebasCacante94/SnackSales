@@ -173,6 +173,35 @@ PRICE_CHANGED_MESSAGE = (
     "Revisa las diferencias y acepta los precios actuales para registrarla."
 )
 
+#: Session field recording the primary key (as text) of the Sale a
+#: confirmation just registered, written by the very same session write that
+#: retires the cart (ticket 07 US 53-55). It is the second of the two
+#: complementary recovery routes: when the session *did* persist the cart is
+#: gone, so the idempotency key alone cannot be reached again - this marker
+#: lets the retried confirmation redirect to the Sale's receipt instead of
+#: silently parking the Vendor at the start of the flow, which reads as a
+#: failure that never happened. It is a pointer for the Vendor who registered
+#: that Sale, never a credential: it is only ever honoured when the Sale it
+#: names belongs to the User in session.
+LAST_CONFIRMED_SALE_KEY = "last_confirmed_sale_id"
+
+#: What the Vendor is told when a retried confirmation finds the Sale it
+#: already registered. Deliberately an informational success, not an error:
+#: the sale *did* happen, and the redirect shows its receipt.
+RECOVERED_SALE_MESSAGE = "Tu última venta ya quedó registrada. Este es su comprobante."
+
+#: What the Vendor is told when a confirmation arrives with nothing to
+#: confirm and no registered Sale to recover. Absorbing that into a silent
+#: redirect is exactly the dishonesty this ticket removes, so it is stated.
+NO_SALE_IN_PROGRESS_MESSAGE = (
+    "No hay ninguna venta en curso. Selecciona un cliente para registrar una venta."
+)
+
+#: What the Vendor is told when the in-progress cart somehow carries no
+#: selected Client. There is no Sale to recover here - the cart was never
+#: confirmable - so the answer points at the missing step instead.
+CART_WITHOUT_CLIENT_MESSAGE = "Selecciona un cliente para registrar la venta."
+
 #: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
 #: the endpoint does not return a Vendor's whole history on every GET.
 MY_SALES_PAGE_SIZE = 20
@@ -363,6 +392,84 @@ def _clear_cart(request: HttpRequest) -> None:
     """
     request.session.pop(SESSION_CART_KEY, None)
     request.session.modified = True
+
+
+def _forget_last_confirmed_sale(request: HttpRequest) -> None:
+    """Drop the recovery reference left by the previous registration.
+
+    The marker describes one registered Sale and nothing else; it is dropped
+    when a new sale starts (so an old receipt can never be resurrected as the
+    answer to a new attempt) and when it turns out to be unusable (a Sale
+    that no longer exists, belongs to somebody else, or a value that is not
+    an identifier at all).
+    """
+    request.session.pop(LAST_CONFIRMED_SALE_KEY, None)
+    request.session.modified = True
+
+
+def _finish_sale(request: HttpRequest, sale: Sale) -> None:
+    """Retire the cart and record the recovery reference in one session write.
+
+    The two facts are written together, on purpose: they must not be able to
+    diverge. Both persisted is the ordinary success - the next confirmation
+    with no cart recovers ``sale``'s receipt; neither persisted is the
+    "process died before the session was saved" case, where the cart - key
+    included - is still armed and the service's idempotency answers the
+    replay with this very same Sale. A half-written state (marker without the
+    close, or close without the marker) is the one that could strand the
+    Vendor, so it is not a state this code can produce.
+
+    The recovery reference is deliberately not spent here or by the redirect
+    that consumes it: it survives repeated retries until a new sale starts
+    (US 55-56).
+
+    The close goes through ``_clear_cart`` so the key-retiring rule has one
+    home; both mutations land in the single session write the response
+    produces, which is what keeps the pair indivisible.
+    """
+    _clear_cart(request)
+    request.session[LAST_CONFIRMED_SALE_KEY] = str(sale.pk)
+    request.session.modified = True
+
+
+def _recovery_sale(request: HttpRequest) -> Sale | None:
+    """Return the Sale a retried confirmation may recover, else None.
+
+    The marker is only honoured for a Sale the User in session registered
+    (US 54): the query is scoped to that Vendor, so a marker planted in
+    somebody else's session - or one naming a Sale that no longer exists -
+    cannot reveal or recover a Sale that is not theirs. An unusable marker is
+    dropped rather than kept as a permanent trap, and a malformed value
+    simply reads as "nothing to recover" instead of raising.
+
+    This is deliberately not ``_load_sale_for_actor``: that helper answers
+    "may this User open the Sale named by this *URL*?" with a 404, which is
+    right when the identifier arrived from outside and may belong to
+    somebody else. Here the identifier was minted by this same User's own
+    confirmation and found in their own session, and the caller is a POST
+    being retried: failing loudly would turn a lost response into an error
+    page, so an unusable value must instead read as "nothing to recover"
+    and be cleared. The ownership scope itself is the same question asked
+    of a different input - hence a Vendor-scoped filter, never a blind
+    ``Sale.objects.get``.
+
+    Returns:
+        The registered Sale to send the Vendor to, or None when there is
+        nothing this User may recover.
+    """
+    raw = request.session.get(LAST_CONFIRMED_SALE_KEY)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        pk = uuid.UUID(raw)
+    except ValueError:
+        _forget_last_confirmed_sale(request)
+        return None
+    sale = Sale.objects.filter(pk=pk, vendor=cast(User, request.user)).first()
+    if sale is None:
+        _forget_last_confirmed_sale(request)
+        return None
+    return sale
 
 
 def _drop_foreign_cart(request: HttpRequest) -> bool:
@@ -722,13 +829,18 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
 
     This is the one place a cart comes into existence, so it is also where the
     cart is stamped with the User creating it; that stamp is what the
-    modifying and confirming views compare themselves against.
+    modifying and confirming views compare themselves against. It is also
+    where the previous registration's recovery reference is dropped (US 56):
+    from here on, a confirmation that finds no cart must never resurrect the
+    receipt of the sale before this one as if it were the answer to the
+    current attempt.
     """
     cart = _get_cart(request) or {
         "client_id": "",
         "items": {},
         CART_OWNER_KEY: str(cast(User, request.user).pk),
     }
+    _forget_last_confirmed_sale(request)
     previous_client = cart.get("client_id")
     if previous_client != str(client.pk):
         cart["items"] = {}
@@ -1177,7 +1289,17 @@ class VendorConfirmSaleView(View):
     (double tap, refresh, flaky connection) returns the Sale already
     registered under that key rather than registering a second one and
     consuming a second receipt number. On success the cart - key included -
-    is cleared, so the next sale starts from a fresh key.
+    is cleared and the created Sale is recorded as the recovery reference, in
+    one session write, so the next sale starts from a fresh key.
+
+    An uncertain outcome has two complementary routes (ticket 07 US 53-58):
+    when the session write was lost the cart is still armed and the key
+    above answers the replay; when it persisted there is no cart left, and
+    the recovery reference sends the retried confirmation to the receipt of
+    the Sale it already registered - with a message that says so, never a
+    silent redirect that reads as a failure. Neither route depends on the
+    visual guard on the confirm control, which is UX only: the guarantee is
+    the service's idempotency.
 
     The cart's owner is verified before anything else, so a cart that is not
     this User's registers no Sale at all: it is dropped, the key leaves with
@@ -1190,8 +1312,23 @@ class VendorConfirmSaleView(View):
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
         cart = _get_cart(request)
+        if cart is None:
+            # Nothing in progress: either this is a retry of a confirmation
+            # whose session write did persist (the cart is gone), or there
+            # was never anything to confirm. The first must recover the Sale
+            # that was actually registered; the second must say so rather
+            # than park the Vendor at the start in silence.
+            recovered = _recovery_sale(request)
+            if recovered is not None:
+                messages.info(request, RECOVERED_SALE_MESSAGE)
+                return redirect("sales:created", pk=recovered.pk)
+            messages.error(request, NO_SALE_IN_PROGRESS_MESSAGE)
+            return redirect("sales:create")
         summary = _cart_summary(request)
-        if cart is None or summary is None:
+        if summary is None:
+            # A cart without a selected Client never held a registerable
+            # Sale, so there is nothing to recover either.
+            messages.error(request, CART_WITHOUT_CLIENT_MESSAGE)
             return redirect("sales:create")
         if summary["unavailable"]:
             names = ", ".join(p.name for p in summary["unavailable"])
@@ -1270,7 +1407,7 @@ class VendorConfirmSaleView(View):
                 f"{exc} Revise los productos del carrito.",
             )
             return redirect("sales:create")
-        _clear_cart(request)
+        _finish_sale(request, sale)
         return redirect("sales:created", pk=sale.pk)
 
 

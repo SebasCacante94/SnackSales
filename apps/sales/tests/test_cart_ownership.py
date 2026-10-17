@@ -18,7 +18,6 @@ an internal helper.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from typing import cast
 
 import pytest
@@ -27,52 +26,19 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
-from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import default_price_list
-from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
+from apps.sales.tests.armed_cart import ArmedSaleCart, arm_sale_cart
 from apps.sales.views import SESSION_CART_KEY
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
 
 
-@dataclass(frozen=True)
-class _SaleSetup:
-    """A signed-in Vendor with a priced catalog and a two-unit cart.
-
-    The cart is built through the real views rather than written into the
-    session: what this ticket verifies is that the cart the views create
-    carries its author and refuses everybody else, so the fixture has to be a
-    cart the views created. The client and product names are fixed because
-    several tests assert that those names never reach a foreign screen.
-    """
-
-    http: HttpClient
-    client: Client
-    product: Product
-
-
-def _start_sale(vendor: User) -> _SaleSetup:
-    """Sign ``vendor`` in and leave them with a cart of two Papas Limón."""
-    client_obj = ClientFactory(
-        price_list=default_price_list(), business_name="Tienda Doña Rosa"
-    )
-    product = ProductFactory(name="Papas Limón")
-    add_pricelist_item(client_obj.price_list, product, 1500)
-    http = signed_in_as(vendor)
-    http.post(reverse("sales:select_client", args=[client_obj.pk]))
-    http.post(
-        reverse("sales:add_item"),
-        {"product": str(product.pk), "quantity": "2"},
-    )
-    return _SaleSetup(http=http, client=client_obj, product=product)
-
-
-def _with_foreign_cart(intruder: User, setup: _SaleSetup) -> HttpClient:
+def _with_foreign_cart(intruder: User, setup: ArmedSaleCart) -> HttpClient:
     """Sign ``intruder`` in on a session handed the other user's cart.
 
     A shared or disturbed session is what the check exists for, and the
@@ -98,7 +64,7 @@ class TestCartOwnership:
         """
         vendor = cast(User, VendorFactory())
 
-        setup = _start_sale(vendor)
+        setup = arm_sale_cart(user=vendor)
 
         assert setup.http.session[SESSION_CART_KEY]["owner_id"] == str(vendor.pk)
 
@@ -114,7 +80,7 @@ class TestForeignCartIsRejected:
         over.
         """
         owner = cast(User, VendorFactory())
-        setup = _start_sale(owner)
+        setup = arm_sale_cart(user=owner)
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(
@@ -144,7 +110,7 @@ class TestForeignCartIsRejected:
         queue.
         """
         owner = cast(User, VendorFactory())
-        setup = _start_sale(owner)
+        setup = arm_sale_cart(user=owner)
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.get(reverse("sales:create"))
@@ -167,7 +133,7 @@ class TestForeignCartIsRejected:
         the swap region receives the notice instead of another vendor's
         products and prices.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.get(reverse("sales:products"), HTTP_HX_REQUEST="true")
@@ -181,7 +147,7 @@ class TestForeignCartIsRejected:
 
     def test_another_vendor_cannot_remove_a_line(self) -> None:
         """A removal is a modification like any other: refused and dropped."""
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(
@@ -203,7 +169,7 @@ class TestForeignCartIsRejected:
         is refused, the cart is dropped, and the chosen client is not even
         named in the answer.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
         other_client = ClientFactory(
             price_list=default_price_list(), business_name="Tienda El Recodo"
@@ -253,7 +219,7 @@ class TestForeignCartIsRejected:
         starts over. That deploy-time cost is the accepted price of never
         adopting a cart blind.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         cart = dict(setup.http.session[SESSION_CART_KEY])
         cart.pop("owner_id")
         intruder = signed_in_as(cast(User, VendorFactory()))
@@ -306,7 +272,7 @@ class TestForeignCartIsRejected:
         belonged to.
         """
         owner = cast(User, VendorFactory())
-        setup = _start_sale(owner)
+        setup = arm_sale_cart(user=owner)
         cart_key = setup.http.session[SESSION_CART_KEY]["idempotency_key"]
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
@@ -335,7 +301,7 @@ class TestForeignCartIsRejected:
         the cart was not theirs rather than being handed the client search
         as if they had asked for it.
         """
-        setup = _start_sale(cast(User, VendorFactory()))
+        setup = arm_sale_cart()
         theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(reverse("sales:change_client"), HTTP_HX_REQUEST="true")
@@ -358,9 +324,9 @@ class TestOwnCartIsUnaffected:
         totals.
         """
         owner = cast(User, VendorFactory())
-        setup = _start_sale(owner)
+        setup = arm_sale_cart(user=owner)
         extra = ProductFactory(name="Gaseosa Personal")
-        add_pricelist_item(setup.client.price_list, extra, 2500)
+        add_pricelist_item(setup.client_obj.price_list, extra, 2500)
 
         setup.http.post(
             reverse("sales:add_item"),
@@ -386,12 +352,12 @@ class TestOwnCartIsUnaffected:
         belongs to.
         """
         owner = cast(User, VendorFactory())
-        setup = _start_sale(owner)
+        setup = arm_sale_cart(user=owner)
 
         setup.http.post(reverse("accounts:logout"))
         assert SESSION_CART_KEY not in setup.http.session
 
         again = signed_in_as(owner)
         assert SESSION_CART_KEY not in again.session
-        again.post(reverse("sales:select_client", args=[setup.client.pk]))
+        again.post(reverse("sales:select_client", args=[setup.client_obj.pk]))
         assert again.session[SESSION_CART_KEY]["owner_id"] == str(owner.pk)

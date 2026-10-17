@@ -120,11 +120,16 @@
     <div class="px-4 pb-4">
       {# The acceptance carries no amount at all: the endpoint re-resolves    #}
       {# every price it registers, so this flag only says "yes, those ones".  #}
-      <form method="post" action="{% url 'sales:confirm' %}">
+      {# The in-flight guard is the same one the plain confirmation carries   #}
+      {# (US 57): it is a visual courtesy over the idempotency the server     #}
+      {# already guarantees (US 59), and it releases itself if the request    #}
+      {# never ended in a navigation (US 58).                                 #}
+      <form method="post" action="{% url 'sales:confirm' %}"
+            x-data="confirmSubmitGuard()">
         {% csrf_token %}
         <input type="hidden" name="accept_prices" value="1">
-        <button type="submit"
-                class="w-full bg-amber-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-amber-700">
+        <button type="submit" :disabled="sent"
+                class="w-full bg-amber-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-amber-700 disabled:opacity-50">
           Registrar con estos precios
         </button>
       </form>
@@ -138,9 +143,14 @@
         <span class="block text-xs uppercase text-gray-500">Total</span>
         <span class="block text-2xl font-bold text-gray-900">{{ summary.total|money }}</span>
       </div>
-      <form method="post" action="{% url 'sales:confirm' %}">
+      {# ``blocked`` carries the screen's own rule (no lines, an unavailable #}
+      {# line, or a pending price difference) into the guard's binding: the #}
+      {# endpoint refuses that confirmation either way, and the rule must   #}
+      {# survive the binding instead of being erased by it on init.         #}
+      <form method="post" action="{% url 'sales:confirm' %}"
+            x-data="confirmSubmitGuard({% if not summary.lines or summary.unavailable or price_differences %}true{% else %}false{% endif %})">
         {% csrf_token %}
-        <button type="submit" {% if not summary.lines or summary.unavailable or price_differences %}disabled{% endif %}
+        <button type="submit" :disabled="sent || blocked"
                 class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
           Confirmar venta
         </button>
@@ -148,3 +158,96 @@
     </div>
   </div>
 </div>
+
+{% comment %}
+  Both Alpine components this fragment declares are defined here, in the
+  fragment that uses them, and not in the page's ``extra_head``: HTMX does
+  not merge the response's ``<head>`` on a boosted navigation (that is the
+  head-support extension, which this shell does not load), so a script
+  declared there never runs when the Vendor reaches this screen from a
+  sidebar link - and neither does it run when only this fragment is swapped
+  back in after a quantity edit. HTMX does evaluate ``<script>`` tags found
+  in swapped content (``htmx.config.allowScriptTags``), so shipping the
+  behavior with the markup is what keeps it defined on every path that can
+  render this cart.
+{% endcomment %}
+<script>
+  // The cart's quantity controls resolve every edit to the *absolute*
+  // number of units the Vendor is asking for, and stamp the request with
+  // the line's sequence. The absolute target makes a superseded request
+  // harmless - a later tap already contains the earlier one - and the
+  // sequence lets the server reject a slower request that arrives after a
+  // newer one, so rapid taps and out-of-order responses always settle on
+  // the last quantity requested. The clamp is the 1..999 rule of BR-022:
+  // an emptied field snaps back instead of sending a surprise, and the
+  // controls do nothing when they are already at a bound.
+  //
+  // Values are written straight to the DOM before submitting, so the
+  // serialized form can never lag behind a batched Alpine update.
+  // The same counter also stamps the line's removal: it is bumped once
+  // more and written to the removal's own field, so a removal always
+  // outranks any edit already in flight for that line and the server
+  // never lets a slower edit resurrect a removed line.
+  function cartLineQuantity(initialQuantity, initialSequence) {
+    var MAX_QUANTITY = 999;
+    return {
+      qty: initialQuantity,
+      seq: initialSequence,
+      send: function (value) {
+        this.qty = Math.min(MAX_QUANTITY, Math.max(1, value));
+        this.seq += 1;
+        this.$refs.quantity.value = String(this.qty);
+        this.$refs.seq.value = String(this.seq);
+        this.$refs.quantity.form.requestSubmit();
+      },
+      step: function (delta) {
+        var next = Math.min(MAX_QUANTITY, Math.max(1, this.qty + delta));
+        if (next !== this.qty) this.send(next);
+      },
+      commit: function () {
+        var typed = parseInt(this.$refs.quantity.value, 10);
+        if (isNaN(typed)) {
+          this.$refs.quantity.value = String(this.qty);
+          return;
+        }
+        this.send(typed);
+      },
+      stampRemoval: function () {
+        this.seq += 1;
+        this.$refs.removeSeq.value = String(this.seq);
+      }
+    };
+  }
+
+  // The confirmation is a plain form POST, so nothing in the markup stops
+  // a second tap while the first request is still travelling. This guard
+  // is UX only (US 57): the duplicate is prevented server-side by the
+  // cart's idempotency key (US 59), which is why swallowing a repeat here
+  // can never lose a sale - the server answers a replay with the very same
+  // Sale anyway. It marks the control as in flight on submit and releases
+  // it again when the page comes back into view or is restored from the
+  // back/forward cache: those are the two signals that the request did not
+  // end in a navigation, and leaving the control dead after that would
+  // trap the Vendor with no way to retry (US 58).
+  //
+  // ``blocked`` carries a screen rule the server already enforces (an empty
+  // cart, an unavailable line, a pending price difference) into the
+  // binding: an Alpine ``:disabled`` initializing to "enabled" would
+  // otherwise erase the ``disabled`` state the server rendered, so the rule
+  // is stated here instead of in the markup.
+  function confirmSubmitGuard(blocked) {
+    return {
+      sent: false,
+      blocked: !!blocked,
+      init: function () {
+        var release = function () {
+          this.sent = false;
+        }.bind(this);
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) release();
+        });
+        window.addEventListener("pageshow", release);
+      }
+    };
+  }
+</script>
