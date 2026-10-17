@@ -10,6 +10,7 @@ flow). Uses the real PostgreSQL database via ``@pytest.mark.django_db``.
 
 import pytest
 from django.contrib.auth.models import Group, Permission
+from django.db.models import QuerySet
 from django.test import Client as HttpClient
 from django.urls import reverse
 
@@ -156,6 +157,170 @@ class TestClientSearch:
         assert "Tienda Cerrada" not in content
         assert "No se encontraron clientes" in content
         assert str(inactive.pk) not in content
+
+    def test_search_when_query_is_owner_first_name_should_return_client(self) -> None:
+        """The owner's given name finds the store (expanded search)."""
+        ClientFactory(business_name="Panaderia Sol", first_name="Marcela")
+        ClientFactory(business_name="Kiosco Norte")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Marcela"})
+
+        content = response.content.decode()
+        assert "Panaderia Sol" in content
+        assert "Kiosco Norte" not in content
+
+    def test_search_when_query_is_owner_last_name_should_return_client(self) -> None:
+        """The owner's last name alone finds the store (expanded search)."""
+        ClientFactory(business_name="Drogueria Oriente", first_last_name="Quintero")
+        ClientFactory(business_name="Kiosco Norte")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Quintero"})
+
+        content = response.content.decode()
+        assert "Drogueria Oriente" in content
+        assert "Kiosco Norte" not in content
+
+    def test_search_when_owner_name_is_reversed_should_return_client(self) -> None:
+        """Owner name tokens match in any order (last name before first)."""
+        ClientFactory(
+            business_name="Ferreteria Uno",
+            first_name="Andres",
+            second_name="Felipe",
+            first_last_name="Betancur",
+        )
+
+        client = _login_vendor()
+        response = client.get(
+            reverse("sales:client_search"), {"search": "Betancur Andres"}
+        )
+
+        assert "Ferreteria Uno" in response.content.decode()
+
+    def test_search_when_query_is_code_should_return_client(self) -> None:
+        """The client code is a search field, matched partially."""
+        ClientFactory(business_name="Tienda del Norte", code="RUT-042")
+        ClientFactory(business_name="Kiosco Sur")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "042"})
+
+        content = response.content.decode()
+        assert "Tienda del Norte" in content
+        assert "Kiosco Sur" not in content
+
+    def test_search_when_query_is_address_should_return_client(self) -> None:
+        """The address is a search field."""
+        ClientFactory(
+            business_name="Tienda La Esquina",
+            address="Carrera 7 # 84-12",
+            municipality="Bogota",
+        )
+        ClientFactory(business_name="Kiosco Norte", municipality="Medellin")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "84-12"})
+
+        content = response.content.decode()
+        assert "Tienda La Esquina" in content
+        assert "Kiosco Norte" not in content
+
+    def test_search_when_query_is_municipality_should_return_client(self) -> None:
+        """The municipality is a search field."""
+        ClientFactory(business_name="Tienda El Roble", municipality="Envigado")
+        ClientFactory(business_name="Kiosco Norte", municipality="Sincelejo")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Envigado"})
+
+        content = response.content.decode()
+        assert "Tienda El Roble" in content
+        assert "Kiosco Norte" not in content
+
+    def test_search_when_tokens_span_fields_should_require_every_token(
+        self,
+    ) -> None:
+        """Multi-word queries AND across fields, regardless of word order."""
+        both = ClientFactory(business_name="Tienda El Centro", municipality="Cali")
+        # Same business name, different municipality - must not match.
+        other_municipality = ClientFactory(
+            business_name="Tienda El Centro Norte", municipality="Bogota"
+        )
+        # Same municipality, different business name - must not match.
+        other_name = ClientFactory(business_name="Tienda Blanca", municipality="Cali")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "centro cali"})
+
+        content = response.content.decode()
+        assert str(both.pk) in content
+        assert str(other_municipality.pk) not in content
+        assert str(other_name.pk) not in content
+
+    def test_search_should_be_case_insensitive_and_match_partial_words(
+        self,
+    ) -> None:
+        """A partial, upper-cased token still matches its field."""
+        ClientFactory(business_name="Reposteria La Esperanza")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "ESPERAN"})
+
+        assert "Reposteria La Esperanza" in response.content.decode()
+
+    def test_search_when_nothing_matches_should_render_clear_message(
+        self,
+    ) -> None:
+        """No matches is a normal 200 with an explanation, never an error."""
+        ClientFactory(business_name="Tienda Del Sol")
+
+        client = _login_vendor()
+        response = client.get(
+            reverse("sales:client_search"), {"search": "no-existe-xyz"}
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "No se encontraron clientes" in content
+        assert "Tienda Del Sol" not in content
+
+    def test_search_should_not_match_nit_or_phone(self) -> None:
+        """``nit`` and ``phone`` are deliberately outside the search fields."""
+        ClientFactory(
+            business_name="Tienda Fiscal",
+            nit="9001234567",
+            phone="+573001234567",
+        )
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "9001234567"})
+
+        content = response.content.decode()
+        assert "Tienda Fiscal" not in content
+        assert "No se encontraron clientes" in content
+
+    def test_search_should_filter_in_the_database(self) -> None:
+        """The view hands an ORM queryset to the template, not a Python list.
+
+        Token filtering that happened in memory would have to materialize
+        every Client first and pass a list to the template; a ``QuerySet``
+        proves the matching is expressed as database filters, so the cost
+        does not grow with the size of the client table.
+
+        This is the one assertion in the suite that reads the response
+        context instead of the rendered output: the ticket requires
+        database-side filtering and that property is not otherwise
+        observable from what the Vendor sees.
+        """
+        ClientFactory(business_name="Tienda Buscada", municipality="Cali")
+
+        client = _login_vendor()
+        response = client.get(reverse("sales:client_search"), {"search": "Buscada"})
+
+        results = response.context["clients"]
+        assert isinstance(results, QuerySet)
+        assert [c.business_name for c in results] == ["Tienda Buscada"]
 
 
 class TestClientSelection:

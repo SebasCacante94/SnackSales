@@ -1,13 +1,13 @@
 <section>
   <h2 class="text-lg font-semibold mb-3">Selecciona un cliente</h2>
-  <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial para iniciar la venta.</p>
+  <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial, propietario, código, dirección o municipio.</p>
 
   <form hx-get="{% url 'sales:client_search' %}"
         hx-target="#client-results"
         hx-trigger="input changed delay:300ms, search"
         hx-swap="innerHTML">
     <input type="search" name="search"
-           placeholder="Nombre comercial del cliente..."
+           placeholder="Nombre, propietario, código, dirección o municipio..."
            autocomplete="off"
            class="w-full px-4 py-4 text-base border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
   </form>

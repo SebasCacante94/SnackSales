@@ -10,6 +10,8 @@ import io
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
+from functools import reduce
+from operator import or_
 from typing import Any, TypedDict, cast
 from urllib.parse import urlencode
 
@@ -380,12 +382,59 @@ class VendorSaleCreateView(View):
         }
 
 
+# Token-AND search field set for the Vendor's client search inside the sale
+# flow. The Vendor identifies a store by what they know of it: the sign, the
+# owner, the code on the route, or where it stands. ``nit``, ``phone``,
+# ``department`` and ``contact_info`` are deliberately not searchable here.
+VENDOR_CLIENT_SEARCH_FIELDS: tuple[str, ...] = (
+    "business_name",
+    "first_name",
+    "second_name",
+    "first_last_name",
+    "second_last_name",
+    "code",
+    "address",
+    "municipality",
+)
+
+
+def _filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
+    """Return Clients matching every whitespace-separated token in ``query``.
+
+    Token AND over case-insensitive substrings across
+    ``VENDOR_CLIENT_SEARCH_FIELDS``: each token may hit any field, but all
+    of them must hit, so ``"panaderia centro"`` narrows to a store that
+    matches both words in any field and any order. Matching stays in the
+    database - the queryset is never materialized to be filtered in Python.
+
+    This deliberately mirrors (rather than imports) the token-AND helper of
+    the clients module (``apps/customers/views.py``), whose field set
+    differs. Every searchable module keeps its own local copy of this
+    three-line helper (``accounts``, ``customers``, ``pricing``,
+    ``products``); a fifth local copy follows that established convention,
+    while a shared generic helper would couple unrelated screens for no
+    gain.
+    """
+    for token in query.split():
+        token_query = reduce(
+            or_,
+            (
+                Q(**{f"{field}__icontains": token})
+                for field in VENDOR_CLIENT_SEARCH_FIELDS
+            ),
+        )
+        clients = clients.filter(token_query)
+    return clients
+
+
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
 class VendorClientSearchView(View):
     """HTMX fragment returning active Clients matching a search term.
 
-    Per US 27-28 the Vendor searches by business name and only active
-    Clients are returned. On a plain (non-HTMX) request it renders the
+    The Vendor searches a store by its business name, its owner's name,
+    its code, its address or its municipality - token AND over
+    case-insensitive substrings - and only active Clients are returned
+    (BR-002 / US 28). On a plain (non-HTMX) request it renders the
     fragment inline on the create page.
     """
 
@@ -397,7 +446,7 @@ class VendorClientSearchView(View):
             query = form.cleaned_data["search"]
         clients = Client.objects.filter(is_active=True)
         if query:
-            clients = clients.filter(business_name__icontains=query)
+            clients = _filter_clients(clients, query)
         clients = clients.order_by("business_name")
         return render(
             request,

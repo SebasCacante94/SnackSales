@@ -28,9 +28,10 @@ from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleItem
 class ClientSearchForm(forms.Form):
     """Form for the Vendor flow's client search box.
 
-    Validates the search term shape only (optional, free text); the
-    business rule "only active Clients are shown" is applied as a queryset
-    filter in the view, not here.
+    Validates the search term shape only (optional, free text); which
+    fields the term is matched against and the business rule "only active
+    Clients are shown" are applied as queryset filters in the view, not
+    here.
     """
 
     search = forms.CharField(
@@ -41,7 +42,7 @@ class ClientSearchForm(forms.Form):
         widget=forms.TextInput(
             attrs={
                 "type": "search",
-                "placeholder": "Nombre comercial del cliente...",
+                "placeholder": "Nombre, propietario, código, dirección o municipio...",
                 "autocomplete": "off",
             }
         ),
