@@ -8,11 +8,14 @@ and permission enforcement (only users with ``sales.create`` reach the
 flow). Uses the real PostgreSQL database via ``@pytest.mark.django_db``.
 """
 
+from datetime import timedelta
+
 import pytest
 from django.contrib.auth.models import Group, Permission
 from django.db.models import QuerySet
 from django.test import Client as HttpClient
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
@@ -26,6 +29,7 @@ from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Receipt, Sale
+from apps.sales.tests.factories import SaleFactory
 from apps.sales.views import SESSION_CART_KEY
 
 pytestmark = pytest.mark.django_db
@@ -52,6 +56,29 @@ def _login_vendor() -> HttpClient:
     client = HttpClient()
     client.login(email=VENDOR_EMAIL, password=VENDOR_PASSWORD)
     return client
+
+
+def _login_as(vendor: User) -> HttpClient:
+    """Return an authenticated test client for an already-created Vendor."""
+    http = HttpClient()
+    http.login(email=vendor.email, password=VENDOR_PASSWORD)
+    return http
+
+
+def _sale_at(vendor: User, client_obj: Client, *, hours_ago: int) -> Sale:
+    """Create a Sale for ``vendor`` stamped ``hours_ago`` hours in the past.
+
+    ``Sale.created_at`` is ``auto_now_add``, so the factory cannot backdate a
+    row; recency is exactly what the recent-clients list is ordered by, and
+    these tests need a decided order rather than a race against the clock.
+    """
+    sale = SaleFactory(client=client_obj, vendor=vendor)
+    Sale.objects.filter(pk=sale.pk).update(
+        created_at=timezone.now() - timedelta(hours=hours_ago)
+    )
+    # factory-boy is untyped, so mypy types the factory call as SaleFactory
+    # even though it persists and returns a Sale (same as _login_vendor's).
+    return sale  # type: ignore[return-value]
 
 
 class TestSaleCreateRequiresPermission:
@@ -321,6 +348,195 @@ class TestClientSearch:
         results = response.context["clients"]
         assert isinstance(results, QuerySet)
         assert [c.business_name for c in results] == ["Tienda Buscada"]
+
+
+class TestRecentClients:
+    """With an empty search the Vendor gets their own recent clients (US 12-20).
+
+    "Recent" is the Vendor's own business history: distinct active Clients,
+    ordered by the newest of the Vendor's Sales to them that was not
+    cancelled, capped at five - the one-tap shortcut for the stores they
+    visit often.
+    """
+
+    def test_recent_clients_shows_own_client_with_owner_and_municipality(
+        self,
+    ) -> None:
+        """The empty search offers a recent Client with its distinguishing data."""
+        vendor = _vendor_with_create_permission()
+        recent = ClientFactory(
+            business_name="Tienda Donde Vendo",
+            first_name="Marcela",
+            first_last_name="Quintero",
+            municipality="Envigado",
+        )
+        _sale_at(vendor, recent, hours_ago=1)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Clientes recientes" in content
+        assert "Tienda Donde Vendo" in content
+        assert "Marcela Quintero" in content
+        assert "Envigado" in content
+
+    def test_recent_clients_should_ignore_sales_of_other_vendors(self) -> None:
+        """A Client sold to only by another Vendor is not the Vendor's recent."""
+        vendor = _vendor_with_create_permission()
+        other_vendor_client = ClientFactory(business_name="Tienda Ajena")
+        SaleFactory(client=other_vendor_client)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Tienda Ajena" not in content
+
+    def test_recent_clients_should_exclude_cancelled_sales(self) -> None:
+        """A cancelled Sale never counts as a recent purchase (US 14)."""
+        vendor = _vendor_with_create_permission()
+        cancelled_only = ClientFactory(business_name="Tienda Solo Anulada")
+        SaleFactory(client=cancelled_only, vendor=vendor, status=Sale.Status.CANCELLED)
+        active = ClientFactory(business_name="Tienda Con Venta Activa")
+        _sale_at(vendor, active, hours_ago=2)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Tienda Solo Anulada" not in content
+        assert "Tienda Con Venta Activa" in content
+
+    def test_recent_clients_should_include_client_whose_latest_sale_was_cancelled(
+        self,
+    ) -> None:
+        """A newer cancelled Sale does not hide the Client's older real sale."""
+        vendor = _vendor_with_create_permission()
+        with_history = ClientFactory(business_name="Tienda Con Historial")
+        _sale_at(vendor, with_history, hours_ago=10)
+        SaleFactory(client=with_history, vendor=vendor, status=Sale.Status.CANCELLED)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Tienda Con Historial" in content
+
+    def test_recent_clients_should_exclude_inactive_clients(self) -> None:
+        """A deactivated Client is not offered even with a recent sale (US 15)."""
+        vendor = _vendor_with_create_permission()
+        inactive = ClientFactory(business_name="Tienda Cerrada", is_active=False)
+        _sale_at(vendor, inactive, hours_ago=1)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Tienda Cerrada" not in content
+
+    def test_recent_clients_should_be_limited_to_five(self) -> None:
+        """Only the five freshest distinct Clients are offered (US 12)."""
+        vendor = _vendor_with_create_permission()
+        for hours_ago in range(6):
+            sold = ClientFactory(business_name=f"Tienda {hours_ago:02d}")
+            _sale_at(vendor, sold, hours_ago=hours_ago)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        for hours_ago in range(5):
+            assert f"Tienda {hours_ago:02d}" in content
+        assert "Tienda 05" not in content
+
+    def test_recent_clients_should_show_each_client_once_ordered_by_latest_sale(
+        self,
+    ) -> None:
+        """A frequently visited store appears once, first (US 16-17)."""
+        vendor = _vendor_with_create_permission()
+        repeat = ClientFactory(business_name="Tienda Frecuente")
+        older = ClientFactory(business_name="Tienda Vieja")
+        newer = ClientFactory(business_name="Tienda Nueva")
+        _sale_at(vendor, repeat, hours_ago=10)
+        _sale_at(vendor, older, hours_ago=8)
+        _sale_at(vendor, newer, hours_ago=6)
+        _sale_at(vendor, repeat, hours_ago=2)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert content.count("Tienda Frecuente") == 1
+        assert content.index("Tienda Frecuente") < content.index("Tienda Nueva")
+        assert content.index("Tienda Nueva") < content.index("Tienda Vieja")
+
+    def test_recent_clients_should_disappear_when_the_search_is_not_empty(
+        self,
+    ) -> None:
+        """Typing a search replaces the recents; results and recents never mix."""
+        vendor = _vendor_with_create_permission()
+        recent = ClientFactory(business_name="Tienda Reciente")
+        _sale_at(vendor, recent, hours_ago=1)
+        ClientFactory(business_name="Tienda Buscada")
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": "Buscada"})
+            .content.decode()
+        )
+
+        assert "Tienda Buscada" in content
+        assert "Tienda Reciente" not in content
+        assert "Clientes recientes" not in content
+
+    def test_create_page_should_offer_recent_clients_while_the_search_is_empty(
+        self,
+    ) -> None:
+        """The recents are there on arrival, without the Vendor typing first."""
+        vendor = _vendor_with_create_permission()
+        recent = ClientFactory(business_name="Tienda Reciente", municipality="Cali")
+        _sale_at(vendor, recent, hours_ago=1)
+
+        content = _login_as(vendor).get(reverse("sales:create")).content.decode()
+
+        assert "Clientes recientes" in content
+        assert "Tienda Reciente" in content
+        assert "Cali" in content
+
+    def test_recent_client_card_should_use_the_standard_selection_flow(
+        self,
+    ) -> None:
+        """A recent card is the same select-client action as a search result."""
+        vendor = _vendor_with_create_permission()
+        recent = ClientFactory(business_name="Tienda Reciente")
+        _sale_at(vendor, recent, hours_ago=1)
+        http = _login_as(vendor)
+
+        fragment = http.get(reverse("sales:client_search"), {"search": ""})
+
+        select_url = reverse("sales:select_client", args=[recent.pk])
+        assert f'hx-post="{select_url}"' in fragment.content.decode()
+
+        response = http.post(select_url, HTTP_HX_REQUEST="true")
+
+        assert response.status_code == 200
+        assert "Productos disponibles" in response.content.decode()
+        assert http.session[SESSION_CART_KEY]["client_id"] == str(recent.pk)
 
 
 class TestClientSelection:

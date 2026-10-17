@@ -13,6 +13,6 @@
   </form>
 
   <div id="client-results" class="mt-4 space-y-3">
-    <p class="text-sm text-gray-500">Escribe para buscar clientes.</p>
+    {% include "sales/partials/client_results.html" with clients=recent_clients query="" only %}
   </div>
 </section>

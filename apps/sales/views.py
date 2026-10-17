@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, Q, QuerySet, Sum
+from django.db.models import Count, Max, Q, QuerySet, Sum
 from django.http import (
     FileResponse,
     Http404,
@@ -144,6 +144,10 @@ PERIOD_CHOICES: tuple[tuple[str, str], ...] = (
 #: Default period: no time axis, so the Vendor sees everything they sold until
 #: they narrow it down.
 DEFAULT_PERIOD = "all"
+
+#: How many recent clients the empty-search state offers (US 12): enough to
+#: cover the stores a route repeats, few enough to be one thumb-scroll.
+RECENT_CLIENTS_LIMIT = 5
 
 #: Status chips reuse ``Sale.Status`` values and their model labels, so the
 #: chip says exactly what the card badge on the row below it says.
@@ -339,6 +343,54 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
     _set_cart(request, cart)
 
 
+def _recent_clients_for(user: User) -> list[Client]:
+    """Return the Vendor's most recent distinct Clients, freshest first.
+
+    The one-tap shortcut for the stores a route repeats (US 12-17): the
+    distinct active Clients this Vendor most recently sold to, counting only
+    Sales that were not cancelled and ordered by the newest such Sale, capped
+    at ``RECENT_CLIENTS_LIMIT``. A Client sold to many times appears once, on
+    the strength of its freshest real sale.
+
+    Two queries, and the limit belongs in the first one: grouping the
+    qualifying Sales per Client and taking the five freshest there means five
+    stale Clients can never squeeze out five freshest-but-inactive rows - the
+    ``client__is_active`` filter is applied before the cap, not after it.
+    ``Client`` has no column that could carry "my latest sale to you", so the
+    second query reassembles the order the aggregate computed rather than
+    leaving it to an incidental database ordering.
+
+    A plain read, not a service: it encodes no business rule and writes
+    nothing, and the spec deliberately adds no query seam for it (tested
+    through the rendered view output instead).
+    """
+    rows = (
+        Sale.objects.filter(vendor=user, client__is_active=True)
+        .exclude(status=Sale.Status.CANCELLED)
+        .values("client_id")
+        .annotate(latest_sale_at=Max("created_at"))
+        .order_by("-latest_sale_at", "-client_id")[:RECENT_CLIENTS_LIMIT]
+    )
+    client_ids: list[uuid.UUID] = [row["client_id"] for row in rows]
+    clients_by_id = {
+        str(client.pk): client for client in Client.objects.filter(pk__in=client_ids)
+    }
+    return [clients_by_id[str(client_id)] for client_id in client_ids]
+
+
+def _client_search_context(request: HttpRequest) -> dict[str, Any]:
+    """Build the context of the no-client-selected step: search + recents.
+
+    One definition shared by every surface that renders
+    ``sales/partials/client_search.html`` - the create page and the
+    change-client step - so the two empty states cannot drift apart.
+    """
+    return {
+        "client_search_form": ClientSearchForm(),
+        "recent_clients": _recent_clients_for(cast(User, request.user)),
+    }
+
+
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
 class VendorSaleCreateView(View):
     """Main mobile screen for the Vendor to register a Sale.
@@ -372,7 +424,7 @@ class VendorSaleCreateView(View):
     ) -> dict[str, Any]:
         """Build the shared context for the create page and its fragments."""
         if summary is None:
-            return {"client_search_form": ClientSearchForm()}
+            return _client_search_context(request)
         cart = _get_cart(request) or {}
         items = cart.get("items", {})
         return {
@@ -434,8 +486,10 @@ class VendorClientSearchView(View):
     The Vendor searches a store by its business name, its owner's name,
     its code, its address or its municipality - token AND over
     case-insensitive substrings - and only active Clients are returned
-    (BR-002 / US 28). On a plain (non-HTMX) request it renders the
-    fragment inline on the create page.
+    (BR-002 / US 28). With no search term the fragment offers the
+    Vendor's own recent Clients instead (US 12-20), so results and
+    recents never compete for the same screen. On a plain (non-HTMX)
+    request it renders the fragment inline on the create page.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
@@ -444,10 +498,12 @@ class VendorClientSearchView(View):
         query = ""
         if form.is_valid():
             query = form.cleaned_data["search"]
-        clients = Client.objects.filter(is_active=True)
+        clients: QuerySet[Client] | list[Client]
         if query:
-            clients = _filter_clients(clients, query)
-        clients = clients.order_by("business_name")
+            clients = _filter_clients(Client.objects.filter(is_active=True), query)
+            clients = clients.order_by("business_name")
+        else:
+            clients = _recent_clients_for(cast(User, request.user))
         return render(
             request,
             "sales/partials/client_results.html",
@@ -606,7 +662,7 @@ class VendorChangeClientView(View):
             return render(
                 request,
                 "sales/partials/client_search.html",
-                {"client_search_form": ClientSearchForm()},
+                _client_search_context(request),
             )
         return redirect("sales:create")
 

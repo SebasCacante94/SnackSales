@@ -1,4 +1,5 @@
 {% if clients %}
+  {% if not query %}<h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">Clientes recientes</h3>{% endif %}
   {% for client in clients %}
   <button type="button"
           hx-post="{% url 'sales:select_client' client.pk %}"
