@@ -128,6 +128,21 @@ SALES_CREATE_PERMISSION: list[ViewDecorator] = [
 
 SESSION_CART_KEY = "sale_cart"
 
+#: Cart field recording the primary key (as text) of the User who created the
+#: cart. The cart lives only in the session, so before this field existed
+#: nothing inside it identified its author and its safety depended entirely on
+#: logout clearing the session. Ownership is now stated explicitly and
+#: verified before the cart is read, modified or confirmed (US 61-63) - a
+#: check on the cart's own contents, not a change to the session mechanism.
+CART_OWNER_KEY = "owner_id"
+
+#: What the Vendor is told when the session cart belongs to another User.
+#: Deliberately about the cart alone: the other User's client, products and
+#: amounts must not be echoed back, and neither must the other User's name.
+FOREIGN_CART_MESSAGE = (
+    "Este carrito de venta no es tuyo y se descartó. Inicia una nueva venta."
+)
+
 #: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
 #: the endpoint does not return a Vendor's whole history on every GET.
 MY_SALES_PAGE_SIZE = 20
@@ -211,11 +226,12 @@ def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
 
     Every agent-facing view reads/writes the cart through this accessor so
     the shape is defined in one place. The cart is
-    ``{"client_id": str, "items": {product_id_str: quantity_int},
+    ``{"client_id": str, "owner_id": str, "items": {product_id_str: quantity_int},
     "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str}``.
     ``item_seqs`` is the presentation-level guard that lets an out-of-order
-    quantity request be recognized (see ``VendorAddItemView``). Returns None
-    when no cart exists yet in the session.
+    quantity request be recognized (see ``VendorAddItemView``), and
+    ``owner_id`` records who created the cart (see ``_drop_foreign_cart``).
+    Returns None when no cart exists yet in the session.
     """
     cart = request.session.get(SESSION_CART_KEY)
     if not isinstance(cart, dict) or not cart:
@@ -300,6 +316,73 @@ def _clear_cart(request: HttpRequest) -> None:
     request.session.modified = True
 
 
+def _drop_foreign_cart(request: HttpRequest) -> bool:
+    """Discard the session cart when it was created by a different User.
+
+    The cart is anonymous session state that a shared or otherwise disturbed
+    session could hand to somebody who did not build it, so every view that
+    reads, modifies or confirms the cart calls this before acting
+    (US 61-63). A cart whose recorded owner is not the signed-in User is
+    dropped before it can be modified or registered; a cart that records no
+    owner at all - one persisted before ownership existed, or tampered with
+    - fails the same check, because an unverifiable cart cannot be claimed.
+    Whatever sits in the cart slot without being a cart at all is cleared
+    for the same reason: there is no owner to verify, so it can only be
+    dropped. A truthy remainder (a tampered or decayed structure) is
+    reported like a foreign cart, because it is just as unclaimable; an
+    empty one leaves quietly, since there was never a sale in progress to
+    explain the loss of.
+
+    Nothing about the other User is reported back: the caller learns only
+    that a foreign cart was found and dropped, so the answer can be given
+    without echoing the other User's client, products or amounts. The
+    session architecture and the idempotency key are untouched - the key
+    leaves with the dropped cart, exactly as it does on any other reset.
+
+    Returns:
+        True when a foreign or unusable cart was found and discarded, so the
+        caller answers with the "start a new sale" response instead of its
+        own; False when the slot is empty, holds only an empty remainder,
+        or holds the caller's own cart.
+    """
+    raw_cart = request.session.get(SESSION_CART_KEY)
+    if raw_cart is None:
+        # Nothing in the slot: there is no cart to protect.
+        return False
+    cart = _get_cart(request)
+    if cart is None:
+        # Not a cart at all, so there is no owner to verify: clear it, and
+        # only announce the drop when something was actually sitting there.
+        _clear_cart(request)
+        return bool(raw_cart)
+    owner = cart.get(CART_OWNER_KEY)
+    if isinstance(owner, str) and owner == str(cast(User, request.user).pk):
+        return False
+    _clear_cart(request)
+    return True
+
+
+def _foreign_cart_response(request: HttpRequest) -> HttpResponse:
+    """Answer a request whose session cart belonged to another User.
+
+    By the time this runs the cart is already gone, so the answer only has to
+    say what happened and how to start over. An HTMX request gets the notice
+    as a fragment: it swaps into a region of the workspace, and a whole page
+    returned there would nest a document inside a div. Any other request is
+    redirected to the create screen, where the shell renders the queued
+    message at the top of the page. Neither path shows anything belonging to
+    the other User.
+    """
+    if _is_htmx(request):
+        return render(
+            request,
+            "sales/partials/foreign_cart.html",
+            {"message": FOREIGN_CART_MESSAGE},
+        )
+    messages.error(request, FOREIGN_CART_MESSAGE)
+    return redirect("sales:create")
+
+
 def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     """Build a display-ready summary of the session cart.
 
@@ -382,8 +465,16 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
     idempotency key, because a key that already produced a Sale must
     never be reused for a different set of lines: the emptied key makes
     ``_set_cart`` mint a fresh one for the new Client.
+
+    This is the one place a cart comes into existence, so it is also where the
+    cart is stamped with the User creating it; that stamp is what the
+    modifying and confirming views compare themselves against.
     """
-    cart = _get_cart(request) or {"client_id": "", "items": {}}
+    cart = _get_cart(request) or {
+        "client_id": "",
+        "items": {},
+        CART_OWNER_KEY: str(cast(User, request.user).pk),
+    }
     previous_client = cart.get("client_id")
     if previous_client != str(client.pk):
         cart["items"] = {}
@@ -461,7 +552,14 @@ class VendorSaleCreateView(View):
         fragment here would empty the page and freeze the header on the
         previous tab's title. Nothing in the templates requests this URL as
         a fragment - the in-page updates target the other views of the flow.
+
+        A cart that is not this User's is dropped before it can be read, and
+        the explanation is queued like any other message, so the shell
+        renders it at the top of this very page; the workspace below then
+        shows the no-client state, because there is no cart left to show.
         """
+        if _drop_foreign_cart(request):
+            messages.error(request, FOREIGN_CART_MESSAGE)
         summary = _cart_summary(request)
         ctx = self._context(request, summary)
         ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
@@ -572,7 +670,14 @@ class VendorSelectClientView(View):
     """
 
     def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Process the client selection."""
+        """Process the client selection.
+
+        Selecting a Client writes the cart, so the cart's owner is verified
+        first: a cart created by another User is dropped and explained rather
+        than pointed at this Client.
+        """
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         client = get_object_or_404(Client, pk=pk)
         try:
             require_active_client(client)
@@ -616,7 +721,14 @@ class VendorProductListView(View):
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the product list fragment for the selected Client."""
+        """Render the product list fragment for the selected Client.
+
+        The list is built from the cart, so the cart's owner is verified
+        first: a foreign cart is dropped and answered with the notice instead
+        of another Vendor's products and prices.
+        """
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -667,7 +779,14 @@ class VendorAddItemView(View):
     """
 
     def post(self, request: HttpRequest) -> HttpResponse:
-        """Process adding/updating a cart line."""
+        """Process adding/updating a cart line.
+
+        Ownership is checked before anything else here, form validation
+        included: a cart that is not this User's is dropped and explained
+        before a single line of it can be touched.
+        """
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -738,7 +857,11 @@ class VendorRemoveItemView(View):
         slower quantity request that was already in flight cannot silently
         resurrect the line the Vendor just removed: the removal raises the
         line's stored sequence and the late request is then older than it.
+        Removing is a modification like any other, so the cart's owner is
+        verified before the line is dropped.
         """
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -762,7 +885,14 @@ class VendorChangeClientView(View):
     """Reset the in-progress cart so the Vendor can pick another Client."""
 
     def post(self, request: HttpRequest) -> HttpResponse:
-        """Clear the cart and return to the client search step."""
+        """Clear the cart and return to the client search step.
+
+        Discarding is how the Vendor starts over, so this endpoint is also a
+        cart touch and verifies ownership first: a foreign cart is dropped
+        with the explanation instead of silently disappearing.
+        """
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         _clear_cart(request)
         if _is_htmx(request):
             return render(
@@ -791,10 +921,17 @@ class VendorConfirmSaleView(View):
     registered under that key rather than registering a second one and
     consuming a second receipt number. On success the cart - key included -
     is cleared, so the next sale starts from a fresh key.
+
+    The cart's owner is verified before anything else, so a cart that is not
+    this User's registers no Sale at all: it is dropped, the key leaves with
+    it, and the Vendor is told to start a new sale without learning anything
+    about the Sale the foreign cart would have produced.
     """
 
     def post(self, request: HttpRequest) -> HttpResponse:
         """Process the sale confirmation."""
+        if _drop_foreign_cart(request):
+            return _foreign_cart_response(request)
         cart = _get_cart(request)
         summary = _cart_summary(request)
         if cart is None or summary is None:

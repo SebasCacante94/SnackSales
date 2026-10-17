@@ -1,0 +1,10 @@
+{# Rendered where the workspace or the cart sat when the session cart   #}
+{# belonged to another user (ticket 05). The cart is already dropped by  #}
+{# the view, so this carries only what happened and the way to start     #}
+{# over - never the other user's client, products or amounts.            #}
+<div class="px-4 py-3 rounded text-sm border bg-red-50 border-red-300 text-red-700 space-y-2"
+     role="alert">
+  <p>{{ message }}</p>
+  <a href="{% url 'sales:create' %}"
+     class="font-semibold underline">Nueva venta</a>
+</div>
