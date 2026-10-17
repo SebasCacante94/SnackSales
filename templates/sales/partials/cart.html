@@ -32,28 +32,54 @@
       <h3 class="text-sm font-semibold text-gray-700">Venta actual</h3>
     </div>
     {% for line in summary.lines %}
-    <div class="flex items-center gap-2 px-4 py-3">
-      <div class="flex-1 min-w-0">
-        <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
-        <p class="text-sm text-gray-500">
-          {{ line.quantity }} x {{ line.unit_price|money }}
-        </p>
-        <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
+    {# One Alpine scope per line owns the shared edit counter, so both     #}
+    {# the quantity controls and the removal stamp their requests from the  #}
+    {# same monotonic sequence (US 24-28).                                 #}
+    <div class="px-4 py-3 space-y-2"
+         x-data="cartLineQuantity({{ line.quantity }}, {{ line.seq }})">
+      <div class="flex items-start gap-2">
+        <div class="flex-1 min-w-0">
+          <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
+          <p class="text-sm text-gray-500">{{ line.quantity }} x {{ line.unit_price|money }}</p>
+          <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
+        </div>
+        <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
+              hx-target="#cart"
+              hx-swap="innerHTML">
+          {% csrf_token %}
+          {# The click stamps the shared counter into this field, so the    #}
+          {# removal outranks every quantity edit already in flight for     #}
+          {# this line and a slower request cannot resurrect it.            #}
+          <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="removeSeq">
+          <button type="submit" @click="stampRemoval"
+                  class="text-sm text-red-600 hover:underline py-2 px-2">Quitar</button>
+        </form>
       </div>
+      {# -/+ controls plus direct numeric entry, and no per-line Update     #}
+      {# button (US 24-26). Every edit submits the absolute quantity the    #}
+      {# Vendor is asking for, stamped with the line's sequence;            #}
+      {# ``hx-sync="this:replace"`` makes HTMX abort this line's in-flight  #}
+      {# edit when a newer one starts, so the response that lands last is   #}
+      {# always the newest request's.                                       #}
       <form hx-post="{% url 'sales:add_item' %}"
             hx-target="#cart"
-            hx-swap="innerHTML">
+            hx-swap="innerHTML"
+            hx-sync="this:replace"
+            class="flex items-center justify-end gap-2">
         {% csrf_token %}
         <input type="hidden" name="product" value="{{ line.product.pk }}">
+        <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="seq">
+        <button type="button" @click="step(-1)"
+                aria-label="Restar una unidad de {{ line.product.name }}"
+                class="w-11 h-11 shrink-0 text-xl font-semibold text-gray-700 bg-gray-100 rounded-lg active:bg-gray-200">&minus;</button>
         <input type="number" name="quantity" value="{{ line.quantity }}"
-               min="1" max="999" class="w-14 px-2 py-2 text-center border border-gray-300 rounded text-base">
-        <button type="submit" class="text-sm text-blue-600 hover:underline py-2">Actualizar</button>
-      </form>
-      <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
-            hx-target="#cart"
-            hx-swap="innerHTML">
-        {% csrf_token %}
-        <button type="submit" class="text-sm text-red-600 hover:underline py-2 px-2">Quitar</button>
+               min="1" max="999" inputmode="numeric"
+               x-ref="quantity" @change="commit()"
+               aria-label="Cantidad de {{ line.product.name }}"
+               class="w-16 h-11 px-1 text-center border border-gray-300 rounded-lg text-base">
+        <button type="button" @click="step(1)"
+                aria-label="Sumar una unidad de {{ line.product.name }}"
+                class="w-11 h-11 shrink-0 text-xl font-semibold text-white bg-blue-600 rounded-lg active:bg-blue-700">+</button>
       </form>
     </div>
     {% empty %}

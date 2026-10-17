@@ -730,6 +730,26 @@ class TestAddItemValidation:
 
         assert response.status_code == 400
 
+    def test_add_item_without_quantity_or_delta_returns_400(self) -> None:
+        """A submission asking for neither shape is rejected with a form error.
+
+        The endpoint takes either an exact quantity (the cart controls) or a
+        relative increment (a catalog tap); with neither there is nothing to
+        apply to the line.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        client = _login_vendor()
+        self._select_client(client, client_obj)
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk)},
+        )
+
+        assert response.status_code == 400
+        assert "Indica la cantidad de unidades" in response.content.decode()
+
 
 class TestConfirmSale:
     """Confirming registers the sale atomically and shows the receipt."""
@@ -1019,3 +1039,416 @@ class TestChangeClient:
         create_page = client.get(response["Location"])
         content = create_page.content.decode()
         assert "Selecciona un cliente" in content
+
+
+class TestHybridQuantityEditing:
+    """The cart edits quantities in three ways, all converging on the last ask.
+
+    A catalog tap adds one unit (``delta=1``, a relative increment that adds
+    up in any arrival order); the line's ``-``/``+`` controls and its numeric
+    field submit the *absolute* number of units requested, stamped with a
+    per-line sequence the server compares against the one it already applied
+    (US 23-28, ticket 04). Bounds are 1..999 everywhere.
+    """
+
+    def _cart_items(self, client: HttpClient) -> dict[str, int]:
+        """Return the session cart's ``{product_id: quantity}`` mapping."""
+        cart = client.session[SESSION_CART_KEY]
+        items: dict[str, int] = cart.get("items", {})
+        return items
+
+    def test_when_a_product_is_tapped_in_the_catalog_should_add_one_unit(
+        self,
+    ) -> None:
+        """A catalog tap creates the line with a single unit."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 1}
+        content = response.content.decode()
+        assert "1 x $ 1.500" in content
+        assert "$ 1.500" in content
+
+    def test_when_a_line_is_already_carted_should_a_catalog_tap_add_one_unit_to_it(
+        self,
+    ) -> None:
+        """Tapping a carted product increments its line instead of resetting it."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "seq": "1"},
+        )
+
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 3}
+
+    def test_when_the_catalog_is_tapped_repeatedly_should_each_tap_add_one_unit(
+        self,
+    ) -> None:
+        """Rapid catalog taps never lose an increment."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        for _ in range(3):
+            client.post(
+                reverse("sales:add_item"),
+                {"product": str(product.pk), "delta": "1"},
+            )
+
+        assert self._cart_items(client) == {str(product.pk): 3}
+
+    def test_when_a_catalog_tap_would_pass_the_maximum_should_cap_at_999(
+        self,
+    ) -> None:
+        """An increment never takes a line past the 999-unit ceiling."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "999", "seq": "1"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 999}
+        assert "999 x $ 1.500" in response.content.decode()
+
+    def test_when_the_quantity_control_submits_should_set_the_line_quantity(
+        self,
+    ) -> None:
+        """An absolute quantity from the cart controls becomes the line quantity."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1", "seq": "1"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "4", "seq": "2"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 4}
+        content = response.content.decode()
+        assert "4 x $ 1.500" in content
+        assert "$ 6.000" in content
+
+    def test_when_a_rapid_sequence_arrives_should_resolve_to_the_last_quantity(
+        self,
+    ) -> None:
+        """A burst of quick edits ends on the quantity the Vendor last asked for."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = None
+        for step, quantity in enumerate(("1", "2", "3", "4"), start=1):
+            response = client.post(
+                reverse("sales:add_item"),
+                {"product": str(product.pk), "quantity": quantity, "seq": str(step)},
+            )
+
+        assert self._cart_items(client) == {str(product.pk): 4}
+        assert response is not None
+        content = response.content.decode()
+        assert "4 x $ 1.500" in content
+        assert "3 x $ 1.500" not in content
+
+    def test_when_an_older_request_arrives_after_a_newer_one_should_keep_the_newer(
+        self,
+    ) -> None:
+        """An out-of-order request must not overwrite the newer quantity."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "5", "seq": "2"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "3", "seq": "1"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 5}
+        content = response.content.decode()
+        assert "5 x $ 1.500" in content
+        assert "3 x $ 1.500" not in content
+
+    def test_when_requests_touch_different_lines_should_sequences_stay_independent(
+        self,
+    ) -> None:
+        """A line's sequence never blocks another line's newer edit."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        p1 = ProductFactory(name="Papas Limón")
+        p2 = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, p1, 1500)
+        add_pricelist_item(client_obj.price_list, p2, 2000)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(p1.pk), "quantity": "4", "seq": "5"},
+        )
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(p2.pk), "quantity": "2", "seq": "2"},
+        )
+
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(p2.pk), "quantity": "7", "seq": "3"},
+        )
+
+        assert self._cart_items(client) == {str(p1.pk): 4, str(p2.pk): 7}
+
+    def test_when_a_request_carries_no_sequence_should_it_still_be_applied(
+        self,
+    ) -> None:
+        """A submission without a sequence is still honored, as before ticket 04."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "6"},
+        )
+
+        assert self._cart_items(client) == {str(product.pk): 6}
+        assert "6 x $ 1.500" in response.content.decode()
+
+    def test_when_a_line_is_removed_should_a_stale_edit_not_resurrect_it(
+        self,
+    ) -> None:
+        """A slower edit that was already in flight cannot undo a removal."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "seq": "1"},
+        )
+        client.post(reverse("sales:remove_item", args=[product.pk]), {"seq": "2"})
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "4", "seq": "1"},
+        )
+
+        assert str(product.pk) not in self._cart_items(client)
+        assert "Agrega productos a la venta." in response.content.decode()
+
+    def test_when_the_quantity_exceeds_the_maximum_should_reject_with_400(
+        self,
+    ) -> None:
+        """A quantity above the 999-unit cap is refused with a visible error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1000", "seq": "1"},
+        )
+
+        assert response.status_code == 400
+        content = response.content.decode()
+        assert "menor o igual a 999" in content
+        # The out-of-bounds quantity is a bounds complaint, not a "no
+        # quantity was given" one: only the first may be shown.
+        assert "Indica la cantidad de unidades" not in content
+
+    def test_when_a_catalog_delta_passes_the_maximum_should_reject_with_400(
+        self,
+    ) -> None:
+        """An increment outside 1..999 is refused with a visible error."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "0"},
+        )
+
+        assert response.status_code == 400
+
+    def test_when_both_quantity_and_delta_are_sent_should_reject_with_400(
+        self,
+    ) -> None:
+        """A submission must ask for one shape: an exact quantity or an increment."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "delta": "1"},
+        )
+
+        assert response.status_code == 400
+
+
+class TestQuantityEditingSurface:
+    """The markup offers touch controls, a numeric field and no Update button."""
+
+    def _select_and_cart_one_unit(
+        self,
+        client: HttpClient,
+        client_obj: Client,
+        product: Product,
+    ) -> None:
+        """Select the Client and cart one unit through the real views."""
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1", "seq": "1"},
+        )
+
+    def test_when_the_cart_renders_should_each_line_offer_touch_controls(
+        self,
+    ) -> None:
+        """A line shows -/+ buttons and a numeric field, with no Update button."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_and_cart_one_unit(client, client_obj, product)
+
+        response = client.get(reverse("sales:create"))
+
+        content = response.content.decode()
+        assert 'inputmode="numeric"' in content
+        assert 'aria-label="Restar una unidad de Papas Limón"' in content
+        assert 'aria-label="Sumar una unidad de Papas Limón"' in content
+        assert "Actualizar" not in content
+
+    def test_when_the_cart_renders_should_the_line_carry_the_htmx_sync_contract(
+        self,
+    ) -> None:
+        """Each line serializes its own edits so its responses cannot reorder.
+
+        ``hx-sync="this:replace"`` is the HTMX mechanism behind the
+        out-of-order requirement: a newer edit aborts the in-flight one for
+        that line, so the response that lands last is always the newest
+        request's. The server-side sequence check is what keeps the aborted
+        request harmless even when the server still processed it.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_and_cart_one_unit(client, client_obj, product)
+
+        response = client.get(reverse("sales:create"))
+
+        content = response.content.decode()
+        assert 'hx-sync="this:replace"' in content
+        assert 'name="seq"' in content
+        assert "cartLineQuantity(" in content
+
+    def test_when_the_cart_renders_should_the_removal_share_the_line_counter(
+        self,
+    ) -> None:
+        """The Quitar control stamps the line's next sequence, not the rendered one.
+
+        The removal form lives inside the line's Alpine scope and writes the
+        shared counter's next value into its own hidden field on click. A
+        removal carrying the *rendered* sequence could be outranked by a
+        quantity edit that was already in flight when the Vendor pressed
+        Quitar, and the line would resurrect - so the markup must give the
+        removal access to the live per-line counter.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_and_cart_one_unit(client, client_obj, product)
+
+        response = client.get(reverse("sales:create"))
+
+        content = response.content.decode()
+        assert 'x-ref="removeSeq"' in content
+        assert '@click="stampRemoval"' in content
+        assert "stampRemoval: function" in content
+        # The removal field must sit inside the scope that owns the counter,
+        # which is what lets its click read and advance that counter.
+        assert content.index('x-data="cartLineQuantity(') < content.index(
+            'x-ref="removeSeq"'
+        )
+
+    def test_when_the_catalog_renders_should_a_tap_add_one_unit_without_an_update(
+        self,
+    ) -> None:
+        """The catalog offers a single tap-to-add control, never an Update one."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        self._select_and_cart_one_unit(client, client_obj, product)
+
+        response = client.get(reverse("sales:products"))
+
+        content = response.content.decode()
+        assert 'name="delta" value="1"' in content
+        assert "Actualizar" not in content
+        assert "En carrito" in content
+
+    def test_when_a_product_is_not_carted_should_the_catalog_not_claim_it(
+        self,
+    ) -> None:
+        """The in-cart badge appears only for products already in the cart."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        response = client.get(reverse("sales:products"))
+
+        assert "En carrito" not in response.content.decode()

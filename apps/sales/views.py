@@ -77,7 +77,7 @@ from apps.sales.forms import (
     SalesExportForm,
     SalesFilterForm,
 )
-from apps.sales.models import Sale
+from apps.sales.models import MAX_ITEM_QUANTITY, Sale
 from apps.sales.services import (
     SALE_ENTITY_TYPE,
     SaleItemInput,
@@ -182,12 +182,19 @@ def _is_htmx(request: HttpRequest) -> bool:
 
 
 class _CartLineView(TypedDict):
-    """A cart line used for display: product, quantity, prices, and subtotal."""
+    """A cart line used for display: product, quantity, prices, and subtotal.
+
+    ``seq`` is the per-line edit sequence the cart stored for this Product
+    (0 when no request has ever stamped it): the browser bumps it on every
+    quantity edit so the server can tell a newer request from a slower one
+    that arrived out of order.
+    """
 
     product: Product
     quantity: int
     unit_price: int
     subtotal: int
+    seq: int
 
 
 class _CartSummaryView(TypedDict):
@@ -205,13 +212,43 @@ def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
     Every agent-facing view reads/writes the cart through this accessor so
     the shape is defined in one place. The cart is
     ``{"client_id": str, "items": {product_id_str: quantity_int},
-    "idempotency_key": str}``. Returns None when no cart exists yet in the
-    session.
+    "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str}``.
+    ``item_seqs`` is the presentation-level guard that lets an out-of-order
+    quantity request be recognized (see ``VendorAddItemView``). Returns None
+    when no cart exists yet in the session.
     """
     cart = request.session.get(SESSION_CART_KEY)
     if not isinstance(cart, dict) or not cart:
         return None
     return cart
+
+
+def _stored_line_seq(cart: dict[str, Any], product_pk: Any) -> int:
+    """Return the edit sequence already applied to one cart line.
+
+    A line no request has ever stamped reads 0, which every real request
+    outranks - the browser's per-line counter starts at 1 - so a fresh line
+    is never mistaken for a stale one. Session values are read defensively:
+    a line left by an older session shape must not crash the screen.
+    """
+    seqs = cart.get("item_seqs")
+    if not isinstance(seqs, dict):
+        return 0
+    value = seqs.get(str(product_pk), 0)
+    return value if isinstance(value, int) else 0
+
+
+def _requested_line_seq(request: HttpRequest) -> int | None:
+    """Return the per-line edit sequence a submission carries, else None.
+
+    The cart's quantity controls stamp every edit with a counter the server
+    compares against the one it already applied, so an out-of-order request
+    resolves to the last quantity requested. A removal changes no quantity
+    and has no form to validate the value, so it is parsed defensively and
+    anything unusable is treated as "no sequence".
+    """
+    raw = request.POST.get("seq", "")
+    return int(raw) if raw.isdigit() else None
 
 
 def _ensure_idempotency_key(cart: dict[str, Any]) -> str:
@@ -270,9 +307,9 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     items to ``sale_cart_summary_for`` (the sales service), which resolves
     each Product's current price through the pricing service and classifies
     the sellable vs. unavailable lines. This view owns only the session
-    read and the Client lookup - never a price resolution or an
-    availability decision. The authoritative price is frozen by
-    ``register_sale`` at confirmation time.
+    read, the Client lookup and the attachment of the per-line edit
+    sequence - never a price resolution or an availability decision. The
+    authoritative price is frozen by ``register_sale`` at confirmation time.
 
     Returns:
         A summary dict or None when there is no cart or no selected Client.
@@ -286,9 +323,19 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
         _clear_cart(request)
         return None
     summary = sale_cart_summary_for(client, cart.get("items", {}))
+    lines = [
+        _CartLineView(
+            product=line["product"],
+            quantity=line["quantity"],
+            unit_price=line["unit_price"],
+            subtotal=line["subtotal"],
+            seq=_stored_line_seq(cart, line["product"].pk),
+        )
+        for line in summary["lines"]
+    ]
     return {
         "client": client,
-        "lines": summary["lines"],
+        "lines": lines,
         "total": summary["total"],
         "unavailable": summary["unavailable"],
     }
@@ -329,8 +376,10 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
 
     Prices are per-Client, so choosing a different Client discards any
     previously carted items (they belong to the previous Client's price
-    resolution and are meaningless for the new one). It also retires the
-    cart's idempotency key, because a key that already produced a Sale must
+    resolution and are meaningless for the new one). The per-line edit
+    sequences go with them - the next Client's cart starts from a clean
+    counter, exactly like its lines. It also retires the cart's
+    idempotency key, because a key that already produced a Sale must
     never be reused for a different set of lines: the emptied key makes
     ``_set_cart`` mint a fresh one for the new Client.
     """
@@ -338,6 +387,7 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
     previous_client = cart.get("client_id")
     if previous_client != str(client.pk):
         cart["items"] = {}
+        cart["item_seqs"] = {}
         cart["idempotency_key"] = ""
     cart["client_id"] = str(client.pk)
     _set_cart(request, cart)
@@ -588,7 +638,27 @@ class VendorProductListView(View):
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
 class VendorAddItemView(View):
-    """Add a Product (with quantity) to the in-progress cart.
+    """Add a Product to the in-progress cart, or set its line's quantity.
+
+    Two request shapes land here, both validated by ``SaleLineForm``:
+
+    - the cart's ``-``/``+`` controls and its numeric field submit the
+      *absolute* number of units the Vendor is asking for, stamped with the
+      line's ``seq`` - a per-line counter the browser bumps on every edit;
+    - a catalog tap submits ``delta=1`` to add one unit to the line.
+
+    The absolute shape carries a sequence so that requests reaching the
+    server out of order - a slower earlier tap arriving after a newer one -
+    resolve to the last quantity requested instead of overwriting it: a
+    request whose ``seq`` is not greater than the one already applied for
+    that line is ignored, and the current cart is rendered back unchanged.
+    The relative shape needs no sequence (increments commute), which is
+    exactly what lets a catalog tap add one unit whatever the arrival
+    order, even for a line the tap's own render did not know about. The
+    accepted trade-off of that blindness: a tap racing a removal of the
+    same Product can re-create the line at one unit - refusing delta
+    re-creation would break "remove, then tap to re-add", so the tap
+    stays the recovery path.
 
     Validates the submitted line is a Product that is active and has a
     resolvable price for the selected Client; only then is it carted. The
@@ -611,6 +681,18 @@ class VendorAddItemView(View):
                 status=status,
             )
         product = get_object_or_404(Product, pk=form.cleaned_data["product"])
+        cart = _get_cart(request) or {}
+        seq = form.cleaned_data["seq"]
+        if seq is not None and seq <= _stored_line_seq(cart, product.pk):
+            # A slower request that reached the server after a newer one for
+            # the same line: the newer quantity already won, so this one must
+            # write nothing. Rendering the current cart keeps what the Vendor
+            # sees consistent with what the session holds.
+            return render(
+                request,
+                "sales/partials/cart.html",
+                {"summary": summary},
+            )
         if not is_product_available_for_client(summary["client"], product):
             messages.error(
                 request,
@@ -621,11 +703,24 @@ class VendorAddItemView(View):
                 "sales/partials/cart.html",
                 {"summary": summary},
             )
-        quantity = int(form.cleaned_data["quantity"])
-        cart = _get_cart(request) or {}
         items = dict(cart.get("items", {}))
+        delta = form.cleaned_data["delta"]
+        if delta is not None:
+            current_quantity = items.get(str(product.pk), 0)
+            if not isinstance(current_quantity, int):
+                current_quantity = 0
+            # Clamp to the domain ceiling so the ephemeral cart never
+            # displays more than BR-022 allows; the authoritative bound is
+            # still enforced by the service when the Sale is registered.
+            quantity = min(current_quantity + delta, MAX_ITEM_QUANTITY)
+        else:
+            quantity = form.cleaned_data["quantity"]
         items[str(product.pk)] = quantity
         cart["items"] = items
+        if seq is not None:
+            seqs = dict(cart.get("item_seqs", {}))
+            seqs[str(product.pk)] = seq
+            cart["item_seqs"] = seqs
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None
@@ -637,7 +732,13 @@ class VendorRemoveItemView(View):
     """Remove a Product from the in-progress cart (no business rule)."""
 
     def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Process removing a cart line."""
+        """Process removing a cart line.
+
+        A removal carries the line's ``seq`` like any other edit, so a
+        slower quantity request that was already in flight cannot silently
+        resurrect the line the Vendor just removed: the removal raises the
+        line's stored sequence and the late request is then older than it.
+        """
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -645,6 +746,11 @@ class VendorRemoveItemView(View):
         items = dict(cart.get("items", {}))
         items.pop(str(pk), None)
         cart["items"] = items
+        seq = _requested_line_seq(request)
+        if seq is not None:
+            seqs = dict(cart.get("item_seqs", {}))
+            seqs[str(pk)] = max(_stored_line_seq(cart, pk), seq)
+            cart["item_seqs"] = seqs
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None

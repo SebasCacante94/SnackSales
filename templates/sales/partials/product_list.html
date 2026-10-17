@@ -3,9 +3,7 @@
 <div class="grid grid-cols-1 gap-3 mb-6">
   {% for row in products %}
   <div class="flex items-center gap-3 bg-white rounded-lg shadow-sm border border-gray-200 p-3"
-       id="product-{{ row.product.pk }}"
-       hx-target="#cart"
-       hx-swap="innerHTML">
+       id="product-{{ row.product.pk }}">
     {% if row.product.photo %}
     <img src="{{ row.product.photo.url }}" alt="{{ row.product.name }}" class="w-16 h-16 object-cover rounded">
     {% else %}
@@ -16,28 +14,28 @@
     <div class="flex-1 min-w-0">
       <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
       <p class="text-sm text-gray-500">{{ row.price|money }}</p>
+      {% if row.in_cart %}
+      {# No quantity here on purpose: this list is not re-rendered by cart  #}
+      {# updates, so a number would go stale - the cart line below is the  #}
+      {# authority on how many units are carted.                            #}
+      <p class="text-xs font-semibold text-green-700">&#10003; En carrito</p>
+      {% endif %}
     </div>
-    {% if row.in_cart %}
+    {# One tap adds one unit to the line (US 23), so the catalog sends a    #}
+    {# relative ``delta``: increments add up in any arrival order, which    #}
+    {# keeps a tap from ever overwriting a quantity the Vendor already      #}
+    {# typed in the cart. ``queue all`` makes HTMX keep every tap of a      #}
+    {# rapid burst - its default queue keeps only the last one - and the    #}
+    {# row survives a cart update, so a queued tap is never dropped.        #}
     <form hx-post="{% url 'sales:add_item' %}"
           hx-target="#cart"
           hx-swap="innerHTML"
-          class="flex flex-col items-end gap-1">
+          hx-sync="this:queue all">
       {% csrf_token %}
       <input type="hidden" name="product" value="{{ row.product.pk }}">
-      <input type="number" name="quantity" value="{{ row.in_cart }}"
-             min="1" max="999" class="w-16 px-2 py-3 text-center border border-gray-300 rounded text-base">
-      <button type="submit" class="w-full bg-blue-600 text-white px-3 py-3 rounded-lg active:bg-blue-700 text-sm">Actualizar</button>
-    </form>
-    {% else %}
-    <form hx-post="{% url 'sales:add_item' %}"
-          hx-target="#cart"
-          hx-swap="innerHTML">
-      {% csrf_token %}
-      <input type="hidden" name="product" value="{{ row.product.pk }}">
-      <input type="hidden" name="quantity" value="1">
+      <input type="hidden" name="delta" value="1">
       <button type="submit" class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700">+ Agregar</button>
     </form>
-    {% endif %}
   </div>
   {% empty %}
   <p class="text-sm text-gray-500">No hay productos con precio disponible para este cliente.</p>

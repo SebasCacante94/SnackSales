@@ -72,24 +72,60 @@ class ProductSearchForm(forms.Form):
 
 
 class SaleLineForm(forms.Form):
-    """Form validating a single cart line submission shape.
+    """Form validating one cart-line submission shape for ``sales:add_item``.
 
-    Validates that ``product`` is a valid UUID and ``quantity`` is a
-    positive integer within the per-line cap. It does not enforce business
-    rules: whether the Product is active or has a resolvable price for the
-    selected Client is decided in the view via the pricing service, and the
-    final write is delegated to ``register_sale``.
+    The endpoint takes exactly one of two shapes:
+
+    - ``quantity``: the absolute number of units the cart's ``-``/``+``
+      controls or its numeric field ask for (1..999), optionally stamped
+      with ``seq``, the per-line counter the browser bumps on every edit so
+      the server can reject an out-of-order request (see
+      ``VendorAddItemView``).
+    - ``delta``: how many units a catalog tap adds to the line (the catalog
+      sends 1). Relative on purpose: increments add up in any arrival order,
+      so a tap can never overwrite a quantity the Vendor already set.
+
+    Shape only: whether the Product is sellable for the selected Client is
+    decided in the view through the pricing service, and the authoritative
+    write is delegated to ``register_sale``.
     """
 
     product = forms.UUIDField()
     quantity = forms.IntegerField(
+        required=False,
         min_value=1,
         max_value=MAX_ITEM_QUANTITY,
-        initial=1,
         widget=forms.NumberInput(
             attrs={"min": "1", "max": str(MAX_ITEM_QUANTITY), "inputmode": "numeric"},
         ),
     )
+    delta = forms.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=MAX_ITEM_QUANTITY,
+    )
+    seq = forms.IntegerField(
+        required=False,
+        min_value=0,
+        widget=forms.HiddenInput,
+    )
+
+    def clean(self) -> dict[str, Any]:
+        """Require exactly one request shape: an exact quantity or an increment.
+
+        Keyed on the submitted data rather than on the cleaned values: a
+        quantity that failed its own bounds check must not also be told that
+        no quantity was given.
+        """
+        cleaned = super().clean() or {}
+        has_quantity = self.data.get("quantity") not in (None, "")
+        has_delta = self.data.get("delta") not in (None, "")
+        if has_quantity == has_delta:
+            self.add_error(
+                None,
+                "Indica la cantidad de unidades o cuántas unidades agregar.",
+            )
+        return cleaned
 
 
 class ModifySaleForm(forms.Form):
