@@ -143,6 +143,36 @@ FOREIGN_CART_MESSAGE = (
     "Este carrito de venta no es tuyo y se descartó. Inicia una nueva venta."
 )
 
+#: Cart field recording, per product id, the last price shown to the Vendor
+#: as that line's price. It is the *accepted price* - the reference the
+#: confirmation compares the domain's current resolution against, so a price
+#: that moved since the Vendor last saw it can never register silently
+#: (ticket 06 US 39-47).
+ACCEPTED_PRICES_KEY = "accepted_prices"
+
+#: Cart field holding a snapshot of the prices the current difference put on
+#: screen - written by the render that shows the difference block and by the
+#: confirmation that blocks on it (its redirect re-renders exactly the same
+#: prices). It exists only while such a block is showing, and it is what lets
+#: an acceptance tell "still the very prices I showed" from "the price moved
+#: again in the meantime" - the second must ask again rather than register an
+#: amount nobody agreed to.
+PRESENTED_PRICES_KEY = "presented_prices"
+
+#: The POST field carrying the Vendor's explicit acceptance of the prices the
+#: difference block showed. Its presence means "register with those"; it is a
+#: decision, never a price - the amounts themselves are always resolved by
+#: the domain, never read from the request.
+ACCEPT_PRICES_FIELD = "accept_prices"
+
+#: What the Vendor is told when a confirmation is stopped by a price change.
+#: The redirect that carries it re-renders the workspace, where the
+#: per-product differences and the updated total are shown in full.
+PRICE_CHANGED_MESSAGE = (
+    "Algunos precios de la venta cambiaron desde que la armaste. "
+    "Revisa las diferencias y acepta los precios actuales para registrarla."
+)
+
 #: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
 #: the endpoint does not return a Vendor's whole history on every GET.
 MY_SALES_PAGE_SIZE = 20
@@ -221,16 +251,35 @@ class _CartSummaryView(TypedDict):
     unavailable: list[Product]
 
 
+class _PriceDifferenceView(TypedDict):
+    """One cart line whose accepted price no longer matches the current one.
+
+    ``previous`` is the accepted reference - the price this line last showed
+    the Vendor - and ``current`` is what the domain resolves now. Both are
+    whole COP integers: the block is a presentation of two already-resolved
+    amounts, never a computation of its own.
+    """
+
+    product: Product
+    previous: int
+    current: int
+
+
 def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
     """Return the in-progress sale cart from the session, or None.
 
     Every agent-facing view reads/writes the cart through this accessor so
     the shape is defined in one place. The cart is
     ``{"client_id": str, "owner_id": str, "items": {product_id_str: quantity_int},
-    "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str}``.
+    "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str,
+    "accepted_prices": {product_id_str: price_int}, "presented_prices":
+    {product_id_str: price_int}}``.
     ``item_seqs`` is the presentation-level guard that lets an out-of-order
     quantity request be recognized (see ``VendorAddItemView``), and
     ``owner_id`` records who created the cart (see ``_drop_foreign_cart``).
+    ``accepted_prices`` is the accepted-price reference of ticket 06 and
+    ``presented_prices`` the snapshot of the last difference block (see
+    ``_sync_price_reference``); both are cleared whenever the Client changes.
     Returns None when no cart exists yet in the session.
     """
     cart = request.session.get(SESSION_CART_KEY)
@@ -424,6 +473,211 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     }
 
 
+def _reference_map(summary: _CartSummaryView) -> dict[str, int]:
+    """Return the current resolved price of every sellable cart line.
+
+    Keyed by product id as text, the same shape the two session maps use, so
+    the three of them can be compared without a translation step.
+    """
+    return {str(line["product"].pk): line["unit_price"] for line in summary["lines"]}
+
+
+def _accepted_prices(cart: dict[str, Any]) -> dict[str, int]:
+    """Return the cart's accepted-price reference, defensively parsed.
+
+    A session value is not evidence: an entry left by an older shape, or
+    tampered with, must not crash the screen nor be mistaken for an accepted
+    price, so anything that is not a whole number is dropped instead of
+    being compared against.
+    """
+    raw = cart.get(ACCEPTED_PRICES_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {str(pk): price for pk, price in raw.items() if isinstance(price, int)}
+
+
+def _presented_prices(cart: dict[str, Any]) -> dict[str, int]:
+    """Return the prices the current difference put on screen, defensively parsed.
+
+    Read the same way as the accepted reference for the same reason: this
+    snapshot decides whether an acceptance still describes reality, so a
+    value that cannot be trusted must read as "nothing was presented".
+    """
+    raw = cart.get(PRESENTED_PRICES_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {str(pk): price for pk, price in raw.items() if isinstance(price, int)}
+
+
+def _price_differences(
+    cart: dict[str, Any],
+    summary: _CartSummaryView,
+) -> list[_PriceDifferenceView]:
+    """Return the lines whose accepted price no longer matches the current one.
+
+    The comparison is between the session's reference and the prices the
+    domain just resolved through ``sale_cart_summary_for`` - a view never
+    resolves a price itself, and an amount arriving with the request is
+    never consulted. A line with no reference yet (one just carted) has
+    nothing to differ *from*, so it is not a difference: its reference is
+    stamped by the render that shows it.
+    """
+    accepted = _accepted_prices(cart)
+    differences: list[_PriceDifferenceView] = []
+    for line in summary["lines"]:
+        previous = accepted.get(str(line["product"].pk))
+        if previous is not None and previous != line["unit_price"]:
+            differences.append(
+                _PriceDifferenceView(
+                    product=line["product"],
+                    previous=previous,
+                    current=line["unit_price"],
+                )
+            )
+    return differences
+
+
+def _remember_presented_prices(
+    cart: dict[str, Any],
+    summary: _CartSummaryView,
+) -> bool:
+    """Snapshot the prices this response puts on screen as the diff's "new".
+
+    Called by the render that shows the block and by the confirmation that
+    blocks on it - that one records the prices its redirect is about to show,
+    so the acceptance is always validated against what the screen says.
+
+    Args:
+        cart: The cart being rendered, mutated in place.
+        summary: The summary whose resolved prices the block displays.
+
+    Returns:
+        Whether the cart actually changed, so the caller can skip persisting
+        a session that had nothing to update.
+    """
+    prices = _reference_map(summary)
+    changed = cart.get(PRESENTED_PRICES_KEY) != prices
+    cart[PRESENTED_PRICES_KEY] = prices
+    return changed
+
+
+def _advance_accepted_prices(
+    cart: dict[str, Any],
+    summary: _CartSummaryView,
+) -> bool:
+    """Adopt the prices just shown as the cart's accepted-price reference.
+
+    This is the write the whole re-validation turns on, so it happens in
+    exactly two places: a cart render that showed no difference (the Vendor
+    saw these prices and nothing was there to object to), and the explicit
+    accept (see ``VendorConfirmSaleView``). Lines no longer in the cart drop
+    out with the map being rebuilt - but a carted line that is merely
+    *unavailable* keeps the price it was last seen at, because it is still
+    part of the sale: the moment it becomes sellable again, the price it
+    comes back at must have something to differ against, or it could
+    register an amount nobody was ever shown. The presented snapshot goes
+    with the adoption - nothing is pending once these prices are the
+    accepted ones.
+
+    Args:
+        cart: The cart being rendered or accepted, mutated in place.
+        summary: The summary whose resolved prices are being adopted.
+
+    Returns:
+        Whether the cart actually changed, for the same reason as
+        ``_remember_presented_prices``.
+    """
+    prices = _reference_map(summary)
+    accepted = _accepted_prices(cart)
+    for product in summary["unavailable"]:
+        previous = accepted.get(str(product.pk))
+        if previous is not None:
+            prices[str(product.pk)] = previous
+    changed = cart.get(ACCEPTED_PRICES_KEY) != prices or PRESENTED_PRICES_KEY in cart
+    cart[ACCEPTED_PRICES_KEY] = prices
+    cart.pop(PRESENTED_PRICES_KEY, None)
+    return changed
+
+
+def _presented_prices_still_hold(
+    cart: dict[str, Any],
+    summary: _CartSummaryView,
+) -> bool:
+    """Return whether the prices an acceptance would adopt are still current.
+
+    The accept consents to the prices the difference block showed, not to
+    whatever the price happens to be by the time the request lands. Comparing
+    the stored snapshot against the freshly resolved prices is therefore the
+    difference between honouring that consent and registering an amount
+    nobody agreed to; a cart that presented nothing fails the check, because
+    there is no consent on file to honour.
+    """
+    snapshot = _presented_prices(cart)
+    return bool(snapshot) and snapshot == _reference_map(summary)
+
+
+def _sync_price_reference(
+    request: HttpRequest,
+    summary: _CartSummaryView,
+) -> list[_PriceDifferenceView]:
+    """Reconcile the accepted-price reference with the prices about to be shown.
+
+    One decision, asked by every surface that renders the cart: a render that
+    shows a difference must not quietly adopt what it is objecting to, so it
+    records the prices it displayed (the snapshot an acceptance is validated
+    against) and leaves the reference alone; a render with nothing to object
+    to advances the reference to the prices it just showed. That is what
+    makes a difference survive the ordinary edits between arming the cart and
+    confirming it, instead of being laundered by the next fragment swap.
+
+    The cart is only written when something actually changed, so browsing a
+    cart at parity does not churn the session on every request.
+
+    Args:
+        request: The current request, whose session holds the cart.
+        summary: The summary about to be rendered.
+
+    Returns:
+        The differences to present, or an empty list when the reference was
+        advanced because nothing differed.
+    """
+    cart = _get_cart(request)
+    if cart is None:
+        return []
+    differences = _price_differences(cart, summary)
+    changed = (
+        _remember_presented_prices(cart, summary)
+        if differences
+        else _advance_accepted_prices(cart, summary)
+    )
+    if changed:
+        _set_cart(request, cart)
+    return differences
+
+
+def _render_cart(
+    request: HttpRequest,
+    summary: _CartSummaryView,
+    form: SaleLineForm | None = None,
+    status: int = 200,
+) -> HttpResponse:
+    """Render the cart fragment with its difference block, if any.
+
+    Every HTMX swap that redraws the cart goes through here, so the
+    reconciliation in ``_sync_price_reference`` happens on each of them and
+    the fragment cannot render a cart whose reference disagrees with what it
+    displays. ``status`` exists for the one caller answering an invalid form,
+    which has to keep the screen it already has rather than report success.
+    """
+    context: dict[str, Any] = {
+        "summary": summary,
+        "price_differences": _sync_price_reference(request, summary),
+    }
+    if form is not None:
+        context["form"] = form
+    return render(request, "sales/partials/cart.html", context, status=status)
+
+
 class _ProductRowView(TypedDict):
     """A sellable Product with its resolved price and current cart state."""
 
@@ -480,6 +734,12 @@ def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
         cart["items"] = {}
         cart["item_seqs"] = {}
         cart["idempotency_key"] = ""
+        # Prices are per-Client, so the accepted reference and any pending
+        # difference belong to the previous Client's resolution too: carrying
+        # them over would invent differences against the new Client's prices,
+        # or hide real ones behind the old Client's amounts (ticket 06).
+        cart.pop(ACCEPTED_PRICES_KEY, None)
+        cart.pop(PRESENTED_PRICES_KEY, None)
     cart["client_id"] = str(client.pk)
     _set_cart(request, cart)
 
@@ -579,6 +839,7 @@ class VendorSaleCreateView(View):
             "summary": summary,
             "product_form": ProductSearchForm(),
             "products": _product_rows(summary["client"], items),
+            "price_differences": _sync_price_reference(request, summary),
         }
 
 
@@ -708,6 +969,7 @@ class VendorSelectClientView(View):
             "summary": summary,
             "product_form": ProductSearchForm(),
             "products": _product_rows(summary["client"], items),
+            "price_differences": _sync_price_reference(request, summary),
         }
 
 
@@ -793,12 +1055,7 @@ class VendorAddItemView(View):
         form = SaleLineForm(request.POST)
         if not form.is_valid():
             status = 400 if not _is_htmx(request) else 200
-            return render(
-                request,
-                "sales/partials/cart.html",
-                {"summary": summary, "form": form},
-                status=status,
-            )
+            return _render_cart(request, summary, form=form, status=status)
         product = get_object_or_404(Product, pk=form.cleaned_data["product"])
         cart = _get_cart(request) or {}
         seq = form.cleaned_data["seq"]
@@ -807,21 +1064,13 @@ class VendorAddItemView(View):
             # the same line: the newer quantity already won, so this one must
             # write nothing. Rendering the current cart keeps what the Vendor
             # sees consistent with what the session holds.
-            return render(
-                request,
-                "sales/partials/cart.html",
-                {"summary": summary},
-            )
+            return _render_cart(request, summary)
         if not is_product_available_for_client(summary["client"], product):
             messages.error(
                 request,
                 "Este producto no está disponible para el cliente seleccionado.",
             )
-            return render(
-                request,
-                "sales/partials/cart.html",
-                {"summary": summary},
-            )
+            return _render_cart(request, summary)
         items = dict(cart.get("items", {}))
         delta = form.cleaned_data["delta"]
         if delta is not None:
@@ -843,7 +1092,7 @@ class VendorAddItemView(View):
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None
-        return render(request, "sales/partials/cart.html", {"summary": summary})
+        return _render_cart(request, summary)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -877,7 +1126,7 @@ class VendorRemoveItemView(View):
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None
-        return render(request, "sales/partials/cart.html", {"summary": summary})
+        return _render_cart(request, summary)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -916,6 +1165,14 @@ class VendorConfirmSaleView(View):
     (BR-006). The authoritative prices are resolved inside the service, not
     reused from the cart.
 
+    It also re-validates the *prices* (ticket 06 US 39-47): every line whose
+    accepted reference no longer matches the domain's current resolution
+    stops the confirmation, and only the explicit acceptance of the prices
+    that were shown - refused again if they moved a second time in the
+    meantime - lets it proceed. The guards above run first, so that
+    acceptance can never carry a deactivated Client or an unsellable line
+    through with it.
+
     The confirmation carries the cart's idempotency key, so a retried submit
     (double tap, refresh, flaky connection) returns the Sale already
     registered under that key rather than registering a second one and
@@ -947,6 +1204,30 @@ class VendorConfirmSaleView(View):
         if not summary["lines"]:
             messages.error(request, "Agrega al menos un producto a la venta.")
             return redirect("sales:create")
+        # Re-validation of the prices (ticket 06): the difference is decided
+        # here, against the prices the domain just resolved, and only after
+        # the Client and availability guards above - accepting a price is
+        # consent to an amount, never a waiver of anything else. An amount
+        # arriving with the request is not consulted at all; the endpoint
+        # takes the acceptance as a flag and re-resolves what it registers.
+        differences = _price_differences(cart, summary)
+        accepts_prices = request.POST.get(ACCEPT_PRICES_FIELD) == "1"
+        if differences and not (
+            accepts_prices and _presented_prices_still_hold(cart, summary)
+        ):
+            # Not accepted, or accepted against prices that moved again in
+            # the meantime: re-present the current ones and ask again rather
+            # than register an amount nobody agreed to charge.
+            if _remember_presented_prices(cart, summary):
+                _set_cart(request, cart)
+            messages.warning(request, PRICE_CHANGED_MESSAGE)
+            return redirect("sales:create")
+        if accepts_prices and _advance_accepted_prices(cart, summary):
+            # The explicit accept is the second and last way the reference
+            # moves, and it moves on the accept itself - so a registration
+            # that fails afterwards leaves the accepted prices standing and
+            # the Vendor is not asked to accept the same ones twice.
+            _set_cart(request, cart)
         items: list[SaleItemInput] = [
             {"product": line["product"], "quantity": line["quantity"]}
             for line in summary["lines"]

@@ -87,6 +87,51 @@
     {% endfor %}
   </div>
 
+  {# Shown only while a line's price differs from the one the Vendor last   #}
+  {# saw. It states the change as text (never as colour alone), lists every  #}
+  {# previous -> current pair with the total they now produce, and carries   #}
+  {# the single explicit action that accepts them and registers             #}
+  {# (ticket 06 US 39-47).                                                  #}
+  {% if price_differences %}
+  <div role="status" aria-live="polite"
+       class="bg-amber-50 rounded-lg shadow-sm border border-amber-300 mb-4">
+    <div class="px-4 py-3">
+      <h3 class="text-sm font-semibold text-amber-800">Algunos precios cambiaron</h3>
+      <p class="text-sm text-amber-700 mt-1">
+        Estos productos ya no cuestan lo que viste al armar la venta:
+      </p>
+    </div>
+    <ul class="divide-y divide-amber-200 border-t border-amber-200">
+      {% for difference in price_differences %}
+      <li class="flex items-center justify-between gap-3 px-4 py-3">
+        <span class="text-sm font-medium text-gray-900 truncate">{{ difference.product.name }}</span>
+        <span class="text-sm whitespace-nowrap">
+          <span class="text-gray-500 line-through">{{ difference.previous|money }}</span>
+          <span class="text-gray-400">&rarr;</span>
+          <span class="font-semibold text-amber-800">{{ difference.current|money }}</span>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="flex items-center justify-between gap-3 px-4 py-3 border-t border-amber-200">
+      <span class="text-sm font-semibold text-amber-800">Total actualizado</span>
+      <span class="text-lg font-bold text-gray-900">{{ summary.total|money }}</span>
+    </div>
+    <div class="px-4 pb-4">
+      {# The acceptance carries no amount at all: the endpoint re-resolves    #}
+      {# every price it registers, so this flag only says "yes, those ones".  #}
+      <form method="post" action="{% url 'sales:confirm' %}">
+        {% csrf_token %}
+        <input type="hidden" name="accept_prices" value="1">
+        <button type="submit"
+                class="w-full bg-amber-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-amber-700">
+          Registrar con estos precios
+        </button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
   <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4">
     <div class="max-w-md mx-auto flex items-center justify-between gap-4">
       <div>
@@ -95,7 +140,7 @@
       </div>
       <form method="post" action="{% url 'sales:confirm' %}">
         {% csrf_token %}
-        <button type="submit" {% if not summary.lines or summary.unavailable %}disabled{% endif %}
+        <button type="submit" {% if not summary.lines or summary.unavailable or price_differences %}disabled{% endif %}
                 class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
           Confirmar venta
         </button>
