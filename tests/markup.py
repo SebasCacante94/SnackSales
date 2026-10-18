@@ -57,6 +57,29 @@ def page_body(markup: str) -> str:
     return markup[start:close]
 
 
+def page_head(markup: str) -> str:
+    """Return the ``<head>`` region of a rendered page.
+
+    The counterpart to ``page_body``: a script belongs on exactly one side
+    of that boundary, so tests pinning *where* the Application Shell ships
+    behavior assert it against this slice and against ``page_body``, never
+    against the whole document (where both regions would match).
+
+    Args:
+        markup: A full rendered page, as returned by ``response.content``.
+
+    Returns:
+        Everything up to (but not including) the closing ``</head>`` tag.
+
+    Raises:
+        AssertionError: If the markup has no closing head tag, which means
+            the caller is not looking at a full shell page.
+    """
+    head = markup.split("</head>", 1)
+    assert len(head) == 2, "markup has no </head> to slice"
+    return head[0]
+
+
 def confirm_trigger_count(markup: str) -> int:
     """Count the confirmation triggers a screen itself renders.
 

@@ -32,7 +32,7 @@ from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, modify_sale, register_sale
-from tests.markup import confirm_trigger_count, page_body
+from tests.markup import confirm_trigger_count, page_body, page_head
 
 pytestmark = pytest.mark.django_db
 
@@ -883,6 +883,140 @@ class TestModifyProductListContent:
         content = response.content.decode()
 
         assert "Papas Retiradas" not in content
+
+
+class TestModifyScreenScriptPlacement:
+    """The modify screen ships its script inside the region HTMX swaps.
+
+    The Application Shell does not merge a response's ``<head>`` on a
+    boosted navigation (the head-support extension is not loaded), so a
+    function declared in the page's ``extra_head`` stays undefined on
+    exactly the path the Vendor uses to reach this screen - the
+    "Modificar venta" link on the sale detail. HTMX does evaluate
+    ``<script>`` tags found in swapped content, so the behavior travels
+    inside ``#main-content`` instead. This is the same defect ticket 07
+    fixed for the cart, and ADR 0009 does not claim browser-tested
+    JavaScript: these are markup assertions about *where* the script
+    lives, not about a browser running it.
+    """
+
+    def _modify_page(self, sale: Sale) -> HttpResponse:
+        """Return the modify screen rendered for the owning Vendor."""
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+        return cast(HttpResponse, response)
+
+    def _sale_for_vendor(self, vendor: User) -> Sale:
+        """Register a one-line Sale that still offers an addable Product.
+
+        The picker must be non-empty for the fragment contract test: the
+        in-sale Product is excluded from the addable list by design, so a
+        second priced Product is what makes "+ Agregar" render at all.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        in_sale = ProductFactory(name="Papas Limón")
+        addable = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, in_sale, 1500)
+        add_pricelist_item(client_obj.price_list, addable, 2000)
+        return _registered_sale(vendor, client_obj, in_sale, quantity=2)
+
+    def test_functions_should_travel_inside_main_content_and_not_in_head(
+        self,
+    ) -> None:
+        """Every function ships inside ``#main-content``, absent from the head.
+
+        This is the whole defect in one assertion pair: a boosted navigation
+        swaps only ``#main-content``, so a function outside it is a
+        ``ReferenceError`` on the Vendor's first tap on "+ Agregar", and a
+        script left in the head never runs on that path at all. The two
+        delegated listeners travel with the functions they register.
+        """
+        sale = self._sale_for_vendor(_vendor_with_create_and_view_permission())
+
+        response = self._modify_page(sale)
+        content = _content(response)
+        body = page_body(content)
+        head = page_head(content)
+
+        for function in (
+            "function formatCOP",
+            "function recalcModifyTotal",
+            "function toggleRemovedRow",
+            "function addModifyLine",
+            "function removeModifyLine",
+        ):
+            assert function in body
+            assert function not in head
+        assert "document.addEventListener('change'" in body
+        assert "document.addEventListener('input'" in body
+
+    def test_rejected_submission_should_re_render_with_the_same_functions(
+        self,
+    ) -> None:
+        """A failed POST re-renders the page with the interactivity intact.
+
+        The view answers an invalid target with the whole page (HTTP 400)
+        so the Vendor can fix the error in place; that re-render is the
+        same template region, so the script must live inside
+        ``#main-content`` there too - not only on the initial GET.
+        """
+        vendor = _vendor_with_create_and_view_permission()
+        sale = self._sale_for_vendor(vendor)
+        item = sale.items.first()
+        assert item is not None
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
+        )
+        content = _content(response)
+
+        assert response.status_code == 400
+        assert "function addModifyLine" in page_body(content)
+        assert "function addModifyLine" not in page_head(content)
+
+    def test_products_fragment_should_still_resolve_add_line_by_name(
+        self,
+    ) -> None:
+        """The swapped-in fragment keeps resolving ``addModifyLine`` by name.
+
+        ``modify_products.html`` is inserted with ``innerHTML`` and carries
+        no script of its own: its "+ Agregar" button resolves the function
+        from the window at click time. Moving the script into the content
+        region must not change that contract - the page still publishes
+        ``window.addModifyLine`` for the fragment to call.
+        """
+        vendor = _vendor_with_create_and_view_permission()
+        sale = self._sale_for_vendor(vendor)
+
+        fragment = _login_http_client().get(
+            reverse("sales:modify_products", args=[sale.pk]),
+            {"search": ""},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert fragment.status_code == 200
+        assert 'onclick="addModifyLine(' in fragment.content.decode()
+
+    def test_removal_toggle_should_stay_idempotent_by_construction(self) -> None:
+        """The delegated handlers keep their stateless, re-registrable shape.
+
+        The listeners live on ``document``, which survives the swap, so
+        every visit re-registers them and a handler may run more than once
+        for one event. That is harmless only while the effect is a pure
+        write of the current intent (the ``data-removed`` attribute) plus a
+        total recomputed from the DOM as it stands - so this pins the
+        attribute-based mechanism, and a future edit that accumulates
+        per-visit state here would have to change this markup first.
+        """
+        sale = self._sale_for_vendor(_vendor_with_create_and_view_permission())
+
+        body = page_body(_content(self._modify_page(sale)))
+
+        assert "setAttribute('data-removed'" in body
+        assert "removeAttribute('data-removed')" in body
+        # And ``addModifyLine`` re-adding the same product stays a no-op on a
+        # second run of the handler, because it refuses a row that exists.
+        assert "getElementById('added-line-'" in body
 
 
 class TestVendorCancelRequiresPermission:

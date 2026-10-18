@@ -3,92 +3,6 @@
 
 {% block title %}Modificar venta - SnackSales{% endblock %}
 
-{% block extra_head %}
-  <script>
-    // The running total is recomputed in the browser as the Vendor edits, so
-    // it must be formatted here too; otherwise the amount on screen would lose
-    // the "$ 1.250" shape as soon as a quantity changed. This mirrors the
-    // server-side ``money`` filter (dot thousands separators, "$ " prefix);
-    // it only formats the display and never touches the numeric value.
-    function formatCOP(value) {
-      var n = Math.round(Number(value) || 0);
-      return '$ ' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    }
-
-    function recalcModifyTotal() {
-      var total = 0;
-      var rows = document.querySelectorAll('.js-sale-line');
-      for (var i = 0; i < rows.length; i++) {
-        if (rows[i].getAttribute('data-removed') === '1') continue;
-        var price = parseFloat(rows[i].getAttribute('data-price')) || 0;
-        var input = rows[i].querySelector('[data-line-qty]');
-        var qty = input ? parseInt(input.value, 10) : 0;
-        if (!(qty > 0)) qty = 0;
-        total += price * qty;
-      }
-      var el = document.getElementById('modify-total');
-      if (el) el.textContent = formatCOP(total);
-    }
-
-    // A line marked for removal is not deleted from the DOM: the server has
-    // to see the checkbox to know the Vendor's intent, and the line must stay
-    // visible (struck through) so the change is reviewable before saving. It
-    // is only excluded from the running total, which is what the confirmation
-    // will actually charge.
-    function toggleRemovedRow(checkbox) {
-      var row = checkbox.closest('.js-sale-line');
-      if (!row) return;
-      if (checkbox.checked) {
-        row.setAttribute('data-removed', '1');
-        row.classList.add('bg-red-50');
-      } else {
-        row.removeAttribute('data-removed');
-        row.classList.remove('bg-red-50');
-      }
-      recalcModifyTotal();
-    }
-
-    function addModifyLine(pk, name, price) {
-      var container = document.getElementById('added-lines');
-      if (!container) return;
-      if (document.getElementById('added-line-' + pk)) return;
-      var div = document.createElement('div');
-      div.id = 'added-line-' + pk;
-      div.className = 'js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50';
-      div.setAttribute('data-price', price);
-      div.innerHTML =
-        '<div class="flex-1 min-w-0">' +
-          '<p class="font-semibold text-gray-900 truncate">' + name + '</p>' +
-          '<p class="text-sm text-gray-500">' + formatCOP(price) + ' c/u &middot; nuevo</p>' +
-        '</div>' +
-        '<label class="text-sm text-gray-500">Cant.</label>' +
-        '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
-          ' form="modify-form" data-line-qty' +
-          ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
-        '<button type="button" onclick="removeModifyLine(this)"' +
-          ' class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>';
-      container.appendChild(div);
-      recalcModifyTotal();
-    }
-
-    function removeModifyLine(btn) {
-      var row = btn.closest('.js-sale-line');
-      if (row) row.remove();
-      recalcModifyTotal();
-    }
-
-    document.addEventListener('change', function (e) {
-      if (e.target && e.target.matches('[data-line-remove]')) toggleRemovedRow(e.target);
-    });
-    document.addEventListener('input', function (e) {
-      if (e.target && e.target.matches('[data-line-qty]')) recalcModifyTotal();
-    });
-    window.addModifyLine = addModifyLine;
-    window.removeModifyLine = removeModifyLine;
-    window.recalcModifyTotal = recalcModifyTotal;
-  </script>
-{% endblock %}
-
 {% block content %}
   <div class="max-w-md mx-auto pb-32">
     <div class="flex items-center justify-between mb-4">
@@ -185,4 +99,104 @@
       </div>
     </div>
   </div>
+
+  {% comment %}
+    The whole behavior of this screen is defined here, inside
+    ``#main-content`` - the region HTMX swaps - and not in the page's
+    ``extra_head``: the shell does not merge a response's ``<head>`` on a
+    boosted navigation (the head-support extension is not loaded), so a
+    script declared there never runs when the Vendor reaches this screen
+    from the "Modificar venta" link on the sale detail. HTMX does evaluate
+    ``<script>`` tags found in swapped content
+    (``htmx.config.allowScriptTags``), so shipping the behavior with the
+    markup is what keeps it defined on every path that can render this
+    editor - the boosted arrival, the full page load, and the re-render of
+    a rejected submission. The two listeners are delegated on ``document``,
+    which survives the swap, so each visit re-registers them; they stay
+    idempotent by construction (a pure attribute write plus a total
+    recomputed from the current DOM) rather than carrying per-visit state.
+  {% endcomment %}
+  <script>
+    // The running total is recomputed in the browser as the Vendor edits, so
+    // it must be formatted here too; otherwise the amount on screen would lose
+    // the "$ 1.250" shape as soon as a quantity changed. This mirrors the
+    // server-side ``money`` filter (dot thousands separators, "$ " prefix);
+    // it only formats the display and never touches the numeric value.
+    function formatCOP(value) {
+      var n = Math.round(Number(value) || 0);
+      return '$ ' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
+    function recalcModifyTotal() {
+      var total = 0;
+      var rows = document.querySelectorAll('.js-sale-line');
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-removed') === '1') continue;
+        var price = parseFloat(rows[i].getAttribute('data-price')) || 0;
+        var input = rows[i].querySelector('[data-line-qty]');
+        var qty = input ? parseInt(input.value, 10) : 0;
+        if (!(qty > 0)) qty = 0;
+        total += price * qty;
+      }
+      var el = document.getElementById('modify-total');
+      if (el) el.textContent = formatCOP(total);
+    }
+
+    // A line marked for removal is not deleted from the DOM: the server has
+    // to see the checkbox to know the Vendor's intent, and the line must stay
+    // visible (struck through) so the change is reviewable before saving. It
+    // is only excluded from the running total, which is what the confirmation
+    // will actually charge.
+    function toggleRemovedRow(checkbox) {
+      var row = checkbox.closest('.js-sale-line');
+      if (!row) return;
+      if (checkbox.checked) {
+        row.setAttribute('data-removed', '1');
+        row.classList.add('bg-red-50');
+      } else {
+        row.removeAttribute('data-removed');
+        row.classList.remove('bg-red-50');
+      }
+      recalcModifyTotal();
+    }
+
+    function addModifyLine(pk, name, price) {
+      var container = document.getElementById('added-lines');
+      if (!container) return;
+      if (document.getElementById('added-line-' + pk)) return;
+      var div = document.createElement('div');
+      div.id = 'added-line-' + pk;
+      div.className = 'js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50';
+      div.setAttribute('data-price', price);
+      div.innerHTML =
+        '<div class="flex-1 min-w-0">' +
+          '<p class="font-semibold text-gray-900 truncate">' + name + '</p>' +
+          '<p class="text-sm text-gray-500">' + formatCOP(price) + ' c/u &middot; nuevo</p>' +
+        '</div>' +
+        '<label class="text-sm text-gray-500">Cant.</label>' +
+        '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
+          ' form="modify-form" data-line-qty' +
+          ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
+        '<button type="button" onclick="removeModifyLine(this)"' +
+          ' class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>';
+      container.appendChild(div);
+      recalcModifyTotal();
+    }
+
+    function removeModifyLine(btn) {
+      var row = btn.closest('.js-sale-line');
+      if (row) row.remove();
+      recalcModifyTotal();
+    }
+
+    document.addEventListener('change', function (e) {
+      if (e.target && e.target.matches('[data-line-remove]')) toggleRemovedRow(e.target);
+    });
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.matches('[data-line-qty]')) recalcModifyTotal();
+    });
+    window.addModifyLine = addModifyLine;
+    window.removeModifyLine = removeModifyLine;
+    window.recalcModifyTotal = recalcModifyTotal;
+  </script>
 {% endblock %}

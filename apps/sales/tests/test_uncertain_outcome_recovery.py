@@ -48,7 +48,7 @@ from apps.sales.tests.armed_cart import (
     arm_sale_cart,
 )
 from apps.sales.views import LAST_CONFIRMED_SALE_KEY, SESSION_CART_KEY
-from tests.markup import submit_button_opening_tag
+from tests.markup import page_head, submit_button_opening_tag
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -449,7 +449,7 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
         fragment_html = fragment.content.decode()
 
         assert "function confirmSubmitGuard" in screen_markup(page)
-        assert "function confirmSubmitGuard" not in page_html.split("</head>", 1)[0]
+        assert "function confirmSubmitGuard" not in page_head(page_html)
         assert "function confirmSubmitGuard" in fragment_html
         assert "function cartLineQuantity" in fragment_html
 
