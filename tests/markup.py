@@ -133,6 +133,38 @@ def submit_button_opening_tag(
     return matches[nth]
 
 
+def control_opening_tag(markup: str, label: str) -> str:
+    """Return the opening tag of the control whose visible text is ``label``.
+
+    ``submit_button_opening_tag`` addresses a ``type="submit"`` button, which
+    is enough while a screen's controls are all submits. The receipt's action
+    row mixes a submit, a plain button and a link, so the same "bind the
+    assertion to the control I named" need has to work for any of the three:
+    slicing the whole opening tag (attributes included) keeps each assertion
+    on its own control, so a bare ``'window.print()' in row`` would pass even
+    if the handler had drifted onto a different button.
+
+    Args:
+        markup: The markup to search. Pass ``page_body(...)`` for a full
+            shell page, or the raw fragment for an HTMX response, so a
+            control belonging to the shell is never the one matched.
+        label: The exact visible label of the control to find.
+
+    Returns:
+        The control's opening tag, e.g. ``<button type="button" ...>``.
+
+    Raises:
+        AssertionError: If no control carries that label, so a renamed or
+            removed action fails loudly instead of leaving the caller
+            asserting on an empty string.
+    """
+    pattern = rf"<(a|button)\b[^>]*>\s*{re.escape(label)}\s*</\1>"
+    found = re.search(pattern, markup)
+    assert found is not None, f"no control labelled {label!r} on the screen"
+    tag = found.group(0)
+    return tag[: tag.index(">") + 1]
+
+
 def export_trigger_count(markup: str) -> int:
     """Count the sales-export triggers a screen itself renders.
 

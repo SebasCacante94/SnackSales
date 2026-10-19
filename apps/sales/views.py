@@ -402,6 +402,14 @@ def _forget_last_confirmed_sale(request: HttpRequest) -> None:
     answer to a new attempt) and when it turns out to be unusable (a Sale
     that no longer exists, belongs to somebody else, or a value that is not
     an identifier at all).
+
+    "A new sale starts" means exactly two things, both deliberate: the
+    receipt's "Nueva venta" action (``VendorStartNewSaleView``, ticket 08)
+    and the birth of a cart in ``_select_client_in_cart``. Opening or
+    reloading the registration screen is neither - a GET is navigation, not
+    the Vendor declaring the previous registration finished - which is what
+    keeps the reference alive for a retry after any amount of browsing
+    (US 55).
     """
     request.session.pop(LAST_CONFIRMED_SALE_KEY, None)
     request.session.modified = True
@@ -929,6 +937,12 @@ class VendorSaleCreateView(View):
         the explanation is queued like any other message, so the shell
         renders it at the top of this very page; the workspace below then
         shows the no-client state, because there is no cart left to show.
+
+        Merely opening this screen never retires the previous registration's
+        recovery reference (ticket 08): a GET is navigation, not the Vendor
+        declaring the last sale finished. That decision lives where the rule
+        is applied - see ``_forget_last_confirmed_sale`` - and this view
+        deliberately does nothing about it.
         """
         if _drop_foreign_cart(request):
             messages.error(request, FOREIGN_CART_MESSAGE)
@@ -1459,6 +1473,57 @@ class VendorSaleCreatedView(View):
         ctx = {"sale": sale}
         ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
         return render(request, "sales/created.html", ctx)
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorStartNewSaleView(View):
+    """Close the previous registration and hand back a clean flow (US 68).
+
+    The receipt's primary "Nueva venta" action posts here instead of simply
+    linking to the registration screen, because two session facts belong to
+    the *decision* to start over rather than to arriving at a screen: the
+    in-progress cart is discarded (as ``change_client`` does it) and the
+    recovery reference ticket 07 reads back on a retried confirmation is
+    retired. Tying either to a GET would consume them on a reload or on the
+    sidebar's own navigation - navigation is not the Vendor declaring the
+    previous sale finished - so only this explicit action ends the
+    reference's life (US 55-56), and every other way into the flow keeps a
+    lost response retryable.
+
+    ``register_sale`` and its idempotency contract are untouched; this is
+    session presentation state only, no model, no migration.
+    """
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Retire the reference, discard the cart, return to the first step.
+
+        The reference goes first and unconditionally: "Nueva venta" is the
+        Vendor's own declaration about their own previous registration, and
+        it does not depend on what sits in the cart slot. The cart is a
+        different matter - it is shared session state, so it is dropped under
+        the same ownership rule every cart-modifying endpoint follows
+        (US 61-63): a cart that is not this User's is invalidated and
+        explained instead of vanishing silently. Both writes land in this one
+        response's session save, so the slot the Vendor returns to is empty
+        whichever branch produced the answer.
+
+        The foreign-cart explanation is queued as a message on the redirect
+        rather than handed back through ``_foreign_cart_response``'s partial,
+        because this endpoint's answer is always a navigation to the
+        registration screen: the created page carries no fragment target, so
+        a partial would be filtered out by the shell's
+        ``hx-select="#main-content"`` and the Vendor would see the click do
+        nothing. That is also why the action is a POST the shell boosts -
+        the form posts, the endpoint redirects, the shell swaps the whole
+        ``#main-content`` and the queued notice renders at its top, exactly
+        as the create screen's own GET delivers the same notice.
+        """
+        _forget_last_confirmed_sale(request)
+        if _drop_foreign_cart(request):
+            messages.error(request, FOREIGN_CART_MESSAGE)
+            return redirect("sales:create")
+        _clear_cart(request)
+        return redirect("sales:create")
 
 
 def _addable_products(

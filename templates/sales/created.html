@@ -4,9 +4,16 @@
 
 {% block content %}
   <div class="max-w-lg mx-auto">
-    <div class="shell-nav-actions flex items-center justify-between mb-6 no-print">
-      <a href="{% url 'sales:create' %}" class="bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm">Nueva venta</a>
-      <button onclick="window.print()" class="bg-gray-200 text-gray-700 px-4 py-3 rounded-lg hover:bg-gray-300 text-sm no-print">Imprimir</button>
+    {# The row wears .shell-nav-actions and .no-print: both classes are named in base.html's @media print block, so on paper the receipt below is all that is left. #}
+    <div class="shell-nav-actions no-print mb-6 flex flex-wrap items-center gap-3">
+      <form method="post" action="{% url 'sales:new_sale' %}" class="flex-1 min-w-[8rem]">
+        {% csrf_token %}
+        <button type="submit" class="w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">Nueva venta</button>
+      </form>
+      <button onclick="window.print()"
+              class="bg-gray-200 text-gray-700 px-4 py-3 rounded-lg hover:bg-gray-300 text-sm no-print">Imprimir</button>
+      <a href="{% url 'sales:my_sales' %}"
+         class="w-full text-center text-sm text-blue-600 hover:underline py-1">Ver en Mis ventas</a>
     </div>
 
     <div class="print-area bg-white rounded-lg shadow p-6">

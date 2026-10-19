@@ -19,6 +19,11 @@ domain ``User``, and ``client_obj`` the ``customers.Client`` entity - the
 three are kept under distinct names so none can shadow another (the
 repo-wide rule is that a ``client`` fixture must never hide Django's own
 test client).
+
+It also owns the one companion setup the ownership tests need: handing an
+armed cart to a *different* User (``with_foreign_cart``), which is the
+disturbed-session state every "a cart that is not yours" assertion starts
+from.
 """
 
 from __future__ import annotations
@@ -85,6 +90,29 @@ class ArmedSaleCart:
             The redirect the confirmation produced.
         """
         return self.http.post(reverse("sales:confirm"), fields)
+
+
+def with_foreign_cart(intruder: User, setup: ArmedSaleCart) -> HttpClient:
+    """Sign ``intruder`` in on a session handed the other user's cart.
+
+    A shared or disturbed session is what the ownership check exists for
+    (US 61-63), and the transplant reproduces it without touching the session
+    configuration: same cart contents, different authenticated user. Shared by
+    every module that needs a cart belonging to somebody else, so the setup is
+    written once rather than copied per test file (AGENTS.md section 11).
+
+    Args:
+        intruder: The User who will find the cart in their own session.
+        setup: The armed cart whose persisted cart is transplanted.
+
+    Returns:
+        The test client signed in as ``intruder``, holding ``setup``'s cart.
+    """
+    http = signed_in_as(intruder)
+    session = http.session
+    session[SESSION_CART_KEY] = setup.http.session[SESSION_CART_KEY]
+    session.save()
+    return http
 
 
 def arm_sale_cart(

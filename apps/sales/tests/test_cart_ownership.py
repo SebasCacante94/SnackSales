@@ -21,7 +21,6 @@ import uuid
 from typing import cast
 
 import pytest
-from django.test import Client as HttpClient
 from django.urls import reverse
 
 from apps.accounts.models import User
@@ -31,25 +30,11 @@ from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import default_price_list
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
-from apps.sales.tests.armed_cart import ArmedSaleCart, arm_sale_cart
+from apps.sales.tests.armed_cart import arm_sale_cart, with_foreign_cart
 from apps.sales.views import SESSION_CART_KEY
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
-
-
-def _with_foreign_cart(intruder: User, setup: ArmedSaleCart) -> HttpClient:
-    """Sign ``intruder`` in on a session handed the other user's cart.
-
-    A shared or disturbed session is what the check exists for, and the
-    transplant reproduces it without touching the session configuration:
-    same cart contents, different authenticated user.
-    """
-    http = signed_in_as(intruder)
-    session = http.session
-    session[SESSION_CART_KEY] = setup.http.session[SESSION_CART_KEY]
-    session.save()
-    return http
 
 
 class TestCartOwnership:
@@ -81,7 +66,7 @@ class TestForeignCartIsRejected:
         """
         owner = cast(User, VendorFactory())
         setup = arm_sale_cart(user=owner)
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(
             reverse("sales:add_item"),
@@ -111,7 +96,7 @@ class TestForeignCartIsRejected:
         """
         owner = cast(User, VendorFactory())
         setup = arm_sale_cart(user=owner)
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.get(reverse("sales:create"))
 
@@ -134,7 +119,7 @@ class TestForeignCartIsRejected:
         products and prices.
         """
         setup = arm_sale_cart()
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.get(reverse("sales:products"), HTTP_HX_REQUEST="true")
 
@@ -148,7 +133,7 @@ class TestForeignCartIsRejected:
     def test_another_vendor_cannot_remove_a_line(self) -> None:
         """A removal is a modification like any other: refused and dropped."""
         setup = arm_sale_cart()
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(
             reverse("sales:remove_item", args=[setup.product.pk]),
@@ -170,7 +155,7 @@ class TestForeignCartIsRejected:
         named in the answer.
         """
         setup = arm_sale_cart()
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
         other_client = ClientFactory(
             price_list=default_price_list(), business_name="Tienda El Recodo"
         )
@@ -274,7 +259,7 @@ class TestForeignCartIsRejected:
         owner = cast(User, VendorFactory())
         setup = arm_sale_cart(user=owner)
         cart_key = setup.http.session[SESSION_CART_KEY]["idempotency_key"]
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(reverse("sales:confirm"))
 
@@ -302,7 +287,7 @@ class TestForeignCartIsRejected:
         as if they had asked for it.
         """
         setup = arm_sale_cart()
-        theirs = _with_foreign_cart(cast(User, VendorFactory()), setup)
+        theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 
         response = theirs.post(reverse("sales:change_client"), HTTP_HX_REQUEST="true")
 
