@@ -27,7 +27,7 @@ Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos 
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permissions.py`, 21 codenames) y se siembra en la base por la migración `accounts.0003` (idempotente, nunca borra asignaciones existentes). Es extensible.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta de 28 codenames y se siembra en la base por las migraciones `accounts.0003` y `accounts.0006` (idempotentes, bidireccionales). Es extensible.
 _Avoid_: permiso, derecho
 
 **PermissionOverride**:
@@ -111,7 +111,7 @@ Número entero de la Sale que comienza en 1 y que el cliente de unmodified indic
 _Avoid_: concurrencia optimista, lock, revisión
 
 **Sale Cart**:
-Estado efímero del vendedor mientras arma una venta: el cliente seleccionado y las líneas con su cantidad. Vive en la sesión de Django, no existe modelo Draft ni persistencia permanente, y se pierde al cerrar el navegador. Lleva una clave de idempotencia que se invalida al confirmar, de modo que un reenvío no registre dos veces la misma venta.
+Estado efímero del vendedor mientras arma una venta: el cliente seleccionado y las líneas con su cantidad. Vive en la sesión de Django, está ligado explícitamente al usuario autenticado que lo creó (el servidor verifica la propiedad antes de modificarlo o confirmarlo), no existe modelo Draft ni persistencia permanente. Se invalida al confirmar la venta, al cambiar de cliente, ante una discrepancia de propiedad, al iniciar una nueva venta o mediante la lógica de recuperación definida para el flujo. Lleva una clave de idempotencia que se invalida al confirmar, de modo que un reenvío no registre dos veces la misma venta.
 _Avoid_: borrador, venta sin confirmar, carrito local
 
 ### Operations
@@ -121,7 +121,7 @@ Registro inmutable de operaciones sensibles. Un registro por campo modificado en
 _Avoid_: auditoría, log de auditoría
 
 **Price Resolution**:
-Proceso de determinar el precio aplicable a un Product para un Client en el momento de una Sale. Busca en la PriceList del Client; si no existe, busca en la PriceList predeterminada; si tampoco, el producto no está disponible para ese Client.
+Proceso de determinar el precio aplicable a un Product para un Client en el momento de una Sale. Busca en la PriceList del Client; si no existe, busca en la PriceList predeterminada; si tampoco, el producto no está disponible para ese Client. En el flujo de Nueva venta, se distingue entre *precio vigente (current price)* - el resuelto por el dominio en ese momento - y *precio aceptado (accepted price)* - el último precio mostrado al vendedor por línea, almacenado en el carrito de sesión. Al confirmar, se comparan ambos sin avanzar la referencia; si difieren, no se registra la venta y se muestra la diferencia por línea (anterior → nuevo) junto con el total actualizado, solicitando una reconfirmación explícita para registrar con los precios vigentes.
 _Avoid_: resolución de precio, lookup de precio
 
 ### Presentation
@@ -191,3 +191,4 @@ _Avoid_: listado de productos, gestor de productos
 - A Client's NIT and phone are optional; when provided, each must be valid (NIT: correct verification digit; phone: valid Colombian number). An invalid value rejects the save; there is no "save with warning".
 - A Client's Department and Municipality are optional but not independent: a Municipality requires a Department, and the pair must exist in DIVIPOLA. Both are stored with the catalog's own spelling.
 - A Municipality is never resolved on its own; 67 municipality names in DIVIPOLA belong to more than one Department.
+- A Vendor's **Recent clients** are, for the Nueva venta flow, up to 5 distinct active clients to whom the vendor has made their own non-cancelled sales, ordered by the most recent such sale. They are shown only when the client search box is empty and cannot include inactive clients or cancelled sales.
