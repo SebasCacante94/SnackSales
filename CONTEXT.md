@@ -139,12 +139,24 @@ Elemento de navegación en la sidebar. Contiene `codename` (permiso del catálog
 _Avoid_: item de navegación, entrada de menú
 
 **Dashboard**:
-Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users de negocio; el contenido divide en Dashboard (membresía del Group `Administrador`) y Workspace (el resto). El Superusuario técnico no usa este hub: se despacha a `/admin/` (ADR 0014). El acceso al Dashboard es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
+Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users de negocio; el contenido divide en Dashboard (membresía del Group `Administrador`) y Workspace (el resto). El Superusuario técnico no usa este hub: se despacha a `/admin/` (ADR 0014). El acceso al hub - incluida la entrada «Dashboard» de la sidebar - es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas, y un Administrador sin `sales.view_all` conserva el acceso al Dashboard. Dentro del Dashboard, cada sección de datos obedece a los permisos efectivos: sin el permiso correspondiente la sección no se calcula ni se muestra. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
 _Avoid_: home, inicio, home del admin
 
 **Workspace**:
 Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos. Se mantiene como landing page con tarjetas de acceso rápido; la sidebar complementa la navegación, no la reemplaza.
 _Avoid_: escritorio del vendedor, home del vendedor
+
+**Período del dashboard**:
+Ventana temporal que selecciona el Administrator en el Dashboard: `hoy`, `últimos 7 días` o `este mes` (predeterminado). Solo las métricas de ventas responden al período; los conteos de Clients y Products activos son instantáneos. Todos los intervalos son semiabiertos (inicio incluido, fin excluido) en `America/Bogota`, y cada período se compara con su período anterior equivalente (día calendario anterior, 7 días inmediatamente anteriores, o los días equivalentes del mes anterior según el día del mes).
+_Avoid_: filtro de fecha, rango de fechas, ventana libre
+
+**Valor promedio por venta registrada**:
+Importe total del período dividido por la cantidad de ventas registradas en ese mismo período, con la misma inclusión de estados (incluye `cancelled`). Se muestra «—» cuando no hay ventas; el redondeo es solo de presentación. Nunca significa ingreso promedio neto ni dinero recaudado.
+_Avoid_: ticket promedio, ticket medio, average ticket
+
+**Tendencia**:
+Serie diaria del importe asociado a las ventas registradas (todos los estados) que el Dashboard muestra para los períodos «Últimos 7 días» y «Este mes»; no se muestra para «Hoy». Dibujada como barras SVG generadas en servidor, con descripción accesible y una tabla de datos equivalente. No representa ingresos netos ni dinero efectivamente recaudado; los días sin ventas valen cero.
+_Avoid_: gráfico de ventas, chart, sparkline, time series
 
 **Gestión de clientes (Client Management)**:
 Superficie administrativa de gestión de Clients dentro del Application Shell (ADR 0007): listado (`customers:admin_list` → `/clientes/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante un modal HTMX (`customers:toggle_status`). Independiente de la Cartera de clientes; es la interfaz principal que reemplazó el CRUD de Django Admin para Clients (que sigue registrado solo como consola técnica, exclusiva del Superusuario técnico; ADR 0014).

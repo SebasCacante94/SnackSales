@@ -286,7 +286,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
-| `reports` | **Only** the Administrator dashboard **metrics aggregation** - figures that genuinely cross domains (sale totals + active client count + active product count) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the role gate and navigation; `reports` owns only the numbers |
+| `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts plus the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the role gate and navigation; `reports` owns only the numbers |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
@@ -300,7 +300,12 @@ app: the dashboard, which aggregates across `sales`, `customers`, and
 `products` at once. If `reports` ever needs to hold a second cross-domain
 view, that's fine; if it only ever holds the dashboard, that's fine too -
 what it must not become again is a dumping ground for single-domain reads
-that belong elsewhere.
+that belong elsewhere. (2026-10 clarification: a read query that exists
+**only to serve the dashboard** belongs in `reports` even when it touches a
+single domain's tables - e.g. the per-vendor and per-product sales
+projections of the dashboard scope extension. What remains forbidden is
+`reports` becoming a query repository for other screens; those keep their
+owning app.)
 
 Naming inside code (models, services, variables, templates, commit messages)
 follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
