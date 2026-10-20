@@ -13,7 +13,9 @@ registration on screen finished, and that act - and only that act - retires
 the recovery reference ticket 07 left behind (US 56). Opening or reloading
 the registration screen, sidebar included, is navigation and must leave the
 reference alone, so a lost response stays retryable exactly as ticket 07
-documented it (US 55).
+documented it (US 55). The same navigation must equally leave an
+in-progress cart alone: navigation decides nothing, so it discards neither
+of the two session facts the flow runs on.
 
 Everything is asserted through the Vendor sales views with the Django test
 client - the markup the screen renders, the session state it leaves behind
@@ -406,6 +408,53 @@ class TestTheActionAlsoDiscardsTheCart:
         assert "Tienda Doña Rosa" not in page
         assert "Papas Limón" not in page
         assert owner.get_full_name() not in page
+
+
+class TestPlainNavigationDiscardsNothing:
+    """Arriving at the screen is navigation, and navigation decides nothing.
+
+    The mirror of the two classes above: while the explicit POST discards
+    the cart and retires the reference, plainly opening the registration
+    screen, reloading it or following the sidebar's own entry must leave
+    both session facts exactly where they were. Each fact gets its own test
+    because a real session never holds the two at once - a cart is born by
+    the POST that picks a Client, and that POST already drops the reference
+    (ticket 08) - so the reference half is pinned by the tests above on the
+    post-registration state, and the cart half here on the armed one.
+    """
+
+    def test_navigating_to_the_screen_when_a_cart_is_armed_should_keep_it(
+        self,
+    ) -> None:
+        """Open, reload and the sidebar entry leave the cart armed (US 55).
+
+        A GET is navigation, never a decision about a sale in progress: the
+        cart's Client, lines and idempotency key must come out of the three
+        trips value for value, and the confirmation that follows must still
+        register that very sale, once. Session state first - so a cart
+        dropped by any of the three GETs fails on the spot - then behavior,
+        so a cart subtly emptied or re-keyed would fail here too.
+        """
+        setup = arm_sale_cart()
+        armed = dict(setup.cart)
+
+        setup.http.get(reverse("sales:create"))
+        setup.http.get(reverse("sales:create"))
+        page = setup.http.get(reverse("sales:create")).content.decode()
+        anchor = re.search(r'<a\b[^>]*data-nav-name="sales:create"[^>]*>', page)
+        assert anchor is not None, "the shell offers no Nueva venta entry"
+        href = re.search(r'href="([^"]+)"', anchor.group(0))
+        assert href is not None
+        setup.http.get(href.group(1))
+
+        assert setup.session[SESSION_CART_KEY] == armed
+
+        response = setup.confirm()
+        sale = Sale.objects.get()
+
+        assert response.status_code == 302
+        assert response["Location"] == reverse("sales:created", args=[sale.pk])
+        assert Sale.objects.count() == 1
 
 
 def _enforcing_client(setup: ArmedSaleCart, sale: Sale) -> HttpClient:
