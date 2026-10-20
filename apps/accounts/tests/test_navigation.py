@@ -88,13 +88,34 @@ class TestAdminModuleNav:
         # permission at all", which only a group-less user expresses.
         assert nav_items_for(UserFactory(), ADMIN_MODULE_NAV) == []
 
-    def test_listas_de_precios_module_card_still_points_to_admin(self) -> None:
-        """The dashboard grid keeps the Admin changelist; the shell item is the
-        primary surface (ADR 0009), so the two are deliberately not the same.
+    def test_clientes_module_card_points_to_admin_list(self) -> None:
+        """Client management is a shell module (ADR 0007): the module grid and
+        the sidebar converge on the custom list, not the Admin changelist.
         """
         url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
 
-        assert url_names["Listas de precios"] == ("admin:pricing_pricelist_changelist")
+        assert url_names["Clientes"] == "customers:admin_list"
+
+    def test_productos_module_card_points_to_admin_list(self) -> None:
+        """Product management is a shell module (ADR 0008): the module grid and
+        the sidebar converge on the custom list, not the Admin changelist.
+        """
+        url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
+
+        assert url_names["Productos"] == "products:admin_list"
+
+    def test_listas_de_precios_module_card_points_to_admin_list(self) -> None:
+        """The card follows the module's real surface into the shell.
+
+        This inverts the test that used to pin the deliberate divergence
+        (ADR 0009 kept the grid on the Admin changelist). ADR 0014 then made
+        Django Admin superuser-only, so that changelist answers the business
+        Administrator - the dashboard's only audience - with a 403. The grid
+        now converges with the sidebar on ``pricing:admin_list``.
+        """
+        url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
+
+        assert url_names["Listas de precios"] == "pricing:admin_list"
 
     def test_usuarios_module_card_points_to_users_list(self) -> None:
         """User management moves into the shell (ticket 03): the module grid
@@ -111,6 +132,14 @@ class TestAdminModuleNav:
         url_names = {item.label: item.url_name for item in ADMIN_MODULE_NAV}
 
         assert url_names["Auditoría"] == "audit:list"
+
+    def test_module_cards_never_point_to_django_admin(self) -> None:
+        """No card may announce a destination the Administrator cannot use.
+
+        Since ADR 0014 Django Admin is superuser-only, so an ``admin:*``
+        changelist in the grid would send this screen's audience to a 403.
+        """
+        assert all(not item.url_name.startswith("admin:") for item in ADMIN_MODULE_NAV)
 
     def test_usuario_general_holds_only_permitted_module_items(
         self, usuario_general: User

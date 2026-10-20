@@ -26,7 +26,7 @@
     <h2 class="text-lg font-bold text-gray-900 mb-3">Administraci&oacute;n</h2>
     <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
       {% for item in admin_nav %}
-      <a href="{% url item.url_name %}" {% if "admin:" in item.url_name %}hx-boost="false"{% endif %} class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
+      <a href="{% url item.url_name %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
         <span class="font-semibold text-gray-900">{{ item.label }}</span>
       </a>
       {% endfor %}

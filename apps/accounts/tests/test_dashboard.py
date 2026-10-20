@@ -14,7 +14,7 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
-from apps.accounts.models import User
+from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import ADMIN_MODULE_NAV, can_access_admin_dashboard
 from apps.accounts.tests.factories import AdministratorFactory, UserFactory
 from apps.sales.tests.factories import SaleFactory
@@ -99,6 +99,51 @@ class TestAdminDashboard:
 
         assert response.status_code == 200
         assert "Total vendido del mes" in response.content.decode()
+
+
+class TestAdminModuleGridDestinations:
+    """The module grid links to real shell screens, every one reachable.
+
+    Since ADR 0014 Django Admin is superuser-only, so a card pointing at an
+    ``admin:*`` changelist would send the business Administrator - this
+    screen's only audience - to a 403. Each destination is exercised over
+    HTTP (dashboard-extension spec seam S1), and the grid keeps following
+    effective permissions per item, never announcing a destination the
+    Administrator cannot use.
+    """
+
+    @pytest.mark.parametrize("url_name", [item.url_name for item in ADMIN_MODULE_NAV])
+    def test_module_card_url_responds_200_for_administrator(
+        self, administrador: User, url_name: str
+    ) -> None:
+        client = Client()
+        _login(client, administrador.email)
+
+        response = client.get(reverse(url_name))
+
+        assert response.status_code == 200
+
+    def test_revoked_customers_view_hides_clientes_card(
+        self, administrador: User
+    ) -> None:
+        """The grid drops a card whose permission the Administrator lost.
+
+        Asserted on the destination URL, not the label: the "Clientes
+        activos" metric card legitimately keeps the word "Clientes" (section
+        authorization is a later ticket). The revoke is recorded directly as
+        a ``UserPermissionOverride`` because the permission services only
+        manage General Users.
+        """
+        UserPermissionOverride.objects.create(
+            user=administrador,
+            permission=Permission.objects.get(codename="customers.view"),
+        )
+        client = Client()
+        _login(client, administrador.email)
+
+        response = client.get(reverse("accounts:dashboard"))
+
+        assert reverse("customers:admin_list") not in response.content.decode()
 
 
 class TestVendorWorkspace:

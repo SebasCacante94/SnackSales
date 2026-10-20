@@ -71,14 +71,19 @@ OPERATIONAL_NAV: tuple[NavItem, ...] = (
     NavItem("products.view", "Productos", "products:list", "cube"),
 )
 
+# Module grid catalog for the Administrator dashboard. Every destination is a
+# shell screen owned by the module it advertises, converging with
+# ``SIDEBAR_ADMIN_NAV``: since ADR 0014 Django Admin is superuser-only, an
+# ``admin:*`` changelist here would answer the business Administrator - this
+# grid's only audience - with a 403 (dashboard scope extension, 2026-10).
 ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
     NavItem("users.view", "Usuarios", "accounts:users_list", "user-circle"),
-    NavItem("customers.view", "Clientes", "admin:customers_client_changelist", "users"),
-    NavItem("products.view", "Productos", "admin:products_product_changelist", "cube"),
+    NavItem("customers.view", "Clientes", "customers:admin_list", "users"),
+    NavItem("products.view", "Productos", "products:admin_list", "cube"),
     NavItem(
         "price_lists.view",
         "Listas de precios",
-        "admin:pricing_pricelist_changelist",
+        "pricing:admin_list",
         "tag",
     ),
     NavItem("sales.view_all", "Ventas", "sales:admin_sales_list", "shopping-bag"),
