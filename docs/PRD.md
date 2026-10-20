@@ -66,7 +66,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Gestión de productos (alta, edición, activar/desactivar), sin categorías ni variantes jerárquicas.
 - Gestión de listas de precios, incluyendo una lista predeterminada que actúa como fallback.
 - Asignación obligatoria de una lista de precios a cada cliente.
-- Registro de ventas desde el celular: selección de cliente registrado, productos con precios resueltos automáticamente, cálculo de totales, confirmación.
+- Registro de ventas desde el celular: selección de cliente registrado (por búsqueda ampliada o entre los clientes recientes), productos con precios resueltos automáticamente, cálculo de totales, reconfirmación explícita si un precio cambió antes de confirmar, y confirmación.
 - Modificación y anulación de ventas (vendedor solo sobre las propias; administrador sobre todas), sin eliminación física de registros.
 - Generación de comprobante digital interno por cada venta (sin validez fiscal/DIAN).
 - Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
@@ -145,7 +145,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 **Restricciones:**
 - No puede crear ni editar clientes, productos, listas de precios ni usuarios.
 - No puede modificar ni anular ventas registradas por otros vendedores.
-- No tiene límite de tiempo confirmado para anular/modificar sus propias ventas (decisión abierta a revisión futura).
+- No tiene límite de tiempo para anular/modificar sus propias ventas (regla consolidada en BR-008 y en el ciclo de vida de la venta, ADR 0005; solo el negocio podría pedir revisarla).
 
 ### Cliente (tienda / puesto de comida)
 
@@ -318,6 +318,7 @@ FR-030  El sistema permite un máximo de 5 listas de precios activas a la vez (l
 FR-031  El campo NIT de un Cliente es opcional. Si se proporciona, debe tener un dígito de verificación válido según el algoritmo oficial colombiano de NIT, y el valor se almacena normalizado (solo dígitos, conservando el dígito de verificación como último dígito).
 FR-032  El campo teléfono de un Cliente es opcional. Si se proporciona, debe ser un número telefónico colombiano válido conforme al plan de numeración vigente, y el valor se almacena normalizado en formato E.164.
 FR-033  El comprobante de venta debe seguir siendo legible y fiel aunque el cliente, el producto o el vendedor cambien después de registrada la venta. Para ello, la venta congela en el momento de crearse los datos que identifican a esas personas y productos (nombre comercial, nombre completo, NIT, dirección, departamento, municipio, teléfono del cliente; nombre del vendedor; nombre y código del producto), y el comprobante se genera leyendo esas copias congeladas, no consultando las entidades actuales.
+FR-034  En el flujo de registro de ventas, el Usuario general debe ver hasta 5 clientes recientes cuando el cuadro de búsqueda está vacío: clientes activos a los que él mismo les vendió, sin contar ventas anuladas, ordenados por la venta propia más reciente y mostrando cada cliente una sola vez. Seleccionar un cliente reciente usa el mismo flujo que un resultado de búsqueda.
 ```
 
 ---
@@ -350,6 +351,7 @@ BR-022  La cantidad de una línea de venta es un entero entre 1 y 999 unidades. 
 BR-023  Anular una venta exige indicar un motivo de la lista cerrada (error al registrar, venta duplicada, el cliente rechazó el pedido, otro); el motivo "otro" exige además una nota. La anulación es irreversible en el MVP: una venta anulada queda de solo lectura y no puede modificarse.
 BR-024  Al modificar una venta, el cliente no puede cambiarse y los precios de las líneas existentes permanecen congelados; solo las líneas nuevas se valoran con el precio vigente. Se permite quitar líneas, pero la venta debe conservar al menos un producto.
 BR-025  Modificar una venta es concurrente: cada modificación se realiza sobre una copia que el sistema comprueba contra la versión de la venta al momento de guardarla. Si otra modificación se guardó primero, la segunda se rechaza indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario.
+BR-026  Al confirmar una venta, si el precio vigente de una línea difiere del último precio mostrado al vendedor para esa línea, la venta no se registra: se muestran el precio anterior y el nuevo por producto junto con el total actualizado, y solo una acción explícita del vendedor registra con los precios vigentes en ese mismo paso. La comparación se resuelve en el servidor con los precios del dominio (nunca se confían importes del navegador), y la reconfirmación no elude la validación de cliente activo ni la disponibilidad de productos.
 ```
 
 ---
@@ -526,14 +528,13 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 3. **Dependencia total de conectividad:** al no existir modo offline, una falla de red impide registrar ventas en el momento. El negocio aceptó este riesgo explícitamente por ser menos grave que los problemas de sincronización.
 4. **Sin backups confirmados:** al ser el comprobante digital la única fuente de verdad de las ventas, la ausencia de una política de backups representa un riesgo de pérdida de información crítica del negocio. Se recomienda fuertemente definir una política aunque no fue solicitada explícitamente.
 5. **Evolución futura no planificada en el modelo de datos:** si el negocio decide comercializar el software a otros negocios más adelante, podría requerir cambios estructurales significativos (aislamiento multi-tenant) no contemplados en el MVP.
-6. **Falta de límite de tiempo para modificar/anular ventas:** esto podría facilitar alteraciones tardías de información contable histórica; se documenta como decisión abierta a revisión.
+6. **Falta de límite de tiempo para modificar/anular ventas:** esto facilita alteraciones tardías de información contable histórica. Es la regla vigente consolidada (BR-008, ADR 0005), no una decisión pendiente; el negocio podría solicitar revisarla en el futuro.
 
 ---
 
 ## 18. Decisiones pendientes
 
 - Catálogo definitivo de permisos más allá de los identificados para ventas.
-- Si existe algún límite de tiempo para que un vendedor modifique/anule sus propias ventas.
 - Si el Administrador debería tener alguna restricción en operaciones críticas (no explorado en la entrevista).
 - Formato definitivo del campo "código" (prefijos) para clientes, productos y listas de precios.
 - Proveedor de correo saliente para recuperación de contraseña y futuras notificaciones.
