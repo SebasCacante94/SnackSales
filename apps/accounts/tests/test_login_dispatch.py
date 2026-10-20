@@ -117,7 +117,7 @@ class TestBothGroupsPrecedence:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "Total vendido del mes" in content
+        assert "Importe de ventas registradas (incluye anuladas)" in content
         assert "Nueva venta" not in content
 
 

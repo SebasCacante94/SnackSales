@@ -42,8 +42,8 @@ class TestAdminDashboard:
         assert response.status_code == 200
         content = response.content.decode()
         assert "Panel de administraci" in content
-        assert "Total vendido del mes" in content
-        assert "Ventas del mes" in content
+        assert "Importe de ventas registradas (incluye anuladas)" in content
+        assert "Ventas registradas (incluye anuladas)" in content
         assert "Clientes activos" in content
         assert "Productos activos" in content
 
@@ -98,7 +98,9 @@ class TestAdminDashboard:
         response = client.get(reverse("accounts:dashboard"))
 
         assert response.status_code == 200
-        assert "Total vendido del mes" in response.content.decode()
+        content = response.content.decode()
+        assert "Importe de ventas registradas (incluye anuladas)" in content
+        assert "$ 0" in content
 
 
 class TestAdminModuleGridDestinations:
@@ -171,7 +173,7 @@ class TestVendorWorkspace:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "Total vendido del mes" not in content
+        assert "Importe de ventas registradas" not in content
         assert "Clientes activos" not in content
         assert "Panel de administraci" not in content
 
@@ -208,7 +210,7 @@ class TestVendorWorkspace:
         response = client.get(reverse("accounts:dashboard"))
 
         metrics.assert_not_called()
-        assert "Total vendido del mes" not in response.content.decode()
+        assert "Importe de ventas registradas" not in response.content.decode()
 
 
 class TestHubAccessControl:

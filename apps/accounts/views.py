@@ -87,7 +87,11 @@ from apps.accounts.services import (
 )
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
-from apps.reports.services import dashboard_metrics
+from apps.reports.services import (
+    PERIOD_CHOICES,
+    dashboard_metrics,
+    resolve_period,
+)
 
 SECTION_TITLES = {
     "sales": "Ventas",
@@ -1015,6 +1019,11 @@ class DashboardView(LoginRequiredMixin, View):
     by the Ticket 12 permission state via ``nav_items_for`` - the global
     aggregates are computed only for the administrator branch, so a Vendor
     never receives metrics they are not allowed to see.
+
+    The Administrator branch also honours ``?periodo=hoy|7dias|mes``. The
+    parameter is resolved here (the closed list lives in ``reports``) and
+    handed to ``dashboard_metrics``; it never reaches the Vendor branch, so
+    sending one is not a way around the role gate.
     """
 
     login_url = "accounts:login"
@@ -1027,9 +1036,12 @@ class DashboardView(LoginRequiredMixin, View):
             "sidebar_nav": sidebar_groups_for(user),
         }
         if can_access_admin_dashboard(user):
+            period = resolve_period(request.GET.get("periodo"))
             context["active_nav"] = "accounts:dashboard"
             context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
-            context["metrics"] = dashboard_metrics()
+            context["period"] = period
+            context["period_choices"] = PERIOD_CHOICES
+            context["metrics"] = dashboard_metrics(period)
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         # The Vendor workspace is the home; no sidebar item represents it.

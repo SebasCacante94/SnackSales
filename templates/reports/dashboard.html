@@ -1,16 +1,49 @@
 {% extends "base.html" %}
+{% load money %}
 
-{% block title %}Panel de administraci&oacute;n - SnackSales{% endblock %}
+{% block title %}Panel de administración - SnackSales{% endblock %}
 
 {% block content %}
   <div class="max-w-4xl mx-auto">
+    {% comment %}
+      Period selector (dashboard extension US 16-19). Plain GET links with no
+      HTMX of their own: the window lives in ?periodo=, which is exactly what
+      a reload, the back button and a shared URL read back, so nothing here
+      can drift away from the address bar. The active period is a span rather
+      than a link - there is nowhere left to go - and it carries aria-current
+      so the reader never has to guess which window they are looking at.
+    {% endcomment %}
+    <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2 mb-6">
+      {% for choice in period_choices %}
+        {% if choice.slug == period %}
+          <span aria-current="true"
+                class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+            {{ choice.label }}
+          </span>
+        {% else %}
+          <a href="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
+             class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            {{ choice.label }}
+          </a>
+        {% endif %}
+      {% endfor %}
+    </nav>
+
+    {% comment %}
+      The two sales figures answer to the selected window and include every
+      lifecycle status, cancelled Sales included - so both labels say that
+      out loud and neither may be read as revenue actually collected. The
+      money filter is the application's single amount format ($ 1.250); an
+      empty window renders $ 0 and 0, never a blank card. The two catalog
+      counts are an instantaneous snapshot and ignore the period.
+    {% endcomment %}
     <div class="grid grid-cols-2 gap-4 mb-8">
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-        <p class="text-sm text-gray-500">Total vendido del mes</p>
-        <p class="text-2xl font-bold text-gray-900">${{ metrics.sales_total|floatformat:0 }}</p>
+        <p class="text-sm text-gray-500">Importe de ventas registradas (incluye anuladas)</p>
+        <p class="text-2xl font-bold text-gray-900">{{ metrics.sales_total|money }}</p>
       </div>
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-        <p class="text-sm text-gray-500">Ventas del mes</p>
+        <p class="text-sm text-gray-500">Ventas registradas (incluye anuladas)</p>
         <p class="text-2xl font-bold text-gray-900">{{ metrics.sales_count }}</p>
       </div>
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
@@ -23,7 +56,7 @@
       </div>
     </div>
 
-    <h2 class="text-lg font-bold text-gray-900 mb-3">Administraci&oacute;n</h2>
+    <h2 class="text-lg font-bold text-gray-900 mb-3">Administración</h2>
     <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
       {% for item in admin_nav %}
       <a href="{% url item.url_name %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">

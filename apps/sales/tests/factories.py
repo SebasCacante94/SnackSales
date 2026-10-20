@@ -43,6 +43,7 @@ class SaleFactory(DjangoModelFactory):
     total = 0
     payment_method = Sale.PaymentMethod.CASH
     version = 1
+
     client_business_name = factory.LazyAttribute(lambda o: o.client.business_name)
     client_full_name = factory.LazyAttribute(lambda o: o.client.full_name)
     client_nit = factory.LazyAttribute(lambda o: o.client.nit)
@@ -51,6 +52,31 @@ class SaleFactory(DjangoModelFactory):
     client_municipality = factory.LazyAttribute(lambda o: o.client.municipality)
     client_phone = factory.LazyAttribute(lambda o: o.client.phone)
     vendor_full_name = factory.LazyAttribute(lambda o: o.vendor.get_full_name())
+
+    @classmethod
+    def _create(cls, model_class, *args, **kwargs):
+        """Place the Sale at an explicit ``created_at`` when one is given.
+
+        ``Sale.created_at`` is ``auto_now_add``, so Django overwrites whatever
+        the constructor receives at insert time and the caller's instant would
+        silently become "now". Placement inside a window is the subject of
+        whole test classes (dashboard periods, date filters), so the factory
+        honours the instant here rather than leaving every test to write it
+        back with an ``update()`` afterwards.
+
+        Pass an aware datetime - ``tests.dates.local_instant`` builds one from
+        a business-local date - and the row lands exactly there, in memory as
+        well as in the database. Omitting ``created_at`` behaves exactly as
+        before: ``auto_now_add`` stamps it. The explicit instant costs one
+        extra UPDATE, so tests that do not care about placement should keep
+        omitting it.
+        """
+        created_at = kwargs.pop("created_at", None)
+        sale = super()._create(model_class, *args, **kwargs)
+        if created_at is not None:
+            Sale.objects.filter(pk=sale.pk).update(created_at=created_at)
+            sale.created_at = created_at
+        return sale
 
 
 class SaleItemFactory(DjangoModelFactory):
