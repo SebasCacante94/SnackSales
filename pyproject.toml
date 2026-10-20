@@ -111,6 +111,17 @@ disable_error_code = ["attr-defined", "no-untyped-call", "type-arg", "no-untyped
 module = ["factory"]
 ignore_missing_imports = true
 
+# The end-to-end flow tests at the repo root build their world through the
+# apps' factory-boy factories, which ship no type information - the same
+# reason the app test modules above carry their relaxation. Named
+# explicitly rather than as ``tests.*``, so the shared helpers
+# (``tests.markup``, ``tests.sessions``) keep full strict checking; a new
+# root E2E module that also builds fixtures through factories adds its own
+# name here.
+[[tool.mypy.overrides]]
+module = ["tests.test_vendor_new_sale_flow"]
+disable_error_code = ["no-untyped-call"]
+
 [tool.django-stubs]
 django_settings_module = "config.settings.dev"
 
