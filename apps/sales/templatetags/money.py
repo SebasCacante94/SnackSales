@@ -34,6 +34,10 @@ def format_cop(value: Price) -> str:
 
     Returns:
         The amount with the peso sign, a space and dot thousands separators,
-        e.g. ``"$ 1.250"``. No decimal part is ever produced.
+        e.g. ``"$ 1.250"``. No decimal part is ever produced. A negative amount
+        keeps its minus in front of the peso sign (``"-$ 750"``), the way a fall
+        is read - a ``"$ -750"`` would glue the sign to the number instead.
     """
-    return f"$ {normalize_price(value):,}".replace(",", ".")
+    amount = normalize_price(value)
+    sign = "-" if amount < 0 else ""
+    return f"{sign}$ {abs(amount):,}".replace(",", ".")

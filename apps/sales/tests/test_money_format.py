@@ -43,6 +43,22 @@ class TestFormatCop:
         with pytest.raises(NonIntegerPriceError):
             format_cop(1500.5)
 
+    def test_when_the_amount_is_negative_should_prefix_the_peso_sign(
+        self,
+    ) -> None:
+        """A fall reads as ``-$ 750``, never as ``$ -750``.
+
+        The dashboard's deltas are the first amounts this filter has ever been
+        asked to render below zero, and the minus belongs where the figure is
+        spoken: in front of the peso sign, with the rest of the format intact.
+        """
+        assert format_cop(-750) == "-$ 750"
+
+    def test_when_a_negative_amount_is_long_should_group_and_sign_alike(
+        self,
+    ) -> None:
+        assert format_cop(-1250000) == "-$ 1.250.000"
+
     def test_when_formatting_an_integer_should_not_mutate_it(self) -> None:
         value = 1500
         assert format_cop(value) == "$ 1.500"
