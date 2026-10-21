@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load money %}
+{% load money trend %}
 
 {% block title %}Panel de administración - SnackSales{% endblock %}
 
@@ -82,6 +82,18 @@
             </div>
             <p class="text-xs text-gray-500 mt-2">Variación vs. período anterior equivalente</p>
           </div>
+
+          {% comment %}
+            The daily trend (dashboard extension US 40-49) renders only for the
+            windowed periods, never for "hoy" - the service returns None there,
+            so the whole section disappears instead of drawing a single day. It
+            sits under the sales cards because it shares their permission gate
+            and their window: same section, same periodo, same "incluye
+            anuladas" reading of the figures.
+          {% endcomment %}
+          {% if sections.trend %}
+            {% trend_section sections.trend %}
+          {% endif %}
         {% endif %}
 
         {% if sections.clients or sections.products %}

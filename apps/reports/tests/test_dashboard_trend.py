@@ -1,0 +1,183 @@
+"""The dashboard's daily trend aggregation (seam S2).
+
+``trend_section`` answers the one question the trend chart draws: how much
+was registered on each business-local day of the selected window. It is a
+sales figure like the others - same window, same inclusion of every
+lifecycle status, and the same ``sales.view_all`` gate at the composition
+point - and it only exists where a trend can exist at all: ``hoy`` covers a
+single day, and a single point is not a trend, so the provider answers
+``None`` without issuing a query.
+
+What the chart *says* on screen is asserted in the Dashboard's HTTP suite;
+what it *computes* is asserted here.
+"""
+
+from datetime import UTC, date, timedelta
+
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
+from apps.reports.services import TrendSection, trend_section
+from apps.sales.models import Sale
+from apps.sales.tests.factories import SaleFactory
+from tests.dates import local_instant
+
+pytestmark = pytest.mark.django_db
+
+#: A pinned reference day, so bucket counts never depend on the day the
+#: suite runs: the 20th leaves "mes" a 20-day window to assert against, and
+#: the month-boundary rules are exercised with the same pinning the
+#: comparison tests use.
+TODAY = date(2026, 10, 20)
+
+
+def _trend(period: str) -> TrendSection:
+    """Compute the trend for ``period`` and insist it exists."""
+    trend = trend_section(period, today=TODAY)
+    assert trend is not None, f"{period!r} should render a trend"
+    return trend
+
+
+def _totals_by_day(trend: TrendSection) -> dict[date, int]:
+    """Return the buckets keyed by day, the shape most assertions read."""
+    return {bucket.day: bucket.total for bucket in trend.buckets}
+
+
+class TestTrendWindow:
+    """The trend covers the days the window has actually lived."""
+
+    def test_when_period_is_hoy_should_answer_no_trend_and_no_query(self) -> None:
+        """One point is not a trend, so the period itself leaves it out."""
+        SaleFactory(created_at=local_instant(TODAY), total=1250)
+
+        with CaptureQueriesContext(connection) as queries:
+            trend = trend_section("hoy", today=TODAY)
+
+        assert trend is None
+        assert len(queries) == 0
+
+    def test_when_first_day_of_the_month_should_answer_no_trend(self) -> None:
+        """On the 1st "mes" still holds one day - the same single point."""
+        first_of_month = TODAY.replace(day=1)
+        SaleFactory(created_at=local_instant(first_of_month), total=1250)
+
+        assert trend_section("mes", today=first_of_month) is None
+
+    def test_when_7dias_should_return_one_bucket_per_day_of_the_window(self) -> None:
+        """Exactly seven days: day minus six is in, day minus seven is out."""
+        SaleFactory(created_at=local_instant(TODAY), total=1250)
+        SaleFactory(created_at=local_instant(TODAY - timedelta(days=6)), total=600)
+        SaleFactory(created_at=local_instant(TODAY - timedelta(days=7)), total=999_000)
+
+        trend = _trend("7dias")
+
+        assert [bucket.day for bucket in trend.buckets] == [
+            TODAY - timedelta(days=offset) for offset in range(6, -1, -1)
+        ]
+        totals = _totals_by_day(trend)
+        assert totals[TODAY] == 1250
+        assert totals[TODAY - timedelta(days=6)] == 600
+
+    def test_when_mes_should_cover_the_first_day_through_today_only(self) -> None:
+        """Day 1..today: the month's tail is not drawn as future zero days."""
+        month_start = TODAY.replace(day=1)
+        SaleFactory(created_at=local_instant(month_start), total=700)
+        # Yesterday of the month before: outside the window, and the window
+        # is the same one the cards aggregate.
+        SaleFactory(
+            created_at=local_instant(month_start - timedelta(days=1)), total=900
+        )
+
+        trend = _trend("mes")
+
+        assert len(trend.buckets) == TODAY.day
+        assert trend.buckets[0].day == month_start
+        assert trend.buckets[-1].day == TODAY
+        assert _totals_by_day(trend)[month_start] == 700
+
+    def test_should_leave_an_explicit_zero_bucket_for_a_day_without_sales(self) -> None:
+        """A day without Sales is a bucket of zero, never a hole in the series."""
+        SaleFactory(created_at=local_instant(TODAY), total=1250)
+
+        trend = _trend("7dias")
+
+        assert [bucket.total for bucket in trend.buckets] == [0, 0, 0, 0, 0, 0, 1250]
+
+
+class TestTrendDayResolution:
+    """Buckets follow the business day, not the server's."""
+
+    def test_a_sale_at_0030_local_should_land_on_the_local_day(self) -> None:
+        """00:30 ``America/Bogota`` is 05:30 UTC of the same business day."""
+        just_after_midnight = local_instant(TODAY, hour=0, minute=30)
+        assert just_after_midnight.astimezone(UTC).hour == 5
+        SaleFactory(created_at=just_after_midnight, total=700)
+        SaleFactory(
+            created_at=local_instant(TODAY - timedelta(days=1), hour=23, minute=59),
+            total=999_000,
+        )
+
+        totals = _totals_by_day(_trend("7dias"))
+
+        assert totals[TODAY] == 700
+        assert totals[TODAY - timedelta(days=1)] == 999_000
+
+
+class TestTrendAmounts:
+    """The bucket amount is the same amount the cards show, per day."""
+
+    def test_should_include_sales_in_every_lifecycle_status(self) -> None:
+        """Every figure of this screen includes cancelled Sales alike."""
+        for status in (
+            Sale.Status.ACTIVE,
+            Sale.Status.MODIFIED,
+            Sale.Status.CANCELLED,
+        ):
+            SaleFactory(created_at=local_instant(TODAY), status=status, total=1000)
+
+        assert _totals_by_day(_trend("7dias"))[TODAY] == 3000
+
+    def test_bucket_amounts_should_be_whole_pesos(self) -> None:
+        """The type the ``money`` filter renders - an ``int``, never a float."""
+        SaleFactory(created_at=local_instant(TODAY), total=1234)
+
+        trend = _trend("7dias")
+
+        assert all(isinstance(bucket.total, int) for bucket in trend.buckets)
+        assert _totals_by_day(trend)[TODAY] == 1234
+
+    def test_peak_should_be_the_largest_daily_amount(self) -> None:
+        SaleFactory(created_at=local_instant(TODAY), total=4000)
+        SaleFactory(created_at=local_instant(TODAY - timedelta(days=1)), total=1000)
+
+        trend = _trend("7dias")
+
+        assert trend.peak == 4000
+        assert trend.has_sales is True
+
+    def test_when_the_window_is_empty_should_answer_zero_buckets(self) -> None:
+        """All zero is a computed answer, the screen's empty state - not ``None``."""
+        trend = _trend("mes")
+
+        assert [bucket.total for bucket in trend.buckets] == [0] * TODAY.day
+        assert trend.peak == 0
+        assert trend.has_sales is False
+
+
+class TestTrendQueryCost:
+    """One grouped read per window, whatever the number of Sales."""
+
+    def test_should_aggregate_the_window_in_a_single_query(self) -> None:
+        for offset in range(7):
+            for _ in range(3):
+                SaleFactory(
+                    created_at=local_instant(TODAY - timedelta(days=offset), hour=12),
+                    total=500,
+                )
+
+        with CaptureQueriesContext(connection) as queries:
+            trend = _trend("7dias")
+
+        assert len(queries) == 1
+        assert sum(bucket.total for bucket in trend.buckets) == 21 * 500

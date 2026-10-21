@@ -23,6 +23,11 @@ beside the window's count and amount it returns each figure's change against
 the equivalent previous window and the window's average per registered sale.
 They are computed inside that same aggregation, never beside it, so a change
 of window or status set can never move one figure and leave the others behind.
+The trend of daily amounts is the exception that proves the rule: it is its
+own aggregation (``trend_section``) because it draws a different shape - one
+bucket per local day - yet it shares the sales window, the sales status set
+and the sales permission, so it joins the sales surface instead of opening a
+gate of its own.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Count, Q, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -103,7 +109,9 @@ class PeriodWindows:
 #: authorization matrix (dashboard extension, US 2-5). One row per section, so
 #: a future indicator is one aggregation + one template fragment + one row here
 #: + its tests. Group names never appear here: sections read effective
-#: permissions only, and no codename is invented for them (US 14).
+#: permissions only, and no codename is invented for them (US 14). The trend
+#: is deliberately not a row of its own: it is a sales figure (US 38-44) and
+#: shares the sales gate with the cards rather than opening a new one.
 SALES_SECTION_PERMISSION = "sales.view_all"
 CLIENTS_SECTION_PERMISSION = "customers.view"
 PRODUCTS_SECTION_PERMISSION = "products.view"
@@ -173,6 +181,53 @@ class SalesSection:
 
 
 @dataclass(frozen=True)
+class DailyBucket:
+    """One local day's amount behind the trend chart.
+
+    Attributes:
+        day: The business-time-zone day the amount belongs to - never the
+            server's day, so a Sale registered at 00:30 local lands on the
+            local date.
+        total: The amount associated with the Sales registered that day, as
+            a whole number of pesos, with every lifecycle status included
+            like every other figure of this screen. A day without Sales is
+            an explicit ``0`` - never a missing bucket, which the chart
+            would draw as a gap in the series.
+    """
+
+    day: date
+    total: int
+
+
+@dataclass(frozen=True)
+class TrendSection:
+    """The daily amounts the trend chart draws for one period window.
+
+    Attributes:
+        buckets: One :class:`DailyBucket` per day the window has lived so
+            far, in chronological order. ``mes`` stops at today rather than
+            running to the month's end, and ``hoy`` never reaches this
+            point at all - a single day is not a trend.
+    """
+
+    buckets: tuple[DailyBucket, ...]
+
+    @property
+    def peak(self) -> int:
+        """The window's largest daily amount - the scale bars are drawn at.
+
+        It is ``0`` only when every bucket is zero, which is the state the
+        screen renders as the section's empty state instead of a flat chart.
+        """
+        return max((bucket.total for bucket in self.buckets), default=0)
+
+    @property
+    def has_sales(self) -> bool:
+        """Whether the window holds any amount at all (``peak > 0``)."""
+        return self.peak > 0
+
+
+@dataclass(frozen=True)
 class ClientsSection:
     """Active Clients right now: an instantaneous count, with no period.
 
@@ -208,6 +263,11 @@ class DashboardSections:
             ``customers.view``.
         products: The active Product count, or ``None`` without
             ``products.view``.
+        trend: The daily amounts behind the trend chart, or ``None`` - and
+            therefore nothing to render - when the viewer lacks
+            ``sales.view_all`` or the period holds a single day (``hoy``),
+            where there is no trend to draw. Same gate, same window, same
+            statuses as ``sales``.
 
     ``None`` means *not permitted*; a present section holding zeroes means
     *permitted but empty*. The two states must stay distinguishable on screen,
@@ -217,6 +277,7 @@ class DashboardSections:
     sales: SalesSection | None
     clients: ClientsSection | None
     products: ProductsSection | None
+    trend: TrendSection | None
 
 
 def resolve_period(raw: str | None) -> str:
@@ -356,9 +417,10 @@ def sales_section(
     <= 7 for the three section aggregations together).
 
     Every sales-derived figure of the screen answers to the same window and the
-    same ``SALES_SECTION_PERMISSION``, so this is the only aggregation the
-    composition point gates as "sales" - the trend and rankings of the later
-    dashboard tickets join this surface rather than opening gates of their own.
+    same ``SALES_SECTION_PERMISSION``. The trend of daily amounts joins that
+    same gate as its own aggregation (:func:`trend_section`) rather than
+    opening a gate of its own; the rankings of the later dashboard ticket do
+    the same.
 
     Args:
         period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
@@ -406,6 +468,65 @@ def sales_section(
     )
 
 
+def trend_section(
+    period: str = DEFAULT_PERIOD, *, today: date | None = None
+) -> TrendSection | None:
+    """Compute the daily amounts the dashboard's trend chart draws.
+
+    The trend is a sales figure like the others: the same window, the same
+    inclusion of every lifecycle status and the same
+    ``SALES_SECTION_PERMISSION`` at the composition point. It differs in one
+    rule, its own: it only exists where a trend can exist. ``hoy`` covers a
+    single day and a single point is not a trend, so the answer is ``None``
+    - and costs no query; the same happens on the first day of a month, when
+    "mes" still holds exactly one day.
+
+    Buckets cover the days the window has actually lived (``mes`` stops at
+    today, never at the month's end), each resolved in the business time
+    zone, and a day without Sales is a bucket of zero rather than a hole in
+    the series. The whole read is one grouped aggregate over an indexed
+    range: it costs a single query, and the rows it returns grow with the
+    days of the window, never with the number of Sales (dashboard query
+    budget, <= 7 for the section aggregations together).
+
+    Args:
+        period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
+            ``DEFAULT_PERIOD``.
+        today: Reference day in the business time zone, forwarded to
+            :func:`period_windows`. Defaults to the current local date; tests
+            pin it to exercise month-start cuts without freezing time.
+
+    Returns:
+        One :class:`DailyBucket` per day of the window with its amount as
+        whole pesos, or ``None`` when the window spans a single day.
+    """
+    windows = period_windows(period, today=today)
+    reference_day = today if today is not None else timezone.localdate()
+    first_day = windows.current.start.date()
+    if first_day == reference_day:
+        return None
+    rows = (
+        Sale.objects.filter(
+            created_at__gte=windows.current.start,
+            # The window ends after today: a bucket for a day that has not
+            # happened would be a zero the business has not lived yet.
+            created_at__lt=_local_midnight(reference_day + timedelta(days=1)),
+        )
+        .values(day=TruncDate("created_at", tzinfo=timezone.get_current_timezone()))
+        .annotate(day_total=Sum("total", default=0))
+        .order_by("day")
+    )
+    totals_by_day = {row["day"]: int(row["day_total"]) for row in rows}
+    buckets = tuple(
+        DailyBucket(day=day, total=totals_by_day.get(day, 0))
+        for day in (
+            first_day + timedelta(days=offset)
+            for offset in range((reference_day - first_day).days + 1)
+        )
+    )
+    return TrendSection(buckets=buckets)
+
+
 def clients_section() -> ClientsSection:
     """Count the active Clients right now, independent of any period.
 
@@ -443,12 +564,17 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
 
     Returns:
         Each section present only when its permission is effectively held.
+        The trend additionally needs a period that has one: ``hoy`` is a
+        single day, and a single point is not a trend (see
+        :func:`trend_section`).
     """
     effective = get_effective_permissions(user) if user.is_active else set()
 
     sales: SalesSection | None = None
+    trend: TrendSection | None = None
     if SALES_SECTION_PERMISSION in effective:
         sales = sales_section(period)
+        trend = trend_section(period)
 
     clients: ClientsSection | None = None
     if CLIENTS_SECTION_PERMISSION in effective:
@@ -458,4 +584,6 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
     if PRODUCTS_SECTION_PERMISSION in effective:
         products = products_section()
 
-    return DashboardSections(sales=sales, clients=clients, products=products)
+    return DashboardSections(
+        sales=sales, clients=clients, products=products, trend=trend
+    )

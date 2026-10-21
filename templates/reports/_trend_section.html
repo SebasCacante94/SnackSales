@@ -1,0 +1,51 @@
+{% load money %}
+{% comment %}
+  The dashboard's daily trend (dashboard extension US 38-44), rendered by the
+  ``trend_section`` inclusion tag because its geometry is computed rather than
+  written: bar heights and positions come from the service's buckets, and every
+  word lives here.
+
+  The chart is drawn by the server as inline SVG - no charting library and no
+  JavaScript of its own. Each day draws a value bar over a full-height column
+  track: the track is what makes a day without Sales read as an empty column
+  rather than as a gap in the series, and the line closes the drawing at the
+  baseline. Both the heading and the image label say what the bars actually are
+  - the amount associated with the Sales registered on each day, cancelled ones
+  included - exactly like the cards above, and never as revenue collected.
+
+  The equivalent table ships behind a native ``<details>``: the same numbers
+  stay in the page for a screen reader and for anyone who wants the exact day
+  amounts, without a script and without making a 31-row table the first thing
+  a phone shows.
+{% endcomment %}
+<section id="trend-section" aria-labelledby="trend-heading" class="mt-6">
+  <h2 id="trend-heading" class="text-sm font-semibold text-gray-900">Importe diario de ventas registradas (incluye anuladas)</h2>
+  {% if trend.has_sales %}
+    <p id="trend-description" class="text-sm text-gray-600 mt-1">Cada barra es el importe de las ventas registradas en un día del período, con las anuladas incluidas.</p>
+    <svg viewBox="0 0 700 140" class="w-full h-auto mt-2" role="img" aria-label="Tendencia diaria del importe de ventas registradas (incluye anuladas)" aria-describedby="trend-description" xmlns="http://www.w3.org/2000/svg">
+      {% for bar in bars %}
+      <rect x="{{ bar.x }}" y="0" width="{{ bar.width }}" height="140" fill="#e5e7eb"></rect>
+      <rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" fill="#2563eb"></rect>
+      {% endfor %}
+      <line x1="0" y1="139" x2="700" y2="139" stroke="#d1d5db" stroke-width="2"></line>
+    </svg>
+    <details class="mt-2">
+      <summary class="cursor-pointer text-sm text-blue-700">Ver los valores por día</summary>
+      <table class="mt-2 w-full text-left text-sm">
+        <thead>
+          <tr class="border-b border-gray-200">
+            <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Día</th>
+            <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for bucket in trend.buckets %}
+          <tr class="border-b border-gray-100"><th scope="row" class="py-1 pr-4 font-normal text-gray-700">{{ bucket.day|date:"d/m/Y" }}</th><td class="py-1 text-gray-900">{{ bucket.total|money }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+  {% else %}
+    <p class="text-sm text-gray-600 mt-1">No hay ventas registradas en este período, así que no hay tendencia que mostrar.</p>
+  {% endif %}
+</section>

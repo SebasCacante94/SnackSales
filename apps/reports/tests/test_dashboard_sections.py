@@ -12,7 +12,7 @@ asserted here on the typed result (and on a mock for the aggregation that must
 not run); the rendered half lives in the Dashboard's HTTP suite.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import mock
 
 import pytest
@@ -90,6 +90,49 @@ def test_sections_when_view_all_is_revoked_should_omit_sales_not_aggregate() -> 
     assert sections.products is not None
 
 
+def test_sections_when_view_all_is_revoked_should_not_aggregate_the_trend() -> None:
+    """The trend is a sales figure: it shares the gate, it opens no new one."""
+    administrator = AdministratorFactory()
+    _revoke(administrator, "sales.view_all")
+    SaleFactory(total=1250)
+
+    with mock.patch("apps.reports.services.trend_section") as trend_aggregation:
+        sections = dashboard_sections(administrator)
+
+    trend_aggregation.assert_not_called()
+    assert sections.trend is None
+
+
+def test_sections_when_the_period_holds_one_day_should_omit_the_trend() -> None:
+    """``hoy`` is a single point, so the period itself leaves the trend out.
+
+    The cards of that same period are unaffected: the window exists for
+    them whether or not a chart can be drawn over it.
+    """
+    SaleFactory(total=1250)
+
+    sections = dashboard_sections(AdministratorFactory(), "hoy")
+
+    assert sections.trend is None
+    assert sections.sales is not None
+    assert sections.sales.count == 1
+
+
+@pytest.mark.parametrize("period", ["7dias", "mes"])
+def test_sections_when_the_period_holds_a_trend_should_return_it(period: str) -> None:
+    # Pinned: on the 1st of a month "mes" holds a single day, which is no
+    # trend at all - the rule the omission test above covers - and the Sale
+    # lands inside the pinned window rather than "whenever this ran".
+    pinned = date(2026, 10, 20)
+    SaleFactory(created_at=local_instant(pinned - timedelta(days=2)), total=1250)
+
+    with mock.patch("apps.reports.services.timezone.localdate", return_value=pinned):
+        sections = dashboard_sections(AdministratorFactory(), period)
+
+    assert sections.trend is not None
+    assert sections.trend.has_sales is True
+
+
 def test_sections_when_customers_view_is_revoked_should_omit_only_clients() -> None:
     administrator = AdministratorFactory()
     _revoke(administrator, "customers.view")
@@ -154,6 +197,7 @@ def test_sections_when_user_is_inactive_should_return_no_sections() -> None:
     assert sections.sales is None
     assert sections.clients is None
     assert sections.products is None
+    assert sections.trend is None
 
 
 def test_sections_should_read_the_effective_permissions_exactly_once() -> None:
