@@ -10,6 +10,13 @@ over. Both are resolved with Django's local-time helpers (the business runs
 on ``America/Bogota``), so "Hoy" is the commercial day rather than the
 server's, and every bound is ``>= start`` / ``< end`` so adjacent windows
 touch without sharing a row.
+
+This module also owns the screen's section authorization: a single
+composition point reads the viewer's effective permissions exactly once and
+only then invokes the aggregations that viewer may see. "Section without
+permission" (never computed, nothing to render) vs "section authorized but
+without data" (computed, zeroed) is therefore a service-level distinction,
+not a template trick.
 """
 
 from __future__ import annotations
@@ -20,6 +27,8 @@ from datetime import date, datetime, time, timedelta
 from django.db.models import Count, QuerySet, Sum
 from django.utils import timezone
 
+from apps.accounts.models import User
+from apps.accounts.permissions import get_effective_permissions
 from apps.customers.models import Client
 from apps.products.models import Product
 from apps.sales.models import Sale
@@ -83,29 +92,80 @@ class PeriodWindows:
     previous: TimeWindow
 
 
+#: The permission opening each dashboard section - the screen's whole
+#: authorization matrix (dashboard extension, US 2-5). One row per section, so
+#: a future indicator is one aggregation + one template fragment + one row here
+#: + its tests. Group names never appear here: sections read effective
+#: permissions only, and no codename is invented for them (US 14).
+SALES_SECTION_PERMISSION = "sales.view_all"
+CLIENTS_SECTION_PERMISSION = "customers.view"
+PRODUCTS_SECTION_PERMISSION = "products.view"
+
+
 @dataclass(frozen=True)
-class DashboardMetrics:
-    """Aggregated figures shown on the Administrator dashboard.
+class SalesSection:
+    """The sales figures of one period window.
 
     Attributes:
-        sales_count: Number of Sales registered inside the selected window
-            (local time), in any lifecycle status - mirrors the
-            Administrator sales list, which defaults to all statuses.
-        sales_total: Sum of those Sales' totals as a whole number of pesos.
-            ``Sale.total`` is an integer COP amount (BR-021), so the sum is
-            an ``int`` too - exactly what the ``money`` filter accepts; it is
-            never a ``float``, and an empty window normalizes to ``0`` rather
-            than ``None`` so the screen always renders a figure.
-        active_clients: Clients currently not deactivated. Instantaneous: it
-            deliberately ignores the period.
-        active_products: Products currently not deactivated. Instantaneous,
-            for the same reason.
+        count: Sales registered inside the window (local time), in any
+            lifecycle status - mirrors the Administrator sales list, which
+            defaults to all statuses.
+        total: Their combined amount as a whole number of pesos. ``Sale.total``
+            is an integer COP amount (BR-021), so the sum is an ``int`` too -
+            exactly what the ``money`` filter accepts; it is never a ``float``,
+            and an empty window normalizes to ``0`` rather than ``None`` so the
+            screen always renders a figure.
     """
 
-    sales_count: int
-    sales_total: int
-    active_clients: int
-    active_products: int
+    count: int
+    total: int
+
+
+@dataclass(frozen=True)
+class ClientsSection:
+    """Active Clients right now: an instantaneous count, with no period.
+
+    Attributes:
+        count: Clients currently not deactivated, `0` when the catalog is
+            empty - present and zeroed, never absent.
+    """
+
+    count: int
+
+
+@dataclass(frozen=True)
+class ProductsSection:
+    """Active Products right now: an instantaneous count, with no period.
+
+    Attributes:
+        count: Products currently not deactivated, `0` when the catalog is
+            empty - present and zeroed, never absent.
+    """
+
+    count: int
+
+
+@dataclass(frozen=True)
+class DashboardSections:
+    """Only the sections the viewer is entitled to, decided before any query.
+
+    Attributes:
+        sales: The sales surface (count and amount), or ``None`` when the
+            viewer lacks ``sales.view_all`` - absent from the DOM, never
+            computed.
+        clients: The active Client count, or ``None`` without
+            ``customers.view``.
+        products: The active Product count, or ``None`` without
+            ``products.view``.
+
+    ``None`` means *not permitted*; a present section holding zeroes means
+    *permitted but empty*. The two states must stay distinguishable on screen,
+    which is why an empty section is an object rather than a falsy value.
+    """
+
+    sales: SalesSection | None
+    clients: ClientsSection | None
+    products: ProductsSection | None
 
 
 def resolve_period(raw: str | None) -> str:
@@ -186,20 +246,26 @@ def period_windows(period: str, *, today: date | None = None) -> PeriodWindows:
     return PeriodWindows(current=current, previous=previous)
 
 
-def dashboard_metrics(period: str = DEFAULT_PERIOD) -> DashboardMetrics:
-    """Compute the aggregated figures the dashboard renders for ``period``.
+def sales_section(period: str = DEFAULT_PERIOD) -> SalesSection:
+    """Compute the sales figures the dashboard renders for ``period``.
 
-    The sales figures follow the period's window; the catalog counts are
-    instantaneous and independent of it. Every query here is a constant
-    number of aggregate reads that does not grow with the row count
-    (dashboard query budget, <= 7).
+    The window's Sales are counted in every lifecycle status (see
+    :class:`SalesSection`); the read is a single aggregate over an indexed
+    range, so it does not grow with the row count (dashboard query budget,
+    <= 7 for the three section aggregations together).
+
+    Every sales-derived figure of the screen answers to the same window and the
+    same ``SALES_SECTION_PERMISSION``, so this is the only aggregation the
+    composition point gates as "sales" - the comparison, average, trend and
+    rankings of the later dashboard tickets join this surface rather than
+    opening gates of their own.
 
     Args:
         period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
             ``DEFAULT_PERIOD``.
 
     Returns:
-        The typed figures for that window, with money as whole pesos.
+        The count and amount for that window, with money as whole pesos.
     """
     window = period_windows(period).current
     period_sales: QuerySet[Sale] = Sale.objects.filter(
@@ -210,11 +276,62 @@ def dashboard_metrics(period: str = DEFAULT_PERIOD) -> DashboardMetrics:
         count=Count("id"),
         total=Sum("total", default=0),
     )
-    active_clients = Client.objects.filter(is_active=True).count()
-    active_products = Product.objects.filter(is_active=True).count()
-    return DashboardMetrics(
-        sales_count=aggregation["count"],
-        sales_total=aggregation["total"],
-        active_clients=active_clients,
-        active_products=active_products,
+    return SalesSection(
+        count=aggregation["count"],
+        total=aggregation["total"],
     )
+
+
+def clients_section() -> ClientsSection:
+    """Count the active Clients right now, independent of any period.
+
+    Returns:
+        The instantaneous count as an ``int``, ``0`` for an empty catalog.
+    """
+    return ClientsSection(count=Client.objects.filter(is_active=True).count())
+
+
+def products_section() -> ProductsSection:
+    """Count the active Products right now, independent of any period.
+
+    Returns:
+        The instantaneous count as an ``int``, ``0`` for an empty catalog.
+    """
+    return ProductsSection(count=Product.objects.filter(is_active=True).count())
+
+
+def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSections:
+    """Return the dashboard sections ``user`` may see for ``period``.
+
+    The screen's single composition point: it reads the viewer's effective
+    permissions **once** and decides every section before invoking any
+    aggregation, so a section without its permission costs no query and never
+    reaches the template, while a permitted section with no data comes back
+    present and zeroed. Role is deliberately not consulted here - opening the
+    hub at all is a role decision the view has already made; this only splits
+    the data inside it.
+
+    Args:
+        user: The viewing User. An inactive account holds no permissions and
+            therefore gets no sections, whatever groups it still belongs to.
+        period: The dashboard period slug; unusable values fall back to
+            ``DEFAULT_PERIOD``.
+
+    Returns:
+        Each section present only when its permission is effectively held.
+    """
+    effective = get_effective_permissions(user) if user.is_active else set()
+
+    sales: SalesSection | None = None
+    if SALES_SECTION_PERMISSION in effective:
+        sales = sales_section(period)
+
+    clients: ClientsSection | None = None
+    if CLIENTS_SECTION_PERMISSION in effective:
+        clients = clients_section()
+
+    products: ProductsSection | None = None
+    if PRODUCTS_SECTION_PERMISSION in effective:
+        products = products_section()
+
+    return DashboardSections(sales=sales, clients=clients, products=products)

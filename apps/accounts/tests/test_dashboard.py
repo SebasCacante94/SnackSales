@@ -192,14 +192,15 @@ class TestVendorWorkspace:
         assert "Nueva venta" not in content
         assert "Auditoría" not in content
 
-    @mock.patch("apps.accounts.views.dashboard_metrics")
+    @mock.patch("apps.accounts.views.dashboard_sections")
     def test_vendor_with_extra_permission_never_computes_metrics(
-        self, metrics: mock.Mock, usuario_general: User
+        self, sections: mock.Mock, usuario_general: User
     ) -> None:
         """An extra catalog permission never turns a Vendor into a metric view.
 
         The role gate decides the page before any aggregation runs, so the
-        global metrics are not even computed on the Vendor branch.
+        composition point that computes the global metrics is never even
+        reached on the Vendor branch.
         """
         usuario_general.user_permissions.add(
             *Permission.objects.filter(codename="customers.create")
@@ -209,7 +210,7 @@ class TestVendorWorkspace:
 
         response = client.get(reverse("accounts:dashboard"))
 
-        metrics.assert_not_called()
+        sections.assert_not_called()
         assert "Importe de ventas registradas" not in response.content.decode()
 
 

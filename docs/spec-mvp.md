@@ -447,7 +447,7 @@ Sale permissions are split by scope: `*_own` (a Vendor's own Sales, BR-007) belo
 
 - One post-login URL for every business-role User (`/panel/`, `accounts:dashboard`); the page is a role-aware hub: Administrator (`Administrador` Group member) vs. Vendor Workspace (`accounts/workspace.html`). The technical superuser is dispatched to `/admin/` and does not use this hub (ADR 0014).
 - Dashboard content: sale count (current month), total sales amount (current month), active Client count, active Product count, and links to the six admin modules
-- Metrics aggregate across `sales`/`customers`/`products` in `apps/reports/services.py` (`dashboard_metrics`), rendered by `accounts`' `DashboardView` into `reports/dashboard.html`
+- Metrics aggregate across `sales`/`customers`/`products` in `apps/reports/services.py`: `dashboard_sections(user, period)` is the single composition point - it reads the viewer's effective permissions once and only then invokes the section aggregations (`sales_section`, `clients_section`, `products_section`) the viewer holds - rendered by `accounts`' `DashboardView` into `reports/dashboard.html`
 - Module grid and workspace actions are permission-driven (`apps/accounts/navigation.py`: `OPERATIONAL_NAV` + `ADMIN_MODULE_NAV`, resolved via `nav_items_for`); the dashboard itself is role-gated so a Vendor with one extra permission never sees aggregate metrics
 - Current month is resolved in local time (`America/Bogota`), all Sale statuses included (matches the admin sale list default)
 - No auto-refresh via HTMX in MVP; designed for future metric additions

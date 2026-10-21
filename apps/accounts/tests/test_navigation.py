@@ -326,6 +326,39 @@ class TestSidebarGroups:
 
         assert "Ventas" not in labels
 
+    def test_dashboard_entry_survives_a_sales_view_all_revoke(
+        self, administrador: User
+    ) -> None:
+        """The hub link belongs to the role, so no revoke can remove it (US 13).
+
+        The rest of the sidebar keeps answering to effective permissions: with
+        the very same revoke, "Ventas" disappears while "Dashboard" stays -
+        one catalog, two gates.
+        """
+        UserPermissionOverride.objects.create(
+            user=administrador,
+            permission=Permission.objects.get(codename="sales.view_all"),
+        )
+
+        labels = self._flatten(sidebar_groups_for(administrador))
+
+        assert "Dashboard" in labels
+        assert "Ventas" not in labels
+        assert "Clientes" in labels
+
+    def test_dashboard_entry_should_carry_no_permission_codename(self) -> None:
+        """Role gating must be visible in the catalog, not implied by a codename.
+
+        Every other entry names the catalog permission it waits for; the
+        Dashboard entry names none, which is why ``sidebar_groups_for`` cannot
+        filter it out and no new codename exists to stand in for the role.
+        """
+        dashboard = next(
+            item for item in SIDEBAR_ADMIN_NAV if item.label == "Dashboard"
+        )
+
+        assert dashboard.codename is None
+
     def test_usuario_general_gets_flat_ungrouped_sidebar(
         self, usuario_general: User
     ) -> None:

@@ -89,7 +89,7 @@ from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.reports.services import (
     PERIOD_CHOICES,
-    dashboard_metrics,
+    dashboard_sections,
     resolve_period,
 )
 
@@ -1022,8 +1022,10 @@ class DashboardView(LoginRequiredMixin, View):
 
     The Administrator branch also honours ``?periodo=hoy|7dias|mes``. The
     parameter is resolved here (the closed list lives in ``reports``) and
-    handed to ``dashboard_metrics``; it never reaches the Vendor branch, so
-    sending one is not a way around the role gate.
+    handed to the section composition point ``dashboard_sections``, which
+    reads the viewer's effective permissions and computes only the sections
+    they may see; it never reaches the Vendor branch, so sending one is not a
+    way around the role gate.
     """
 
     login_url = "accounts:login"
@@ -1041,7 +1043,7 @@ class DashboardView(LoginRequiredMixin, View):
             context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
             context["period"] = period
             context["period_choices"] = PERIOD_CHOICES
-            context["metrics"] = dashboard_metrics(period)
+            context["sections"] = dashboard_sections(user, period)
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         # The Vendor workspace is the home; no sidebar item represents it.

@@ -34,7 +34,12 @@ class NavItem:
     """One navigation entry gated by a catalog permission.
 
     Attributes:
-        codename: The catalog permission the user must effectively hold.
+        codename: The catalog permission the user must effectively hold, or
+            ``None`` for a role-gated entry: that item renders whenever its
+            catalog was chosen for the user (and the catalog is chosen by
+            role), so no revoke can ever remove it. "Dashboard" in
+            ``SIDEBAR_ADMIN_NAV`` is the only one - the hub link belongs to
+            the role, not to a permission (dashboard extension US 13).
         label: The Spanish label shown to the user.
         url_name: Django URL name resolved with ``{% url %}`` in templates.
         icon: Heroicon name rendered as an inline SVG (static metadata, not
@@ -43,7 +48,7 @@ class NavItem:
             items.
     """
 
-    codename: str
+    codename: str | None
     label: str
     url_name: str
     icon: str = "dot"
@@ -91,16 +96,17 @@ ADMIN_MODULE_NAV: tuple[NavItem, ...] = (
 )
 
 # Sidebar catalog for administrators, grouped by category. Dashboard is a
-# role decision (``can_access_admin_dashboard``), not a permission, so its
-# codename is a stand-in that every Administrator effectively holds; the
-# item only ever renders in the admin catalog, which is selected by role.
+# role decision (``can_access_admin_dashboard``), not a permission: its
+# ``codename`` is ``None``, so no revoke - ``sales.view_all`` included - can
+# take the hub link away from an Administrator (dashboard extension US 13-14).
+# The item only ever renders in the admin catalog, which is selected by role.
 #
 # There is no "Nueva venta" or "Mis ventas" here: an Administrator holds
 # neither ``sales.create`` nor the ``sales.*_own`` codenames. Registering and
 # managing their own Sales is the Vendor's job; the Administrator reviews
 # every Sale through ``sales.view_all`` and the "Ventas" item.
 SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
-    NavItem("sales.view_all", "Dashboard", "accounts:dashboard", "home", "GENERAL"),
+    NavItem(None, "Dashboard", "accounts:dashboard", "home", "GENERAL"),
     NavItem(
         "sales.view_all", "Ventas", "sales:admin_sales_list", "shopping-bag", "VENTAS"
     ),
@@ -138,21 +144,33 @@ SIDEBAR_VENDOR_NAV: tuple[NavItem, ...] = (
 )
 
 
+def _item_is_allowed(item: NavItem, effective: set[str]) -> bool:
+    """Return whether ``item`` may be shown to a holder of ``effective``.
+
+    An entry carrying no codename is role-gated rather than permission-gated
+    (the Administrator's "Dashboard" must survive any revoke) and therefore
+    passes untouched; every other entry must name an effectively held
+    catalog permission.
+    """
+    return item.codename is None or item.codename in effective
+
+
 def nav_items_for(user: User, catalog: Sequence[NavItem]) -> list[NavItem]:
     """Return the catalog items ``user`` is allowed to see, in catalog order.
 
     The flat list feeds the Vendor workspace actions and Administrator module
     grid cards. The effective permission set is computed exactly once per
     call (instead of one ``has_permission`` query per item) and membership is
-    then a pure set lookup. ``get_effective_permissions`` already folds in
-    the superuser bypass and revoke-wins overrides; the explicit
+    then a pure set lookup; an entry carrying no codename is role-gated and
+    survives that lookup untouched. ``get_effective_permissions`` already
+    folds in the superuser bypass and revoke-wins overrides; the explicit
     ``is_active`` gate keeps an inactive or anonymous User from seeing any
     item.
     """
     if not user.is_active:
         return []
     effective = get_effective_permissions(user)
-    return [item for item in catalog if item.codename in effective]
+    return [item for item in catalog if _item_is_allowed(item, effective)]
 
 
 def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
@@ -160,10 +178,12 @@ def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
 
     Chooses the sidebar catalog by role (``can_access_admin_dashboard``:
     Administrators get the categorized catalog, everyone else the flat
-    Vendor one), filters by effective catalog permissions, groups contiguous
-    items by ``category``, and drops any group left empty after filtering.
-    The result is ready to render in the sidebar template - no further
-    permission logic belongs in the template.
+    Vendor one), filters by effective catalog permissions (an entry with no
+    codename is role-gated and passes: the Administrator's "Dashboard" must
+    survive any revoke), groups contiguous items by ``category``, and drops
+    any group left empty after filtering. The result is ready to render in
+    the sidebar template - no further permission logic belongs in the
+    template.
 
     The sidebar is never a security boundary: it only reflects capacities
     the user already holds, and the backend still enforces every URL.
@@ -174,7 +194,7 @@ def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
         SIDEBAR_ADMIN_NAV if can_access_admin_dashboard(user) else SIDEBAR_VENDOR_NAV
     )
     effective = get_effective_permissions(user)
-    allowed = [item for item in catalog if item.codename in effective]
+    allowed = [item for item in catalog if _item_is_allowed(item, effective)]
 
     groups: list[SidebarGroup] = []
     current_label: str | None = None

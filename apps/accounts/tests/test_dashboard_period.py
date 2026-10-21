@@ -153,9 +153,9 @@ class TestPeriodFigures:
 
         response = _dashboard("?periodo=hoy")
 
-        metrics = response.context["metrics"]
-        assert metrics.sales_count == 1
-        assert metrics.sales_total == 1250
+        sections = response.context["sections"]
+        assert sections.sales.count == 1
+        assert sections.sales.total == 1250
 
     def test_dashboard_when_period_is_7dias_should_count_the_last_seven_days(
         self,
@@ -166,9 +166,9 @@ class TestPeriodFigures:
 
         response = _dashboard("?periodo=7dias")
 
-        metrics = response.context["metrics"]
-        assert metrics.sales_count == 1
-        assert metrics.sales_total == 600
+        sections = response.context["sections"]
+        assert sections.sales.count == 1
+        assert sections.sales.total == 600
 
     def test_dashboard_when_period_is_mes_should_count_the_calendar_month(
         self,
@@ -182,9 +182,9 @@ class TestPeriodFigures:
 
         response = _dashboard("?periodo=mes")
 
-        metrics = response.context["metrics"]
-        assert metrics.sales_count == 1
-        assert metrics.sales_total == 2000
+        sections = response.context["sections"]
+        assert sections.sales.count == 1
+        assert sections.sales.total == 2000
 
     def test_dashboard_when_the_window_is_empty_should_render_zeroes_never_blank(
         self,
@@ -192,9 +192,9 @@ class TestPeriodFigures:
         """ "No sales" and "could not calculate" must not look the same."""
         response = _dashboard("?periodo=hoy")
 
-        metrics = response.context["metrics"]
-        assert metrics.sales_count == 0
-        assert metrics.sales_total == 0
+        sections = response.context["sections"]
+        assert sections.sales.count == 0
+        assert sections.sales.total == 0
 
         body = screen_markup(response)
         assert ">0</p>" in body
@@ -210,9 +210,9 @@ class TestPeriodFigures:
 
         response = _dashboard(f"?periodo={period}")
 
-        metrics = response.context["metrics"]
-        assert metrics.active_clients == 1
-        assert metrics.active_products == 1
+        sections = response.context["sections"]
+        assert sections.clients.count == 1
+        assert sections.products.count == 1
 
         body = screen_markup(response)
         assert "Clientes activos" in body
