@@ -30,6 +30,8 @@ pytestmark = pytest.mark.django_db
 #: reworded label must fail here, not pass because both sides moved together.
 SALES_COUNT_LABEL = "Ventas registradas (incluye anuladas)"
 SALES_AMOUNT_LABEL = "Importe de ventas registradas (incluye anuladas)"
+AVERAGE_LABEL = "Valor promedio por venta registrada (incluye anuladas)"
+COMPARISON_NOTE = "Variación vs. período anterior equivalente"
 CLIENTS_LABEL = "Clientes activos"
 PRODUCTS_LABEL = "Productos activos"
 
@@ -83,6 +85,10 @@ class TestSalesSection:
         body = screen_markup(response)
         assert SALES_COUNT_LABEL not in body
         assert SALES_AMOUNT_LABEL not in body
+        # The comparison and the average are part of that same section, so
+        # neither of them outlives it.
+        assert AVERAGE_LABEL not in body
+        assert COMPARISON_NOTE not in body
 
     def test_should_hide_sales_sections_and_their_module_card_when_revoked(
         self, administrador: User
@@ -179,6 +185,8 @@ class TestAbsentVersusEmpty:
         body = screen_markup(response)
         assert SALES_COUNT_LABEL in body
         assert SALES_AMOUNT_LABEL in body
+        assert AVERAGE_LABEL in body
+        assert COMPARISON_NOTE in body
         assert "$ 0" in body
 
     def test_unauthorized_section_should_be_absent_from_the_dom(
@@ -192,6 +200,8 @@ class TestAbsentVersusEmpty:
         body = screen_markup(response)
         assert SALES_COUNT_LABEL not in body
         assert SALES_AMOUNT_LABEL not in body
+        assert AVERAGE_LABEL not in body
+        assert COMPARISON_NOTE not in body
         assert "$ 0" not in body
 
 

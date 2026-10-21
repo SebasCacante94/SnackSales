@@ -17,14 +17,21 @@ only then invokes the aggregations that viewer may see. "Section without
 permission" (never computed, nothing to render) vs "section authorized but
 without data" (computed, zeroed) is therefore a service-level distinction,
 not a template trick.
+
+The sales surface is the one section that answers with more than one number:
+beside the window's count and amount it returns each figure's change against
+the equivalent previous window and the window's average per registered sale.
+They are computed inside that same aggregation, never beside it, so a change
+of window or status set can never move one figure and leave the others behind.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Count, QuerySet, Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -102,6 +109,37 @@ CLIENTS_SECTION_PERMISSION = "customers.view"
 PRODUCTS_SECTION_PERMISSION = "products.view"
 
 
+#: What the percentage renders when the previous window holds no figure to
+#: divide by: there is no percentage to show, and neither dividing by zero nor
+#: inventing one is an option. Presentation only, never a stored value.
+NO_PERCENT = "—"
+
+#: One decimal place, the Spanish decimal comma, and an explicit sign on every
+#: result (dashboard extension, US 35).
+_PERCENT_QUANTUM = Decimal("0.1")
+
+
+@dataclass(frozen=True)
+class SalesChange:
+    """How one sales figure moved against the equivalent previous window.
+
+    Attributes:
+        delta: Current minus previous as a whole number of Sales for the count
+            and of pesos for the amount (``Sale.total`` is integer COP, so the
+            difference is an ``int`` too). Always present, ``0`` included: the
+            screen shows the magnitude even when no percentage can be derived
+            from it.
+        percent: The movement exactly as the screen reads it - explicit sign,
+            one decimal, comma as the decimal separator (``"+33,3 %"``,
+            ``"-50,0 %"``) - or :data:`NO_PERCENT` when the previous window is
+            zero, so no division by zero is ever attempted. It is display-only
+            text and is never persisted or re-derived from the stored figure.
+    """
+
+    delta: int
+    percent: str
+
+
 @dataclass(frozen=True)
 class SalesSection:
     """The sales figures of one period window.
@@ -115,10 +153,23 @@ class SalesSection:
             exactly what the ``money`` filter accepts; it is never a ``float``,
             and an empty window normalizes to ``0`` rather than ``None`` so the
             screen always renders a figure.
+        count_change: The count's movement against the equivalent previous
+            window - the same window rules, status set and permission as
+            ``count``, because a comparison on different rules is not a
+            comparison.
+        total_change: The amount's movement against that same previous window.
+        average: The window's amount divided by the window's sale count as
+            whole pesos, rounded for display only, or ``None`` when the window
+            holds no Sales - the screen renders that as a dash rather than a
+            fabricated ``0``. Cancelled Sales are included, like every other
+            figure of this section.
     """
 
     count: int
     total: int
+    count_change: SalesChange
+    total_change: SalesChange
+    average: int | None
 
 
 @dataclass(frozen=True)
@@ -246,39 +297,112 @@ def period_windows(period: str, *, today: date | None = None) -> PeriodWindows:
     return PeriodWindows(current=current, previous=previous)
 
 
-def sales_section(period: str = DEFAULT_PERIOD) -> SalesSection:
+def _percentage_change(current: int, previous: int) -> str:
+    """Return ``current`` over ``previous`` as the signed screen percentage.
+
+    Args:
+        current: The figure of the window being displayed.
+        previous: The figure of the equivalent window before it.
+
+    Returns:
+        One decimal, comma as the decimal separator and an explicit sign
+        (``"+33,3 %"``); :data:`NO_PERCENT` when ``previous`` is ``0``, so an
+        empty previous window can never produce an infinity or a division by
+        zero.
+    """
+    if previous == 0:
+        return NO_PERCENT
+    percent = (Decimal(current - previous) * 100 / Decimal(previous)).quantize(
+        _PERCENT_QUANTUM, rounding=ROUND_HALF_UP
+    )
+    return f"{percent:+f}".replace(".", ",") + " %"
+
+
+def _sales_change(current: int, previous: int) -> SalesChange:
+    """Return one figure's movement against its equivalent previous window."""
+    return SalesChange(
+        delta=current - previous,
+        percent=_percentage_change(current, previous),
+    )
+
+
+def _average_per_sale(total: int, count: int) -> int | None:
+    """Return the amount per registered sale as whole pesos, or ``None``.
+
+    Rounding half up to a whole peso is presentation only: nothing is stored
+    back, and ``None`` (rather than ``0``) is the answer for a window with no
+    Sales, because "no average" and "a zero average" are different facts.
+    """
+    if count == 0:
+        return None
+    average = (Decimal(total) / Decimal(count)).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP
+    )
+    return int(average)
+
+
+def sales_section(
+    period: str = DEFAULT_PERIOD, *, today: date | None = None
+) -> SalesSection:
     """Compute the sales figures the dashboard renders for ``period``.
 
     The window's Sales are counted in every lifecycle status (see
-    :class:`SalesSection`); the read is a single aggregate over an indexed
-    range, so it does not grow with the row count (dashboard query budget,
+    :class:`SalesSection`), and so are the Sales of the equivalent previous
+    window this figure is compared against: the comparison and the average are
+    computed here rather than beside it, so they can never drift onto another
+    window, another status set or another permission. Both windows ride on a
+    single aggregate over an indexed range, so the comparison costs no extra
+    round trip and nothing grows with the row count (dashboard query budget,
     <= 7 for the three section aggregations together).
 
     Every sales-derived figure of the screen answers to the same window and the
     same ``SALES_SECTION_PERMISSION``, so this is the only aggregation the
-    composition point gates as "sales" - the comparison, average, trend and
-    rankings of the later dashboard tickets join this surface rather than
-    opening gates of their own.
+    composition point gates as "sales" - the trend and rankings of the later
+    dashboard tickets join this surface rather than opening gates of their own.
 
     Args:
         period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
             ``DEFAULT_PERIOD``.
+        today: Reference day in the business time zone, forwarded to
+            :func:`period_windows`. Defaults to the current local date; tests
+            pin it to exercise the comparison cuts (a month in progress
+            against its equivalent days) without freezing time.
 
     Returns:
-        The count and amount for that window, with money as whole pesos.
+        The count and amount for that window with money as whole pesos, plus
+        each figure's change against the previous window and the window's
+        average per registered sale.
     """
-    window = period_windows(period).current
-    period_sales: QuerySet[Sale] = Sale.objects.filter(
-        created_at__gte=window.start,
-        created_at__lt=window.end,
+    windows = period_windows(period, today=today)
+    in_current = Q(
+        created_at__gte=windows.current.start,
+        created_at__lt=windows.current.end,
     )
-    aggregation = period_sales.aggregate(
-        count=Count("id"),
-        total=Sum("total", default=0),
+    in_previous = Q(
+        created_at__gte=windows.previous.start,
+        created_at__lt=windows.previous.end,
     )
+    # One read over the union of the two windows, each aggregate filtered to
+    # its own side: the previous window never overlaps the current one (they
+    # are built disjoint in period_windows), so no Sale can be counted twice.
+    # The aliases deliberately avoid the ``total`` field name - Django resolves
+    # a later ``Sum("total")`` against an earlier annotation of the same name.
+    aggregation = Sale.objects.filter(in_current | in_previous).aggregate(
+        current_count=Count("id", filter=in_current),
+        current_total=Sum("total", filter=in_current, default=0),
+        previous_count=Count("id", filter=in_previous),
+        previous_total=Sum("total", filter=in_previous, default=0),
+    )
+    count: int = aggregation["current_count"]
+    total: int = aggregation["current_total"]
+    previous_count: int = aggregation["previous_count"]
+    previous_total: int = aggregation["previous_total"]
     return SalesSection(
-        count=aggregation["count"],
-        total=aggregation["total"],
+        count=count,
+        total=total,
+        count_change=_sales_change(count, previous_count),
+        total_change=_sales_change(total, previous_total),
+        average=_average_per_sale(total, count),
     )
 
 

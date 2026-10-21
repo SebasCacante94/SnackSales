@@ -66,6 +66,28 @@ def _active_period_label(body: str) -> str:
     return match.group("label")
 
 
+def _card_value(body: str, label: str) -> str:
+    """Return the figure rendered right under a metric card's own label.
+
+    The cards read as a label paragraph followed by the figure, so slicing
+    that pair keeps an assertion bound to one card: a page carrying three
+    figures cannot answer "is the average a dash?" with a bare substring that
+    any other card's value would satisfy.
+    """
+    match = re.search(
+        rf"{re.escape(label)}</p>\s*<p[^>]*>(?P<value>[^<]+?)</p>",
+        body,
+    )
+    assert match is not None, f"no metric card labelled {label!r}"
+    return match.group("value")
+
+
+#: Written out rather than imported from the service: a renamed or reworded
+#: label must fail here, not pass because both sides moved together.
+AVERAGE_LABEL = "Valor promedio por venta registrada (incluye anuladas)"
+COMPARISON_NOTE = "Variación vs. período anterior equivalente"
+
+
 class TestPeriodFallback:
     """A stale or hand-edited link keeps answering 200 with "Este mes"."""
 
@@ -243,6 +265,87 @@ class TestMetricCopy:
         assert "Ventas del mes" not in body
 
 
+class TestComparisonWithThePreviousPeriod:
+    """Each sales card states its movement against the equivalent window."""
+
+    def test_dashboard_should_render_the_delta_and_the_signed_percent(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+        SaleFactory(created_at=local_instant(today), total=750)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=500)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        # Count: 2 today against 1 yesterday.
+        assert "+1 · +100,0 %" in body
+        # Amount: 2000 against 500, printed with the application's money format.
+        assert "+$ 1.500 · +300,0 %" in body
+
+    def test_dashboard_should_render_a_negative_delta_with_its_sign(self) -> None:
+        """A fall reads as a fall in text, never by colour or icon (US 61)."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=250)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        assert "-$ 750 · -75,0 %" in body
+        # One Sale against one Sale: the count did not move at all.
+        assert "0 · +0,0 %" in body
+
+    def test_dashboard_when_the_previous_period_is_empty_should_render_a_dash(
+        self,
+    ) -> None:
+        """No previous figure means no percentage - and the delta still shows."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        assert "+1 · —" in body
+        assert "+$ 1.250 · —" in body
+
+    def test_dashboard_should_name_what_the_comparison_compares(self) -> None:
+        body = screen_markup(_dashboard("?periodo=mes"))
+
+        assert COMPARISON_NOTE in body
+
+
+class TestAverageFigure:
+    """The average is its own figure, with the label that keeps it honest."""
+
+    def test_dashboard_should_render_the_average_of_the_period(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today), total=1500)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        assert AVERAGE_LABEL in body
+        assert _card_value(body, AVERAGE_LABEL) == "$ 1.250"
+
+    def test_dashboard_when_there_are_no_sales_should_render_a_dash(self) -> None:
+        """No sales is not a zero average: the card says so with a dash."""
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        assert _card_value(body, AVERAGE_LABEL) == "—"
+        # The rest of the empty period stays a figure, never a blank card.
+        assert "$ 0" in body
+        assert (
+            _card_value(body, "Importe de ventas registradas (incluye anuladas)")
+            == "$ 0"
+        )
+
+    def test_dashboard_average_should_ignore_the_previous_window(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=9000)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        assert _card_value(body, AVERAGE_LABEL) == "$ 1.000"
+
+
 class TestPeriodDoesNotBreachTheRoleGate:
     """The parameter is data, never an alternative entrance."""
 
@@ -258,3 +361,7 @@ class TestPeriodDoesNotBreachTheRoleGate:
         assert "Nueva venta" in body
         assert "Importe de ventas registradas" not in body
         assert "Período de las métricas" not in body
+        # The comparison and the average are sales figures too: they never
+        # reach a screen that computes no sales figures at all.
+        assert AVERAGE_LABEL not in body
+        assert COMPARISON_NOTE not in body

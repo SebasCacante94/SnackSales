@@ -42,21 +42,45 @@
           </nav>
 
           {% comment %}
-            The two sales figures answer to the selected window and include every
+            The sales figures answer to the selected window and include every
             lifecycle status, cancelled Sales included - so both labels say that
             out loud and neither may be read as revenue actually collected. The
             money filter is the application's single amount format ($ 1.250); an
             empty window renders $ 0 and 0, never a blank card.
+
+            Each figure also carries its movement against the equivalent
+            previous window (dashboard extension US 32-37): the absolute delta
+            always, then the signed percentage, which becomes the same dash
+            when the previous window holds no figure to divide by - never an
+            invented percentage. Both halves are text, so no colour or icon is
+            asked to carry the meaning (US 61); the plus sign is written out
+            here because nothing else prints one, while the minus already comes
+            from the figure (and, for the amount, from the money filter). The
+            average is a figure of its own: rounded for display, and a dash
+            rather than a zero when the window has no Sales at all.
           {% endcomment %}
-          <div class="grid grid-cols-2 gap-4">
-            <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <p class="text-sm text-gray-500">Importe de ventas registradas (incluye anuladas)</p>
-              <p class="text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
+          <div>
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+                <p class="text-sm text-gray-500">Importe de ventas registradas (incluye anuladas)</p>
+                <p class="text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
+                <p class="text-sm text-gray-600">
+                  {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent }}
+                </p>
+              </div>
+              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+                <p class="text-sm text-gray-500">Ventas registradas (incluye anuladas)</p>
+                <p class="text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
+                <p class="text-sm text-gray-600">
+                  {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent }}
+                </p>
+              </div>
+              <div class="col-span-2 md:col-span-1 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+                <p class="text-sm text-gray-500">Valor promedio por venta registrada (incluye anuladas)</p>
+                <p class="text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
+              </div>
             </div>
-            <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-              <p class="text-sm text-gray-500">Ventas registradas (incluye anuladas)</p>
-              <p class="text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
-            </div>
+            <p class="text-xs text-gray-500 mt-2">Variación vs. período anterior equivalente</p>
           </div>
         {% endif %}
 
