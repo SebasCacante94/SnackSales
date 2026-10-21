@@ -14,14 +14,14 @@ from typing import cast
 from unittest import mock
 
 import pytest
-from django.contrib.auth.models import Permission
 from django.http import HttpResponse
 from django.urls import reverse
 
-from apps.accounts.models import User, UserPermissionOverride
+from apps.accounts.models import User
 from apps.accounts.tests.factories import AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
+from tests.permissions import revoke_permission
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -40,19 +40,6 @@ def _dashboard(user: User, query: str = "") -> HttpResponse:
     """GET ``/panel/`` as ``user``, with ``query`` appended to the URL."""
     http = signed_in_as(user)
     return cast("HttpResponse", http.get(f"{reverse('accounts:dashboard')}{query}"))
-
-
-def _revoke(user: User, codename: str) -> None:
-    """Record a revoke directly against the catalog permission.
-
-    The permission services only manage General Users, so an Administrator's
-    revoke has always been expressed as a ``UserPermissionOverride`` row in
-    this suite (dashboard and navigation tests alike).
-    """
-    UserPermissionOverride.objects.create(
-        user=user,
-        permission=Permission.objects.get(codename=codename),
-    )
 
 
 def _module_grid(markup: str) -> str:
@@ -74,7 +61,7 @@ class TestSalesSection:
         self, sales_aggregation: mock.Mock, administrador: User
     ) -> None:
         """Absence happens before the query, not after it (US 3)."""
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
 
         response = _dashboard(administrador)
 
@@ -99,7 +86,7 @@ class TestSalesSection:
         is also the sidebar's "Ventas" entry, and a whole-page check could not
         tell a missing card from a missing nav item.
         """
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
 
         body = screen_markup(_dashboard(administrador))
 
@@ -111,7 +98,7 @@ class TestSalesSection:
         self, administrador: User
     ) -> None:
         """A sales revoke must not take the rest of the screen down with it."""
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
@@ -136,7 +123,7 @@ class TestCatalogSections:
     def test_should_hide_exactly_the_clients_card_when_customers_view_is_revoked(
         self, administrador: User
     ) -> None:
-        _revoke(administrador, "customers.view")
+        revoke_permission(administrador, "customers.view")
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
@@ -152,7 +139,7 @@ class TestCatalogSections:
     def test_should_hide_exactly_the_products_card_when_products_view_is_revoked(
         self, administrador: User
     ) -> None:
-        _revoke(administrador, "products.view")
+        revoke_permission(administrador, "products.view")
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
@@ -192,7 +179,7 @@ class TestAbsentVersusEmpty:
     def test_unauthorized_section_should_be_absent_from_the_dom(
         self, administrador: User
     ) -> None:
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
 
         response = _dashboard(administrador)
 
@@ -212,7 +199,7 @@ class TestPeriodSelector:
         self, administrador: User
     ) -> None:
         """No sales section means every chip would be a no-op (dead markup)."""
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
 
         body = screen_markup(_dashboard(administrador))
 
@@ -231,7 +218,7 @@ class TestSidebarDashboardEntryIsRoleGated:
     """The hub link belongs to the role; every other entry to its permission."""
 
     def test_should_survive_a_sales_view_all_revoke(self, administrador: User) -> None:
-        _revoke(administrador, "sales.view_all")
+        revoke_permission(administrador, "sales.view_all")
 
         content = _dashboard(administrador).content.decode()
 

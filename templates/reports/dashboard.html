@@ -94,6 +94,21 @@
           {% if sections.trend %}
             {% trend_section sections.trend %}
           {% endif %}
+
+          {% comment %}
+            The two rankings (dashboard extension US 45-50) are sales figures
+            wearing an order, so they sit under the cards with the same gate,
+            the same window and the same "incluye anuladas" reading. Each one
+            is a fragment of its own, included with its section: the service
+            decides whether the section exists at all, so a viewer without
+            ``sales.view_all`` never sees a heading either.
+          {% endcomment %}
+          {% if sections.vendor_ranking %}
+            {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}
+          {% endif %}
+          {% if sections.product_ranking %}
+            {% include "reports/_product_ranking_section.html" with section=sections.product_ranking %}
+          {% endif %}
         {% endif %}
 
         {% if sections.clients or sections.products %}

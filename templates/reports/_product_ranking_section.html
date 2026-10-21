@@ -1,0 +1,49 @@
+{% load money %}
+{% comment %}
+  The dashboard's product ranking (dashboard extension US 48-50), one fragment
+  for one section: the heading, the rows and the empty state live here, and
+  the numbers come from the service.
+
+  The rows are the window's products by units, with the amount and the name
+  as the tie-breakers, and every lifecycle status included - so the heading
+  says "registradas" and never "ingresos", the same honesty the cards above
+  keep. Units are whole units and the amount is the money filter's amount.
+
+  There is no link to a sales list filtered by a product: the system has no
+  such filter, and a link that pretends otherwise opens a list nobody
+  filtered. The only way out of a row is the catalog, and only for a viewer
+  holding ``products.view`` - the service decides that, and a row without
+  the permission renders as plain text.
+{% endcomment %}
+<section id="product-ranking-section" aria-labelledby="product-ranking-heading" class="mt-6">
+  <h2 id="product-ranking-heading" class="text-sm font-semibold text-gray-900">Top 5 de productos por unidades en ventas registradas (incluye anuladas)</h2>
+  {% if section.rows %}
+    <p class="text-sm text-gray-600 mt-1">Unidades e importe de las ventas registradas de cada producto en el período, con las anuladas incluidas.</p>
+    <table class="mt-2 w-full text-left text-sm">
+      <thead>
+        <tr class="border-b border-gray-200">
+          <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Producto</th>
+          <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Unidades</th>
+          <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in section.rows %}
+        <tr class="border-b border-gray-100">
+          <th scope="row" class="py-1 pr-4 font-normal text-gray-700">
+            {% if section.can_view_catalog %}
+              <a href="{% url 'products:admin_list' %}" class="text-blue-700 hover:underline">{{ row.product.name }}</a>
+            {% else %}
+              {{ row.product.name }}
+            {% endif %}
+          </th>
+          <td class="py-1 text-gray-900">{{ row.units }}</td>
+          <td class="py-1 text-gray-900">{{ row.total|money }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="text-sm text-gray-600 mt-1">No hay ventas registradas en este período, así que no hay productos en el ranking.</p>
+  {% endif %}
+</section>

@@ -28,6 +28,15 @@ own aggregation (``trend_section``) because it draws a different shape - one
 bucket per local day - yet it shares the sales window, the sales status set
 and the sales permission, so it joins the sales surface instead of opening a
 gate of its own.
+
+The two rankings are the same story once more: each is its own aggregation
+(``vendor_ranking_section``, ``product_ranking_section``) because each draws
+a different shape - a short ordered list - yet both ride on the sales window,
+the sales status set and the sales permission. What they add is the one
+thing the cards cannot offer: an order, and a way out of the screen. The
+vendor rows point at the Administrator's sales list, filtered by the vendor
+and by the very window on screen; the product rows point at the catalog,
+because no product filter exists and none may be invented.
 """
 
 from __future__ import annotations
@@ -125,6 +134,12 @@ NO_PERCENT = "—"
 #: One decimal place, the Spanish decimal comma, and an explicit sign on every
 #: result (dashboard extension, US 35).
 _PERCENT_QUANTUM = Decimal("0.1")
+
+#: How many rows each ranking shows. A ranking that listed every vendor of
+#: the period would be a list, not a ranking: the point of a top 5 is that it
+#: is short enough to be read at a glance - and that the rows below it are
+#: the ones the business asks about.
+RANKING_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -252,6 +267,82 @@ class ProductsSection:
 
 
 @dataclass(frozen=True)
+class VendorRankingRow:
+    """One vendor of the window, with the amount they registered.
+
+    Attributes:
+        vendor: The User who registered the Sales. Any account can be a
+            vendor - the Administrator may register Sales too - so the
+            ranking ranks whoever sold, never whoever holds a role.
+        total: The amount of their Sales inside the window, as whole pesos
+            and with every lifecycle status included, like every other
+            figure of this screen.
+        filterable: Whether the row may carry the link to the sales list.
+            It is ``False`` for a deactivated vendor: the list's vendor
+            filter only accepts active users, so such a link would open
+            the list *unfiltered* - a link that looks like a filter and is
+            not one.
+    """
+
+    vendor: User
+    total: int
+    filterable: bool
+
+
+@dataclass(frozen=True)
+class VendorRankingSection:
+    """The vendors of one period window, in ranking order.
+
+    Attributes:
+        rows: The ranked vendors, at most :data:`RANKING_LIMIT` of them.
+        date_from: The first day the window shows - the ``date_from`` the
+            deep link to the sales list carries.
+        date_to: The last day the window shows, never after today: the
+            sales list's filter form refuses a date in the future, so a
+            link carrying one would be refused by the very screen it
+            points at.
+    """
+
+    rows: tuple[VendorRankingRow, ...]
+    date_from: date
+    date_to: date
+
+
+@dataclass(frozen=True)
+class ProductRankingRow:
+    """One product of the window, with its units and its amount.
+
+    Attributes:
+        product: The Product. A deactivated Product stays in the ranking
+            when it sold inside the window: the ranking reports what
+            moved, not what the catalog offers today.
+        units: The units registered in the window, over every line of
+            every Sale in it.
+        total: The amount of those lines, as whole pesos.
+    """
+
+    product: Product
+    units: int
+    total: int
+
+
+@dataclass(frozen=True)
+class ProductRankingSection:
+    """The products of one period window, in ranking order.
+
+    Attributes:
+        rows: The ranked products, at most :data:`RANKING_LIMIT` of them.
+        can_view_catalog: Whether the rows may offer the link to the
+            product catalog. It answers to ``products.view`` - a different
+            permission from the one that opens the section - so it travels
+            with the section it belongs to instead of gating it.
+    """
+
+    rows: tuple[ProductRankingRow, ...]
+    can_view_catalog: bool
+
+
+@dataclass(frozen=True)
 class DashboardSections:
     """Only the sections the viewer is entitled to, decided before any query.
 
@@ -268,6 +359,12 @@ class DashboardSections:
             ``sales.view_all`` or the period holds a single day (``hoy``),
             where there is no trend to draw. Same gate, same window, same
             statuses as ``sales``.
+        vendor_ranking: The window's top vendors, or ``None`` without
+            ``sales.view_all``. Same gate, same window and same statuses as
+            ``sales``: it is a sales figure wearing an order.
+        product_ranking: The window's top products, or ``None`` without
+            ``sales.view_all``. Same gate, same window and same statuses as
+            ``sales``.
 
     ``None`` means *not permitted* - or, for ``trend`` only, *nothing to
     draw*: a single-day period has no trend by definition, and computing one
@@ -281,6 +378,8 @@ class DashboardSections:
     clients: ClientsSection | None
     products: ProductsSection | None
     trend: TrendSection | None
+    vendor_ranking: VendorRankingSection | None
+    product_ranking: ProductRankingSection | None
 
 
 def resolve_period(raw: str | None) -> str:
@@ -548,6 +647,147 @@ def products_section() -> ProductsSection:
     return ProductsSection(count=Product.objects.filter(is_active=True).count())
 
 
+def _aggregate(row: object, alias: str) -> int:
+    """Read the aggregate Django attached to a row, as a whole number.
+
+    ``annotate()`` sets the aggregate as an instance attribute on every row
+    it materializes: the row *is* the projection of its group. The type
+    stubs do not describe those attributes, so the read is deliberately
+    untyped here - and the result is narrowed to an integer, the only shape
+    an aggregate of whole pesos and whole units can have.
+    """
+    return int(getattr(row, alias))
+
+
+def _visible_days(window: TimeWindow, today: date) -> tuple[date, date]:
+    """Return the first and the last day a window shows.
+
+    The window is half-open, so its last day is the day before its end; and
+    a window that reaches into the future - the month in progress - is cut
+    at today, because the sales list's filter form refuses a date after
+    today and a link carrying one would be refused by the very screen it
+    points at.
+    """
+    first_day = window.start.date()
+    last_day = window.end.date() - timedelta(days=1)
+    return first_day, min(last_day, today)
+
+
+def vendor_ranking_section(
+    period: str = DEFAULT_PERIOD, *, today: date | None = None
+) -> VendorRankingSection:
+    """Compute the window's top vendors by amount.
+
+    The vendors of the window, ordered by the amount they registered, with
+    the name as the tie-breaker - so two vendors with the same amount never
+    swap places between two renders of the same window.
+
+    The amount is the sum of the Sales of the window with every lifecycle
+    status included: the same window and the same status set as the cards
+    above, so the ranking can never add up to a different total than the
+    figures it sits under. The read is one grouped aggregate over an indexed
+    range - a single query whose cost does not grow with the number of
+    Sales.
+
+    A deactivated vendor is ranked like any other: the sale happened, and
+    the ranking reports history. What such a row does not get is the link
+    to the sales list, because that list's vendor filter only accepts
+    active users.
+
+    Args:
+        period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
+            ``DEFAULT_PERIOD``.
+        today: Reference day in the business time zone, forwarded to
+            :func:`period_windows`. Defaults to the current local date.
+
+    Returns:
+        The ranked vendors with their amounts, and the bounds the deep link
+        to the sales list carries.
+    """
+    windows = period_windows(period, today=today)
+    reference_day = today if today is not None else timezone.localdate()
+    rows = (
+        User.objects.filter(
+            sales__created_at__gte=windows.current.start,
+            sales__created_at__lt=windows.current.end,
+        )
+        .annotate(ranking_total=Sum("sales__total", default=0))
+        .order_by("-ranking_total", "first_name", "last_name", "pk")[:RANKING_LIMIT]
+    )
+    date_from, date_to = _visible_days(windows.current, reference_day)
+    return VendorRankingSection(
+        rows=tuple(
+            VendorRankingRow(
+                vendor=row,
+                total=_aggregate(row, "ranking_total"),
+                filterable=row.is_active,
+            )
+            for row in rows
+        ),
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+def product_ranking_section(
+    period: str = DEFAULT_PERIOD,
+    *,
+    today: date | None = None,
+    can_view_catalog: bool = False,
+) -> ProductRankingSection:
+    """Compute the window's top products by units.
+
+    The products of the window, ordered by the units they moved, with the
+    amount and then the name as the tie-breakers - so the order never
+    depends on how the database happened to return the rows.
+
+    The units and the amount come from the SaleItems of the window, with
+    every lifecycle status included like every other figure of the screen.
+    The read is one grouped aggregate over an indexed range: a single query
+    whose cost does not grow with the number of Sales.
+
+    No link to a sales list filtered by a product is offered, because the
+    system has no such filter; the rows may only point at the catalog, and
+    only for a viewer who holds ``products.view``.
+
+    Args:
+        period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
+            ``DEFAULT_PERIOD``.
+        today: Reference day in the business time zone, forwarded to
+            :func:`period_windows`. Defaults to the current local date.
+        can_view_catalog: Whether the rows may offer the link to the
+            product catalog. It defaults to ``False`` - a ranking computed
+            without a decision about that link offers none.
+
+    Returns:
+        The ranked products with their units and amounts, and whether the
+        catalog may be offered from the rows.
+    """
+    windows = period_windows(period, today=today)
+    rows = (
+        Product.objects.filter(
+            sale_items__sale__created_at__gte=windows.current.start,
+            sale_items__sale__created_at__lt=windows.current.end,
+        )
+        .annotate(
+            ranking_units=Sum("sale_items__quantity", default=0),
+            ranking_amount=Sum("sale_items__subtotal", default=0),
+        )
+        .order_by("-ranking_units", "-ranking_amount", "name", "pk")[:RANKING_LIMIT]
+    )
+    return ProductRankingSection(
+        rows=tuple(
+            ProductRankingRow(
+                product=row,
+                units=_aggregate(row, "ranking_units"),
+                total=_aggregate(row, "ranking_amount"),
+            )
+            for row in rows
+        ),
+        can_view_catalog=can_view_catalog,
+    )
+
+
 def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSections:
     """Return the dashboard sections ``user`` may see for ``period``.
 
@@ -569,15 +809,27 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
         Each section present only when its permission is effectively held.
         The trend additionally needs a period that has one: ``hoy`` is a
         single day, and a single point is not a trend (see
-        :func:`trend_section`).
+        :func:`trend_section`). Both rankings follow the sales gate, and
+        the product rows' catalog link follows ``products.view`` on its own.
     """
     effective = get_effective_permissions(user) if user.is_active else set()
 
     sales: SalesSection | None = None
     trend: TrendSection | None = None
+    vendor_ranking: VendorRankingSection | None = None
+    product_ranking: ProductRankingSection | None = None
     if SALES_SECTION_PERMISSION in effective:
         sales = sales_section(period)
         trend = trend_section(period)
+        vendor_ranking = vendor_ranking_section(period)
+        product_ranking = product_ranking_section(
+            period,
+            # The catalog link is the product rows' way out, and it answers
+            # to its own permission: the ranking itself is a sales figure
+            # and survives a ``products.view`` revoke, while the way out of
+            # it does not.
+            can_view_catalog=PRODUCTS_SECTION_PERMISSION in effective,
+        )
 
     clients: ClientsSection | None = None
     if CLIENTS_SECTION_PERMISSION in effective:
@@ -588,5 +840,10 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
         products = products_section()
 
     return DashboardSections(
-        sales=sales, clients=clients, products=products, trend=trend
+        sales=sales,
+        clients=clients,
+        products=products,
+        trend=trend,
+        vendor_ranking=vendor_ranking,
+        product_ranking=product_ranking,
     )

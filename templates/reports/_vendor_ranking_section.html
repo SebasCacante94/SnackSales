@@ -1,0 +1,51 @@
+{% load money %}
+{% comment %}
+  The dashboard's vendor ranking (dashboard extension US 45-47), one fragment
+  for one section: the heading, the rows and the empty state live here, and
+  the numbers come from the service.
+
+  The rows are the window's vendors by amount, with every lifecycle status
+  included - so the heading says "registradas" and never "ingresos", the
+  same honesty the cards above keep. The amount is the money filter's
+  amount, the application's single format.
+
+  A row links to the Administrator's sales list, already filtered by that
+  vendor and by the very window on screen: the point is to reach the detail
+  without rearming the filters. Two rules keep that promise. The link never
+  carries a date after today, because the list's filter form refuses one -
+  the service clamps the window's last day for exactly that reason. And a
+  deactivated vendor gets no link at all: the list's vendor filter only
+  accepts active users, so such a link would open the list unfiltered, and
+  a link that looks like a filter and is not one is worse than no link. The
+  row stays, though - that sale happened, and the ranking reports history.
+{% endcomment %}
+<section id="vendor-ranking-section" aria-labelledby="vendor-ranking-heading" class="mt-6">
+  <h2 id="vendor-ranking-heading" class="text-sm font-semibold text-gray-900">Top 5 de vendedores por importe de ventas registradas (incluye anuladas)</h2>
+  {% if section.rows %}
+    <p class="text-sm text-gray-600 mt-1">Importe de las ventas registradas por cada vendedor en el período, con las anuladas incluidas.</p>
+    <table class="mt-2 w-full text-left text-sm">
+      <thead>
+        <tr class="border-b border-gray-200">
+          <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Vendedor</th>
+          <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in section.rows %}
+        <tr class="border-b border-gray-100">
+          <th scope="row" class="py-1 pr-4 font-normal text-gray-700">
+            {% if row.filterable %}
+              <a href="{% url 'sales:admin_sales_list' %}?vendor={{ row.vendor.pk }}&amp;date_from={{ section.date_from|date:"Y-m-d" }}&amp;date_to={{ section.date_to|date:"Y-m-d" }}" class="text-blue-700 hover:underline">{{ row.vendor.get_full_name }}</a>
+            {% else %}
+              {{ row.vendor.get_full_name }} <span class="text-xs text-gray-500">(Inactivo)</span>
+            {% endif %}
+          </th>
+          <td class="py-1 text-gray-900">{{ row.total|money }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="text-sm text-gray-600 mt-1">No hay ventas registradas en este período, así que no hay vendedores en el ranking.</p>
+  {% endif %}
+</section>

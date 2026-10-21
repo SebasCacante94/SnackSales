@@ -16,10 +16,8 @@ from datetime import date, timedelta
 from unittest import mock
 
 import pytest
-from django.contrib.auth.models import Permission
 from django.utils import timezone
 
-from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.permissions import CATALOG_CODENAMES
 from apps.accounts.tests.factories import AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
@@ -34,23 +32,11 @@ from apps.reports.services import (
 )
 from apps.sales.tests.factories import SaleFactory
 from tests.dates import local_instant
+from tests.permissions import revoke_permission
 
 pytestmark = pytest.mark.django_db
 
 ALL_PERIODS = [choice.slug for choice in PERIOD_CHOICES]
-
-
-def _revoke(user: User, codename: str) -> None:
-    """Record a revoke directly against the catalog permission.
-
-    The permission services only manage General Users, so an Administrator's
-    revoke is expressed as a ``UserPermissionOverride`` row - the same prior
-    art the Dashboard's and navigation's suites use.
-    """
-    UserPermissionOverride.objects.create(
-        user=user,
-        permission=Permission.objects.get(codename=codename),
-    )
 
 
 def test_sections_with_every_permission_should_return_every_section() -> None:
@@ -77,7 +63,7 @@ def test_sections_when_view_all_is_revoked_should_omit_sales_not_aggregate() -> 
     global sales view must not take them down with it.
     """
     administrator = AdministratorFactory()
-    _revoke(administrator, "sales.view_all")
+    revoke_permission(administrator, "sales.view_all")
     ClientFactory(is_active=True)
 
     with mock.patch("apps.reports.services.sales_section") as sales_aggregation:
@@ -93,7 +79,7 @@ def test_sections_when_view_all_is_revoked_should_omit_sales_not_aggregate() -> 
 def test_sections_when_view_all_is_revoked_should_not_aggregate_the_trend() -> None:
     """The trend is a sales figure: it shares the gate, it opens no new one."""
     administrator = AdministratorFactory()
-    _revoke(administrator, "sales.view_all")
+    revoke_permission(administrator, "sales.view_all")
     SaleFactory(total=1250)
 
     with mock.patch("apps.reports.services.trend_section") as trend_aggregation:
@@ -135,7 +121,7 @@ def test_sections_when_the_period_holds_a_trend_should_return_it(period: str) ->
 
 def test_sections_when_customers_view_is_revoked_should_omit_only_clients() -> None:
     administrator = AdministratorFactory()
-    _revoke(administrator, "customers.view")
+    revoke_permission(administrator, "customers.view")
     SaleFactory(total=2000)
     ProductFactory(is_active=True)
 
@@ -152,7 +138,7 @@ def test_sections_when_customers_view_is_revoked_should_omit_only_clients() -> N
 
 def test_sections_when_products_view_is_revoked_should_omit_only_products() -> None:
     administrator = AdministratorFactory()
-    _revoke(administrator, "products.view")
+    revoke_permission(administrator, "products.view")
     # The Sale rides on this very Client, so the active Client count is 1.
     client = ClientFactory(is_active=True)
     SaleFactory(total=3000, client=client)
