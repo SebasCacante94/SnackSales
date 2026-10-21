@@ -269,9 +269,12 @@ class DashboardSections:
             where there is no trend to draw. Same gate, same window, same
             statuses as ``sales``.
 
-    ``None`` means *not permitted*; a present section holding zeroes means
-    *permitted but empty*. The two states must stay distinguishable on screen,
-    which is why an empty section is an object rather than a falsy value.
+    ``None`` means *not permitted* - or, for ``trend`` only, *nothing to
+    draw*: a single-day period has no trend by definition, and computing one
+    would cost a query to say so. A present section holding zeroes means
+    *permitted but empty*, so those two states must stay distinguishable on
+    screen, which is why an empty section is an object rather than a falsy
+    value.
     """
 
     sales: SalesSection | None
