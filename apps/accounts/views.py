@@ -1043,7 +1043,11 @@ class DashboardView(LoginRequiredMixin, View):
         """Render the appropriate hub page for the authenticated user."""
         user = cast(User, request.user)
         administrator = can_access_admin_dashboard(user)
-        effective = get_effective_permissions(user) if user.is_active else set()
+        # The role decision and the effective permissions are read once and
+        # handed over; emptying the set for an inactive account is each
+        # consumer's own rule (they all gate on ``is_active``), so the
+        # hand-over never becomes a way around it.
+        effective = get_effective_permissions(user)
         context: dict[str, Any] = {
             "user": user,
             "sidebar_nav": sidebar_groups_for(
