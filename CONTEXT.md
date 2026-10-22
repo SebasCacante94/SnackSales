@@ -147,7 +147,7 @@ Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva v
 _Avoid_: escritorio del vendedor, home del vendedor
 
 **Período del dashboard**:
-Ventana temporal que selecciona el Administrator en el Dashboard: `hoy`, `últimos 7 días` o `este mes` (predeterminado). Solo las métricas de ventas responden al período; los conteos de Clients y Products activos son instantáneos. Todos los intervalos son semiabiertos (inicio incluido, fin excluido) en `America/Bogota`, y cada período se compara con su período anterior equivalente (día calendario anterior, 7 días inmediatamente anteriores, o los días equivalentes del mes anterior según el día del mes).
+Ventana temporal que selecciona el Administrator en el Dashboard: `hoy`, `últimos 7 días` o `este mes` (predeterminado). Solo las métricas de ventas responden al período; los conteos de Clients y Products activos son instantáneos. Todos los intervalos son semiabiertos (inicio incluido, fin excluido) en la zona horaria del negocio (`America/Bogota`, que es la zona activa de Django: se declara una sola vez en `settings.TIME_ZONE` y el código usa las utilidades locales de Django, sin fijar la zona a mano), y cada período se compara con su período anterior equivalente (día calendario anterior, 7 días inmediatamente anteriores, o los días equivalentes del mes anterior según el día del mes).
 _Avoid_: filtro de fecha, rango de fechas, ventana libre
 
 **Valor promedio por venta registrada**:
@@ -157,6 +157,10 @@ _Avoid_: ticket promedio, ticket medio, average ticket
 **Tendencia**:
 Serie diaria del importe asociado a las ventas registradas (todos los estados) que el Dashboard muestra para los períodos «Últimos 7 días» y «Este mes»; no se muestra para «Hoy». Dibujada como barras SVG generadas en servidor, con descripción accesible y una tabla de datos equivalente. No representa ingresos netos ni dinero efectivamente recaudado; los días sin ventas valen cero.
 _Avoid_: gráfico de ventas, chart, sparkline, time series
+
+**Ranking del dashboard**:
+Lista corta (top 5) que el Dashboard muestra para el período seleccionado, con la misma ventana y la misma inclusión de estados que las cifras de ventas. Dos rankings: vendedores (por importe, cada fila enlaza a la lista de ventas administrativa filtrada por vendedor y fechas; un vendedor desactivado se muestra sin enlace) y productos (por unidades, con importe como desempate; no existe filtro por producto, así que la única salida de una fila es el catálogo, solo para quien tiene `products.view`).
+_Avoid_: leaderboard, tabla de posiciones, chart de vendedores
 
 **Gestión de clientes (Client Management)**:
 Superficie administrativa de gestión de Clients dentro del Application Shell (ADR 0007): listado (`customers:admin_list` → `/clientes/gestion/`), detalle, creación y edición como páginas completas, y toggle de estado Activo/Inactivo mediante un modal HTMX (`customers:toggle_status`). Independiente de la Cartera de clientes; es la interfaz principal que reemplazó el CRUD de Django Admin para Clients (que sigue registrado solo como consola técnica, exclusiva del Superusuario técnico; ADR 0014).

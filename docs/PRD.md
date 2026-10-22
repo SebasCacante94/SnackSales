@@ -77,7 +77,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 
 - Precios especiales/individuales por cliente y producto (overrides sobre la lista de precios).
 - Envío automático de comprobantes por WhatsApp o correo electrónico.
-- Dashboards visuales y reportes avanzados (más allá de listados con filtros y totales).
+- ~~Dashboards visuales y reportes avanzados (más allá de listados con filtros y totales).~~ **(Enmienda datada 2026-10:** una primera ampliación del Dashboard del Administrador -selector de período, comparación con el período anterior, tendencia diaria en SVG generado en servidor, rankings top 5 y autorización por sección- fue aprobada por el propietario del producto y forma parte del alcance del MVP; ver la sección 16 y `docs/spec-mvp.md`. Permanecen fuera de alcance las bibliotecas de gráficos, el JavaScript de cliente para gráficos, los rangos de fechas personalizados, el auto-refresh y el resto de analítica avanzada.**)**
 - Revisión de límite de tiempo para modificar/anular ventas, si el negocio lo solicita.
 - Posible manejo de crédito/fiado y cuentas por cobrar, si el negocio decide adoptarlo.
 - Definición y aplicación de un formato de códigos con prefijos para clientes, productos, listas, etc.
@@ -512,10 +512,11 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Listado de ventas con filtros por fecha, cliente y vendedor.
 - Totales agregados sobre el listado filtrado (monto total vendido en el período/filtro aplicado).
 - Consulta del detalle y comprobante de una venta individual.
+- *(Enmienda datada 2026-10)* Dashboard del Administrador ampliado: selector de período (Hoy / Últimos 7 días / Este mes), comparación con el período anterior equivalente, valor promedio por venta registrada, tendencia diaria del importe en SVG generado en servidor y dos rankings top 5 (vendedores y productos), con autorización por sección según permisos efectivos. Especificación de interfaz: `docs/ui-specs/dashboard-admin.md`; decisiones de implementación: `docs/spec-mvp.md` (Dashboard scope extension). Todas las cifras de ventas incluyen ventas anuladas y nunca representan ingreso neto ni dinero recaudado.
 
 ### Post-MVP
-- Dashboards visuales (gráficos de ventas por período, por producto, por cliente, por vendedor).
-- Reportes de productos más vendidos.
+- ~~Dashboards visuales (gráficos de ventas por período, por producto, por cliente, por vendedor).~~ **(Enmienda datada 2026-10:** parcialmente incorporado al MVP como se describe arriba - tendencia diaria del importe y ranking de productos más vendidos del período. Permanecen Post-MVP los desgloses por cliente, los dashboards visuales más allá del Dashboard aprobado y cualquier biblioteca de gráficos.**)**
+- ~~Reportes de productos más vendidos.~~ **(Enmienda datada 2026-10:** incorporado al MVP como el ranking top 5 de "Productos más vendidos" del Dashboard.**)**
 - Reportes de clientes con mayor volumen de compra.
 - Reportes orientados a contabilidad más elaborados.
 
@@ -719,7 +720,7 @@ Ver secciones 4 y 21.
 - Ampliación del catálogo de permisos según necesidades reales de operación.
 
 ### Posibles funcionalidades futuras (largo plazo, sin compromiso actual)
-- Dashboards visuales y reportes avanzados de negocio.
+- Dashboards visuales y reportes avanzados de negocio. *(Enmienda datada 2026-10: una primera ampliación del Dashboard -períodos, comparación, tendencia y rankings- ya está en el MVP; ver sección 16.)*
 - Manejo de crédito/fiado y cuentas por cobrar.
 - Evolución hacia arquitectura multi-tenant para comercializar el software a otros negocios similares.
 - Formato de codificación con prefijos para clientes, productos y listas de precios.

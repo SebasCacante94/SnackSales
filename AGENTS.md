@@ -1256,12 +1256,17 @@ them for a decision first.
 deactivation, PDF receipts, draft sale state, time limits on modification,
 multi-tenancy, offline mode, DIAN integration, inventory, payment gateways,
 product categories, code-prefix validation, automated receipt delivery,
-chart-based dashboards, backup policy) are now **confirmed decisions**, not
+backup policy) are now **confirmed decisions**, not
 open questions - they are explicitly listed as "Out of Scope" in
 `docs/spec-mvp.md`. Do not re-litigate them without a new instruction from
 the business owner; treat that list as authoritative. (Self-service profile
 editing left this list: ADR 0013 reversed its exclusion and it is now in the
-MVP.)
+MVP. Chart-based dashboards also left this list in part: the dated 2026-10
+dashboard scope extension brought a server-generated SVG trend, period
+comparison and top-5 rankings into the dashboard MVP; charting libraries,
+client-side chart JavaScript, custom date ranges, auto-refresh and advanced
+analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
+`docs/spec-mvp.md`.)
 
 **Outbound email provider (password recovery, and later notifications).**
 - *Problem:* FR-002 requires password recovery by email; no provider is
