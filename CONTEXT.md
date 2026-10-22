@@ -155,7 +155,7 @@ Importe total del período dividido por la cantidad de ventas registradas en ese
 _Avoid_: ticket promedio, ticket medio, average ticket
 
 **Tendencia**:
-Serie diaria del importe asociado a las ventas registradas (todos los estados) que el Dashboard muestra para los períodos «Últimos 7 días» y «Este mes»; no se muestra para «Hoy». Dibujada como barras SVG generadas en servidor, con descripción accesible y una tabla de datos equivalente. No representa ingresos netos ni dinero efectivamente recaudado; los días sin ventas valen cero.
+Serie diaria del importe asociado a las ventas registradas (todos los estados) que el Dashboard muestra para los períodos «Últimos 7 días» y «Este mes»; no se muestra para «Hoy» ni el día 1 de un mes, cuando «Este mes» aún abarca un solo día (un solo punto no es una tendencia). Dibujada como barras SVG generadas en servidor, con descripción accesible y una tabla de datos equivalente. No representa ingresos netos ni dinero efectivamente recaudado; los días sin ventas valen cero.
 _Avoid_: gráfico de ventas, chart, sparkline, time series
 
 **Ranking del dashboard**:
