@@ -568,6 +568,8 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 - Políticas de backup (recomendado en NFR-009, no implementado).
 - Límite de tiempo para modificar/anular ventas (BR-008, decisión abierta).
 
+**Riesgo residual reconocido - zona horaria del negocio**: todo el cálculo de tiempo (ventanas y tendencia del dashboard, filtros de auditoría, exportación de ventas) resuelve en la **zona activa** de Django, que es `America/Bogota` porque se declara una sola vez en `TIME_ZONE` (`config/settings/base.py`) y no existe `LocaleMiddleware` ni ninguna llamada a `timezone.activate` que pueda cambiarla por petición. Introducir `LocaleMiddleware` o soporte multi-zona (p. ej. preferencia de zona por usuario) movería en silencio todas esas ventanas y cubetas: el contrato debe revisarse primero, junto con sus pruebas (ver `AGENTS.md` sección 21 y `docs/ui-specs/dashboard-admin.md`).
+
 ---
 
 ## Licencia / Autor

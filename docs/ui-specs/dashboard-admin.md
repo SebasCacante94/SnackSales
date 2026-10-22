@@ -55,6 +55,17 @@ rather than an architectural decision.
   zone is always the settings default. Every interval is half-open
   (`created_at >= start`, `created_at < end`) so adjacent windows touch
   without sharing a Sale (US 21).
+  This is a deliberate contract, not an accident of configuration: the same
+  active-zone idiom is used by the whole application (audit date filters,
+  sales export, sales-list date widget), so one declaration is the single
+  source of truth, and the suite pins it - `test_dashboard_periods.py`
+  asserts the window bounds are aware `America/Bogota` midnights, so a
+  `TIME_ZONE` drift fails the tests instead of passing silently.
+  **Residual risk:** introducing `LocaleMiddleware` or any per-request
+  `timezone.activate` (e.g. a future per-user time-zone preference) would
+  silently move every window and every daily bucket here, plus the audit
+  filters and the export; that contract must be revisited together with
+  those surfaces before such a change lands (see `AGENTS.md` section 21).
 
 | Period | Current window | Equivalent previous window |
 |---|---|---|

@@ -1297,6 +1297,23 @@ analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
   WhiteNoise). This is not optional and not automatic - it must be an
   explicit task on the pre-launch checklist.
 
+**Time-zone contract of the time-resolved screens (dashboard, audit, export).**
+- *Problem:* every period window, daily trend bucket, audit date filter and
+  sales-export column resolves in the **active** Django time zone
+  (`timezone.localdate`, `make_aware`, `TruncDate(tzinfo=get_current_timezone)`),
+  which is the business zone `America/Bogota` only because `TIME_ZONE` is
+  declared once in `config/settings/base.py` and nothing activates another
+  zone per request (no `LocaleMiddleware`, no `timezone.activate`).
+- *Risk:* adding `LocaleMiddleware` or any per-request zone activation
+  (e.g. a future per-user time-zone preference) would silently move every
+  window and bucket of the Administrator dashboard, the audit date filters
+  and the sales export, without a single failing line of business logic.
+- *Guardrail:* do not introduce per-request time-zone activation without an
+  ADR that revisits this contract across those surfaces. The suite pins the
+  current behaviour (`test_dashboard_periods.py` asserts window bounds are
+  aware `America/Bogota` midnights), so a `TIME_ZONE` drift fails tests
+  rather than passing silently. See `docs/ui-specs/dashboard-admin.md`.
+
 **Git branching/PR policy.**
 - *Problem:* no explicit team agreement yet, only the default trunk-based
   recommendation in Section 15.

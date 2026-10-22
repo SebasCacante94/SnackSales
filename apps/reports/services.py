@@ -11,6 +11,19 @@ on ``America/Bogota``), so "Hoy" is the commercial day rather than the
 server's, and every bound is ``>= start`` / ``< end`` so adjacent windows
 touch without sharing a row.
 
+The ``America/Bogota`` answer is the **active** Django time zone, never a
+hard-coded string in this module: ``TIME_ZONE`` declares the business zone
+once in ``config/settings/base.py`` and nothing activates another zone per
+request (no ``LocaleMiddleware``, no ``timezone.activate``), so the windows
+built here, the trend's ``TruncDate`` grouping and the rest of the
+application (audit date filters, sales export) all read the same wall
+clock and cannot disagree. The suite pins that behaviour - window bounds
+are asserted as aware ``America/Bogota`` midnights - so a settings drift
+fails the tests instead of passing silently. Per-request zone activation
+is a product decision that must revisit this contract first (AGENTS.md
+section 21); do not "fix" the zone string into this module, which would
+create a second source of truth.
+
 This module also owns the screen's section authorization: a single
 composition point reads the viewer's effective permissions exactly once and
 only then invokes the aggregations that viewer may see. "Section without
@@ -402,7 +415,14 @@ def resolve_period(raw: str | None) -> str:
 
 
 def _local_midnight(day: date) -> datetime:
-    """Return aware midnight of ``day`` in the business time zone."""
+    """Return aware midnight of ``day`` in the business time zone.
+
+    The business time zone is the *active* Django zone (module docstring):
+    every window bound built through this helper and the trend's
+    ``TruncDate`` grouping read that same zone, so the two can never
+    disagree - and the suite pins it to ``America/Bogota``. Resolve here,
+    never with a hard-coded zone string.
+    """
     return timezone.make_aware(datetime.combine(day, time.min))
 
 
