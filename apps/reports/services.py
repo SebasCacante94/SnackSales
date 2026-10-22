@@ -788,7 +788,12 @@ def product_ranking_section(
     )
 
 
-def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSections:
+def dashboard_sections(
+    user: User,
+    period: str = DEFAULT_PERIOD,
+    *,
+    effective: set[str] | None = None,
+) -> DashboardSections:
     """Return the dashboard sections ``user`` may see for ``period``.
 
     The screen's single composition point: it reads the viewer's effective
@@ -804,6 +809,14 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
             therefore gets no sections, whatever groups it still belongs to.
         period: The dashboard period slug; unusable values fall back to
             ``DEFAULT_PERIOD``.
+        effective: The viewer's effective permissions, when the caller has
+            already read them. The Dashboard's view reads them once and hands
+            that same set to the sidebar, the module grid and this
+            composition point, so one page load pays for one read instead of
+            three (dashboard query budget). ``None`` - the default - keeps
+            this function reading them exactly once on its own, and an
+            inactive account is emptied here either way: permissions handed
+            over for a since-deactivated account are never honoured.
 
     Returns:
         Each section present only when its permission is effectively held.
@@ -812,13 +825,18 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
         :func:`trend_section`). Both rankings follow the sales gate, and
         the product rows' catalog link follows ``products.view`` on its own.
     """
-    effective = get_effective_permissions(user) if user.is_active else set()
+    if not user.is_active:
+        permissions: set[str] = set()
+    elif effective is not None:
+        permissions = effective
+    else:
+        permissions = get_effective_permissions(user)
 
     sales: SalesSection | None = None
     trend: TrendSection | None = None
     vendor_ranking: VendorRankingSection | None = None
     product_ranking: ProductRankingSection | None = None
-    if SALES_SECTION_PERMISSION in effective:
+    if SALES_SECTION_PERMISSION in permissions:
         sales = sales_section(period)
         trend = trend_section(period)
         vendor_ranking = vendor_ranking_section(period)
@@ -828,15 +846,15 @@ def dashboard_sections(user: User, period: str = DEFAULT_PERIOD) -> DashboardSec
             # to its own permission: the ranking itself is a sales figure
             # and survives a ``products.view`` revoke, while the way out of
             # it does not.
-            can_view_catalog=PRODUCTS_SECTION_PERMISSION in effective,
+            can_view_catalog=PRODUCTS_SECTION_PERMISSION in permissions,
         )
 
     clients: ClientsSection | None = None
-    if CLIENTS_SECTION_PERMISSION in effective:
+    if CLIENTS_SECTION_PERMISSION in permissions:
         clients = clients_section()
 
     products: ProductsSection | None = None
-    if PRODUCTS_SECTION_PERMISSION in effective:
+    if PRODUCTS_SECTION_PERMISSION in permissions:
         products = products_section()
 
     return DashboardSections(

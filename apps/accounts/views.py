@@ -68,6 +68,7 @@ from apps.accounts.permissions import (
     PermissionState,
     ViewDecorator,
     clear_user_permission,
+    get_effective_permissions,
     has_permission,
     permission_states,
     require_catalog_permission,
@@ -1026,6 +1027,14 @@ class DashboardView(LoginRequiredMixin, View):
     reads the viewer's effective permissions and computes only the sections
     they may see; it never reaches the Vendor branch, so sending one is not a
     way around the role gate.
+
+    This view is also the screen that decides the query budget of its own GET
+    (dashboard query budget): it makes the role decision and reads the
+    effective permissions **once**, then hands both to the three consumers
+    that would otherwise re-read them (the sidebar, the module grid and the
+    section composition point). The state cannot change inside one
+    synchronous render, so the hand-over can never show a different answer
+    than a second read would.
     """
 
     login_url = "accounts:login"
@@ -1033,22 +1042,30 @@ class DashboardView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the appropriate hub page for the authenticated user."""
         user = cast(User, request.user)
+        administrator = can_access_admin_dashboard(user)
+        effective = get_effective_permissions(user) if user.is_active else set()
         context: dict[str, Any] = {
             "user": user,
-            "sidebar_nav": sidebar_groups_for(user),
+            "sidebar_nav": sidebar_groups_for(
+                user, effective=effective, administrator=administrator
+            ),
         }
-        if can_access_admin_dashboard(user):
+        if administrator:
             period = resolve_period(request.GET.get("periodo"))
             context["active_nav"] = "accounts:dashboard"
-            context["admin_nav"] = nav_items_for(user, ADMIN_MODULE_NAV)
+            context["admin_nav"] = nav_items_for(
+                user, ADMIN_MODULE_NAV, effective=effective
+            )
             context["period"] = period
             context["period_choices"] = PERIOD_CHOICES
-            context["sections"] = dashboard_sections(user, period)
+            context["sections"] = dashboard_sections(user, period, effective=effective)
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         # The Vendor workspace is the home; no sidebar item represents it.
         context["active_nav"] = ""
-        context["operational_nav"] = nav_items_for(user, OPERATIONAL_NAV)
+        context["operational_nav"] = nav_items_for(
+            user, OPERATIONAL_NAV, effective=effective
+        )
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
 

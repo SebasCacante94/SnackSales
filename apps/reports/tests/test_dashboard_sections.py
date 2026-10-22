@@ -18,7 +18,7 @@ from unittest import mock
 import pytest
 from django.utils import timezone
 
-from apps.accounts.permissions import CATALOG_CODENAMES
+from apps.accounts.permissions import CATALOG_CODENAMES, get_effective_permissions
 from apps.accounts.tests.factories import AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
@@ -203,6 +203,43 @@ def test_sections_should_read_the_effective_permissions_exactly_once() -> None:
         dashboard_sections(administrator, "hoy")
 
     evaluate.assert_called_once_with(administrator)
+
+
+def test_sections_when_permissions_are_handed_over_should_not_read_them_again() -> None:
+    """The view reads them once and feeds the composition point (ticket 07).
+
+    Handing the set over is the same decision made from the same state: the
+    sections it produces must be the sections the composition point would have
+    computed itself, so a page load pays for one read instead of two.
+    """
+    administrator = AdministratorFactory()
+    effective = get_effective_permissions(administrator)
+
+    with mock.patch.object(services, "get_effective_permissions") as evaluate:
+        handed_over = dashboard_sections(administrator, "hoy", effective=effective)
+
+    evaluate.assert_not_called()
+    assert handed_over == dashboard_sections(administrator, "hoy")
+
+
+def test_sections_when_the_handed_over_user_is_inactive_should_be_empty() -> None:
+    """A handed-over set is never a way around the inactive-account gate.
+
+    The composition point empties the permissions of an inactive account
+    before deciding, whether it read them itself or received them - a
+    deactivated account holds no sections at all.
+    """
+    administrator = AdministratorFactory()
+    effective = get_effective_permissions(administrator)
+    administrator.is_active = False
+
+    with mock.patch("apps.reports.services.sales_section") as sales_aggregation:
+        sections = dashboard_sections(administrator, "hoy", effective=effective)
+
+    sales_aggregation.assert_not_called()
+    assert sections.sales is None
+    assert sections.clients is None
+    assert sections.products is None
 
 
 def test_sections_permission_matrix_should_only_name_catalog_codenames() -> None:

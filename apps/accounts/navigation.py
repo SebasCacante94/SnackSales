@@ -155,7 +155,12 @@ def _item_is_allowed(item: NavItem, effective: set[str]) -> bool:
     return item.codename is None or item.codename in effective
 
 
-def nav_items_for(user: User, catalog: Sequence[NavItem]) -> list[NavItem]:
+def nav_items_for(
+    user: User,
+    catalog: Sequence[NavItem],
+    *,
+    effective: set[str] | None = None,
+) -> list[NavItem]:
     """Return the catalog items ``user`` is allowed to see, in catalog order.
 
     The flat list feeds the Vendor workspace actions and Administrator module
@@ -166,14 +171,33 @@ def nav_items_for(user: User, catalog: Sequence[NavItem]) -> list[NavItem]:
     folds in the superuser bypass and revoke-wins overrides; the explicit
     ``is_active`` gate keeps an inactive or anonymous User from seeing any
     item.
+
+    Args:
+        user: The account whose items are being resolved.
+        catalog: The navigation catalog to filter.
+        effective: The viewer's effective permissions, when the caller has
+            already read them. The Dashboard reads them once and hands that
+            same set to the sidebar, the module grid and the section
+            composition point, so one page load pays for one read instead of
+            three (dashboard query budget). ``None`` - the default - keeps
+            every other screen reading them here.
+
+    Returns:
+        The items the user is allowed to see, in catalog order.
     """
     if not user.is_active:
         return []
-    effective = get_effective_permissions(user)
+    if effective is None:
+        effective = get_effective_permissions(user)
     return [item for item in catalog if _item_is_allowed(item, effective)]
 
 
-def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
+def sidebar_groups_for(
+    user: User,
+    *,
+    effective: set[str] | None = None,
+    administrator: bool | None = None,
+) -> tuple[SidebarGroup, ...]:
     """Return the Application Shell sidebar groups for ``user``.
 
     Chooses the sidebar catalog by role (``can_access_admin_dashboard``:
@@ -187,13 +211,27 @@ def sidebar_groups_for(user: User) -> tuple[SidebarGroup, ...]:
 
     The sidebar is never a security boundary: it only reflects capacities
     the user already holds, and the backend still enforces every URL.
+
+    Args:
+        user: The account whose sidebar is being resolved.
+        effective: The viewer's effective permissions, when the caller has
+            already read them (see :func:`nav_items_for`). ``None`` reads
+            them here.
+        administrator: The already-made role decision, when the caller made
+            it - the Dashboard's view knows which branch it is rendering
+            before it builds the sidebar, and asking the database a second
+            time would buy nothing. ``None`` decides the role here.
+
+    Returns:
+        The sidebar groups for this user, empty for an inactive account.
     """
     if not user.is_active:
         return ()
-    catalog = (
-        SIDEBAR_ADMIN_NAV if can_access_admin_dashboard(user) else SIDEBAR_VENDOR_NAV
-    )
-    effective = get_effective_permissions(user)
+    if administrator is None:
+        administrator = can_access_admin_dashboard(user)
+    catalog = SIDEBAR_ADMIN_NAV if administrator else SIDEBAR_VENDOR_NAV
+    if effective is None:
+        effective = get_effective_permissions(user)
     allowed = [item for item in catalog if _item_is_allowed(item, effective)]
 
     groups: list[SidebarGroup] = []

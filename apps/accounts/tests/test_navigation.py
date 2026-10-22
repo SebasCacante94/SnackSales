@@ -7,6 +7,8 @@ the operational Vendor workspace and the Administrator module grid; the
 dashboard itself is role-gated (Administrador group or superuser).
 """
 
+from unittest import mock
+
 import pytest
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 
@@ -27,6 +29,7 @@ from apps.accounts.permissions import (
     ADMINISTRATOR_GROUP_NAME,
     DEFAULT_GROUP_NAME,
     PERMISSION_CATALOG,
+    get_effective_permissions,
     set_user_permission,
 )
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
@@ -427,6 +430,78 @@ class TestSidebarGroups:
         vendor.save()
 
         assert sidebar_groups_for(vendor) == ()
+
+
+class TestHandedOverAuthorizationState:
+    """The Dashboard hands the authorization state over instead of re-reading it.
+
+    ``nav_items_for`` and ``sidebar_groups_for`` accept an already-read
+    effective permission set and an already-made role decision, so one page
+    load reads each of them once instead of once per consumer (dashboard
+    query budget). The hand-over may change the *cost* of resolving the
+    navigation, never its answer - which is what every test here pins. The
+    groups are compared as tuples: both structures are frozen dataclasses of
+    catalog entries, so equality is the whole rendered navigation, label and
+    destination included.
+    """
+
+    def test_nav_items_when_permissions_are_handed_over_should_not_read_them(
+        self, administrador: User
+    ) -> None:
+        effective = get_effective_permissions(administrador)
+
+        with mock.patch(
+            "apps.accounts.navigation.get_effective_permissions"
+        ) as evaluate:
+            handed_over = nav_items_for(
+                administrador, ADMIN_MODULE_NAV, effective=effective
+            )
+
+        evaluate.assert_not_called()
+        assert handed_over == nav_items_for(administrador, ADMIN_MODULE_NAV)
+
+    def test_sidebar_when_decisions_are_handed_over_should_not_ask_again(
+        self, administrador: User
+    ) -> None:
+        effective = get_effective_permissions(administrador)
+        permissions = "apps.accounts.navigation.get_effective_permissions"
+        role_gate = "apps.accounts.navigation.can_access_admin_dashboard"
+
+        with mock.patch(permissions) as evaluate, mock.patch(role_gate) as role:
+            handed_over = sidebar_groups_for(
+                administrador, effective=effective, administrator=True
+            )
+
+        evaluate.assert_not_called()
+        role.assert_not_called()
+        assert handed_over == sidebar_groups_for(administrador)
+
+    def test_sidebar_when_the_role_decision_is_a_vendor_should_keep_the_vendor_catalog(
+        self, usuario_general: User
+    ) -> None:
+        """The handed-over role picks the catalog exactly as deciding it would."""
+        effective = get_effective_permissions(usuario_general)
+
+        groups = sidebar_groups_for(
+            usuario_general, effective=effective, administrator=False
+        )
+
+        assert groups == sidebar_groups_for(usuario_general)
+
+    def test_sidebar_when_handed_over_an_inactive_user_should_stay_empty(
+        self, usuario_general: User
+    ) -> None:
+        """No handed-over value is a way around the inactive-account gate."""
+        effective = get_effective_permissions(usuario_general)
+        usuario_general.is_active = False
+
+        assert (
+            sidebar_groups_for(usuario_general, effective=effective, administrator=True)
+            == ()
+        )
+        assert (
+            nav_items_for(usuario_general, ADMIN_MODULE_NAV, effective=effective) == []
+        )
 
 
 class TestMyProfileNotPermissionFiltered:
