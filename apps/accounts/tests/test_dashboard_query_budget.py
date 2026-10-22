@@ -21,11 +21,11 @@ Three figures are pinned, each for a different reason:
 - The **whole GET** stays at most 12 queries, the figure this screen was
   measured at on the reference scenario recorded in :data:`FULL_GET_BUDGET`.
 
-The reference scenario every measurement in this module uses: an active
-non-superuser ``Administrador`` holding the full group baseline with no
-revokes, ``?periodo=7dias`` (the period that draws the trend, i.e. the most
-expensive one), and a database that already holds Sales, Clients and
-Products.
+The reference scenario every measurement in this module uses - built by
+:func:`_reference_scenario` - is an active non-superuser ``Administrador``
+holding the full group baseline with no revokes, ``?periodo=7dias`` (the
+period that draws the trend, i.e. the most expensive one), and a database
+that already holds Sales, Clients and Products.
 """
 
 from datetime import timedelta
@@ -73,7 +73,10 @@ FULL_GET_BUDGET = 12
 #: metrics-section query when it names one of them: the session, the account
 #: read, the role gate and the permission reads never touch a business table,
 #: so the filter separates the screen's data cost from the shell's fixed
-#: overhead without parsing SQL.
+#: overhead without parsing SQL. It is a filter, not a parser: an aggregation
+#: that one day reads a table outside this tuple would stop being counted
+#: here, which is why the whole-GET ceiling of :data:`FULL_GET_BUDGET` also
+#: exists - and why adding an aggregation means extending this tuple.
 SECTION_TABLES = ("sales_sale", "customers_client", "products_product")
 
 
@@ -82,7 +85,10 @@ def _dashboard_statements(user: User) -> list[str]:
 
     The capture wraps only the GET - signing in happens before it - so the
     figure is what one page load costs an already-authenticated session, which
-    is what production pays.
+    is what production pays. That boundary is why this does not go through
+    ``tests.sessions.dashboard_response``: that helper signs in *and* gets in
+    one call, so nothing could wrap the page load alone. The sign-in itself
+    is still the shared seam (``signed_in_as``), not a local re-roll.
 
     Args:
         user: The account to sign in as.
@@ -134,11 +140,22 @@ def _scenario(*, sales: int, clients: int, products: int, vendors: int) -> None:
             SaleItemFactory(sale=sale, product=second_product)
 
 
+def _reference_scenario() -> None:
+    """Populate the database with the data every budget figure is measured on.
+
+    Sales spread over the seven days of the reference window, and more
+    Clients, Products and vendors than the top-5 rankings can show, so the
+    page being measured is the full one - cards, trend, both rankings and
+    the catalog counts - rather than its cheapest possible render.
+    """
+    _scenario(sales=12, clients=4, products=4, vendors=3)
+
+
 class TestMetricsSectionBudgetOverHttp:
     """The six aggregations keep their service budget when counted over HTTP."""
 
     def test_when_measured_over_http_should_stay_within_the_budget(self) -> None:
-        _scenario(sales=12, clients=4, products=4, vendors=3)
+        _reference_scenario()
 
         section_sql = _section_statements(_dashboard_statements(AdministratorFactory()))
 
@@ -179,9 +196,13 @@ class TestWholeRenderBudget:
     def test_when_measured_should_stay_within_its_recorded_budget(self) -> None:
         """The measured figure, pinned as the ceiling it was measured at.
 
-        The scenario is the module's reference one (see :data:`FULL_GET_BUDGET`
-        for both the breakdown and the pre-optimization measurement of 19).
+        Measured on the module's reference scenario, so the figure and the
+        scenario it claims to protect are the same thing (see
+        :data:`FULL_GET_BUDGET` for the breakdown and the pre-optimization
+        measurement of 19).
         """
+        _reference_scenario()
+
         statements = _dashboard_statements(AdministratorFactory())
 
         assert len(statements) <= FULL_GET_BUDGET
