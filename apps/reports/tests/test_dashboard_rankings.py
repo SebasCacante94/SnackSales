@@ -96,13 +96,17 @@ class TestVendorRanking:
         assert len(section.rows) == RANKING_LIMIT
         assert [row.total for row in section.rows] == [6000, 5000, 4000, 3000, 2000]
 
-    def test_when_the_sale_is_cancelled_should_include_it(self) -> None:
+    @pytest.mark.parametrize(
+        "status",
+        [Sale.Status.ACTIVE, Sale.Status.MODIFIED, Sale.Status.CANCELLED],
+    )
+    def test_should_include_sales_in_every_lifecycle_status(self, status: str) -> None:
         """The status set is the cards' status set: every status counts."""
         vendor = VendorFactory()
         SaleFactory(
             vendor=vendor,
             total=2500,
-            status=Sale.Status.CANCELLED,
+            status=status,
             created_at=local_instant(TODAY),
         )
 
@@ -229,13 +233,17 @@ class TestProductRanking:
         assert len(section.rows) == RANKING_LIMIT
         assert [row.units for row in section.rows] == [6, 5, 4, 3, 2]
 
-    def test_when_the_sale_is_cancelled_should_include_it(self) -> None:
+    @pytest.mark.parametrize(
+        "status",
+        [Sale.Status.ACTIVE, Sale.Status.MODIFIED, Sale.Status.CANCELLED],
+    )
+    def test_should_include_sales_in_every_lifecycle_status(self, status: str) -> None:
         product = ProductFactory(name="Gaseosa")
         vendor = VendorFactory()
         sale = SaleFactory(
             vendor=vendor,
             total=3000,
-            status=Sale.Status.CANCELLED,
+            status=status,
             created_at=local_instant(TODAY),
         )
         SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
@@ -394,6 +402,39 @@ class TestQueryBudget:
             product_ranking_section("7dias", today=TODAY)
 
         assert len(queries) <= 7
+
+    def test_when_the_rows_grow_should_not_cost_more_queries(self) -> None:
+        """A grouped read costs what its grouping costs, not what it returns.
+
+        The budget's other half: the count must not follow the number of Sale
+        rows, or a good month would quietly make the screen compete with the
+        Vendors registering sales (spec, Performance).
+        """
+        vendor = VendorFactory()
+        product = ProductFactory(name="Gaseosa")
+        SaleItemFactory(
+            sale=SaleFactory(vendor=vendor, created_at=local_instant(TODAY)),
+            product=product,
+            quantity=1,
+            unit_price=1000,
+        )
+
+        def measure() -> int:
+            with CaptureQueriesContext(connection) as queries:
+                vendor_ranking_section("mes", today=TODAY)
+                product_ranking_section("mes", today=TODAY)
+            return len(queries)
+
+        baseline = measure()
+        for _ in range(12):
+            SaleItemFactory(
+                sale=SaleFactory(vendor=vendor, created_at=local_instant(TODAY)),
+                product=product,
+                quantity=1,
+                unit_price=1000,
+            )
+
+        assert measure() == baseline
 
 
 def test_rankings_should_not_depend_on_the_viewer_being_a_vendor() -> None:
