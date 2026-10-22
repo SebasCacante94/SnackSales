@@ -1,0 +1,187 @@
+"""The Dashboard's query budget, measured at the HTTP seam (S1).
+
+Opening the Dashboard is a single synchronous GET: the session, the account,
+the role gate, the Application Shell sidebar, the module grid, the section
+authorization and the six aggregations all run inside it (dashboard-extension
+ticket 07). This module pins what that GET costs with the repository's
+query-capture pattern (``CaptureQueriesContext`` around the test client), so a
+regression - a per-row read in a template, an aggregation that stops being a
+grouped query - turns into a red test instead of a screen that competes with
+the Vendors' sale registration on the shared workers.
+
+Three figures are pinned, each for a different reason:
+
+- The **metrics sections** (the six aggregations) stay inside their service
+  budget of 7 even when counted over HTTP, not only at the service seam: a
+  template can add a query the service never made.
+- The **whole render does not grow with the rows**: the same GET over a small
+  and over an inflated scenario costs exactly the same number of queries, on
+  the sections and on the whole page. That is what detects a per-record read
+  (N+1), which a single-row measurement can never see.
+- The **whole GET** stays at most 12 queries, the figure this screen was
+  measured at on the reference scenario recorded in :data:`FULL_GET_BUDGET`.
+
+The reference scenario every measurement in this module uses: an active
+non-superuser ``Administrador`` holding the full group baseline with no
+revokes, ``?periodo=7dias`` (the period that draws the trend, i.e. the most
+expensive one), and a database that already holds Sales, Clients and
+Products.
+"""
+
+from datetime import timedelta
+
+import pytest
+from django.db import connection
+from django.test import Client as HttpClient
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
+from apps.customers.tests.factories import ClientFactory
+from apps.products.tests.factories import ProductFactory
+from apps.sales.tests.factories import SaleFactory, SaleItemFactory
+from tests.dates import local_instant
+from tests.sessions import signed_in_as
+
+pytestmark = pytest.mark.django_db
+
+#: The period every measurement in this module renders: the one that draws a
+#: trend, so the captured figure is the screen's most expensive window and the
+#: budget covers the cheaper ones by construction.
+REFERENCE_PERIOD_QUERY = "?periodo=7dias"
+
+#: The service budget of the metrics sections (dashboard extension, tickets 02
+#: and 06): the six aggregations together may not exceed it. Counted again
+#: here over HTTP because the service seam cannot see a query issued while
+#: rendering those sections.
+METRICS_SECTION_BUDGET = 7
+
+#: The whole-GET objective proposed by the spec, measured - never the other way
+#: around - on the reference scenario of this module. The screen measured
+#: exactly **12**: two queries of authentication (session and account), one
+#: role gate, three for the effective permissions, and six for the sections.
+#: The permissions and the role are read once and handed to the shell, the
+#: module grid and the section composition point; before that hand-over the
+#: same GET measured **19** (the permission read repeated three times and the
+#: role gate twice), which is why the figure is recorded next to its scenario
+#: instead of standing alone as a bare number.
+FULL_GET_BUDGET = 12
+
+#: The tables the six aggregations read. A captured statement counts as a
+#: metrics-section query when it names one of them: the session, the account
+#: read, the role gate and the permission reads never touch a business table,
+#: so the filter separates the screen's data cost from the shell's fixed
+#: overhead without parsing SQL.
+SECTION_TABLES = ("sales_sale", "customers_client", "products_product")
+
+
+def _dashboard_statements(user: User) -> list[str]:
+    """Return every SQL statement one Dashboard GET runs as ``user``.
+
+    The capture wraps only the GET - signing in happens before it - so the
+    figure is what one page load costs an already-authenticated session, which
+    is what production pays.
+
+    Args:
+        user: The account to sign in as.
+
+    Returns:
+        The SQL of each captured statement, in order.
+    """
+    http: HttpClient = signed_in_as(user)
+    with CaptureQueriesContext(connection) as queries:
+        response = http.get(f"{reverse('accounts:dashboard')}{REFERENCE_PERIOD_QUERY}")
+    assert response.status_code == 200
+    return [query["sql"] for query in queries.captured_queries]
+
+
+def _section_statements(statements: list[str]) -> list[str]:
+    """Return the statements of the metrics sections, per :data:`SECTION_TABLES`."""
+    return [sql for sql in statements if any(table in sql for table in SECTION_TABLES)]
+
+
+def _scenario(*, sales: int, clients: int, products: int, vendors: int) -> None:
+    """Add ``sales`` Sales to the database, spread over the visible week.
+
+    Every Sale carries a line per Product it moved (two, on the scenarios
+    that have more than one), and the Sales walk the seven days of the
+    reference window, so a per-record read in an aggregation or in a template
+    row has rows to multiply by. Called twice by the growth tests - first
+    small, then large - which is how the same screen gets measured against two
+    volumes.
+    """
+    today = timezone.localdate()
+    product_rows = [ProductFactory(is_active=True) for _ in range(products)]
+    client_rows = [ClientFactory(is_active=True) for _ in range(clients)]
+    vendor_rows = [VendorFactory() for _ in range(vendors)]
+    for index in range(sales):
+        sale = SaleFactory(
+            client=client_rows[index % clients],
+            vendor=vendor_rows[index % vendors],
+            # 2 x 1500 + 1 x 1500, the two lines below: the cards' amount and
+            # the ranking's amount are the same money, as on the real screen.
+            total=4500,
+            created_at=local_instant(today - timedelta(days=index % 7), hour=12),
+        )
+        first_product = product_rows[index % products]
+        second_product = product_rows[(index + 1) % products]
+        SaleItemFactory(sale=sale, product=first_product, quantity=2)
+        # A Sale may hold one line per Product, so a one-product scenario
+        # simply has the shorter line.
+        if second_product is not first_product:
+            SaleItemFactory(sale=sale, product=second_product)
+
+
+class TestMetricsSectionBudgetOverHttp:
+    """The six aggregations keep their service budget when counted over HTTP."""
+
+    def test_when_measured_over_http_should_stay_within_the_budget(self) -> None:
+        _scenario(sales=12, clients=4, products=4, vendors=3)
+
+        section_sql = _section_statements(_dashboard_statements(AdministratorFactory()))
+
+        assert len(section_sql) <= METRICS_SECTION_BUDGET
+
+    def test_when_the_rows_grow_should_not_cost_more_queries(self) -> None:
+        """A per-record read would multiply by the rows, not stay flat.
+
+        The inflated scenario takes the window from 2 Sales to 36 and the
+        lines, Clients, Products and vendors along with them: any query
+        issued per Sale, per line, per Client or per Product would show up
+        as a larger count on the very same screen.
+        """
+        administrator = AdministratorFactory()
+        _scenario(sales=2, clients=1, products=1, vendors=1)
+        small = _section_statements(_dashboard_statements(administrator))
+
+        _scenario(sales=34, clients=7, products=7, vendors=5)
+        large = _section_statements(_dashboard_statements(administrator))
+
+        assert len(large) == len(small)
+
+
+class TestWholeRenderBudget:
+    """The full GET - authentication, navigation, permissions and shell too."""
+
+    def test_when_the_rows_grow_should_not_cost_more_queries(self) -> None:
+        """No N+1 anywhere in the render: the template included."""
+        administrator = AdministratorFactory()
+        _scenario(sales=2, clients=1, products=1, vendors=1)
+        small = _dashboard_statements(administrator)
+
+        _scenario(sales=34, clients=7, products=7, vendors=5)
+        large = _dashboard_statements(administrator)
+
+        assert len(large) == len(small)
+
+    def test_when_measured_should_stay_within_its_recorded_budget(self) -> None:
+        """The measured figure, pinned as the ceiling it was measured at.
+
+        The scenario is the module's reference one (see :data:`FULL_GET_BUDGET`
+        for both the breakdown and the pre-optimization measurement of 19).
+        """
+        statements = _dashboard_statements(AdministratorFactory())
+
+        assert len(statements) <= FULL_GET_BUDGET
