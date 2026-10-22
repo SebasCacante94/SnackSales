@@ -277,16 +277,16 @@ class VendorRankingRow:
         total: The amount of their Sales inside the window, as whole pesos
             and with every lifecycle status included, like every other
             figure of this screen.
-        filterable: Whether the row may carry the link to the sales list.
-            It is ``False`` for a deactivated vendor: the list's vendor
-            filter only accepts active users, so such a link would open
-            the list *unfiltered* - a link that looks like a filter and is
-            not one.
+        is_filterable: Whether the row may carry the link to the sales
+            list. It is ``False`` for a deactivated vendor: the list's
+            vendor filter only accepts active users, so such a link would
+            open the list *unfiltered* - a link that looks like a filter
+            and is not one.
     """
 
     vendor: User
     total: int
-    filterable: bool
+    is_filterable: bool
 
 
 @dataclass(frozen=True)
@@ -720,7 +720,7 @@ def vendor_ranking_section(
             VendorRankingRow(
                 vendor=row,
                 total=_aggregate(row, "ranking_total"),
-                filterable=row.is_active,
+                is_filterable=row.is_active,
             )
             for row in rows
         ),

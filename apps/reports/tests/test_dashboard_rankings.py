@@ -139,7 +139,7 @@ class TestVendorRanking:
 
         assert len(section.rows) == 1
         assert section.rows[0].vendor == vendor
-        assert section.rows[0].filterable is False
+        assert section.rows[0].is_filterable is False
 
     def test_when_the_vendor_is_active_should_offer_the_link(self) -> None:
         vendor = VendorFactory()
@@ -147,7 +147,7 @@ class TestVendorRanking:
 
         section = vendor_ranking_section("mes", today=TODAY)
 
-        assert section.rows[0].filterable is True
+        assert section.rows[0].is_filterable is True
 
     def test_when_the_period_has_no_sales_should_return_no_rows(self) -> None:
         section = vendor_ranking_section("mes", today=TODAY)

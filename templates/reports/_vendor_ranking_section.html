@@ -34,7 +34,7 @@
         {% for row in section.rows %}
         <tr class="border-b border-gray-100">
           <th scope="row" class="py-1 pr-4 font-normal text-gray-700">
-            {% if row.filterable %}
+            {% if row.is_filterable %}
               <a href="{% url 'sales:admin_sales_list' %}?vendor={{ row.vendor.pk }}&amp;date_from={{ section.date_from|date:"Y-m-d" }}&amp;date_to={{ section.date_to|date:"Y-m-d" }}" class="text-blue-700 hover:underline">{{ row.vendor.get_full_name }}</a>
             {% else %}
               {{ row.vendor.get_full_name }} <span class="text-xs text-gray-500">(Inactivo)</span>
