@@ -14,7 +14,11 @@ already set that precedent.
 
 from __future__ import annotations
 
+from typing import cast
+
+from django.http import HttpResponse
 from django.test import Client as HttpClient
+from django.urls import reverse
 
 from apps.accounts.models import User
 from tests.markup import page_body
@@ -48,3 +52,24 @@ def screen_markup(response: object) -> str:
     """
     content = getattr(response, "content", b"")
     return page_body(content.decode())
+
+
+def dashboard_response(user: User, query: str = "") -> HttpResponse:
+    """GET the Dashboard as ``user``, with ``query`` appended to its URL.
+
+    The Dashboard's HTTP suites each hand-rolled this same two-line wrapper,
+    which is the duplication AGENTS.md section 11 calls out: two suites had
+    already copied it verbatim, and the ranking suite was about to make it
+    three. It returns the response rather than the markup, because callers
+    differ: one needs ``screen_markup`` of it, one needs ``response.content``,
+    and one needs the client that carried the session.
+
+    Args:
+        user: The account to sign in as.
+        query: A query string including its leading ``?``, or ``""``.
+
+    Returns:
+        The Dashboard's rendered HTTP response.
+    """
+    http = signed_in_as(user)
+    return cast("HttpResponse", http.get(f"{reverse('accounts:dashboard')}{query}"))

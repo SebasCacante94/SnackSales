@@ -14,7 +14,6 @@ from typing import cast
 from unittest import mock
 
 import pytest
-from django.http import HttpResponse
 from django.urls import reverse
 
 from apps.accounts.models import User
@@ -22,7 +21,7 @@ from apps.accounts.tests.factories import AdministratorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
 from tests.permissions import revoke_permission
-from tests.sessions import screen_markup, signed_in_as
+from tests.sessions import dashboard_response, screen_markup
 
 pytestmark = pytest.mark.django_db
 
@@ -34,12 +33,6 @@ AVERAGE_LABEL = "Valor promedio por venta registrada (incluye anuladas)"
 COMPARISON_NOTE = "Variación vs. período anterior equivalente"
 CLIENTS_LABEL = "Clientes activos"
 PRODUCTS_LABEL = "Productos activos"
-
-
-def _dashboard(user: User, query: str = "") -> HttpResponse:
-    """GET ``/panel/`` as ``user``, with ``query`` appended to the URL."""
-    http = signed_in_as(user)
-    return cast("HttpResponse", http.get(f"{reverse('accounts:dashboard')}{query}"))
 
 
 def _module_grid(markup: str) -> str:
@@ -63,7 +56,7 @@ class TestSalesSection:
         """Absence happens before the query, not after it (US 3)."""
         revoke_permission(administrador, "sales.view_all")
 
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         assert response.status_code == 200
         sales_aggregation.assert_not_called()
@@ -88,7 +81,7 @@ class TestSalesSection:
         """
         revoke_permission(administrador, "sales.view_all")
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         assert SALES_COUNT_LABEL not in body
         assert SALES_AMOUNT_LABEL not in body
@@ -102,7 +95,7 @@ class TestSalesSection:
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         sections = response.context["sections"]
         assert sections.clients is not None
@@ -127,7 +120,7 @@ class TestCatalogSections:
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         assert response.context["sections"].clients is None
         body = screen_markup(response)
@@ -143,7 +136,7 @@ class TestCatalogSections:
         ClientFactory(is_active=True)
         ProductFactory(is_active=True)
 
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         assert response.context["sections"].products is None
         body = screen_markup(response)
@@ -163,7 +156,7 @@ class TestAbsentVersusEmpty:
     def test_authorized_section_without_data_should_render_its_empty_state(
         self, administrador: User
     ) -> None:
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         sections = response.context["sections"]
         assert sections.sales is not None
@@ -181,7 +174,7 @@ class TestAbsentVersusEmpty:
     ) -> None:
         revoke_permission(administrador, "sales.view_all")
 
-        response = _dashboard(administrador)
+        response = dashboard_response(administrador)
 
         assert response.context["sections"].sales is None
         body = screen_markup(response)
@@ -201,7 +194,7 @@ class TestPeriodSelector:
         """No sales section means every chip would be a no-op (dead markup)."""
         revoke_permission(administrador, "sales.view_all")
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         assert "Período de las métricas" not in body
 
@@ -209,7 +202,7 @@ class TestPeriodSelector:
         self,
     ) -> None:
         """The other half of the pair: authorized sales keeps its selector."""
-        body = screen_markup(_dashboard(cast(User, AdministratorFactory())))
+        body = screen_markup(dashboard_response(cast(User, AdministratorFactory())))
 
         assert "Período de las métricas" in body
 
@@ -220,7 +213,7 @@ class TestSidebarDashboardEntryIsRoleGated:
     def test_should_survive_a_sales_view_all_revoke(self, administrador: User) -> None:
         revoke_permission(administrador, "sales.view_all")
 
-        content = _dashboard(administrador).content.decode()
+        content = dashboard_response(administrador).content.decode()
 
         assert 'data-nav-name="accounts:dashboard"' in content
         # The rest of the sidebar keeps answering to effective permissions.

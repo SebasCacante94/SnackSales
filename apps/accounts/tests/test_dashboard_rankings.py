@@ -15,11 +15,9 @@ missing ranking link from a missing module card.
 
 import re
 from datetime import date, timedelta
-from typing import cast
 from unittest import mock
 
 import pytest
-from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
 
@@ -29,7 +27,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.tests.factories import SaleFactory, SaleItemFactory
 from tests.dates import local_instant
 from tests.permissions import revoke_permission
-from tests.sessions import screen_markup, signed_in_as
+from tests.sessions import dashboard_response, screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
 
@@ -40,12 +38,6 @@ PRODUCT_RANKING_HEADING = "Top 5 de productos por unidades en ventas registradas
 VENDOR_EMPTY_STATE = "vendedores en el ranking"
 PRODUCT_EMPTY_STATE = "productos en el ranking"
 DEACTIVATED_NOTE = "Inactivo"
-
-
-def _dashboard(user: User, query: str = "") -> HttpResponse:
-    """GET ``/panel/`` as ``user``, with ``query`` appended to the URL."""
-    http = signed_in_as(user)
-    return cast("HttpResponse", http.get(f"{reverse('accounts:dashboard')}{query}"))
 
 
 def _section(markup: str, section_id: str) -> str:
@@ -114,7 +106,7 @@ class TestVendorRanking:
             vendor=vendor, total=1500, created_at=local_instant(timezone.localdate())
         )
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "vendor-ranking-section")
         assert VENDOR_RANKING_HEADING in ranking
@@ -128,7 +120,7 @@ class TestVendorRanking:
         vendor = VendorFactory()
         SaleFactory(vendor=vendor, total=1500, created_at=local_instant(today))
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "vendor-ranking-section")
         assert reverse("sales:admin_sales_list") in ranking
@@ -141,7 +133,7 @@ class TestVendorRanking:
         vendor = VendorFactory()
         SaleFactory(vendor=vendor, total=1500, created_at=local_instant(today))
 
-        body = screen_markup(_dashboard(administrador, "?periodo=7dias"))
+        body = screen_markup(dashboard_response(administrador, "?periodo=7dias"))
 
         ranking = _section(body, "vendor-ranking-section")
         assert _linked_date(ranking, "date_from") == today - timedelta(days=6)
@@ -159,7 +151,7 @@ class TestVendorRanking:
         vendor = VendorFactory()
         SaleFactory(vendor=vendor, total=1500, created_at=local_instant(today))
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "vendor-ranking-section")
         assert _linked_date(ranking, "date_to") <= today
@@ -178,7 +170,7 @@ class TestVendorRanking:
             vendor=vendor, total=1500, created_at=local_instant(timezone.localdate())
         )
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "vendor-ranking-section")
         assert vendor.get_full_name() in ranking
@@ -225,7 +217,7 @@ class TestProductRanking:
         )
         SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "product-ranking-section")
         assert PRODUCT_RANKING_HEADING in ranking
@@ -244,7 +236,7 @@ class TestProductRanking:
         )
         SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "product-ranking-section")
         assert reverse("sales:admin_sales_list") not in ranking
@@ -259,7 +251,7 @@ class TestProductRanking:
         )
         SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "product-ranking-section")
         assert reverse("products:admin_list") in ranking
@@ -281,7 +273,7 @@ class TestProductRanking:
         )
         SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
 
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         ranking = _section(body, "product-ranking-section")
         assert "Gaseosa" in ranking
@@ -295,7 +287,7 @@ class TestEmptyStates:
     def test_should_render_its_own_empty_state_in_each_ranking(
         self, administrador: User
     ) -> None:
-        body = screen_markup(_dashboard(administrador))
+        body = screen_markup(dashboard_response(administrador))
 
         assert VENDOR_EMPTY_STATE in _section(body, "vendor-ranking-section")
         assert PRODUCT_EMPTY_STATE in _section(body, "product-ranking-section")
@@ -313,7 +305,7 @@ class TestAuthorization:
             mock.patch("apps.reports.services.vendor_ranking_section") as vendors,
             mock.patch("apps.reports.services.product_ranking_section") as products,
         ):
-            response = _dashboard(administrador)
+            response = dashboard_response(administrador)
 
         vendors.assert_not_called()
         products.assert_not_called()
