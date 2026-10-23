@@ -71,6 +71,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Generación de comprobante digital interno por cada venta (sin validez fiscal/DIAN).
 - Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
 - Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
+- Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas y entradas/mermas/ajustes manuales auditados. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. La interfaz administrativa de inventario se definirá en una etapa posterior; la implementación requiere autorización expresa y separada.)*
 - Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
 
 ### Post-MVP
@@ -85,7 +86,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 ### Fuera de alcance
 
 - Facturación electrónica con validez fiscal ante la DIAN (numeración autorizada, resolución de facturación, firma digital).
-- Gestión de inventario, stock o producción.
+- ~~Gestión de inventario, stock o producción.~~ **(Enmienda datada 2026-10, ADR 0016:** el control de existencias central por producto dejó de estar fuera de alcance y ahora forma parte del MVP (ver FR-035 a FR-042 y BR-027 a BR-033). Permanecen fuera de alcance la producción, el inventario por ubicación/vehículo/vendedor, las reservas de stock y la previsión de demanda.**)**
 - Modo offline con sincronización posterior (descartado deliberadamente por riesgo de conflictos de concurrencia entre vendedores).
 - Arquitectura multi-tenant / comercialización a otros negocios (es visión a largo plazo, no un requisito actual).
 - Impresión física de comprobantes (impresoras portátiles/bluetooth).
@@ -319,6 +320,14 @@ FR-031  El campo NIT de un Cliente es opcional. Si se proporciona, debe tener un
 FR-032  El campo teléfono de un Cliente es opcional. Si se proporciona, debe ser un número telefónico colombiano válido conforme al plan de numeración vigente, y el valor se almacena normalizado en formato E.164.
 FR-033  El comprobante de venta debe seguir siendo legible y fiel aunque el cliente, el producto o el vendedor cambien después de registrada la venta. Para ello, la venta congela en el momento de crearse los datos que identifican a esas personas y productos (nombre comercial, nombre completo, NIT, dirección, departamento, municipio, teléfono del cliente; nombre del vendedor; nombre y código del producto), y el comprobante se genera leyendo esas copias congeladas, no consultando las entidades actuales.
 FR-034  En el flujo de registro de ventas, el Usuario general debe ver hasta 5 clientes recientes cuando el cuadro de búsqueda está vacío: clientes activos a los que él mismo les vendió, sin contar ventas anuladas, ordenados por la venta propia más reciente y mostrando cada cliente una sola vez. Seleccionar un cliente reciente usa el mismo flujo que un resultado de búsqueda.
+FR-035  El sistema mantiene, para cada producto con control de existencias activo, un saldo físico entero (unidades, mínimo 0) respaldado por un libro de movimientos inmutable que registra cada cambio físico con su signo (entradas positivas, salidas negativas). El saldo debe coincidir siempre con la suma de los deltas del libro. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-036  El Administrador puede activar el control de existencias de un producto mediante un conteo inicial (entero ≥ 0) y desactivarlo; la reactivación exige un conteo físico nuevo, y mientras el control está desactivado no se generan movimientos por venta. Desactivar no borra el saldo ni el historial de movimientos. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-037  Al confirmar una venta de un producto con control activo, el sistema descuenta las unidades de existencias en la misma operación que registra la venta; si el saldo físico es insuficiente, la venta completa se rechaza indicando por producto cuántas unidades faltan. La disponibilidad se muestra al Vendedor en el flujo de venta como información de solo lectura, sin permiso adicional. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-038  Modificar una venta ajusta las existencias de las líneas afectadas (aumento o descuento según el cambio físico real). Anular una venta no repone existencias automáticamente: el reingreso físico de mercancía es siempre una operación explícita y auditada del Administrador. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-039  El Administrador puede registrar entradas físicas, mermas, correcciones y conteos por producto (de forma individual o por lote), cada uno como movimiento auditable con autor, nota cuando corresponde y marca de tiempo. Un conteo por lote se procesa producto por producto con transacciones independientes, de modo que el conflicto de un producto no invalide los demás. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-040  El Administrador puede registrar la devolución física de una venta vigente como una entrada que consume el pendiente realmente descontado de esa venta; la devolución no puede exceder lo descontado ni aplicarse dos veces al mismo producto. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-041  Una entrada física asociada a una venta anterior a la generación actual de control se registra como una entrada de la generación vigente que conserva la referencia comercial de la venta de origen (venta y nota identificándola); no se cuenta como devolución de venta, no altera el pendiente de esa venta ni permite doble contabilización. El sistema rechaza registrar esa devolución como devolución de venta. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-042  El Administrador puede ejecutar una comprobación de consistencia entre el saldo y el libro de movimientos; la comprobación es de solo lectura y auditable, y la reparación del saldo es una acción explícita y auditada, nunca automática, procediendo únicamente cuando la cadena de movimientos es coherente. *(Enmienda datada 2026-10, ADR 0016.)*
 ```
 
 ---
@@ -352,6 +361,13 @@ BR-023  Anular una venta exige indicar un motivo de la lista cerrada (error al r
 BR-024  Al modificar una venta, el cliente no puede cambiarse y los precios de las líneas existentes permanecen congelados; solo las líneas nuevas se valoran con el precio vigente. Se permite quitar líneas, pero la venta debe conservar al menos un producto.
 BR-025  Modificar una venta es concurrente: cada modificación se realiza sobre una copia que el sistema comprueba contra la versión de la venta al momento de guardarla. Si otra modificación se guardó primero, la segunda se rechaza indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario.
 BR-026  Al confirmar una venta, si el precio vigente de una línea difiere del último precio mostrado al vendedor para esa línea, la venta no se registra: se muestran el precio anterior y el nuevo por producto junto con el total actualizado, y solo una acción explícita del vendedor registra con los precios vigentes en ese mismo paso. La comparación se resuelve en el servidor con los precios del dominio (nunca se confían importes del navegador), y la reconfirmación no elude la validación de cliente activo ni la disponibilidad de productos.
+BR-027  El saldo físico de un producto con control activo es siempre la suma de los deltas de su libro de movimientos; el libro es inmutable (solo inserciones, sin edición ni borrado) y cada movimiento conserva el saldo resultante. La reparación de un saldo divergente es una acción explícita y auditada, nunca automática, y solo procede cuando la cadena de movimientos es coherente; una cadena corrupta se detecta e informa como incidente y no se repara por el sistema. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-028  El control de existencias es por generaciones: activarlo crea un movimiento inicial puente con el conteo físico; desactivarlo congela el saldo y no permite movimientos retroactivos por ventas hechas sin control; reactivarlo exige un conteo físico nuevo. El pendiente de devolución de una venta se calcula únicamente con los movimientos de la generación vigente. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-029  Registrar o modificar una venta con control activo es atómico con respecto a las existencias: la venta y sus movimientos se confirman juntos, o no se registra ninguno de los dos. Anular una venta nunca repone existencias automáticamente; el reingreso físico es una operación explícita del Administrador. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-030  Una devolución de venta solo puede consumir el pendiente realmente descontado de esa venta (unidades vendidas y no devueltas en la generación vigente); no puede aplicarse dos veces al mismo producto ni exceder ese pendiente. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-031  Una entrada física asociada a una venta registrada antes de la activación de la generación actual de control es exclusivamente una entrada física de la generación vigente: conserva la referencia comercial de la venta de origen, pero no se cuenta como devolución de venta, no altera el pendiente de esa venta ni de ninguna otra, y no permite doble contabilización (la deducción de esa venta pertenece a una generación cerrada). En particular, el sistema rechaza registrar esa devolución como devolución de venta. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-032  Los conteos por lote se procesan producto por producto con transacciones independientes; el resultado distingue productos aplicados, ya aplicados (idempotentes), en conflicto y con error, y el conflicto de un producto no revierte los ya aplicados. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-033  La disponibilidad mostrada al Vendedor es informativa; la validación definitiva de existencias ocurre en el servidor al confirmar la venta. Los movimientos derivados de ventas se registran con los permisos de venta existentes; las operaciones manuales de inventario requieren los permisos de inventario del catálogo, sin un sistema de permisos paralelo. *(Enmienda datada 2026-10, ADR 0016.)*
 ```
 
 ---
@@ -388,6 +404,8 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal, y una copia congelada del nombre y código del producto.
 - **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
 - **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
+- **Saldo de existencias** *(Enmienda datada 2026-10, ADR 0016)*: existencias físicas de un Producto en el almacén central. Atributos: producto (relación uno a uno), saldo (entero de unidades, mínimo 0), nivel mínimo (entero, por defecto 0, sin regla asociada todavía) y generación de control. Solo existe para productos con el control activado; desactivar no lo borra.
+- **Movimiento de existencias** *(Enmienda datada 2026-10, ADR 0016)*: entrada inmutable del libro de existencias. Atributos: producto, tipo (venta, modificación de venta, devolución de venta, entrada física, merma, corrección, inicial, ajuste por conteo), delta con signo físico (positivo = entrada, negativo = salida), saldo resultante, secuencia, generación de control, venta (opcional), operación de lote (opcional), autor, nota y fecha/hora. Solo inserciones: nunca se edita ni se borra.
 
 ### Relaciones clave
 
@@ -397,7 +415,8 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
 - Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
 - Cada Venta tiene un Comprobante asociado.
-- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios) genera un Registro de auditoría.
+- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios) genera un Registro de auditoría. *(Enmienda datada 2026-10: se suman las operaciones de existencias - activación/desactivación del control, entradas, mermas, ajustes, devoluciones y comprobaciones de consistencia.)*
+- Un Producto tiene como máximo un Saldo de existencias; cada Movimiento de existencias pertenece a un único Producto y puede referenciar una Venta. *(Enmienda datada 2026-10, ADR 0016.)*
 
 ### Estados relevantes
 
@@ -406,6 +425,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Lista de precios:** activa / inactiva.
 - **Venta:** activa / modificada / anulada (sin eliminación física).
 - **Usuario:** activo / inactivo.
+- **Control de existencias de un producto:** activo / inactivo, por generaciones (cada activación abre una generación nueva). *(Enmienda datada 2026-10, ADR 0016.)*
 
 ### Invariantes
 
@@ -419,6 +439,9 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - No pueden existir más de 5 listas de precios activas a la vez (la predeterminada cuenta dentro del cupo).
 - El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (BR-017). El NIT se almacena normalizado, solo con dígitos, y el teléfono se almacena en formato E.164.
 - El departamento y el municipio de un Cliente son opcionales, pero el municipio exige departamento y el par debe existir en el catálogo DIVIPOLA (BR-018). Ambos se almacenan con la grafía del catálogo.
+- El saldo de existencias de un producto con control activo es siempre la suma de los deltas de su libro de movimientos, y el libro es inmutable. *(Enmienda datada 2026-10, ADR 0016.)*
+- Anular una venta nunca repone existencias automáticamente. *(Enmienda datada 2026-10, ADR 0016.)*
+- El pendiente de devolución de una venta solo se calcula con los movimientos de la generación vigente de control; una entrada física asociada a una venta de una generación anterior es una entrada de la generación vigente que conserva la referencia comercial de esa venta, nunca cuenta como devolución de venta ni altera su pendiente. *(Enmienda datada 2026-10, ADR 0016.)*
 
 ---
 
@@ -499,7 +522,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 
 ## 15. Auditoría
 
-- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), y datos de clientes/productos (creación, edición, activación/reactivación y desactivación).
+- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), datos de clientes/productos (creación, edición, activación/reactivación y desactivación), y existencias (activación/desactivación del control, entradas físicas, mermas, ajustes por conteo o corrección, devoluciones de venta y comprobaciones de consistencia entre saldo y libro). *(Enmienda datada 2026-10, ADR 0016.)*
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
@@ -525,7 +548,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 ## 17. Riesgos
 
 1. **Ambigüedad en el sistema de permisos:** al no estar definido el catálogo completo de permisos, existe riesgo de subestimar la complejidad de un sistema verdaderamente flexible de permisos por usuario. Mitigación: diseñar el mecanismo de permisos de forma extensible desde el inicio, aunque el catálogo inicial sea reducido.
-2. **Ausencia de control de stock:** dado que no hay gestión de inventario, existe riesgo de que el vendedor registre ventas de productos que ya no tiene físicamente disponibles; esto es un riesgo de proceso, no del sistema, y fue aceptado conscientemente por el negocio.
+2. **Control de existencias (enmienda datada 2026-10, ADR 0016):** el riesgo original -vendedor registrando ventas de producto ya no disponible- fue aceptado conscientemente cuando no existía control de inventario; la aprobación del control central de existencias lo mitiga **una vez implementado**, mientras tanto el riesgo sigue vigente. Riesgos residuales del nuevo diseño: la disponibilidad mostrada al vendedor es informativa y la validación definitiva ocurre al confirmar en el servidor; la calidad del saldo depende de que los conteos iniciales y de reactivación reflejen la realidad física; y la reparación de un saldo divergente es una acción manual y auditada (una cadena corrupta se informa como incidente, nunca se repara en silencio).
 3. **Dependencia total de conectividad:** al no existir modo offline, una falla de red impide registrar ventas en el momento. El negocio aceptó este riesgo explícitamente por ser menos grave que los problemas de sincronización.
 4. **Sin backups confirmados:** al ser el comprobante digital la única fuente de verdad de las ventas, la ausencia de una política de backups representa un riesgo de pérdida de información crítica del negocio. Se recomienda fuertemente definir una política aunque no fue solicitada explícitamente.
 5. **Evolución futura no planificada en el modelo de datos:** si el negocio decide comercializar el software a otros negocios más adelante, podría requerir cambios estructurales significativos (aislamiento multi-tenant) no contemplados en el MVP.
@@ -691,6 +714,35 @@ Then el sistema rechaza la operación indicando que la PriceList está inactiva
 Given un cliente ya tiene asignada la PriceList X
 When el administrador intenta reasignar a la misma PriceList X
 Then la operación es idempotente (no ejecuta UPDATE innecesario)
+
+# Control de existencias (Enmienda datada 2026-10, ADR 0016)
+Given un producto activo sin control de existencias
+When el administrador lo activa con un conteo inicial de N unidades
+Then el sistema crea el saldo en N unidades y registra el movimiento inicial puente, y las ventas pasan a descontar existencias en la misma transacción que registran la venta
+
+Given un producto con control activo y saldo físico insuficiente para el carrito confirmado
+When el vendedor confirma la venta
+Then el sistema rechaza la venta completa indicando por producto cuántas unidades faltan, sin registrar la venta ni descontar existencias
+
+Given una venta de un producto con control activo
+When el administrador la anula
+Then el saldo no se repone: el reingreso físico de mercancía es una operación explícita y auditada por separado
+
+Given una venta vigente de la generación actual con unidades sin devolver
+When el administrador registra una devolución física de más unidades de las descontadas
+Then el sistema rechaza la devolución por exceder el pendiente, y una segunda devolución del mismo producto tampoco puede exceder lo que quede pendiente
+
+Given una venta registrada antes de la activación de la generación actual de control
+When el administrador registra el reingreso físico de la mercancía de esa venta
+Then el sistema lo registra como una entrada física de la generación vigente que conserva la referencia comercial a la venta de origen, nunca como devolución de venta, sin alterar el pendiente de esa venta ni permitir doble contabilización, y el intento de registrarla como devolución de venta es rechazado
+
+Given un producto con control activo cuyo saldo no coincide con la suma de su libro de movimientos
+When el administrador ejecuta la comprobación de consistencia
+Then el sistema informa el defecto (sin bloquear el resto de la operación que lo desencadenó) y la reparación solo procede como acción explícita y auditada cuando la cadena de movimientos es coherente; una cadena corrupta se informa como incidente y el sistema no la repara
+
+Given un conteo por lote de varios productos donde uno de ellos tiene un conflicto
+When el administrador lo envía
+Then los productos sin conflicto quedan aplicados, el conflicto se informa por producto y no revierte los ya aplicados
 ```
 
 ---
@@ -702,6 +754,7 @@ El MVP debe permitir que el negocio opere completamente su ciclo de venta digita
 - Administrador puede dar de alta usuarios, clientes, productos y listas de precios, y asignar precios y listas a clientes.
 - Vendedor puede iniciar sesión desde su celular, seleccionar un cliente, ver productos con el precio correcto ya resuelto, registrar una venta y obtener un comprobante digital.
 - Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
+- Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; pendiente de implementación.)*
 - La interfaz es utilizable cómodamente tanto en celular como en escritorio.
 
 No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.
