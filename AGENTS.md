@@ -26,7 +26,11 @@ receipt that becomes the single source of truth for the business's accounting.
 
 **What SnackSales is not (MVP):**
 - Not a fiscal/electronic invoicing system (no DIAN integration, no tax numbering).
-- Not an inventory or production management system.
+- Not a production management system. Central per-product stock
+  control (balance + immutable movement ledger) was added to MVP scope by
+  dated amendment (ADR 0016, approved 2026-10, **pending implementation**);
+  stock by location/vehicle/vendor, reservations and demand forecasting
+  remain out of scope.
 - Not an offline-first application (connectivity is assumed to always be available).
 - Not a multi-tenant SaaS (single business, single deployment, for now).
 
@@ -288,6 +292,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts plus the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
+| `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10, pending implementation**; no UI surface yet) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change); control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); returns capped at the Sale's pending deduction; a return linked to a prior-generation Sale is an entry of the current generation, never a `sale_return` and never altering that Sale's pending; manual writes Administrator-only via the `inventory.*` catalog permissions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
 put a single-domain concern (filtering `Sale`s) in a separate app purely in
@@ -434,6 +439,22 @@ executable checks in services, not as comments:
 - A deactivated `Vendor` may finish a sale already in progress in an active
   session, but is blocked starting from their next login attempt - this is
   an accepted, deliberate gap (see Section 10), not a bug.
+- A Product's stock balance equals the sum of its movement deltas at all
+  times; the `inventory` ledger is append-only, and a divergent balance is
+  repaired only by an explicit, audited recomputation - never automatically
+  (ADR 0016, approved 2026-10, **pending implementation**).
+- Stock movements carry the sign of the physical change and live inside a
+  control generation: sales made while control was inactive generate no
+  movements, reactivation requires a fresh physical count that bridges the
+  frozen balance, and a return linked to a prior-generation Sale is an
+  entry of the current generation that keeps the commercial reference -
+  never a `sale_return`, never altering that Sale's pending.
+- Cancelling a Sale never restocks; a physical return of a current-
+  generation Sale is explicit, audited, and capped at that Sale's pending
+  deduction. Manual inventory writes require the `inventory.*` catalog
+  permissions (Administrator-only); sale-derived movements ride on the
+  existing sale permissions, and Vendor-facing availability is
+  informational - the server re-validates at confirmation.
 
 Domain exceptions should be specific and map to something a view can
 present as a form/flash error, e.g. `UnresolvablePriceError`,
@@ -553,20 +574,33 @@ For the custom (non-Admin) views, keep them disciplined:
   price_lists.manage_items, price_lists.deactivate, price_lists.set_default
   users.view, users.create, users.update, users.deactivate, users.permissions
   audit.view
+  inventory.view, inventory.adjust, inventory.configure
   ```
 
   The sale permissions are split by scope: the `*_own` codenames cover a
   Vendor's own Sales (BR-007), the `*_all` codenames cover every Sale, and
   `sales.create` is Vendor-only - the Vendor registers Sales, the
   Administrator reviews them. `Administrador` group: every catalog codename
-  **except** `sales.create` and the three `sales.*_own` (24 permissions).
-  `Usuario general` group: `sales.create`, `sales.view_own`,
+  **except** `sales.create` and the three `sales.*_own` (27 permissions;
+  24 until the inventory codenames below are seeded). `Usuario general`
+  group: `sales.create`, `sales.view_own`,
   `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`
   (6 permissions). This keeps the catalog extensible (NFR-005) without a
   bespoke permissions model - adding a permission means adding a codename in
   `apps/accounts/permission_catalog.py` (the single source of truth shared
   by the runtime module and the data migrations), not migrating a custom
-  schema. `sales.export` (ADR 0011) is Administrator-only: extracting the
+  schema. **`inventory.view`, `inventory.adjust` and `inventory.configure`
+  (ADR 0016, approved 2026-10) are the catalog's only stock-control
+  extension - there is deliberately no second permission system.** They are
+  seeded bidirectionally by a new `accounts` data migration through the
+  same `sync_permission_catalog()` mechanism (taking the catalog 28 -> 31
+  and `Administrador` 24 -> 27); until that migration lands, the code
+  catalog holds the 28 original codenames and the list above is the
+  approved target, not the shipped state. Manual inventory writes require
+  them (Administrator-only); sale-derived stock movements require no
+  inventory permission - they ride on the sale permissions - and
+  Vendor-facing availability is visible without any new codename.
+  `sales.export` (ADR 0011) is Administrator-only: extracting the
   sales dataset out of the system is a distinct capability from reading a
   Sale on screen, so a Vendor holding `sales.view_own` is still denied the
   `sales:export` endpoint (403).
@@ -812,6 +846,23 @@ treat these as non-negotiable coverage, not aspirational:
    demands notes, a cancelled `Sale` is read-only everywhere, and the
    `SALE_CANCELLED` audit rows land in the same transaction as the status
    change.
+10. Inventory stock control (ADR 0016, approved 2026-10, **pending
+    implementation**): the balance/ledger invariant (`quantity == SUM(delta)`)
+    under concurrency; the control-generation bridge (no retroactive
+    movements; reactivation counts from scratch); sale atomicity with stock
+    (insufficient stock rejects the whole confirmation per product); the
+    pending-deduction cap on returns; **the prior-generation precision - a
+    `receipt` linked to a closed-generation Sale is a physical entry of the
+    current generation that keeps the commercial reference, never counts as
+    `sale_return`, never alters that Sale's pending, and cannot double-count
+    (`PriorGenerationReturnError` on the rejected path)**; batch counting
+    idempotency per `(operation_id, product)`; reconciliation (`balance_divergence`
+    repairable only with a coherent chain; `chain_corruption`/`orphan_movements`
+    are incidents, never auto-repaired); contention translation (`55P03`/`40P01`
+    -> `StockContentionError`); and the permission matrix (manual writes
+    Administrator-only via `inventory.*`, sale-derived movements on sale
+    permissions, availability without a codename). Real PostgreSQL, like the
+    receipt-numbering seam above.
 
 ---
 
@@ -1254,12 +1305,16 @@ them for a decision first.
 
 *Note:* several items previously listed here (session invalidation on
 deactivation, PDF receipts, draft sale state, time limits on modification,
-multi-tenancy, offline mode, DIAN integration, inventory, payment gateways,
+multi-tenancy, offline mode, DIAN integration, payment gateways,
 product categories, code-prefix validation, automated receipt delivery,
 backup policy) are now **confirmed decisions**, not
 open questions - they are explicitly listed as "Out of Scope" in
 `docs/spec-mvp.md`. Do not re-litigate them without a new instruction from
-the business owner; treat that list as authoritative. (Self-service profile
+the business owner; treat that list as authoritative. (`inventory` left
+this list too: a dated scope amendment (2026-10) moved central per-product
+stock control into the MVP - ADR 0016, **approved but pending
+implementation**; stock by location/vehicle/vendor, reservations and
+demand forecasting remain out of scope. Self-service profile
 editing left this list: ADR 0013 reversed its exclusion and it is now in the
 MVP. Chart-based dashboards also left this list in part: the dated 2026-10
 dashboard scope extension brought a server-generated SVG trend, period
