@@ -27,7 +27,7 @@ Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos 
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta de 28 codenames y se siembra en la base por las migraciones `accounts.0003` y `accounts.0006` (idempotentes, bidireccionales). Es extensible.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta hoy de 28 codenames y se siembra en la base por las migraciones `accounts.0003` y `accounts.0006` (idempotentes, bidireccionales). Es extensible: la ampliación aprobada de inventario (ADR 0016, pendiente de siembra) lo lleva a 31 con `inventory.view`, `inventory.adjust` y `inventory.configure`, sin ningún sistema de permisos paralelo.
 _Avoid_: permiso, derecho
 
 **PermissionOverride**:
@@ -79,6 +79,24 @@ _Avoid_: lista de precios, tarifa
 **PriceListItem**:
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
+
+### Inventory *(ampliación aprobada 2026-10, ADR 0016 - pendiente de implementación)*
+
+**StockLevel**:
+Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra.
+_Avoid_: inventario (como entidad), stock, bodega
+
+**StockMovement**:
+Entrada inmutable del libro de existencias: cada cambio físico se registra una sola vez, con su signo físico (positivo = entrada, negativo = salida), el saldo resultante, la secuencia y la generación de control a la que pertenece. Solo inserciones: nunca se edita ni se borra. Ocho tipos cerrados: venta, modificación de venta, devolución de venta, entrada física, merma, corrección, inicial y ajuste por conteo.
+_Avoid_: transacción de inventario, registro de stock
+
+**Control generation**:
+Ciclo de control de existencias de un Product: se abre con un conteo inicial (que puentea el saldo congelado) y se cierra al desactivar el control. El pendiente de devolución de una Venta se calcula únicamente con los movimientos de su generación vigente; una generación cerrada nunca se reabre ni se le agregan movimientos retroactivos.
+_Avoid_: generación (solo), versión de inventario
+
+**Physical return**:
+Reingreso físico de mercancía registrado como entrada (tipo `receipt`) del StockMovement. Cuando corresponde a una Venta de la generación vigente es una `sale_return` que consume el pendiente descontado de esa Venta. Cuando corresponde a una Venta de una generación anterior de control es exclusivamente una entrada física de la generación vigente que conserva la referencia comercial de la Venta de origen: nunca se cuenta como devolución de venta, no altera el pendiente de esa Venta ni permite doble contabilización.
+_Avoid_: devolución automática, restock, reposición
 
 ### Sales
 
@@ -208,3 +226,8 @@ _Avoid_: listado de productos, gestor de productos
 - A Client's Department and Municipality are optional but not independent: a Municipality requires a Department, and the pair must exist in DIVIPOLA. Both are stored with the catalog's own spelling.
 - A Municipality is never resolved on its own; 67 municipality names in DIVIPOLA belong to more than one Department.
 - A Vendor's **Recent clients** are, for the Nueva venta flow, up to 5 distinct active clients to whom the vendor has made their own non-cancelled sales, ordered by the most recent such sale. They are shown only when the client search box is empty and cannot include inactive clients or cancelled sales.
+- A StockLevel's quantity always equals the sum of its StockMovement deltas; the movement ledger is append-only, and a divergent balance is repaired only by an explicit, audited recomputation - never automatically (ampliación aprobada 2026-10, ADR 0016).
+- Stock movements carry the sign of the physical change, not of the business event, and exist only within a control generation; sales made while control was inactive generate no movements, and reactivation requires a fresh physical count that bridges the frozen balance (ADR 0016).
+- Cancelling a Sale never restocks; a physical return of a current-generation Sale is explicit, audited, and capped at that Sale's pending deduction (ADR 0016).
+- A physical return linked to a Sale from a previous control generation is exclusively an entry of the current generation that keeps the commercial origin reference: it is never a sale_return, never alters that Sale's pending, and never double-counts (ADR 0016).
+- Manual inventory writes require the Administrator's inventory catalog permissions; sale-derived movements ride on the existing sale permissions, and availability shown to the Vendor is informational - the server re-validates at confirmation (ADR 0016).
