@@ -27,8 +27,11 @@ reference storable only on the four compatible kinds, and the
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 from django.db import models
 
+from apps.inventory.exceptions import StockMovementWriteError
 from core.models import UUIDModel
 
 
@@ -82,6 +85,24 @@ SALE_REFERENCE_KINDS = frozenset(
         StockMovementKind.RECEIPT,
     }
 )
+
+
+class EntryOrigin(models.TextChoices):
+    """Where physically entering merchandise comes from (``register_entry``).
+
+    The entry service refuses an unlabelled origin, so no ``receipt`` row
+    ever enters the ledger anonymous and unexplainable. ``GENERAL`` is a
+    plain arrival of merchandise; ``SALE_RETURN`` is the commercial
+    origin of merchandise coming back from a Sale, persisted as the
+    movement's ``sale`` reference rather than as a column of its own.
+
+    It is a service input vocabulary, declared here with the domain's
+    other closed vocabularies so the service and its callers share one
+    source of truth.
+    """
+
+    GENERAL = "general", "Entrada general"
+    SALE_RETURN = "sale_return", "Devolución de venta"
 
 
 class StockLevel(UUIDModel):
@@ -161,6 +182,83 @@ class StockLevel(UUIDModel):
         """Return a readable representation of the balance."""
         state = "activo" if self.is_active else "congelado"
         return f"Existencias de {self.product_id}: {self.quantity} ({state})"
+
+
+class StockMovementQuerySet(models.QuerySet["StockMovement"]):
+    """QuerySet that rejects every bulk mutation of movement rows.
+
+    ``QuerySet.update`` and ``QuerySet.delete`` issue raw SQL and would
+    otherwise bypass the instance-level ``save``/``delete`` guards; the
+    bulk create/update paths are rejected too, so appending through the
+    inventory services stays the ledger's only writing seam (ADR 0016,
+    mirroring ``AuditLog``'s discipline of ADR 0002).
+    """
+
+    def update(self, **kwargs: Any) -> int:
+        """Always raise: stock movements are immutable.
+
+        Args:
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            StockMovementWriteError: Always.
+        """
+        del kwargs
+        raise StockMovementWriteError(
+            "Stock movements are immutable and cannot be updated."
+        )
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        """Always raise: stock movements are immutable.
+
+        Raises:
+            StockMovementWriteError: Always.
+        """
+        raise StockMovementWriteError(
+            "Stock movements are immutable and cannot be deleted."
+        )
+
+    # These always-raise stubs intentionally narrow the signature (Any params
+    # and extra kwargs) to block every bulk-mutation entry point; the
+    # callers never vary the accepted types, only their refusal.
+    def bulk_create(self, objs: Any, **kwargs: Any) -> list[StockMovement]:  # type: ignore[override]
+        """Always raise: movements are appended one at a time.
+
+        Args:
+            objs: Ignored; the call is rejected unconditionally.
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            StockMovementWriteError: Always.
+        """
+        del objs, kwargs
+        raise StockMovementWriteError(
+            "Stock movements must be created individually by the inventory services."
+        )
+
+    def bulk_update(self, objs: Any, fields: list[str], **kwargs: Any) -> int:  # type: ignore[override]
+        """Always raise: stock movements are immutable.
+
+        Args:
+            objs: Ignored; the call is rejected unconditionally.
+            fields: Ignored; the call is rejected unconditionally.
+            kwargs: Ignored; the call is rejected unconditionally.
+
+        Raises:
+            StockMovementWriteError: Always.
+        """
+        del objs, fields, kwargs
+        raise StockMovementWriteError(
+            "Stock movements are immutable and cannot be updated."
+        )
+
+
+class StockMovementManager(models.Manager["StockMovement"]):
+    """Manager returning the mutation-guarding query set (ADR 0016)."""
+
+    def get_queryset(self) -> StockMovementQuerySet:
+        """Return the query set that guards every bulk mutation path."""
+        return StockMovementQuerySet(self.model, using=self._db)
 
 
 class StockMovement(UUIDModel):
@@ -256,6 +354,8 @@ class StockMovement(UUIDModel):
         auto_now_add=True,
     )
 
+    objects: ClassVar[StockMovementManager] = StockMovementManager()
+
     class Meta:
         """Metadata for the StockMovement model.
 
@@ -307,6 +407,29 @@ class StockMovement(UUIDModel):
                 name="stock_movement_control_generation_positive",
             ),
         ]
+
+    def save(self, *args: object, **kwargs: object) -> None:
+        """Append only: reject any attempt to edit a recorded movement.
+
+        Raises:
+            StockMovementWriteError: If called on an instance that
+                already exists - the ledger records, it never rewrites.
+        """
+        if not self._state.adding:
+            raise StockMovementWriteError(
+                "Stock movements are immutable and cannot be updated."
+            )
+        super().save(*args, **kwargs)  # type: ignore[arg-type]
+
+    def delete(self, *_args: object, **_kwargs: object) -> None:  # type: ignore[override]
+        """Reject the deletion of a recorded movement.
+
+        Raises:
+            StockMovementWriteError: Always, the ledger is append-only.
+        """
+        raise StockMovementWriteError(
+            "Stock movements are immutable and cannot be deleted."
+        )
 
     def __str__(self) -> str:
         """Return a readable representation of the movement."""

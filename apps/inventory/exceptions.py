@@ -50,6 +50,75 @@ class StockControlAlreadyActiveError(SnackSalesError):
         )
 
 
+class InvalidEntryOriginError(SnackSalesError):
+    """Raised when a physical entry carries no origin the service accepts.
+
+    The origin is what makes a ``receipt`` row explainable: an unlabeled
+    entry is exactly the number-no-one-can-explain the ledger exists to
+    prevent, so a missing, empty or not-yet-supported origin is refused
+    loudly instead of recorded as an anonymous arrival (FR-039).
+    """
+
+    def __init__(self, origin: object) -> None:
+        """Initialize with the rejected origin for error context.
+
+        Args:
+            origin: The submitted origin, rendered into the message.
+        """
+        self.origin = origin
+        super().__init__(
+            "El origen de la entrada es obligatorio y debe ser 'general'. "
+            f"Se recibió: {origin!r}."
+        )
+
+
+class InvalidStockQuantityError(SnackSalesError):
+    """Raised when a manual operation is given a quantity it cannot record.
+
+    Quantities are whole units above zero: a fractional one would have to
+    be rounded or truncated (never silently), and zero would ask the
+    ledger to store a movement a dictated kind refuses (a ``receipt`` or
+    a ``loss`` may not be zero). ``bool`` is rejected even though it is an
+    ``int`` subclass, matching the sale-quantity rule.
+    """
+
+    def __init__(self, quantity: object) -> None:
+        """Initialize with the offending quantity for error context.
+
+        Args:
+            quantity: The rejected value, rendered into the message.
+        """
+        self.quantity = quantity
+        super().__init__(
+            "La cantidad debe ser un número entero de unidades mayor que "
+            f"cero. Se recibió: {quantity}."
+        )
+
+
+class InvalidStockDeltaError(SnackSalesError):
+    """Raised when a correction carries a delta that is not whole units.
+
+    A correction is a signed adjustment in whole units: the physical sign
+    says which way the merchandise moved (positive = entry, negative =
+    exit), and zero is legal because confirming a balance that already
+    matched is evidence. Anything that is not an ``int`` - a fraction
+    that would have to be rounded, a string, a ``bool`` - is refused
+    rather than guessed at.
+    """
+
+    def __init__(self, delta: object) -> None:
+        """Initialize with the offending delta for error context.
+
+        Args:
+            delta: The rejected value, rendered into the message.
+        """
+        self.delta = delta
+        super().__init__(
+            "El ajuste debe ser un número entero de unidades: positivo "
+            f"para entrada y negativo para salida. Se recibió: {delta}."
+        )
+
+
 class InvalidStockCountError(SnackSalesError):
     """Raised when a physical count is not a whole, non-negative number of units.
 
@@ -69,3 +138,66 @@ class InvalidStockCountError(SnackSalesError):
             "El conteo debe ser un número entero de unidades mayor o igual "
             f"a cero. Se recibió: {count}."
         )
+
+
+class StockControlInactiveError(SnackSalesError):
+    """Raised when a manual operation targets a Product not under control.
+
+    Deactivation freezes the balance and halts *all* movement writing
+    (BR-028), and a Product nobody ever activated has no balance to move.
+    Either way the system refuses instead of inventing history for
+    merchandise it was not counting, and the caller must activate control
+    with a physical count first.
+    """
+
+    def __init__(self, product_name: str) -> None:
+        """Initialize with the product name for error context.
+
+        Args:
+            product_name: Name of the Product whose control is inactive.
+        """
+        self.product_name = product_name
+        super().__init__(
+            f"El producto '{product_name}' no tiene el control de existencias "
+            "activo. Actívalo con un conteo físico antes de registrar "
+            "operaciones manuales."
+        )
+
+
+class StockBalanceWouldGoNegativeError(SnackSalesError):
+    """Raised when a manual operation would drive the balance below zero.
+
+    The balance is a physical quantity: there cannot be fewer than zero
+    units on the shelf (FR-035), and the database check constraint would
+    reject the resulting movement anyway. The service refuses first, with
+    the numbers the operation was judged against, so a future screen can
+    say what happened instead of surfacing a database error.
+    """
+
+    def __init__(self, product_name: str, balance: int, delta: int) -> None:
+        """Initialize with the product and the arithmetic behind the refusal.
+
+        Args:
+            product_name: Name of the Product whose balance would go negative.
+            balance: The current balance the operation started from.
+            delta: The signed change the operation tried to apply.
+        """
+        self.product_name = product_name
+        self.balance = balance
+        self.delta = delta
+        super().__init__(
+            f"La operación dejaría el saldo de '{product_name}' en "
+            f"{balance + delta} unidades, por debajo de cero. El saldo actual "
+            f"es {balance} unidades y el cambio solicitado es {delta:+d}."
+        )
+
+
+class StockMovementWriteError(SnackSalesError):
+    """Raised when code attempts to update or delete a StockMovement.
+
+    The movement ledger is evidence of what physically happened, so it
+    carries ``AuditLog``'s write-once discipline (ADR 0002): the only
+    legal write is appending the next movement (ADR 0016). A divergent
+    balance is repaired by an explicit, audited recomputation of the
+    *balance*, never by rewriting the history that produced it.
+    """

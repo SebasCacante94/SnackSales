@@ -22,6 +22,7 @@ import pytest
 from django.db import IntegrityError, transaction
 
 from apps.accounts.tests.factories import UserFactory
+from apps.inventory.exceptions import StockMovementWriteError
 from apps.inventory.models import StockLevel, StockMovement
 from apps.products.tests.factories import ProductFactory
 from apps.sales.tests.factories import SaleFactory
@@ -72,7 +73,7 @@ class TestStockLevelConstraints:
         with pytest.raises(IntegrityError), transaction.atomic():
             StockLevel.objects.create(product=ProductFactory(), control_generation=0)
 
-    def test_second_level_for_the_same_product_should_be_rejected(self) -> None:
+    def test_second_level_when_the_product_has_one_should_be_rejected(self) -> None:
         """One Product has at most one StockLevel (one-to-one)."""
         product = ProductFactory()
         StockLevel.objects.create(product=product)
@@ -209,7 +210,9 @@ class TestMovementIdempotencyConstraint:
                 **_valid_movement(product=product, operation_id=operation_id)
             )
 
-    def test_same_operation_for_different_products_should_be_accepted(self) -> None:
+    def test_reusing_an_operation_id_when_the_products_differ_should_be_accepted(
+        self,
+    ) -> None:
         """One batch operation legitimately covers many Products."""
         operation_id = uuid.uuid4()
         StockMovement.objects.create(
@@ -219,7 +222,9 @@ class TestMovementIdempotencyConstraint:
             **_valid_movement(product=ProductFactory(), operation_id=operation_id)
         )
 
-    def test_repeated_null_operation_id_should_be_accepted(self) -> None:
+    def test_writing_movements_when_operation_id_is_null_should_not_collide(
+        self,
+    ) -> None:
         """Non-batch movements carry no operation id and never collide."""
         product = ProductFactory()
         StockMovement.objects.create(**_valid_movement(product=product))
@@ -253,7 +258,78 @@ class TestMovementChainFieldsConstraints:
         movement = StockMovement.objects.create(**_valid_movement())
         assert movement.actor_id is None
 
-    def test_movement_stores_its_actor_when_given(self) -> None:
+    def test_creating_a_movement_when_an_actor_is_given_should_store_it(self) -> None:
         """The actor is recorded verbatim as ledger evidence."""
         movement = StockMovement.objects.create(**_valid_movement(actor=UserFactory()))
         assert movement.actor_id is not None
+
+
+@pytest.mark.django_db
+class TestMovementAppendOnly:
+    """The ledger is write-once: no update or delete code path exists.
+
+    Mirrors ``AuditLog``'s immutability (ADR 0002): a movement is evidence
+    of what physically happened, so neither the instance nor any bulk
+    path may rewrite or remove it - only append the next one.
+    """
+
+    def test_saving_an_existing_movement_when_its_delta_was_edited_should_be_refused(
+        self,
+    ) -> None:
+        """Editing a recorded delta would rewrite what the ledger said."""
+        movement = StockMovement.objects.create(
+            **_valid_movement(delta=3, balance_after=3)
+        )
+        movement.delta = 99
+        with pytest.raises(StockMovementWriteError):
+            movement.save()
+        assert StockMovement.objects.get(pk=movement.pk).delta == 3
+
+    def test_deleting_an_existing_movement_when_code_removes_it_should_be_refused(
+        self,
+    ) -> None:
+        """Deleting evidence is as damaging as editing it."""
+        movement = StockMovement.objects.create(**_valid_movement())
+        with pytest.raises(StockMovementWriteError):
+            movement.delete()
+        assert StockMovement.objects.filter(pk=movement.pk).exists()
+
+    def test_queryset_update_when_bulk_rewriting_deltas_should_be_refused(self) -> None:
+        """``QuerySet.update`` would bypass the instance guard entirely."""
+        StockMovement.objects.create(**_valid_movement())
+        with pytest.raises(StockMovementWriteError):
+            StockMovement.objects.all().update(delta=-99)
+
+    def test_queryset_delete_when_bulk_removing_movements_should_be_refused(
+        self,
+    ) -> None:
+        """``QuerySet.delete`` would bypass the instance guard entirely."""
+        StockMovement.objects.create(**_valid_movement())
+        with pytest.raises(StockMovementWriteError):
+            StockMovement.objects.all().delete()
+        assert StockMovement.objects.count() == 1
+
+    def test_bulk_update_when_rewriting_a_recorded_movement_should_be_refused(
+        self,
+    ) -> None:
+        """The other bulk rewrite path is closed for the same reason."""
+        movement = StockMovement.objects.create(**_valid_movement())
+        with pytest.raises(StockMovementWriteError):
+            StockMovement.objects.bulk_update([movement], ["delta"])
+
+    def test_bulk_create_when_seeding_movements_directly_should_be_refused(
+        self,
+    ) -> None:
+        """Movements are appended one at a time, by the domain services."""
+        with pytest.raises(StockMovementWriteError):
+            StockMovement.objects.bulk_create([StockMovement(**_valid_movement())])
+
+    def test_appending_a_new_movement_when_the_ledger_is_untouched_should_be_allowed(
+        self,
+    ) -> None:
+        """The guard refuses rewriting, never appending - that is the ledger."""
+        product = ProductFactory()
+        first = StockMovement.objects.create(**_valid_movement(product=product))
+        second = StockMovement.objects.create(**_valid_movement(product=product, seq=2))
+        assert StockMovement.objects.filter(product=product).count() == 2
+        assert (first.pk, second.pk) != (None, None)

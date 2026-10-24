@@ -4,9 +4,10 @@ This module owns the stock-control lifecycle: ``activate_stock_control``
 opens a control generation with a physical count, ``deactivate_stock_control``
 freezes it, and ``is_control_active`` is the read seam the sale services
 consult to decide whether a Product's lines move stock at all (BR-028).
-Later inventory operations (physical entries, losses, corrections,
-returns, counting and reconciliation) extend this module; every one of
-them follows the same three disciplines:
+The manual physical operations - ``register_entry``, ``register_loss``
+and ``register_correction`` - already live here; returns, counting and
+reconciliation extend this module later, and every one of them follows
+the same three disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -26,8 +27,9 @@ them follows the same three disciplines:
    Product is the domain anchor the business asks about and the audit
    index makes "history of this Product" a single filter; the field
    names carry the specifics (``stock_control_active`` for the control
-   lifecycle). The movement rows themselves carry the Product, the
-   generation and the resulting balance.
+   lifecycle, ``stock_quantity`` for a movement's before/after balance).
+   The movement rows themselves carry the Product, the generation and
+   the resulting balance.
 
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
@@ -49,23 +51,38 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.inventory.exceptions import (
+    InvalidEntryOriginError,
     InvalidStockCountError,
+    InvalidStockDeltaError,
+    InvalidStockQuantityError,
     InventoryPermissionDeniedError,
+    StockBalanceWouldGoNegativeError,
     StockControlAlreadyActiveError,
+    StockControlInactiveError,
 )
-from apps.inventory.models import StockLevel, StockMovement
+from apps.inventory.models import (
+    EntryOrigin,
+    StockLevel,
+    StockMovement,
+    StockMovementKind,
+)
 from apps.products.models import Product
 from apps.products.services import PRODUCT_ENTITY_TYPE
 
 #: Catalog codenames the manual stock operations require. Activation and
 #: deactivation manage the control itself (``inventory.configure``);
 #: entries, losses, corrections and counting adjust the balance
-#: (``inventory.adjust``, landed by the manual-operations ticket).
+#: (``inventory.adjust``).
 INVENTORY_CONFIGURE_CODENAME = "inventory.configure"
+INVENTORY_ADJUST_CODENAME = "inventory.adjust"
 
 #: The audit field describing the control lifecycle on a Product's timeline,
 #: distinct from the Product's own ``is_active`` field.
 STOCK_CONTROL_FIELD = "stock_control_active"
+
+#: The audit field a movement-based operation reports its before/after on:
+#: the Product's balance, which is the value the business is asking about.
+STOCK_QUANTITY_FIELD = "stock_quantity"
 
 
 def _require_inventory_permission(actor: User | None, codename: str) -> None:
@@ -103,6 +120,44 @@ def _validate_count(count: int) -> None:
         raise InvalidStockCountError(count)
 
 
+def _validate_positive_quantity(quantity: int) -> None:
+    """Reject a quantity that is not a whole, positive number of units.
+
+    Entries and losses are dictated to a non-zero sign at the database
+    level, so a quantity of zero (or any non-integer) has to be refused
+    here with a domain error instead of surfacing as an ``IntegrityError``
+    from the ledger.
+
+    Args:
+        quantity: The submitted quantity.
+
+    Raises:
+        InvalidStockQuantityError: If ``quantity`` is not a positive
+            ``int`` (``bool`` rejected despite being an ``int`` subclass,
+            matching the sale-quantity rule).
+    """
+    if type(quantity) is not int or quantity <= 0:
+        raise InvalidStockQuantityError(quantity)
+
+
+def _validate_delta(delta: int) -> None:
+    """Reject a correction delta that is not a whole number of units.
+
+    Unlike a quantity, a delta may be negative (merchandise leaving) or
+    zero (a discrepancy that turned out to be none), so only the
+    wholeness of the value is in question here.
+
+    Args:
+        delta: The submitted signed change.
+
+    Raises:
+        InvalidStockDeltaError: If ``delta`` is not an ``int`` (``bool``
+            rejected despite being an ``int`` subclass).
+    """
+    if type(delta) is not int:
+        raise InvalidStockDeltaError(delta)
+
+
 def _next_seq(product: Product) -> int:
     """Return the next per-product ledger sequence, computed under the lock.
 
@@ -120,6 +175,76 @@ def _next_seq(product: Product) -> int:
         "last"
     ]
     return (last or 0) + 1
+
+
+def _apply_manual_movement(
+    product: Product,
+    *,
+    kind: StockMovementKind,
+    delta: int,
+    actor: User | None,
+    note: str,
+    action: AuditLog.Action,
+) -> StockMovement:
+    """Append one audited movement and move the balance, atomically.
+
+    The single writer behind every manual stock operation, so entries,
+    losses and corrections share one discipline instead of three near
+    copies: lock the Product's ``StockLevel`` (the global lock order puts
+    it here), refuse a Product that is not under active control, refuse a
+    change that would drive the physical balance below zero, append the
+    movement with its resulting balance and sequence, move the balance and
+    emit the semantic audit row - all inside one transaction, so an
+    aborted operation leaves neither a movement nor an audit row.
+
+    Args:
+        product: The Product whose balance is being moved.
+        kind: The movement kind the operation records.
+        delta: Signed change with the physical sign (positive = entry).
+        actor: The Administrator performing the operation (mandatory in
+            practice: every caller gates the permission first).
+        note: Free-text note carried verbatim into the movement.
+        action: The semantic audit action for this operation.
+
+    Returns:
+        The persisted ``StockMovement``.
+
+    Raises:
+        StockControlInactiveError: If the Product has no active control -
+            a frozen or never-activated balance accepts no movement.
+        StockBalanceWouldGoNegativeError: If ``balance + delta`` would be
+            negative, which no physical quantity can be.
+    """
+    with transaction.atomic():
+        level = StockLevel.objects.select_for_update().filter(product=product).first()
+        if level is None or not level.is_active:
+            raise StockControlInactiveError(product.name)
+        balance_before = level.quantity
+        balance_after = balance_before + delta
+        if balance_after < 0:
+            raise StockBalanceWouldGoNegativeError(product.name, balance_before, delta)
+        movement = StockMovement.objects.create(
+            product=product,
+            kind=kind,
+            delta=delta,
+            balance_after=balance_after,
+            seq=_next_seq(product),
+            control_generation=level.control_generation,
+            actor=actor,
+            note=note,
+        )
+        level.quantity = balance_after
+        level.save(update_fields=["quantity"])
+        log_action(
+            user=actor,
+            action=action,
+            entity_type=PRODUCT_ENTITY_TYPE,
+            entity_id=product.pk,
+            field=STOCK_QUANTITY_FIELD,
+            old_value=balance_before,
+            new_value=balance_after,
+        )
+    return movement
 
 
 def activate_stock_control(
@@ -278,3 +403,161 @@ def is_control_active(product: Product) -> bool:
         True when an active ``StockLevel`` exists; False otherwise.
     """
     return StockLevel.objects.filter(product=product, is_active=True).exists()
+
+
+def register_entry(
+    product: Product,
+    *,
+    quantity: int,
+    origin: str | None = None,
+    actor: User | None = None,
+    note: str = "",
+) -> StockMovement:
+    """Record merchandise physically entering the warehouse (FR-039).
+
+    The one door for physical entries: an arrival of merchandise is a
+    positive ``receipt`` movement of the current control generation that
+    raises the balance, audited as ``STOCK_ENTRY_REGISTERED`` in the same
+    transaction. The ``origin`` is mandatory because an unlabelled entry
+    is exactly the kind of number-no-one-can-explain the ledger exists to
+    prevent; ``note`` is free text carried verbatim.
+
+    Today the accepted origin is ``general`` (a plain arrival): the
+    ``sale_return`` origin must first validate its Sale reference, its
+    mandatory note and its not-yet-reentered quota, and until those
+    checks exist an entry carrying it is refused rather than recorded
+    unexplained (the sale-linked path lands with the prior-generation
+    ticket). The ``origin`` parameter defaults to ``None`` deliberately:
+    an omitted keyword argument must surface as ``InvalidEntryOriginError``
+    with its domain message, never as a raw ``TypeError`` at the caller.
+
+    Args:
+        product: The Product receiving the merchandise.
+        quantity: Whole units entering the warehouse, greater than zero.
+        origin: Where the merchandise comes from (see ``EntryOrigin``);
+            omitted, empty or unsupported origins are rejected.
+        actor: The Administrator registering the entry (audit and
+            permission).
+        note: Optional free-text note.
+
+    Returns:
+        The persisted ``receipt`` movement.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust``.
+        InvalidEntryOriginError: If ``origin`` is missing, empty or not
+            an origin this path accepts yet.
+        InvalidStockQuantityError: If ``quantity`` is not a positive
+            whole number of units.
+        StockControlInactiveError: If the Product is not under active
+            stock control.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    if origin != EntryOrigin.GENERAL:
+        raise InvalidEntryOriginError(origin)
+    _validate_positive_quantity(quantity)
+    return _apply_manual_movement(
+        product,
+        kind=StockMovement.Kind.RECEIPT,
+        delta=quantity,
+        actor=actor,
+        note=note,
+        action=AuditLog.Action.STOCK_ENTRY_REGISTERED,
+    )
+
+
+def register_loss(
+    product: Product,
+    *,
+    quantity: int,
+    actor: User | None = None,
+    note: str = "",
+) -> StockMovement:
+    """Record merchandise that physically disappeared (FR-039).
+
+    Damage, theft, expiry: a loss leaves the ledger as a negative ``loss``
+    movement of the current control generation that lowers the balance,
+    audited as ``STOCK_LOSS_REGISTERED`` in the same transaction. The
+    actor is mandatory in practice - the permission gate runs first - so
+    a disappearance in the ledger always has a name attached to it.
+
+    Args:
+        product: The Product losing the merchandise.
+        quantity: Whole units leaving the warehouse, greater than zero.
+        actor: The Administrator registering the loss (audit and
+            permission).
+        note: Optional free-text note (reason of the loss).
+
+    Returns:
+        The persisted ``loss`` movement.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust``.
+        InvalidStockQuantityError: If ``quantity`` is not a positive
+            whole number of units.
+        StockControlInactiveError: If the Product is not under active
+            stock control.
+        StockBalanceWouldGoNegativeError: If the loss exceeds the current
+            balance - there cannot be fewer than zero units on the shelf.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    _validate_positive_quantity(quantity)
+    return _apply_manual_movement(
+        product,
+        kind=StockMovement.Kind.LOSS,
+        delta=-quantity,
+        actor=actor,
+        note=note,
+        action=AuditLog.Action.STOCK_LOSS_REGISTERED,
+    )
+
+
+def register_correction(
+    product: Product,
+    *,
+    delta: int,
+    actor: User | None = None,
+    note: str = "",
+) -> StockMovement:
+    """Fix a discovered discrepancy explicitly, with the sign of the change (FR-039).
+
+    A discrepancy found after the fact - during a recount, a report, a
+    conversation with the warehouse - is never fixed by editing history:
+    it becomes a ``correction`` movement of the current control
+    generation whose delta carries the physical direction of the change
+    (positive = entry, negative = exit, zero = confirmed as-is),
+    audited as ``STOCK_ADJUSTMENT_REGISTERED`` in the same transaction.
+
+    Args:
+        product: The Product whose balance is being corrected.
+        delta: Signed change in whole units (positive = entry, negative =
+            exit; zero is legal and records a verified balance).
+        actor: The Administrator applying the correction (audit and
+            permission).
+        note: Optional free-text note (what was discovered).
+
+    Returns:
+        The persisted ``correction`` movement.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust``.
+        InvalidStockDeltaError: If ``delta`` is not a whole number of
+            units.
+        StockControlInactiveError: If the Product is not under active
+            stock control.
+        StockBalanceWouldGoNegativeError: If the correction would drive
+            the balance below zero.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    _validate_delta(delta)
+    return _apply_manual_movement(
+        product,
+        kind=StockMovement.Kind.CORRECTION,
+        delta=delta,
+        actor=actor,
+        note=note,
+        action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+    )

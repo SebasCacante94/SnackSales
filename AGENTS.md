@@ -29,7 +29,8 @@ receipt that becomes the single source of truth for the business's accounting.
 - Not a production management system. Central per-product stock
   control (balance + immutable movement ledger) was added to MVP scope by
   dated amendment (ADR 0016, approved 2026-10; models, schema, permission
-  catalog and the activation/deactivation/reactivation cycle shipped, the
+  catalog, the activation/deactivation/reactivation cycle and the manual
+  physical operations - entries, losses, corrections - shipped, the
   remaining tickets landing incrementally);
   stock by location/vehicle/vendor, reservations and demand forecasting
   remain out of scope.
@@ -294,7 +295,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts plus the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
-| `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle and the `inventory.*` catalog permissions shipped, the rest of the tickets pending**; no UI surface yet) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change); control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction; manual writes Administrator-only via the `inventory.*` catalog permissions |
+| `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions and the manual physical operations (`register_entry`, `register_loss`, `register_correction`) shipped, the rest of the tickets pending**; no UI surface yet) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; manual writes Administrator-only via the `inventory.*` catalog permissions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
 put a single-domain concern (filtering `Sale`s) in a separate app purely in
@@ -852,7 +853,8 @@ treat these as non-negotiable coverage, not aspirational:
    `SALE_CANCELLED` audit rows land in the same transaction as the status
    change.
 10. Inventory stock control (ADR 0016, approved 2026-10 - **the
-    activation-cycle seam ships with ticket 01; the rest is pending**): the
+    activation-cycle and manual-operation seams ship with tickets 01-02;
+    the rest is pending**): the
     balance/ledger invariant (`quantity == SUM(delta)`)
     under concurrency; the control-generation bridge (no retroactive
     movements; reactivation counts from scratch); sale atomicity with stock
@@ -1318,9 +1320,9 @@ open questions - they are explicitly listed as "Out of Scope" in
 `docs/spec-mvp.md`. Do not re-litigate them without a new instruction from
 the business owner; treat that list as authoritative. (`inventory` left
 this list too: a dated scope amendment (2026-10) moved central per-product
-stock control into the MVP - ADR 0016, **approved but pending
-implementation**; stock by location/vehicle/vendor, reservations and
-demand forecasting remain out of scope. Self-service profile
+stock control into the MVP - ADR 0016, **approved and implemented
+incrementally, ticket by ticket**; stock by location/vehicle/vendor,
+reservations and demand forecasting remain out of scope. Self-service profile
 editing left this list: ADR 0013 reversed its exclusion and it is now in the
 MVP. Chart-based dashboards also left this list in part: the dated 2026-10
 dashboard scope extension brought a server-generated SVG trend, period
