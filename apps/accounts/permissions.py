@@ -1,7 +1,7 @@
 """Declarative permission catalog and permission-management services.
 
 The permission catalog is defined in code (spec-mvp "Permission catalog",
-US 59-62): 28 ``Permission`` entries with explicit dotted codenames such
+US 59-62): 31 ``Permission`` entries with explicit dotted codenames such
 as ``sales.create``, declared as pure data in
 ``apps.accounts.permission_catalog``. Roles map to Django's built-in
 ``Group`` model - the two seed Groups and their exact composition live in
@@ -29,7 +29,7 @@ deterministic state string (``none``, ``group``, ``grant``, ``group+grant``,
 rather than a true/false pair.
 
 ``sync_permission_catalog`` is the shared, idempotent and *bidirectional*
-seed called by the ``0003`` and ``0006`` data migrations: it creates any
+seed called by the ``0003``, ``0006`` and ``0007`` data migrations: it creates any
 missing catalog Permission, ensures both role Groups exist, and reconciles
 each declared Group's permissions to exactly its composition in
 ``GROUP_PERMISSIONS`` (adding missing grants and removing grants that do not
@@ -178,8 +178,9 @@ def _content_type_for_prefix(prefix: str) -> ContentType:
 def _catalog_permission(codename: str) -> Permission:
     """Return the Permission row for a catalog codename, creating it if absent.
 
-    The catalog is seeded by migration ``0003``; ``get_or_create`` keeps the
-    service self-healing in any environment where the seed has not run.
+    The catalog is seeded by the ``accounts`` data migrations (most recently
+    ``0007``); ``get_or_create`` keeps the service self-healing in any
+    environment where the seed has not run.
     """
     if codename not in CATALOG_CODENAMES:
         raise PermissionNotInCatalogError(codename)

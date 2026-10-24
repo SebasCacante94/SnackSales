@@ -27,7 +27,7 @@ Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos 
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta hoy de 28 codenames y se siembra en la base por las migraciones `accounts.0003` y `accounts.0006` (idempotentes, bidireccionales). Es extensible: la ampliación aprobada de inventario (ADR 0016, pendiente de siembra) lo lleva a 31 con `inventory.view`, `inventory.adjust` y `inventory.configure`, sin ningún sistema de permisos paralelo.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta hoy de 31 codenames (los 28 originales más `inventory.view`, `inventory.adjust` y `inventory.configure` de ADR 0016) y se siembra en la base por las migraciones `accounts.0003`, `accounts.0006` y `accounts.0007` (idempotentes, bidireccionales), sin ningún sistema de permisos paralelo.
 _Avoid_: permiso, derecho
 
 **PermissionOverride**:
@@ -80,7 +80,7 @@ _Avoid_: lista de precios, tarifa
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
 
-### Inventory *(ampliación aprobada 2026-10, ADR 0016 - pendiente de implementación)*
+### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, servicios de activación y catálogo de permisos implementados; resto del alcance pendiente)*
 
 **StockLevel**:
 Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra.

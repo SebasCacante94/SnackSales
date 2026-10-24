@@ -162,6 +162,12 @@ class TestAuditLogActionsCatalog:
             "PRODUCT_UPDATED",
             "PRODUCT_DEACTIVATED",
             "PRODUCT_ACTIVATED",
+            "STOCK_CONTROL_ACTIVATED",
+            "STOCK_CONTROL_DEACTIVATED",
+            "STOCK_ENTRY_REGISTERED",
+            "STOCK_LOSS_REGISTERED",
+            "STOCK_ADJUSTMENT_REGISTERED",
+            "STOCK_INTEGRITY_CHECKED",
         }
         assert {action.value for action in AuditLog.Action} == canonical
 

@@ -28,7 +28,9 @@ receipt that becomes the single source of truth for the business's accounting.
 - Not a fiscal/electronic invoicing system (no DIAN integration, no tax numbering).
 - Not a production management system. Central per-product stock
   control (balance + immutable movement ledger) was added to MVP scope by
-  dated amendment (ADR 0016, approved 2026-10, **pending implementation**);
+  dated amendment (ADR 0016, approved 2026-10; models, schema, permission
+  catalog and the activation/deactivation/reactivation cycle shipped, the
+  remaining tickets landing incrementally);
   stock by location/vehicle/vendor, reservations and demand forecasting
   remain out of scope.
 - Not an offline-first application (connectivity is assumed to always be available).
@@ -292,7 +294,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts plus the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) | Read-only aggregation across `sales`/`customers`/`products`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
-| `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10, pending implementation**; no UI surface yet) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change); control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); returns capped at the Sale's pending deduction; a return linked to a prior-generation Sale is an entry of the current generation, never a `sale_return` and never altering that Sale's pending; manual writes Administrator-only via the `inventory.*` catalog permissions |
+| `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle and the `inventory.*` catalog permissions shipped, the rest of the tickets pending**; no UI surface yet) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change); control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction; manual writes Administrator-only via the `inventory.*` catalog permissions |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
 put a single-domain concern (filtering `Sale`s) in a separate app purely in
@@ -442,7 +444,9 @@ executable checks in services, not as comments:
 - A Product's stock balance equals the sum of its movement deltas at all
   times; the `inventory` ledger is append-only, and a divergent balance is
   repaired only by an explicit, audited recomputation - never automatically
-  (ADR 0016, approved 2026-10, **pending implementation**).
+  (ADR 0016, approved 2026-10 - the invariant is enforced by the shipped
+  constraints and activation services; the audited repair path lands with
+  the reconciliation ticket).
 - Stock movements carry the sign of the physical change and live inside a
   control generation: sales made while control was inactive generate no
   movements, reactivation requires a fresh physical count that bridges the
@@ -581,8 +585,8 @@ For the custom (non-Admin) views, keep them disciplined:
   Vendor's own Sales (BR-007), the `*_all` codenames cover every Sale, and
   `sales.create` is Vendor-only - the Vendor registers Sales, the
   Administrator reviews them. `Administrador` group: every catalog codename
-  **except** `sales.create` and the three `sales.*_own` (27 permissions;
-  24 until the inventory codenames below are seeded). `Usuario general`
+  **except** `sales.create` and the three `sales.*_own` (27 permissions; the
+  24 pre-inventory codenames plus the three `inventory.*` below). `Usuario general`
   group: `sales.create`, `sales.view_own`,
   `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`
   (6 permissions). This keeps the catalog extensible (NFR-005) without a
@@ -592,11 +596,10 @@ For the custom (non-Admin) views, keep them disciplined:
   schema. **`inventory.view`, `inventory.adjust` and `inventory.configure`
   (ADR 0016, approved 2026-10) are the catalog's only stock-control
   extension - there is deliberately no second permission system.** They are
-  seeded bidirectionally by a new `accounts` data migration through the
+  seeded bidirectionally by the `accounts.0007` data migration through the
   same `sync_permission_catalog()` mechanism (taking the catalog 28 -> 31
-  and `Administrador` 24 -> 27); until that migration lands, the code
-  catalog holds the 28 original codenames and the list above is the
-  approved target, not the shipped state. Manual inventory writes require
+  and `Administrador` 24 -> 27); the code catalog holds those 31 codenames
+  today, and the list above is the shipped state. Manual inventory writes require
   them (Administrator-only); sale-derived stock movements require no
   inventory permission - they ride on the sale permissions - and
   Vendor-facing availability is visible without any new codename.
@@ -607,10 +610,12 @@ For the custom (non-Admin) views, keep them disciplined:
 - **Ownership and runtime resolution live in `apps/accounts/permissions.py`,**
   not in `services.py` or scattered views. The catalog data itself lives in
   `apps/accounts/permission_catalog.py` (pure constants, no ORM imports), so
-  the runtime module and the `accounts.0003`/`accounts.0006` data migrations
+  the runtime module and the `accounts.0003`, `accounts.0006` and
+  `accounts.0007` data migrations
   share one source of truth. `permissions.py` re-exports those constants and
   holds `sync_permission_catalog()` (idempotent, **bidirectional** seed
-  called by data migrations `accounts.0003` and `accounts.0006`; it creates
+  called by data migrations `accounts.0003`, `accounts.0006` and
+  `accounts.0007`; it creates
   missing Permissions, ensures both role Groups exist, reconciles each
   declared Group's permissions to exactly its `GROUP_PERMISSIONS`
   composition - never touching direct grants or overrides), the state
@@ -846,8 +851,9 @@ treat these as non-negotiable coverage, not aspirational:
    demands notes, a cancelled `Sale` is read-only everywhere, and the
    `SALE_CANCELLED` audit rows land in the same transaction as the status
    change.
-10. Inventory stock control (ADR 0016, approved 2026-10, **pending
-    implementation**): the balance/ledger invariant (`quantity == SUM(delta)`)
+10. Inventory stock control (ADR 0016, approved 2026-10 - **the
+    activation-cycle seam ships with ticket 01; the rest is pending**): the
+    balance/ledger invariant (`quantity == SUM(delta)`)
     under concurrency; the control-generation bridge (no retroactive
     movements; reactivation counts from scratch); sale atomicity with stock
     (insufficient stock rejects the whole confirmation per product); the

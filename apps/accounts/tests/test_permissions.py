@@ -1,19 +1,22 @@
-"""Tests for the permission catalog and permission-management services (ticket 12).
+"""Tests for the permission-management services and resolution (ticket 12).
 
-Covers the declarative catalog/seed, effective-permission resolution
-(Groups union direct grants minus revoke overrides), the grant/revoke/
-restore write paths with their idempotency and AuditLog integration, and
-the service-layer guards. The permission services manage ``Usuario general``
-targets only: any other target (Administrator, superuser) is rejected with
+Covers effective-permission resolution (Groups union direct grants minus
+revoke overrides), the grant/revoke/restore write paths with their
+idempotency and AuditLog integration, and the service-layer guards. The
+permission services manage ``Usuario general`` targets only: any other
+target (Administrator, superuser) is rejected with
 ``PermissionNotEligibleForGroupError``, and so is any codename outside the
 General User's eligible set.
+
+The catalog declarations themselves and the data seed (``sync_permission_catalog``
+plus the ``accounts`` data migrations) are pinned in
+``test_permission_catalog_seeding.py``.
 """
 
 from typing import cast
 
 import pytest
 from django.contrib.auth.models import Group, Permission
-from django.contrib.contenttypes.models import ContentType
 
 from apps.accounts.exceptions import (
     PermissionManagementNotAllowedError,
@@ -27,7 +30,6 @@ from apps.accounts.permissions import (
     DEFAULT_GROUP_NAME,
     GENERAL_USER_ELIGIBLE_PERMISSIONS,
     GROUP_PERMISSIONS,
-    PERMISSION_CATALOG,
     PERMISSIONS_MANAGEMENT_CODENAME,
     clear_user_permission,
     get_effective_permissions,
@@ -39,37 +41,6 @@ from apps.accounts.permissions import (
 )
 from apps.accounts.tests.factories import AdminFactory, UserFactory
 from apps.audit.models import AuditLog
-
-EXPECTED_CATALOG = (
-    "sales.create",
-    "sales.view_own",
-    "sales.update_own",
-    "sales.cancel_own",
-    "sales.view_all",
-    "sales.update_all",
-    "sales.cancel_all",
-    "sales.export",
-    "customers.view",
-    "customers.create",
-    "customers.update",
-    "customers.deactivate",
-    "products.view",
-    "products.create",
-    "products.update",
-    "products.deactivate",
-    "price_lists.view",
-    "price_lists.create",
-    "price_lists.update",
-    "price_lists.manage_items",
-    "price_lists.deactivate",
-    "price_lists.set_default",
-    "users.view",
-    "users.create",
-    "users.update",
-    "users.deactivate",
-    "users.permissions",
-    "audit.view",
-)
 
 
 @pytest.fixture(autouse=True)
@@ -98,118 +69,6 @@ def _general_user() -> User:
 def _state_by_codename(user: User) -> dict[str, object]:
     """Map each catalog codename to its PermissionState for ``user``."""
     return {state.codename: state for state in permission_states(user)}
-
-
-@pytest.mark.django_db
-class TestPermissionCatalog:
-    """The catalog is the closed set of codenames defined in code."""
-
-    def test_catalog_should_match_spec_codenames(self) -> None:
-        """The 28 codenames match the spec-mvp permission catalog exactly."""
-        assert [codename for codename, _name in PERMISSION_CATALOG] == list(
-            EXPECTED_CATALOG
-        )
-        assert len(CATALOG_CODENAMES) == 28
-
-    def test_catalog_codenames_should_be_unique(self) -> None:
-        """No codename appears twice in the declared catalog."""
-        assert len(set(CATALOG_CODENAMES)) == len(CATALOG_CODENAMES)
-
-    def test_default_group_should_hold_the_vendor_base_set(self) -> None:
-        """Usuario general is exactly the vendor base set.
-
-        A Vendor may create Sales and view/update/cancel their own, plus read
-        the Clients and Products those Sales need. The scope-specific
-        ``sales.*_own`` codenames replace the old unscoped ``sales.update``/
-        ``sales.cancel``: FR-020 already promises the Vendor those actions,
-        and the services enforce them as final guards.
-        """
-        assert (
-            frozenset(
-                {
-                    "sales.create",
-                    "sales.view_own",
-                    "sales.update_own",
-                    "sales.cancel_own",
-                    "customers.view",
-                    "products.view",
-                }
-            )
-            == GENERAL_USER_ELIGIBLE_PERMISSIONS
-        )
-
-
-@pytest.mark.django_db
-class TestSyncPermissionCatalog:
-    """sync_permission_catalog seeds Permissions and role Groups."""
-
-    def test_sync_should_create_every_catalog_permission(self) -> None:
-        """One Permission row per catalog codename, with a Spanish name."""
-        rows = Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-        assert rows.count() == len(CATALOG_CODENAMES)
-        for codename, name in PERMISSION_CATALOG:
-            assert rows.get(codename=codename).name == name
-
-    def test_sync_should_create_both_role_groups(self) -> None:
-        """Both role Groups exist after seeding."""
-        assert Group.objects.filter(name=ADMINISTRATOR_GROUP_NAME).exists()
-        assert Group.objects.filter(name=DEFAULT_GROUP_NAME).exists()
-
-    def test_sync_should_grant_the_administrador_composition(self) -> None:
-        """The Administrador group holds exactly its declared composition.
-
-        That is every catalog codename except the Vendor-only four
-        (``sales.create`` and the ``sales.*_own`` trio), which an
-        Administrator never holds.
-        """
-        group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
-        granted = set(group.permissions.values_list("codename", flat=True))
-        assert granted == set(GROUP_PERMISSIONS[ADMINISTRATOR_GROUP_NAME])
-
-    def test_sync_should_grant_the_base_set_to_usuario_general(self) -> None:
-        """The Usuario general group holds exactly the vendor base set."""
-        group = Group.objects.get(name=DEFAULT_GROUP_NAME)
-        granted = set(group.permissions.values_list("codename", flat=True))
-        assert granted == set(GENERAL_USER_ELIGIBLE_PERMISSIONS)
-
-    def test_sync_should_be_idempotent(self) -> None:
-        """A second run changes nothing: same permission and grant counts."""
-
-        def _snapshot() -> tuple[int, int, int]:
-            return (
-                Permission.objects.filter(codename__in=CATALOG_CODENAMES).count(),
-                Group.objects.filter(
-                    name__in=[ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME]
-                ).count(),
-                Group.objects.get(name=ADMINISTRATOR_GROUP_NAME).permissions.count(),
-            )
-
-        before = _snapshot()
-        sync_permission_catalog()
-        assert _snapshot() == before
-
-    def test_sync_should_reconcile_manual_edits_to_a_declared_group(self) -> None:
-        """The seed is bidirectional: a hand-added grant is removed.
-
-        Reconciliation is to exactly ``GROUP_PERMISSIONS``, so a permission
-        an operator added by hand to a declared role Group is dropped, not
-        accumulated forever. Individual overrides (direct grants,
-        ``UserPermissionOverride`` rows) are a different thing and are not
-        touched - only Group composition is reconciled.
-        """
-        group = Group.objects.get(name=ADMINISTRATOR_GROUP_NAME)
-        extra = Permission.objects.create(
-            codename="custom.extra",
-            name="Extra manual",
-            content_type=ContentType.objects.get_for_model(User),
-        )
-        group.permissions.add(extra)
-        sync_permission_catalog()
-        group.refresh_from_db()
-        assert not group.permissions.filter(codename="custom.extra").exists()
-        assert set(group.permissions.values_list("codename", flat=True)) == set(
-            GROUP_PERMISSIONS[ADMINISTRATOR_GROUP_NAME]
-        )
 
 
 @pytest.mark.django_db

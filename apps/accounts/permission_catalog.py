@@ -1,7 +1,7 @@
 """Pure-data definition of the SnackSales permission catalog.
 
 The catalog is defined in code (spec-mvp "Permission catalog", US 59-62):
-28 ``Permission`` entries with explicit dotted codenames and user-facing
+31 ``Permission`` entries with explicit dotted codenames and user-facing
 Spanish names, plus the two role ``Group`` names and their exact catalog
 composition. This module holds that definition as **data only** - no Django
 ORM model is imported. Both the runtime permission services
@@ -38,6 +38,7 @@ CATALOG_MODEL_LABELS = {
     "price_lists": "pricing.PriceList",
     "users": "accounts.User",
     "audit": "audit.AuditLog",
+    "inventory": "inventory.StockLevel",
 }
 
 #: (codename, user-facing Spanish name), in catalog order for display.
@@ -70,6 +71,9 @@ PERMISSION_CATALOG: tuple[tuple[str, str], ...] = (
     ("users.deactivate", "Desactivar usuarios"),
     ("users.permissions", "Gestionar permisos"),
     ("audit.view", "Ver auditoría"),
+    ("inventory.view", "Ver existencias"),
+    ("inventory.adjust", "Ajustar existencias"),
+    ("inventory.configure", "Gestionar control de existencias"),
 )
 
 CATALOG_CODENAMES = frozenset(codename for codename, _name in PERMISSION_CATALOG)
@@ -86,9 +90,12 @@ CATALOG_PERMISSION_NAMES = dict(PERMISSION_CATALOG)
 #: Vendor's own Sales (BR-007) and never the broader set; ``customers.view``
 #: and ``products.view`` are the read surfaces the sale flow needs.
 #:
-#: ``Administrador`` (24): every catalog codename *except* the Vendor-only
+#: ``Administrador`` (27): every catalog codename *except* the Vendor-only
 #: four (``sales.create`` and the three ``sales.*_own``). An Administrator
 #: reviews and acts on every Sale through the ``*_all`` codenames instead.
+#: The three ``inventory.*`` codenames (ADR 0016) land here by that same
+#: rule: manual stock writes are Administrator-only, and the Vendor's
+#: sale-derived movements require no inventory permission at all (BR-033).
 #: Only ``customers.view`` and ``products.view`` are shared between groups.
 GROUP_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMINISTRATOR_GROUP_NAME: frozenset(
@@ -120,6 +127,6 @@ GROUP_PERMISSIONS: dict[str, frozenset[str]] = {
 #: the General User never holds, so exposing it would be a silent escalation
 #: to a second role. The permission services reject anything outside this set
 #: (``PermissionNotEligibleForGroupError``). The screen renders exactly these
-#: six rows as revoke/restore toggles; the other 22 catalog codenames are
+#: six rows as revoke/restore toggles; the other 25 catalog codenames are
 #: never shown there.
 GENERAL_USER_ELIGIBLE_PERMISSIONS = GROUP_PERMISSIONS[DEFAULT_GROUP_NAME]

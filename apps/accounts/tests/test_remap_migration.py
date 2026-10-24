@@ -41,17 +41,21 @@ from apps.accounts.permissions import sync_permission_catalog
 ACCOUNTS_BEFORE_0006 = ("accounts", "0005_seed_sales_export_permission")
 ACCOUNTS_0006 = ("accounts", "0006_remap_permission_catalog")
 
-#: The other apps the remap migration depends on, at their first migration.
-#: A project state built for ``ACCOUNTS_BEFORE_0006`` alone contains no
-#: models for these apps (their migrations are not in that node's plan), so
-#: the test's historical setup requests their leaves explicitly - exactly the
-#: app set the ``0006`` migration itself declares as dependencies.
+#: The other apps the remap migration's historical view needs, at their
+#: first migration. A project state built for ``ACCOUNTS_BEFORE_0006`` alone
+#: contains no models for these apps (their migrations are not in that
+#: node's plan), so the test's historical setup requests their leaves
+#: explicitly - the app set ``0006`` declares as dependencies, plus
+#: ``inventory``: the seed helper walks the live ``CATALOG_MODEL_LABELS``
+#: prefix map to build content types, and that map now anchors the
+#: ``inventory.*`` codenames to ``inventory.StockLevel``.
 DEPENDENCY_APP_LEAVES = [
     ("customers", "0001_initial"),
     ("products", "0001_initial"),
     ("pricing", "0001_initial"),
     ("sales", "0001_initial"),
     ("audit", "0001_initial"),
+    ("inventory", "0001_initial"),
 ]
 
 migration_module = cast(

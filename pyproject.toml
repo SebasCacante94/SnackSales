@@ -103,6 +103,7 @@ module = [
     "apps.sales.tests.*",
     "apps.audit.tests.*",
     "apps.reports.tests.*",
+    "apps.inventory.tests.*",
 ]
 ignore_missing_imports = true
 disable_error_code = ["attr-defined", "no-untyped-call", "type-arg", "no-untyped-def", "arg-type", "comparison-overlap", "misc", "operator", "typeddict-item"]

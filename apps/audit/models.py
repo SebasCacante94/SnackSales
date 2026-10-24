@@ -177,6 +177,27 @@ class AuditLog(UUIDModel):
         PRODUCT_UPDATED = "PRODUCT_UPDATED", "Producto actualizado"
         PRODUCT_DEACTIVATED = "PRODUCT_DEACTIVATED", "Producto desactivado"
         PRODUCT_ACTIVATED = "PRODUCT_ACTIVATED", "Producto reactivado"
+        STOCK_CONTROL_ACTIVATED = (
+            "STOCK_CONTROL_ACTIVATED",
+            "Control de existencias activado",
+        )
+        STOCK_CONTROL_DEACTIVATED = (
+            "STOCK_CONTROL_DEACTIVATED",
+            "Control de existencias desactivado",
+        )
+        STOCK_ENTRY_REGISTERED = (
+            "STOCK_ENTRY_REGISTERED",
+            "Entrada de existencias registrada",
+        )
+        STOCK_LOSS_REGISTERED = "STOCK_LOSS_REGISTERED", "Merma registrada"
+        STOCK_ADJUSTMENT_REGISTERED = (
+            "STOCK_ADJUSTMENT_REGISTERED",
+            "Ajuste de existencias registrado",
+        )
+        STOCK_INTEGRITY_CHECKED = (
+            "STOCK_INTEGRITY_CHECKED",
+            "Comprobación de integridad ejecutada",
+        )
 
     user: models.ForeignKey[User | None] = models.ForeignKey(
         "accounts.User",
