@@ -16,13 +16,19 @@ from typing import cast
 import pytest
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    AdministratorFactory,
+    VendorFactory,
+)
 from apps.inventory.exceptions import InventoryPermissionDeniedError
 from apps.inventory.models import StockLevel, StockMovement
-from apps.inventory.services import activate_stock_control, deactivate_stock_control
+from apps.inventory.services import (
+    INVENTORY_CONFIGURE_CODENAME,
+    activate_stock_control,
+    deactivate_stock_control,
+)
 from apps.products.tests.factories import ProductFactory
-
-INVENTORY_CONFIGURE_CODENAME = "inventory.configure"
 
 
 @pytest.mark.django_db
@@ -93,8 +99,6 @@ class TestAdministratorCanOperateStockControl:
         present it; the bypass lives in ``has_permission`` and the service
         consults that single authority rather than re-deciding.
         """
-        from apps.accounts.tests.factories import AdminFactory
-
         product = ProductFactory()
         level = activate_stock_control(
             product, count=10, actor=cast(User, AdminFactory())

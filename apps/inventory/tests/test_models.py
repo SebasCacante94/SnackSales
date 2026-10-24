@@ -1,7 +1,7 @@
 """Direct database-level tests for the inventory models' constraints.
 
-The agreed constraints (ADR 0016 / ``.scratch/inventory-stock-control/spec.md``
-"Database constraints do the real work") are exercised here by writing rows
+The agreed constraints (ADR 0016, "Database constraints do the real
+work") are exercised here by writing rows
 straight through the ORM - bypassing every service - so each rejection is
 proven to come from the database itself, not from service validation.
 
