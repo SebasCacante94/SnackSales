@@ -42,7 +42,7 @@ class TestUsuarioGeneralIsDeniedManualInventory:
             activate_stock_control(product, count=10, actor=cast(User, VendorFactory()))
         assert excinfo.value.codename == INVENTORY_CONFIGURE_CODENAME
 
-    def test_activate_denial_should_write_nothing(self) -> None:
+    def test_activate_when_actor_is_usuario_general_should_write_nothing(self) -> None:
         """The refusal happens before any balance, movement or audit row."""
         product = ProductFactory()
         with pytest.raises(InventoryPermissionDeniedError):
@@ -56,7 +56,7 @@ class TestUsuarioGeneralIsDeniedManualInventory:
         with pytest.raises(InventoryPermissionDeniedError):
             deactivate_stock_control(product, actor=cast(User, VendorFactory()))
 
-    def test_deactivate_denial_should_leave_an_active_balance_untouched(
+    def test_deactivate_when_actor_is_usuario_general_should_leave_the_balance(
         self,
     ) -> None:
         """A denied deactivation cannot freeze a balance it cannot reach."""

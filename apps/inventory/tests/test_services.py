@@ -91,7 +91,9 @@ class TestActivateStockControl:
         assert movement.delta == 0
         assert movement.balance_after == 0
 
-    def test_activate_should_record_the_actor_on_the_movement(self) -> None:
+    def test_activate_when_an_actor_is_supplied_should_record_it_on_the_movement(
+        self,
+    ) -> None:
         """The ledger names who performed the physical count."""
         product = ProductFactory()
         actor = _administrator()
@@ -99,7 +101,9 @@ class TestActivateStockControl:
         movement = StockMovement.objects.get(product=product)
         assert movement.actor_id == actor.pk
 
-    def test_activate_should_keep_the_balance_equal_to_the_ledger_sum(self) -> None:
+    def test_activate_when_the_count_is_accepted_should_keep_the_ledger_invariant(
+        self,
+    ) -> None:
         """The invariant `quantity == SUM(delta)` holds after activation."""
         product = ProductFactory()
         level = activate_stock_control(product, count=12, actor=_administrator())
@@ -153,7 +157,7 @@ class TestActivateStockControl:
         with pytest.raises(StockControlAlreadyActiveError):
             activate_stock_control(product, count=5, actor=_administrator())
 
-    def test_activate_should_emit_the_audit_row_in_the_same_transaction(
+    def test_activate_when_it_succeeds_should_emit_the_audit_row_atomically(
         self,
     ) -> None:
         """STOCK_CONTROL_ACTIVATED carries actor, Product and before/after."""
@@ -170,7 +174,7 @@ class TestActivateStockControl:
         assert row.old_value == "false"
         assert row.new_value == "true"
 
-    def test_activate_should_rollback_when_the_audit_write_fails(
+    def test_activate_when_the_audit_write_fails_should_leave_no_balance_or_movement(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A failed audit row aborts the activation: no balance, no movement."""
@@ -199,7 +203,7 @@ class TestDeactivateStockControl:
         assert level.is_active is False
         assert level.quantity == 40
 
-    def test_deactivate_should_never_delete_the_balance_or_the_history(
+    def test_deactivate_when_active_should_never_delete_the_balance_or_the_history(
         self,
     ) -> None:
         """Frozen, not removed: the row and every movement remain."""
@@ -209,7 +213,7 @@ class TestDeactivateStockControl:
         assert StockLevel.objects.filter(product=product).exists()
         assert StockMovement.objects.filter(product=product).count() == 1
 
-    def test_deactivate_should_emit_the_audit_row_once(self) -> None:
+    def test_deactivate_when_active_should_emit_the_audit_row_once(self) -> None:
         """STOCK_CONTROL_DEACTIVATED records the freeze with before/after."""
         product = ProductFactory()
         actor = _administrator()
@@ -250,7 +254,7 @@ class TestDeactivateStockControl:
 class TestReactivateStockControl:
     """Reactivation: a fresh count opens the next generation through the ledger."""
 
-    def test_reactivate_should_open_a_new_generation_with_a_fresh_count(
+    def test_reactivate_when_control_was_deactivated_should_open_a_new_generation(
         self,
     ) -> None:
         """Generation increments; the new count becomes the balance."""
@@ -263,7 +267,7 @@ class TestReactivateStockControl:
         assert level.quantity == 37
         assert level.is_active is True
 
-    def test_reactivate_should_bridge_the_frozen_balance_through_the_ledger(
+    def test_reactivate_when_a_frozen_balance_exists_should_bridge_the_ledger(
         self,
     ) -> None:
         """The bridging delta is count minus frozen balance, not the count."""
@@ -279,7 +283,7 @@ class TestReactivateStockControl:
         assert bridge.balance_after == 37
         assert bridge.control_generation == 2
 
-    def test_reactivate_should_attribute_movements_to_their_generation(
+    def test_reactivate_when_the_generation_changes_should_isolate_movements(
         self,
     ) -> None:
         """Every movement stays in the generation that produced it."""
@@ -292,7 +296,7 @@ class TestReactivateStockControl:
         bridge = StockMovement.objects.get(product=product, seq=2)
         assert (first.control_generation, bridge.control_generation) == (1, 2)
 
-    def test_reactivate_should_keep_the_balance_equal_to_the_ledger_sum(
+    def test_reactivate_when_a_full_cycle_landed_should_keep_the_ledger_invariant(
         self,
     ) -> None:
         """After a full cycle the invariant still holds over every movement."""
@@ -303,7 +307,9 @@ class TestReactivateStockControl:
         level = activate_stock_control(product, count=37, actor=actor)
         assert level.quantity == _ledger_sum(product)
 
-    def test_reactivate_should_emit_a_second_activation_audit_row(self) -> None:
+    def test_reactivate_when_control_was_deactivated_should_emit_a_second_audit_row(
+        self,
+    ) -> None:
         """Each activation is its own audited event, not an edit of the first."""
         product = ProductFactory()
         actor = _administrator()
