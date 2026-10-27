@@ -14,14 +14,18 @@ import threading
 from unittest.mock import patch
 
 import pytest
-from django.db import IntegrityError, connections
+from django.db import IntegrityError, OperationalError, connections, transaction
 from django.utils import timezone
 
-from apps.accounts.tests.factories import VendorFactory
+from apps.accounts.permissions import sync_permission_catalog
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.exceptions import InsufficientStockError, StockContentionError
+from apps.inventory.models import StockLevel, StockMovement
+from apps.inventory.services import activate_stock_control
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.models import DEFAULT_PRICELIST_NAME, PriceList, PriceListItem
 from apps.pricing.services import (
@@ -795,6 +799,495 @@ class TestReceiptNumberConcurrency:
                 client.delete()
             vendor.delete()
             product.delete()
+
+
+def _wrapped_db_error(sqlstate: str) -> OperationalError:
+    """Build a Django ``OperationalError`` whose cause carries a SQLSTATE.
+
+    Mirrors how a PostgreSQL error surfaces out of ``transaction.atomic()``:
+    the Django wrapper drops the code, but the original psycopg error stays on
+    ``__cause__`` carrying ``sqlstate`` - which is exactly what the contention
+    translator reads. Used to exercise the selective translation without
+    needing to trigger a real deadlock on demand.
+    """
+    cause = Exception("database error")
+    cause.sqlstate = sqlstate
+    error = OperationalError("database error")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.django_db
+class TestRegisterSaleStockDeduction:
+    """Stock joins the sale transaction (ADR 0016): deduction, gap, all-or-nothing."""
+
+    def test_register_should_deduct_controlled_product_within_sale_transaction(
+        self,
+    ) -> None:
+        """A controlled line deducts its quantity and writes one sale movement."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client.price_list, product, 1500)
+        level = activate_stock_control(product, count=10, actor=admin)
+
+        sale = register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 3}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 7
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE
+        )
+        assert movement.delta == -3
+        assert movement.balance_after == 7
+        assert movement.sale_id == sale.pk
+        assert movement.actor_id == vendor.pk
+        assert movement.control_generation == 1
+        # The activation's initial movement plus this sale one keep the ledger
+        # summing to the balance (the balance/ledger invariant).
+        assert movement.seq == 2
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
+
+    def test_register_should_leave_uncontrolled_product_untouched(self) -> None:
+        """A Product without control generates no movement and never blocks."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        register_sale(
+            actor=vendor,
+            client=client,
+            items=[{"product": product, "quantity": 3}],
+        )
+
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+
+    def test_register_should_deduct_only_controlled_lines_when_mixed(self) -> None:
+        """Among mixed lines, only the controlled one moves stock."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        controlled = ProductFactory(name="Controlado")
+        uncontrolled = ProductFactory(name="Sin control")
+        add_pricelist_item(client.price_list, controlled, 1500)
+        add_pricelist_item(client.price_list, uncontrolled, 2000)
+        level = activate_stock_control(controlled, count=10, actor=admin)
+
+        register_sale(
+            actor=vendor,
+            client=client,
+            items=[
+                {"product": controlled, "quantity": 2},
+                {"product": uncontrolled, "quantity": 3},
+            ],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 8
+        assert not StockMovement.objects.filter(product=uncontrolled).exists()
+
+    def test_insufficient_stock_should_reject_whole_confirmation(self) -> None:
+        """Insufficient stock rejects everything and names the shortfall."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client.price_list, product, 1500)
+        level = activate_stock_control(product, count=2, actor=admin)
+
+        with pytest.raises(InsufficientStockError) as excinfo:
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 5}],
+            )
+
+        assert not Sale.objects.exists()
+        assert not SaleItem.objects.exists()
+        assert not Receipt.objects.exists()
+        assert not ReceiptSequence.objects.exists()
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE
+        ).exists()
+        level.refresh_from_db()
+        assert level.quantity == 2
+        shortfall = excinfo.value.shortfalls[0]
+        assert shortfall.product_name == "Papas Limón"
+        assert shortfall.requested == 5
+        assert shortfall.available == 2
+        assert shortfall.shortfall == 3
+
+    def test_insufficient_stock_should_name_every_deficient_product(self) -> None:
+        """A confirmation short on several Products names each one."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        a = ProductFactory(name="Producto A")
+        b = ProductFactory(name="Producto B")
+        add_pricelist_item(client.price_list, a, 1500)
+        add_pricelist_item(client.price_list, b, 2000)
+        activate_stock_control(a, count=1, actor=admin)
+        activate_stock_control(b, count=4, actor=admin)
+
+        with pytest.raises(InsufficientStockError) as excinfo:
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[
+                    {"product": a, "quantity": 5},
+                    {"product": b, "quantity": 6},
+                ],
+            )
+
+        names = {s.product_name for s in excinfo.value.shortfalls}
+        assert names == {"Producto A", "Producto B"}
+        assert not Sale.objects.exists()
+
+    def test_failure_after_stock_deduction_should_roll_back_stock(self) -> None:
+        """A later failure rolls the deduction back: all-or-nothing.
+
+        The receipt-number step is made to explode after the stock was already
+        deducted, proving the deduction shares the Sale transaction rather than
+        committing ahead of it (ADR 0003 + ADR 0016).
+        """
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        level = activate_stock_control(product, count=10, actor=admin)
+
+        with (
+            patch(
+                "apps.sales.services._next_receipt_number",
+                side_effect=RuntimeError("receipt boom"),
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 3}],
+            )
+
+        level.refresh_from_db()
+        assert level.quantity == 10
+        assert not Sale.objects.exists()
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE
+        ).exists()
+
+
+@pytest.mark.django_db
+class TestRegisterSaleStockIdempotency:
+    """An idempotent retry never deducts stock twice or burns a second number."""
+
+    def test_idempotent_retry_should_not_deduct_stock_twice(self) -> None:
+        """Replaying the same key leaves the balance and sequence untouched."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+        level = activate_stock_control(product, count=10, actor=admin)
+        items = [{"product": product, "quantity": 3}]
+
+        first = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="stock-key"
+        )
+        second = register_sale(
+            actor=vendor, client=client, items=items, idempotency_key="stock-key"
+        )
+
+        assert first.pk == second.pk
+        level.refresh_from_db()
+        assert level.quantity == 7
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE
+            ).count()
+            == 1
+        )
+        assert ReceiptSequence.objects.get(year=_current_year()).last_number == 1
+
+
+@pytest.mark.django_db
+class TestStockContentionTranslation:
+    """Only the contention and deadlock SQLSTATEs become the retryable error."""
+
+    def test_deadlock_sqlstate_should_translate_to_stock_contention_error(
+        self,
+    ) -> None:
+        """The ``40P01`` deadlock code becomes ``StockContentionError``."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with (
+            patch(
+                "apps.inventory.services._acquire_stock_locks",
+                side_effect=_wrapped_db_error("40P01"),
+            ),
+            pytest.raises(StockContentionError),
+        ):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 1}],
+            )
+
+        assert not Sale.objects.exists()
+
+    def test_lock_timeout_sqlstate_should_translate_to_stock_contention_error(
+        self,
+    ) -> None:
+        """The ``55P03`` lock-timeout code becomes ``StockContentionError``."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with (
+            patch(
+                "apps.inventory.services._acquire_stock_locks",
+                side_effect=_wrapped_db_error("55P03"),
+            ),
+            pytest.raises(StockContentionError),
+        ):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 1}],
+            )
+
+    def test_unrelated_database_error_should_surface_as_genuine_failure(
+        self,
+    ) -> None:
+        """A non-contention code (``08006``) is never laundered into a retry."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client.price_list, product, 1500)
+
+        with (
+            patch(
+                "apps.inventory.services._acquire_stock_locks",
+                side_effect=_wrapped_db_error("08006"),
+            ),
+            pytest.raises(OperationalError) as excinfo,
+        ):
+            register_sale(
+                actor=vendor,
+                client=client,
+                items=[{"product": product, "quantity": 1}],
+            )
+
+        assert not isinstance(excinfo.value, StockContentionError)
+
+
+class TestRegisterSaleStockConcurrency:
+    """Racing confirmations can never drive a balance negative or deadlock.
+
+    Uses the real test database transactionally (``transaction=True``) so each
+    worker thread talks to PostgreSQL over its own connection. The four
+    confirmations share one controlled Product and contend on its ``StockLevel``
+    row; the ascending-Product lock order (ADR 0016) serializes them without a
+    deadlock, and the balance can never go below zero.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_confirmations_should_never_drive_balance_negative(self) -> None:
+        """Concurrent confirmations against one balance stay non-negative."""
+        sync_permission_catalog()
+        default = _ensure_default_pricelist()
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        clients = [ClientFactory(price_list=default) for _ in range(4)]
+        product = ProductFactory()
+        add_pricelist_item(default, product, 1500)
+        level = activate_stock_control(product, count=10, actor=admin)
+
+        count = len(clients)
+        barrier = threading.Barrier(count)
+        successes: list[int] = []
+        rejections: list[BaseException] = []
+        unexpected: list[BaseException] = []
+
+        def confirm(index: int) -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                register_sale(
+                    actor=vendor,
+                    client=clients[index],
+                    items=[{"product": product, "quantity": 3}],
+                )
+                successes.append(index)
+            except InsufficientStockError as exc:
+                rejections.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=confirm, args=(i,)) for i in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        # 4 x 3 = 12 units requested against a balance of 10: exactly three
+        # confirmations fit (9 units) and the fourth is refused as a whole.
+        assert len(successes) == 3
+        assert len(rejections) == 1
+        level.refresh_from_db()
+        assert level.quantity == 10 - 3 * len(successes)
+        assert level.quantity >= 0
+        assert StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE
+        ).count() == len(successes)
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
+
+    @pytest.mark.django_db(transaction=True)
+    def test_concurrent_sales_in_opposite_item_order_should_not_deadlock(
+        self,
+    ) -> None:
+        """Locking StockLevel by ascending Product id removes the deadlock.
+
+        Two confirmations share two controlled Products but present them in
+        opposite item order. Because ``deduct_stock_for_sale`` sorts the Product
+        ids before locking, both take the same ascending order and simply
+        serialize; had it locked in item order, each thread would hold one
+        Product and wait on the other, deadlocking. A real deadlock would
+        surface (translated) into ``unexpected`` below and fail the test.
+        """
+        sync_permission_catalog()
+        default = _ensure_default_pricelist()
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        clients = [ClientFactory(price_list=default) for _ in range(2)]
+        product_a = ProductFactory(name="Producto A")
+        product_b = ProductFactory(name="Producto B")
+        add_pricelist_item(default, product_a, 1500)
+        add_pricelist_item(default, product_b, 2000)
+        level_a = activate_stock_control(product_a, count=10, actor=admin)
+        level_b = activate_stock_control(product_b, count=10, actor=admin)
+
+        item_orders = [
+            [
+                {"product": product_a, "quantity": 1},
+                {"product": product_b, "quantity": 1},
+            ],
+            [
+                {"product": product_b, "quantity": 1},
+                {"product": product_a, "quantity": 1},
+            ],
+        ]
+        barrier = threading.Barrier(2)
+        unexpected: list[BaseException] = []
+
+        def confirm(index: int) -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                register_sale(
+                    actor=vendor,
+                    client=clients[index],
+                    items=item_orders[index],
+                )
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=confirm, args=(i,)) for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert Sale.objects.count() == 2
+        level_a.refresh_from_db()
+        level_b.refresh_from_db()
+        assert level_a.quantity == 8
+        assert level_b.quantity == 8
+
+
+class TestRegisterSaleStockLockTimeout:
+    """A stock lock held by another transaction becomes the retryable error.
+
+    Uses independent database connections: this test holds the ``StockLevel``
+    row lock in one transaction while a racing confirmation tries to take it
+    from another, hits the short lock timeout, and surfaces the typed,
+    retryable ``StockContentionError`` (the real ``55P03`` path, ADR 0016).
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_lock_held_by_another_transaction_should_translate_to_contention_error(
+        self,
+    ) -> None:
+        """A held balance row times out into ``StockContentionError``."""
+        sync_permission_catalog()
+        default = _ensure_default_pricelist()
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory(price_list=default)
+        product = ProductFactory()
+        add_pricelist_item(default, product, 1500)
+        level = activate_stock_control(product, count=10, actor=admin)
+
+        errors: list[BaseException] = []
+
+        def contend() -> None:
+            connections.close_all()
+            try:
+                with patch("apps.inventory.services.STOCK_LOCK_TIMEOUT", "200ms"):
+                    register_sale(
+                        actor=vendor,
+                        client=client,
+                        items=[{"product": product, "quantity": 1}],
+                    )
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with transaction.atomic():
+            # Hold the balance row lock from this connection so the racing
+            # confirmation below cannot take it and times out.
+            StockLevel.objects.select_for_update().get(pk=level.pk)
+            thread = threading.Thread(target=contend)
+            thread.start()
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+
+        assert len(errors) == 1
+        assert isinstance(errors[0], StockContentionError)
+        assert not Sale.objects.exists()
+        level.refresh_from_db()
+        assert level.quantity == 10
 
 
 @pytest.mark.django_db

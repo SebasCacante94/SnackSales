@@ -1,6 +1,30 @@
 """Domain exceptions for the inventory domain."""
 
+from dataclasses import dataclass
+
 from core.exceptions import SnackSalesError
+
+
+@dataclass(frozen=True)
+class StockShortfall:
+    """One Product's shortfall inside a rejected sale confirmation.
+
+    Carries the numbers the confirmation was judged against so a future
+    interface can name exactly what was missing instead of reporting a
+    bare failure (ADR 0016). ``shortfall`` is ``requested - available``,
+    the units the Sale wanted but the shelf did not have.
+
+    Attributes:
+        product_name: Name of the deficient Product.
+        requested: Units the Sale asked for.
+        available: Units actually in stock at confirmation time.
+        shortfall: ``requested - available``, always positive here.
+    """
+
+    product_name: str
+    requested: int
+    available: int
+    shortfall: int
 
 
 class InventoryPermissionDeniedError(SnackSalesError):
@@ -201,3 +225,52 @@ class StockMovementWriteError(SnackSalesError):
     balance is repaired by an explicit, audited recomputation of the
     *balance*, never by rewriting the history that produced it.
     """
+
+
+class InsufficientStockError(SnackSalesError):
+    """Raised when a sale confirmation exceeds the available stock.
+
+    While control is active, ``register_sale`` refuses stock it does not
+    have (ADR 0016): the whole confirmation is rejected - never a partial
+    Sale and never a silent negative balance - and the error names every
+    deficient Product with its shortfall so the Vendor knows exactly what
+    is missing. Products without active control never reach this check
+    and can never cause a rejection (BR-028).
+    """
+
+    def __init__(self, shortfalls: list[StockShortfall]) -> None:
+        """Initialize with the per-Product shortfalls that rejected the sale.
+
+        Args:
+            shortfalls: One entry per deficient Product, in the order they
+                were checked.
+        """
+        self.shortfalls = shortfalls
+        details = "; ".join(
+            f"'{s.product_name}' (solicitado {s.requested}, disponible "
+            f"{s.available}, faltante {s.shortfall})"
+            for s in shortfalls
+        )
+        super().__init__(
+            f"La venta fue rechazada por existencias insuficientes: {details}."
+        )
+
+
+class StockContentionError(SnackSalesError):
+    """Raised when a stock lock cannot be acquired (contention or deadlock).
+
+    The only PostgreSQL error codes translated here are the contention and
+    deadlock ones (``55P03`` and ``40P01``, ADR 0016); an unrelated database
+    error is never laundered into this retryable message, because that would
+    hide a genuine bug behind a "try again" that cannot succeed. This one is
+    deliberately retryable: another process briefly held the balance row, and
+    re-submitting the same confirmation once it is free will succeed.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the retryable contention message."""
+        super().__init__(
+            "Las existencias de uno o más productos las está actualizando otro "
+            "proceso en este momento. Vuelve a intentar confirmar la venta en "
+            "unos segundos."
+        )

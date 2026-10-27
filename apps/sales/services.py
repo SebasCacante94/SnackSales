@@ -54,6 +54,7 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.customers.models import Client
+from apps.inventory.services import deduct_stock_for_sale
 from apps.pricing.services import (
     listing_for_client,
     resolve_price,
@@ -417,6 +418,14 @@ def register_sale(
     Concurrent submissions with the same key are serialized by the unique
     constraint, and the loser reads back the winner's Sale.
 
+    While a Product's stock control is active, this transaction additionally
+    deducts each controlled line (ADR 0016): the ``StockLevel`` rows are locked
+    by ascending Product id after the idempotency savepoint and before the
+    receipt number, insufficient stock rejects the whole confirmation, and a
+    Product without control is simply skipped. The deduction is the inventory
+    domain's write; the sale transaction only hosts it so the Sale, its items,
+    its Receipt and its stock can never disagree.
+
     Args:
         actor: The Vendor registering the sale (also recorded as the Sale's vendor).
         client: The Client receiving the sale (must be active).
@@ -443,6 +452,11 @@ def register_sale(
             registered by another user.
         UnresolvablePriceError: If any product has no price in the Client's
             list or the default list (BR-006).
+        InsufficientStockError: If a controlled Product's line exceeds its
+            available stock; the whole confirmation is rejected and nothing is
+            registered (ADR 0016).
+        StockContentionError: If a stock lock could not be taken (contention
+            or deadlock); retryable (ADR 0016).
         IntegrityError: If a product appears more than once in ``items``.
     """
     _validate_quantities(items)
@@ -497,6 +511,16 @@ def register_sale(
             )
         sale.total = total
         sale.save(update_fields=["total"])
+
+        # Stock joins this very transaction (ADR 0016), placed after the
+        # idempotency savepoint so a replayed confirmation never deducts
+        # twice. It runs before the ReceiptSequence lock, matching the global
+        # lock order (Client -> Sale -> StockLevel -> ReceiptSequence).
+        deduct_stock_for_sale(
+            sale=sale,
+            lines=[(entry["product"], entry["quantity"]) for entry in items],
+            actor=actor,
+        )
 
         year = timezone.localtime(sale.created_at).year
         number = _next_receipt_number(year)

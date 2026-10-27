@@ -43,7 +43,10 @@ error a sequential double activation raises.
 
 from __future__ import annotations
 
-from django.db import IntegrityError, transaction
+import uuid
+from collections.abc import Iterable
+
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Max
 
 from apps.accounts.models import User
@@ -51,14 +54,17 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.inventory.exceptions import (
+    InsufficientStockError,
     InvalidEntryOriginError,
     InvalidStockCountError,
     InvalidStockDeltaError,
     InvalidStockQuantityError,
     InventoryPermissionDeniedError,
     StockBalanceWouldGoNegativeError,
+    StockContentionError,
     StockControlAlreadyActiveError,
     StockControlInactiveError,
+    StockShortfall,
 )
 from apps.inventory.models import (
     EntryOrigin,
@@ -68,6 +74,7 @@ from apps.inventory.models import (
 )
 from apps.products.models import Product
 from apps.products.services import PRODUCT_ENTITY_TYPE
+from apps.sales.models import Sale
 
 #: Catalog codenames the manual stock operations require. Activation and
 #: deactivation manage the control itself (``inventory.configure``);
@@ -75,6 +82,22 @@ from apps.products.services import PRODUCT_ENTITY_TYPE
 #: (``inventory.adjust``).
 INVENTORY_CONFIGURE_CODENAME = "inventory.configure"
 INVENTORY_ADJUST_CODENAME = "inventory.adjust"
+
+#: PostgreSQL lock timeout applied *only* around the stock locks the sale
+#: services take (ADR 0016). It is set immediately before locking the
+#: ``StockLevel`` rows and reset right after, so the enclosing sale
+#: transaction's later ``ReceiptSequence`` lock - which legitimately
+#: serializes concurrent registrations and may wait longer - is never
+#: subject to this short ceiling.
+STOCK_LOCK_TIMEOUT = "5s"
+
+#: The two PostgreSQL SQLSTATEs that mean "a lock could not be taken" or
+#: "two transactions deadlocked" (``55P03`` lock_not_available, ``40P01``
+#: deadlock_detected). These are the *only* codes translated to the
+#: retryable ``StockContentionError`` (ADR 0016): translating anything
+#: else would launder a genuine database bug into a "try again" that
+#: cannot succeed.
+CONTENTION_SQLSTATES = frozenset({"55P03", "40P01"})
 
 #: The audit field describing the control lifecycle on a Product's timeline,
 #: distinct from the Product's own ``is_active`` field.
@@ -403,6 +426,173 @@ def is_control_active(product: Product) -> bool:
         True when an active ``StockLevel`` exists; False otherwise.
     """
     return StockLevel.objects.filter(product=product, is_active=True).exists()
+
+
+def _sqlstate_of(exc: BaseException) -> str | None:
+    """Return the PostgreSQL SQLSTATE carried by ``exc``, if any.
+
+    A statement that fails inside ``transaction.atomic()`` surfaces as a
+    Django-mapped exception (``OperationalError`` for a lock timeout or a
+    deadlock) whose original psycopg error - the one carrying the four-or-
+    five character ``sqlstate`` - is preserved on ``__cause__``. The Django
+    wrapper itself drops the code, so both the exception and its cause are
+    inspected here.
+
+    Args:
+        exc: The caught database exception.
+
+    Returns:
+        The SQLSTATE string (e.g. ``"55P03"``), or None when neither the
+        exception nor its cause carries one.
+    """
+    for candidate in (exc, exc.__cause__):
+        sqlstate = getattr(candidate, "sqlstate", None)
+        if isinstance(sqlstate, str):
+            return sqlstate
+    return None
+
+
+def _acquire_stock_locks(product_ids: list[uuid.UUID]) -> list[StockLevel]:
+    """Lock the active ``StockLevel`` rows for ``product_ids``, in ascending order.
+
+    A short ``lock_timeout`` is scoped to exactly this lock acquisition: it is
+    set immediately before the ``SELECT ... FOR UPDATE`` and reset right after,
+    so the enclosing sale transaction's later ``ReceiptSequence`` lock is never
+    bound by it. On the contention path the transaction is already aborted and
+    rolls back, which restores the setting anyway - hence no reset in a
+    ``finally``, where it would only mask the original error.
+
+    Callers must run this inside a ``transaction.atomic()`` block (the sale
+    registration transaction); ``SET LOCAL`` is transaction-scoped and would
+    otherwise raise. Ordering by ascending Product id is the global lock order
+    (Client -> Sale -> StockLevel by ascending Product -> ReceiptSequence,
+    ADR 0016), so two concurrent flows can never deadlock by disagreeing about
+    which Product comes first.
+
+    Args:
+        product_ids: The Product identifiers whose balances are being locked.
+
+    Returns:
+        The locked, active ``StockLevel`` rows, ordered by Product id. A
+        Product without active control has no row here and is simply absent.
+
+    Raises:
+        OperationalError: On a lock timeout (``55P03``) or deadlock
+            (``40P01``) - the caller translates these to the retryable
+            domain error.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SET LOCAL lock_timeout = %s", [STOCK_LOCK_TIMEOUT])
+    levels = list(
+        StockLevel.objects.select_for_update()
+        .filter(product_id__in=product_ids, is_active=True)
+        .order_by("product_id")
+    )
+    with connection.cursor() as cursor:
+        cursor.execute("SET LOCAL lock_timeout = DEFAULT")
+    return levels
+
+
+def deduct_stock_for_sale(
+    *,
+    sale: Sale,
+    lines: Iterable[tuple[Product, int]],
+    actor: User,
+) -> list[StockMovement]:
+    """Deduct stock for a registered Sale's controlled lines, atomically.
+
+    The sale-derived counterpart to the manual movement writers: while a
+    Product's control is active, registering a Sale deducts its quantity from
+    the balance as a negative ``sale`` movement, in the *same* transaction that
+    created the Sale, its items, its Receipt and its receipt number (ADR 0016).
+    A dropped connection therefore can never produce a Sale that never
+    deducted - the whole confirmation commits or rolls back together.
+
+    This runs inside the caller's transaction (``register_sale``'s atomic
+    block), placed after the idempotency savepoint so an idempotent retry never
+    deducts twice. It must not open a transaction of its own: the deduction has
+    to join the sale's, not nest inside a savepoint that could outlive it.
+
+    Only Products with an active ``StockLevel`` are touched. A Product without
+    control generates no movement and never causes a rejection (BR-028) - the
+    system never invents history for merchandise nobody was counting. Every
+    controlled line is locked and verified *before* any movement is written, so
+    a shortfall on a later line rejects the whole confirmation rather than
+    leaving an earlier line partially deducted.
+
+    Args:
+        sale: The just-registered Sale the movements belong to.
+        lines: ``(Product, quantity)`` pairs being sold.
+        actor: The Vendor registering the sale (recorded as the movement author).
+
+    Returns:
+        The persisted ``sale`` movements, one per controlled Product line.
+
+    Raises:
+        InsufficientStockError: If any controlled line's quantity exceeds the
+            available balance; the error names each deficient Product and its
+            shortfall, and nothing is registered.
+        StockContentionError: If a stock lock could not be taken within the
+            short lock timeout (``55P03``) or a deadlock was detected
+            (``40P01``); retryable.
+    """
+    quantities: dict[uuid.UUID, int] = {}
+    products: dict[uuid.UUID, Product] = {}
+    for product, quantity in lines:
+        quantities[product.pk] = quantities.get(product.pk, 0) + quantity
+        products[product.pk] = product
+    # Ascending Product id is the global lock order (ADR 0016).
+    product_ids = sorted(quantities)
+
+    try:
+        levels = _acquire_stock_locks(product_ids)
+    except OperationalError as exc:
+        if _sqlstate_of(exc) in CONTENTION_SQLSTATES:
+            raise StockContentionError() from exc
+        raise
+
+    balances = {level.product_id: level for level in levels}
+
+    shortfalls: list[StockShortfall] = []
+    for product_id in product_ids:
+        level = balances.get(product_id)
+        if level is None:
+            continue
+        requested = quantities[product_id]
+        available = level.quantity
+        if requested > available:
+            shortfalls.append(
+                StockShortfall(
+                    product_name=products[product_id].name,
+                    requested=requested,
+                    available=available,
+                    shortfall=requested - available,
+                )
+            )
+    if shortfalls:
+        raise InsufficientStockError(shortfalls)
+
+    movements: list[StockMovement] = []
+    for product_id in product_ids:
+        level = balances.get(product_id)
+        if level is None:
+            continue
+        requested = quantities[product_id]
+        balance_after = level.quantity - requested
+        movement = StockMovement.objects.create(
+            product=products[product_id],
+            kind=StockMovement.Kind.SALE,
+            delta=-requested,
+            balance_after=balance_after,
+            seq=_next_seq(products[product_id]),
+            control_generation=level.control_generation,
+            sale=sale,
+            actor=actor,
+        )
+        level.quantity = balance_after
+        level.save(update_fields=["quantity"])
+        movements.append(movement)
+    return movements
 
 
 def register_entry(
