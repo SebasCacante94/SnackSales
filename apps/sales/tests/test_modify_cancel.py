@@ -15,10 +15,17 @@ they hold Administrator powers (BR-007 / FR-021). ``modify_sale`` also
 carries an optimistic-concurrency check: a submission made against a
 ``version`` that has moved on is rejected instead of overwriting the other
 edit.
+
+Stock follows the physical truth of both moves (ADR 0016 / FR-038): a
+modification adjusts every touched line with the sign of its change inside
+the edit's own transaction, and a cancellation writes no movement at all -
+cancellation never claims merchandise came back to the warehouse.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Thread
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from django.db import connections
@@ -31,8 +38,12 @@ from apps.accounts.tests.factories import (
     UserFactory,
     VendorFactory,
 )
+from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.exceptions import InsufficientStockError
+from apps.inventory.models import StockLevel, StockMovement
+from apps.inventory.services import activate_stock_control, deactivate_stock_control
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import (
@@ -1231,3 +1242,608 @@ class TestCancelSaleReason:
 
         assert excinfo.value.codename == "sales.cancel_own"
         assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+
+
+@pytest.mark.django_db
+class TestModifySaleStockAdjustment:
+    """A modification moves stock with the sign of the physical change (FR-038).
+
+    The stock section runs inside ``modify_sale``'s own transaction: each
+    touched line contributes its physical delta, an untouched line
+    contributes nothing, and an increase the shelf cannot cover rejects the
+    edit as a whole. Controlled Products are set up through
+    ``activate_stock_control`` - the sanctioned way to get a coherent
+    balance plus its bridging movement, since a ``StockLevel`` without one
+    would be incoherent and the inventory app ships no factory for it.
+    """
+
+    def test_modify_when_reducing_a_line_should_restock_the_difference(
+        self,
+    ) -> None:
+        """Shrinking a controlled line credits exactly its difference back."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        level.refresh_from_db()
+        assert level.quantity == 7
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 9
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 2
+        assert movement.balance_after == 9
+        assert movement.sale_id == sale.pk
+        assert movement.actor_id == vendor.pk
+        assert movement.control_generation == 1
+        assert movement.seq == 3  # activation, sale, modification
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
+
+    def test_modify_when_removing_a_line_should_restock_the_whole_line(
+        self,
+    ) -> None:
+        """Dropping a controlled line puts its whole quantity back on the shelf."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        controlled = ProductFactory(name="Controlado")
+        uncontrolled = ProductFactory(name="Sin control")
+        level = activate_stock_control(controlled, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(controlled, 2, 1500), (uncontrolled, 1, 2000)],
+        )
+        level.refresh_from_db()
+        assert level.quantity == 8
+        survivor = SaleItem.objects.get(sale=sale, product=uncontrolled)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": survivor, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 10
+        movement = StockMovement.objects.get(
+            product=controlled, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 2
+        assert movement.balance_after == 10
+        assert movement.sale_id == sale.pk
+        assert not StockMovement.objects.filter(product=uncontrolled).exists()
+        assert SaleItem.objects.filter(sale=sale).count() == 1
+
+    def test_modify_when_adding_a_line_should_deduct_only_the_new_line(
+        self,
+    ) -> None:
+        """A new controlled line deducts its own quantity; the rest stays put."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        existing = ProductFactory(name="Ya estaba")
+        added = ProductFactory(name="Recién agregado")
+        existing_level = activate_stock_control(existing, count=10, actor=admin)
+        added_level = activate_stock_control(added, count=5, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(existing, 2, 1500)]
+        )
+        existing_item = SaleItem.objects.get(sale=sale, product=existing)
+        add_pricelist_item(client.price_list, added, 2000)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[
+                {"item": existing_item, "product": None, "quantity": 2},
+                {"item": None, "product": added, "quantity": 3},
+            ],
+        )
+
+        existing_level.refresh_from_db()
+        added_level.refresh_from_db()
+        assert existing_level.quantity == 8
+        assert added_level.quantity == 2
+        assert not StockMovement.objects.filter(
+            product=existing, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        movement = StockMovement.objects.get(
+            product=added, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == -3
+        assert movement.balance_after == 2
+        assert movement.sale_id == sale.pk
+
+    def test_modify_when_increasing_a_line_should_deduct_only_the_difference(
+        self,
+    ) -> None:
+        """Growing a controlled line takes only the extra units off the shelf."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        level.refresh_from_db()
+        assert level.quantity == 7
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 5}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 5
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == -2
+        assert movement.balance_after == 5
+        assert movement.sale_id == sale.pk
+
+    def test_modify_when_a_line_is_unchanged_should_write_no_movement(
+        self,
+    ) -> None:
+        """The surviving line nobody edited generates no movement at all."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        edited = ProductFactory(name="Editado")
+        untouched = ProductFactory(name="Intocado")
+        edited_level = activate_stock_control(edited, count=10, actor=admin)
+        untouched_level = activate_stock_control(untouched, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(edited, 2, 1500), (untouched, 1, 2000)],
+        )
+        edited_item = SaleItem.objects.get(sale=sale, product=edited)
+        untouched_item = SaleItem.objects.get(sale=sale, product=untouched)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[
+                {"item": edited_item, "product": None, "quantity": 3},
+                {"item": untouched_item, "product": None, "quantity": 1},
+            ],
+        )
+
+        edited_level.refresh_from_db()
+        untouched_level.refresh_from_db()
+        assert edited_level.quantity == 7
+        assert untouched_level.quantity == 9
+        movements = list(
+            StockMovement.objects.filter(kind=StockMovement.Kind.SALE_MODIFICATION)
+        )
+        assert [movement.product_id for movement in movements] == [edited.pk]
+        assert movements[0].delta == -1
+
+    def test_modify_when_control_is_deactivated_should_write_no_movement(
+        self,
+    ) -> None:
+        """A frozen balance accepts no edit-driven movement (BR-028)."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        deactivate_stock_control(product, actor=admin)
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.is_active is False
+        assert level.quantity == 7
+        assert set(
+            StockMovement.objects.filter(product=product).values_list("kind", flat=True)
+        ) == {StockMovement.Kind.INITIAL, StockMovement.Kind.SALE}
+        assert SaleItem.objects.get(pk=item.pk).quantity == 1
+        assert Sale.objects.get(pk=sale.pk).version == 2
+
+    def test_modify_when_product_is_uncontrolled_should_write_no_movement(
+        self,
+    ) -> None:
+        """A Product nobody controls is never mentioned by the ledger."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Sin control")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 4}],
+        )
+
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+        assert SaleItem.objects.get(pk=item.pk).quantity == 4
+
+    def test_modify_when_an_added_line_exceeds_stock_should_reject_whole_modification(
+        self,
+    ) -> None:
+        """A new line the shelf cannot cover refuses the edit, shortfall and all."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        existing = ProductFactory(name="Ya estaba")
+        added = ProductFactory(name="Sin existencias")
+        activate_stock_control(existing, count=10, actor=admin)
+        added_level = activate_stock_control(added, count=1, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(existing, 2, 1500)]
+        )
+        existing_item = SaleItem.objects.get(sale=sale, product=existing)
+        add_pricelist_item(client.price_list, added, 2000)
+
+        with pytest.raises(InsufficientStockError) as excinfo:
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[
+                    {"item": existing_item, "product": None, "quantity": 2},
+                    {"item": None, "product": added, "quantity": 3},
+                ],
+            )
+
+        shortfall = excinfo.value.shortfalls[0]
+        assert shortfall.product_name == "Sin existencias"
+        assert shortfall.requested == 3
+        assert shortfall.available == 1
+        assert shortfall.shortfall == 2
+        # The Sale keeps its previous content and its previous version.
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.version == 1
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.total == 3000
+        assert SaleItem.objects.filter(sale=sale).count() == 1
+        assert SaleItem.objects.get(pk=existing_item.pk).quantity == 2
+        assert not StockMovement.objects.filter(
+            product=added, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert not StockMovement.objects.filter(
+            product=existing, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        ).exists()
+        added_level.refresh_from_db()
+        assert added_level.quantity == 1
+
+    def test_modify_when_increase_exceeds_stock_should_reject_whole_modification(
+        self,
+    ) -> None:
+        """Growing past the balance refuses the edit and names the shortfall."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=5, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        level.refresh_from_db()
+        assert level.quantity == 3
+
+        with pytest.raises(InsufficientStockError) as excinfo:
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item, "product": None, "quantity": 10}],
+            )
+
+        shortfall = excinfo.value.shortfalls[0]
+        assert shortfall.product_name == "Papas Limón"
+        assert shortfall.requested == 8
+        assert shortfall.available == 3
+        assert shortfall.shortfall == 5
+        level.refresh_from_db()
+        assert level.quantity == 3
+        assert SaleItem.objects.get(pk=item.pk).quantity == 2
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.version == 1
+        assert stored.status == Sale.Status.ACTIVE
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+
+    def test_modify_when_it_succeeds_should_land_movement_audit_and_version_together(
+        self,
+    ) -> None:
+        """Movement, ``SALE_MODIFIED`` rows and the new version arrive together."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 2
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.SALE_MODIFIED,
+            entity_id=sale.pk,
+            field=f"item.{product.pk}.quantity",
+        )
+        assert row.user_id == vendor.pk
+        assert (row.old_value, row.new_value) == ("3", "1")
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.version == 2
+        assert stored.status == Sale.Status.MODIFIED
+        level.refresh_from_db()
+        assert level.quantity == 9
+
+    def test_failure_after_stock_adjustment_should_rollback_movement_audit_and_version(
+        self,
+    ) -> None:
+        """The movement, the audit rows and the version land together or not at all.
+
+        The final Sale write is made to explode *after* the stock section has
+        already appended its movement, which proves the adjustment shares the
+        edit's transaction instead of committing ahead of it (BR-029).
+        """
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        with (
+            patch.object(Sale, "save", side_effect=RuntimeError("sale save boom")),
+            pytest.raises(RuntimeError),
+        ):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item, "product": None, "quantity": 1}],
+            )
+
+        level.refresh_from_db()
+        assert level.quantity == 7
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        ).exists()
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.version == 1
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.total == 4500
+        assert SaleItem.objects.get(pk=item.pk).quantity == 3
+
+
+@pytest.mark.django_db
+class TestCancelSaleDoesNotRestock:
+    """Cancelling writes no stock movement of any kind (FR-038 / BR-029).
+
+    Cancellation is a state change, not a physical event: the balance and the
+    ledger must stay exactly where the Sale left them.
+    """
+
+    def test_cancel_should_write_no_stock_movement(self) -> None:
+        """Cancelling leaves the balance and the ledger untouched."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        level.refresh_from_db()
+        assert level.quantity == 7
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 7
+        kinds = set(
+            StockMovement.objects.filter(product=product).values_list("kind", flat=True)
+        )
+        assert kinds == {StockMovement.Kind.INITIAL, StockMovement.Kind.SALE}
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
+
+    def test_cancel_of_a_modified_sale_should_add_no_movement(self) -> None:
+        """The movements a modification already wrote are all cancel leaves."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+        level.refresh_from_db()
+        assert level.quantity == 9
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+            ).count()
+            == 1
+        )
+
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 9
+        assert StockMovement.objects.filter(product=product).count() == 3
+
+
+class TestModifySaleStockConcurrency:
+    """A racing modification and confirmation can never drive a balance negative.
+
+    Uses the real test database transactionally (``transaction=True``) so
+    each worker talks to PostgreSQL over its own connection, mirroring the
+    registration race of ticket 03. The two operations share one controlled
+    Product and contend on its ``StockLevel`` row: the modification wants six
+    more units and the confirmation five - eleven against the eight the shelf
+    has - so under *any* serialization exactly one of them may land, the
+    loser is refused as a whole, and the balance can never go below zero or
+    lose the other writer's update.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_modification_and_confirmation_should_never_drive_balance_negative(
+        self,
+    ) -> None:
+        """Exactly one of the two lands and the ledger stays coherent."""
+        sync_permission_catalog()
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        level.refresh_from_db()
+        assert level.quantity == 8
+
+        barrier = Barrier(2)
+        modified: list[int] = []
+        registered: list[int] = []
+        rejected: list[BaseException] = []
+        unexpected: list[BaseException] = []
+
+        def edit() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                target = SaleItem.objects.get(sale=sale, product=product)
+                modify_sale(
+                    sale=Sale.objects.get(pk=sale.pk),
+                    actor=vendor,
+                    items=[{"item": target, "product": None, "quantity": 8}],
+                )
+                modified.append(1)
+            except InsufficientStockError as exc:
+                rejected.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        def confirm() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                register_sale(
+                    actor=vendor,
+                    client=client,
+                    items=[{"product": product, "quantity": 5}],
+                )
+                registered.append(1)
+            except InsufficientStockError as exc:
+                rejected.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [Thread(target=edit), Thread(target=confirm)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert len(modified) + len(registered) == 1, "exactly one may land"
+        assert len(rejected) == 1, "the loser must be refused, not merged"
+
+        level.refresh_from_db()
+        assert level.quantity >= 0
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
+        if modified:
+            # The edit won: the confirmation was refused as a whole and no
+            # second Sale exists to show for it.
+            assert Sale.objects.count() == 1
+            assert SaleItem.objects.get(sale=sale, product=product).quantity == 8
+            assert Sale.objects.get(pk=sale.pk).version == 2
+            assert level.quantity == 2
+        else:
+            # The confirmation won: the edit was refused whole, leaving the
+            # line, the version and the balance exactly as they were.
+            assert Sale.objects.count() == 2
+            assert SaleItem.objects.get(sale=sale, product=product).quantity == 2
+            assert Sale.objects.get(pk=sale.pk).version == 1
+            assert level.quantity == 3
+        assert StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).count() == len(modified)

@@ -28,7 +28,10 @@ unit_price stays frozen at registration value, BR-005), removes lines the
 Vendor no longer wants, and adds new lines priced with the current resolution
 rules; status moves to ``modified`` (ADR 0005) only on a real change.
 Cancellation (``cancel_sale``) moves a Sale to ``cancelled`` with a reason
-from a closed vocabulary; from then on it is read-only. Ownership is
+from a closed vocabulary; from then on it is read-only. Stock follows the
+physical truth of those two moves (ADR 0016): a modification adjusts every
+touched line with the sign of its change inside the same transaction, and a
+cancellation writes no movement at all. Ownership is
 enforced here, not merely in the UI: a Vendor may only modify/cancel sales
 they registered (BR-007), while an Administrator may act on any sale
 (FR-021). Both operations also require the matching catalog codename
@@ -54,7 +57,10 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.customers.models import Client
-from apps.inventory.services import deduct_stock_for_sale
+from apps.inventory.services import (
+    adjust_stock_for_sale_modification,
+    deduct_stock_for_sale,
+)
 from apps.pricing.services import (
     listing_for_client,
     resolve_price,
@@ -660,6 +666,21 @@ def modify_sale(
     registered Sale (ADR 0003) and is intentionally left as the original
     document.
 
+    While a Product's stock control is active, the edit additionally adjusts
+    stock with the sign of the physical change (FR-038 / ADR 0016): a line
+    that shrank or was dropped restocks its difference as a positive
+    movement, a line added or grown deducts its own as a negative one, and a
+    line nobody edited writes nothing at all. The adjustment runs inside this
+    same transaction, after the Sale row lock (so the global lock order
+    Client -> Sale -> StockLevel holds) and before the version bump, which is
+    what makes the movements, the ``SALE_MODIFIED`` audit rows and the new
+    version land together or not at all (BR-029). A modification whose
+    increase exceeds the available stock is rejected as a whole by
+    ``InsufficientStockError``, leaving the Sale's previous content, audit
+    trail and version exactly as they were. Cancellation - the sibling use
+    case - deliberately writes no movement: voiding a record never claims
+    merchandise came back to the warehouse.
+
     Args:
         sale: The persisted Sale being modified.
         actor: The User performing the modification.
@@ -692,6 +713,12 @@ def modify_sale(
             Sale.
         UnresolvablePriceError: If a new Product has no price for the
             Sale's Client (BR-006).
+        InsufficientStockError: If an added or increased line exceeds the
+            available stock of a controlled Product; the whole modification
+            is rejected and the Sale keeps its previous content and version
+            (FR-038).
+        StockContentionError: If a stock lock could not be taken (contention
+            or deadlock); retryable (ADR 0016).
     """
     _require_sale_authorization(sale, actor, "update")
     _validate_quantities(items)
@@ -710,6 +737,11 @@ def modify_sale(
         target_item_pks = {
             entry["item"].pk for entry in items if entry["item"] is not None
         }
+        # The physical change each edited line implies, in the sign the
+        # ledger records (positive = stock back on the shelf, negative =
+        # stock leaving, FR-038). Lines nobody edited never land here, so
+        # they cannot invent a movement.
+        stock_changes: list[tuple[Product, int]] = []
         changed = False
         for item_pk in set(existing_items) - target_item_pks:
             removed_item = existing_items[item_pk]
@@ -723,6 +755,7 @@ def modify_sale(
                 new_value=None,
             )
             removed_item.delete()
+            stock_changes.append((removed_item.product, removed_item.quantity))
             changed = True
 
         new_total = 0
@@ -738,6 +771,7 @@ def modify_sale(
                     item.subtotal = item.unit_price * quantity
                     item.save(update_fields=["quantity", "subtotal"])
                     changed = True
+                    stock_changes.append((item.product, old_quantity - quantity))
                     log_action(
                         user=actor,
                         action=AuditLog.Action.SALE_MODIFIED,
@@ -768,6 +802,7 @@ def modify_sale(
                     **_product_snapshot(product),
                 )
                 changed = True
+                stock_changes.append((product, -quantity))
                 log_action(
                     user=actor,
                     action=AuditLog.Action.SALE_MODIFIED,
@@ -789,6 +824,19 @@ def modify_sale(
 
         if not changed:
             return locked
+
+        # Stock joins this very transaction (ADR 0016). The Sale row is
+        # already locked above, so the StockLevel locks follow the global
+        # order (Client -> Sale -> StockLevel), and running before the
+        # version bump makes the movements, the audit rows written while the
+        # target state was applied, and the new version one atomic unit
+        # (BR-029): a shortfall or a contention error rolls the whole edit
+        # back, leaving the Sale exactly as it was.
+        adjust_stock_for_sale_modification(
+            sale=locked,
+            changes=stock_changes,
+            actor=actor,
+        )
 
         locked.total = new_total
         locked.status = Sale.Status.MODIFIED
@@ -815,6 +863,12 @@ def cancel_sale(
     Receipt are never deleted (a cancelled Sale remains in history and its
     receipt number is never reused, ADR 0003). Cancelling an already
     cancelled Sale is a no-op (idempotent), so a double submit cannot raise.
+
+    It writes no stock movement of any kind, either (FR-038 / BR-029): the
+    merchandise did not walk back into the warehouse because a record was
+    voided, so the balance and the ledger stay exactly where the Sale left
+    them. Restocking is always an explicit, audited physical operation of the
+    Administrator - never a side effect of cancellation.
 
     A reason from a closed vocabulary is mandatory, and ``otro``
     additionally requires a note: a cancellation nobody can explain is not
