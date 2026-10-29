@@ -80,7 +80,7 @@ _Avoid_: lista de precios, tarifa
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
 
-### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, servicios de activación y catálogo de permisos implementados; resto del alcance pendiente)*
+### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular y devoluciones (generación vigente y de generación anterior) implementados; resto del alcance pendiente)*
 
 **StockLevel**:
 Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra.

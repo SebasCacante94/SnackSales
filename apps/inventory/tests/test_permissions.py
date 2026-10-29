@@ -1,14 +1,14 @@
-"""Authorization tests for the manual inventory services (tickets 01-02, 05).
+"""Authorization tests for the manual inventory services (tickets 01-02, 05-06).
 
 Manual stock writes are Administrator-only through the ``inventory.*``
 catalog codenames (ADR 0016, BR-033), enforced **in the service layer**:
 every case here invokes the service directly with otherwise valid
 arguments - no presentation exists to hide behind - and the denial must
 happen before any row is written. The control lifecycle requires
-``inventory.configure``; entries, losses, corrections and sale returns
-require ``inventory.adjust``. Catalog seeding itself is a separate suite
-(``apps/accounts/tests/test_permission_catalog_seeding.py``); this module
-only proves effective authorization at the service seam.
+``inventory.configure``; entries (both origins), losses, corrections and
+sale returns require ``inventory.adjust``. Catalog seeding itself is a
+separate suite (``apps/accounts/tests/test_permission_catalog_seeding.py``);
+this module only proves effective authorization at the service seam.
 """
 
 from __future__ import annotations
@@ -57,6 +57,30 @@ def _deducted_sale(product: Product, administrator: User, vendor: User) -> Sale:
     activate_stock_control(product, count=20, actor=administrator)
     sale = cast(Sale, SaleFactory(vendor=vendor))
     deduct_stock_for_sale(sale=sale, lines=[(product, 10)], actor=vendor)
+    return sale
+
+
+def _closed_generation_sale(
+    product: Product, administrator: User, vendor: User
+) -> Sale:
+    """Return a Sale whose deduction sits in a closed control generation.
+
+    The sanctioned setup for a sale-linked entry attempt: control opens
+    through the service, the deduction rides ``deduct_stock_for_sale`` and
+    the generation is then closed and reopened with a fresh physical
+    count, so every argument handed to ``register_entry`` is valid and
+    the permission is the only possible refusal. A Sale of 10 units
+    against a reopened balance of 10 leaves the not-yet-reentered quota
+    at 10 - the state every case here judges. (The service suite's own
+    helper builds the same world with a configurable deduction and
+    returns the ``StockLevel`` too; the names stay distinct so one never
+    means two shapes.)
+    """
+    activate_stock_control(product, count=20, actor=administrator)
+    sale = cast(Sale, SaleFactory(vendor=vendor))
+    deduct_stock_for_sale(sale=sale, lines=[(product, 10)], actor=vendor)
+    deactivate_stock_control(product, actor=administrator)
+    activate_stock_control(product, count=10, actor=administrator)
     return sale
 
 
@@ -188,6 +212,57 @@ class TestUsuarioGeneralIsDeniedManualInventory:
             product=product, kind=StockMovement.Kind.SALE_RETURN
         ).exists()
 
+    def test_sale_linked_entry_when_actor_is_usuario_general_should_deny(
+        self,
+    ) -> None:
+        """Re-entering merchandise for a Sale is a manual write, denied in the service.
+
+        The setup is otherwise valid - a controlled Product a Sale really
+        deducted under a closed generation, a non-empty note - so the
+        refusal is the permission, not the arguments.
+        """
+        product = cast(Product, ProductFactory())
+        administrator = cast(User, AdministratorFactory())
+        vendor = cast(User, VendorFactory())
+        sale = _closed_generation_sale(product, administrator, vendor)
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            register_entry(
+                product,
+                quantity=4,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=cast(User, VendorFactory()),
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert excinfo.value.codename == INVENTORY_ADJUST_CODENAME
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_sale_linked_entry_when_actor_is_none_should_deny(self) -> None:
+        """No actor, no operation: an entry is always attributable to a human."""
+        product = cast(Product, ProductFactory())
+        administrator = cast(User, AdministratorFactory())
+        vendor = cast(User, VendorFactory())
+        sale = _closed_generation_sale(product, administrator, vendor)
+        with pytest.raises(InventoryPermissionDeniedError):
+            register_entry(
+                product,
+                quantity=4,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=None,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+
     def test_register_entry_when_actor_is_none_should_deny(self) -> None:
         """A manual stock change is a human act: no actor, no operation."""
         product = ProductFactory()
@@ -286,6 +361,32 @@ class TestAdministratorCanAdjustStock:
         vendor = cast(User, VendorFactory())
         sale = _deducted_sale(product, administrator, vendor)
         movement = record_sale_return(sale, product, quantity=4, actor=administrator)
+        assert movement.delta == 4
+        assert movement.sale_id == sale.pk
+        assert StockLevel.objects.get(product=product).quantity == 14
+
+    def test_sale_linked_entry_when_actor_is_administrator_should_proceed(
+        self,
+    ) -> None:
+        """And may re-enter merchandise of a Sale from a closed generation.
+
+        Same codename, same operator, different door: the movement is a
+        ``receipt`` of the generation in force that keeps the Sale as its
+        commercial origin (FR-041), never a ``sale_return``.
+        """
+        product = cast(Product, ProductFactory())
+        administrator = cast(User, AdministratorFactory())
+        vendor = cast(User, VendorFactory())
+        sale = _closed_generation_sale(product, administrator, vendor)
+        movement = register_entry(
+            product,
+            quantity=4,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de ruta",
+            sale=sale,
+        )
+        assert movement.kind == StockMovement.Kind.RECEIPT
         assert movement.delta == 4
         assert movement.sale_id == sale.pk
         assert StockLevel.objects.get(product=product).quantity == 14

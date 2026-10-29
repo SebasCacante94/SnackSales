@@ -11,8 +11,11 @@ movement whose physical sign matches the change it records. The return
 classes cover the other half of the physical-reality door: the pending
 formula (a current-generation number, scoped to three movement kinds by
 name) and ``record_sale_return``, which consumes it, caps every attempt
-at it and refuses a Sale from a closed generation. Every state change is
-audited in the same transaction.
+at it and refuses a Sale from a closed generation - whose merchandise
+re-enters instead through the sale-linked entry class: a ``receipt`` of
+the current generation carrying the Sale as commercial origin, judged
+against the not-yet-reentered quantity and never touching that Sale's
+pending. Every state change is audited in the same transaction.
 
 Setup goes through the services themselves: the only coherent way to
 build a controlled Product is the activation seam, so the inventory app
@@ -33,6 +36,12 @@ from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.audit.exceptions import AuditLogWriteError
 from apps.audit.models import AuditLog
 from apps.inventory.exceptions import (
+    EntryDeductionNotFoundError,
+    EntryExceedsReentryQuotaError,
+    EntryNoteRequiredError,
+    EntrySaleNotFoundError,
+    EntrySaleReferenceNotAllowedError,
+    EntrySaleReferenceRequiredError,
     InvalidEntryOriginError,
     InvalidStockCountError,
     InvalidStockDeltaError,
@@ -111,6 +120,31 @@ def _controlled_sale(
     level = activate_stock_control(product, count=deducted * 2, actor=administrator)
     sale = cast(Sale, SaleFactory(vendor=vendor))
     deduct_stock_for_sale(sale=sale, lines=[(product, deducted)], actor=vendor)
+    return sale, level
+
+
+def _prior_generation_sale(
+    product: Product, *, deducted: int, administrator: User, vendor: User
+) -> tuple[Sale, StockLevel]:
+    """Return the Sale and reopened balance of a prior-generation sale.
+
+    The sanctioned setup for a prior-generation return: control opens
+    through the activation seam, the deduction rides
+    ``deduct_stock_for_sale`` - the writer that owns the only ``sale``
+    movement the historical deduction is read from - and the generation is
+    then closed and reopened with a fresh physical count, the same cycle
+    the reactivation tests exercise. The Sale's deduction therefore sits in
+    generation 1 while the entry this setup feeds lands in generation 2,
+    and the reopened count equals the units still physically in the
+    warehouse (``deducted``, the other half being with the customer), so
+    the ledger invariant holds throughout. The balance is returned as the
+    reopened one.
+    """
+    activate_stock_control(product, count=deducted * 2, actor=administrator)
+    sale = cast(Sale, SaleFactory(vendor=vendor))
+    deduct_stock_for_sale(sale=sale, lines=[(product, deducted)], actor=vendor)
+    deactivate_stock_control(product, actor=administrator)
+    level = activate_stock_control(product, count=deducted, actor=administrator)
     return sale, level
 
 
@@ -533,16 +567,15 @@ class TestRegisterEntry:
         assert StockLevel.objects.get(product=product).quantity == 40
         assert StockMovement.objects.filter(product=product).count() == 1
 
-    @pytest.mark.parametrize("origin", [None, "", "almacen", EntryOrigin.SALE_RETURN])
-    def test_register_entry_when_origin_is_not_a_general_arrival_should_raise(
+    @pytest.mark.parametrize("origin", [None, "", "almacen", "devolucion"])
+    def test_register_entry_when_origin_is_not_an_accepted_one_should_raise(
         self, origin: str | None
     ) -> None:
         """An entry without an accepted origin is refused, never recorded.
 
-        ``sale_return`` is refused for now on purpose: the sale-linked
-        path must validate its Sale reference, note and quota (ticket 06)
-        before it may write anything, and an entry that skips those checks
-        would be an unexplainable number in the ledger.
+        Only ``general`` and ``sale_return`` exist, each with its own
+        Sale/note contract; a missing, empty or unknown origin stays
+        outside both paths.
         """
         product = ProductFactory()
         actor = _administrator()
@@ -551,6 +584,429 @@ class TestRegisterEntry:
             register_entry(product, quantity=5, origin=origin, actor=actor)
         assert StockLevel.objects.get(product=product).quantity == 40
         assert StockMovement.objects.filter(product=product).count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_register_entry_when_a_general_origin_carries_a_sale_should_raise(
+        self,
+    ) -> None:
+        """A plain arrival may not carry a commercial origin it does not explain.
+
+        Silently dropping the reference would leave the caller believing
+        a Sale was recorded when the ledger says otherwise, so the
+        mismatch is refused instead: the ``sale`` reference belongs to
+        ``origin="sale_return"`` alone.
+        """
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=40, actor=actor)
+        with pytest.raises(EntrySaleReferenceNotAllowedError):
+            register_entry(
+                product,
+                quantity=5,
+                origin=EntryOrigin.GENERAL,
+                actor=actor,
+                sale=cast(Sale, SaleFactory(vendor=_vendor())),
+            )
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert StockMovement.objects.filter(product=product).count() == 1
+        assert not StockMovement.objects.filter(
+            product=product, sale__isnull=False
+        ).exists()
+
+
+@pytest.mark.django_db
+class TestRegisterSaleLinkedEntry:
+    """A closed-generation return re-enters as an entry that keeps its origin (FR-041).
+
+    Merchandise a Sale deducted under a *closed* generation cannot come
+    back as a ``sale_return``: that would reach into history that is over
+    (BR-031), and the sale-return service refuses it with the typed
+    ``PriorGenerationReturnError``. The door is
+    ``register_entry(origin="sale_return")`` - a positive ``receipt`` of
+    the generation in force carrying the ``sale`` commercial reference and
+    a mandatory note identifying it - judged against the not-yet-
+    reentered quantity (historical deduction minus prior linked
+    reentries). It is therefore never a ``sale_return``, never feeds the
+    pending formula, and a second entry meets whatever the first one left.
+    """
+
+    @pytest.mark.parametrize("note", ["", "   "])
+    def test_sale_linked_entry_when_the_note_is_missing_should_raise(
+        self, note: str
+    ) -> None:
+        """An entry that keeps the commercial reference must also name it in words.
+
+        A ``receipt`` row without a note is a reference the business
+        cannot read later, so the service refuses before anything is
+        written: no movement, no balance change, no audit row.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        with pytest.raises(EntryNoteRequiredError):
+            register_entry(
+                product,
+                quantity=5,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note=note,
+                sale=sale,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_sale_linked_entry_when_the_sale_reference_is_missing_should_raise(
+        self,
+    ) -> None:
+        """Without the Sale there is no commercial origin, so there is no entry."""
+        product = ProductFactory()
+        administrator = _administrator()
+        _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        with pytest.raises(EntrySaleReferenceRequiredError):
+            register_entry(
+                product,
+                quantity=5,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=None,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 3
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_sale_linked_entry_when_the_sale_does_not_exist_should_raise(
+        self,
+    ) -> None:
+        """A Sale reference that is not in the database invents no stock.
+
+        The service resolves the reference before believing it: an
+        instance that was never persisted carries a primary key but no
+        history, so there is nothing to re-enter.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        unsaved_sale = cast(Sale, SaleFactory.build())
+        with pytest.raises(EntrySaleNotFoundError) as excinfo:
+            register_entry(
+                product,
+                quantity=5,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=unsaved_sale,
+            )
+        assert excinfo.value.sale_id == unsaved_sale.pk
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+
+    def test_sale_linked_entry_when_the_sale_never_deducted_the_product_should_raise(
+        self,
+    ) -> None:
+        """The deduction must be real: no deduction, nothing to bring back."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        never_deducted = cast(Sale, SaleFactory(vendor=_vendor()))
+        with pytest.raises(EntryDeductionNotFoundError) as excinfo:
+            register_entry(
+                product,
+                quantity=5,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=never_deducted,
+            )
+        assert excinfo.value.sale_id == never_deducted.pk
+        assert excinfo.value.product_name == product.name
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+
+    def test_sale_linked_entry_when_it_exceeds_the_not_yet_reentered_should_raise(
+        self,
+    ) -> None:
+        """The quota is what the Sale still owes: 10 sold, 10 may come back."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=11,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert excinfo.value.requested == 11
+        assert excinfo.value.quota == 10
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 3
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_sale_linked_entry_when_a_second_entry_lands_should_cap_by_what_remains(
+        self,
+    ) -> None:
+        """Double counting is impossible: 10 sold, 6 then 4 in, nothing else.
+
+        The cap is what has *not* come back yet (historical deduction
+        minus prior linked reentries), so the second entry meets only
+        what the first one left, and the third has an empty quota.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución parcial",
+            sale=sale,
+        )
+        register_entry(
+            product,
+            quantity=4,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución restante",
+            sale=sale,
+        )
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.requested == 1
+        assert excinfo.value.quota == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20  # 10 reopened, +6 and +4 from the two entries
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.RECEIPT
+            ).count()
+            == 2
+        )
+        assert _ledger_sum(product) == 20
+
+    def test_sale_linked_entry_should_leave_the_pending_deduction_untouched(
+        self,
+    ) -> None:
+        """The entry contributes to the ledger and to nothing else, pending included.
+
+        The pending is computed from the Sale's lifecycle kinds only
+        (scoped *by name*), so the ``receipt`` row - however much it
+        carries the Sale - never enters that arithmetic: measured before
+        and after the entry, the value does not move and the lifecycle
+        set does not grow, even though the Sale gained a movement.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        lifecycle = StockMovement.objects.filter(
+            sale=sale, product=product, kind__in=PENDING_DEDUCTION_KINDS
+        )
+        pending_before = pending_deduction(sale, product)
+        lifecycle_before = lifecycle.count()
+        movement = register_entry(
+            product,
+            quantity=10,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución completa",
+            sale=sale,
+        )
+        pending_after = pending_deduction(sale, product)
+        assert pending_before == pending_after == 0
+        assert lifecycle.count() == lifecycle_before == 1  # the original sale only
+        assert movement.kind == StockMovement.Kind.RECEIPT
+        assert movement.sale_id == sale.pk
+        assert not lifecycle.filter(kind=StockMovement.Kind.SALE_RETURN).exists()
+
+    def test_sale_linked_entry_when_the_sale_predates_the_generation_should_restock(
+        self,
+    ) -> None:
+        """The accepted entry is a positive ``receipt`` of the current generation."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        movement = register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de la ruta 12",
+            sale=sale,
+        )
+        reloaded = StockLevel.objects.get(product=product)
+        assert movement.kind == StockMovement.Kind.RECEIPT
+        assert movement.delta == 6
+        assert movement.balance_after == 16
+        assert movement.sale_id == sale.pk
+        assert movement.actor_id == administrator.pk
+        assert movement.note == "Devolución de la ruta 12"
+        assert movement.control_generation == level.control_generation == 2
+        assert movement.seq == 4  # initial, sale, reactivation, entry
+        assert reloaded.quantity == 16
+        assert _ledger_sum(product) == 16
+
+    def test_sale_linked_entry_when_control_is_frozen_should_raise(self) -> None:
+        """A frozen balance accepts no movement, closed generation or not."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        deactivate_stock_control(product, actor=administrator)
+        with pytest.raises(StockControlInactiveError):
+            register_entry(
+                product,
+                quantity=3,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 3
+
+    def test_sale_linked_entry_when_control_was_never_activated_should_raise(
+        self,
+    ) -> None:
+        """A Product nobody counted has no generation in force to enter stock into."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            register_entry(
+                product,
+                quantity=3,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=_administrator(),
+                note="Devolución de ruta",
+                sale=cast(Sale, SaleFactory(vendor=_vendor())),
+            )
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+
+    def test_sale_linked_entry_when_it_succeeds_should_emit_the_audit_row(
+        self,
+    ) -> None:
+        """STOCK_ENTRY_REGISTERED carries actor, Product and the movement's Sale.
+
+        The audit row is the stock vocabulary's own - the ADR fixes six
+        stock actions and none of them is a dedicated "sale-linked entry"
+        one - so the Sale of origin it needs is on the movement the row
+        describes: same Product, same before/after balances, same
+        transaction.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de la ruta 12",
+            sale=sale,
+        )
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        )
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        )
+        assert row.user_id == administrator.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_quantity"
+        assert row.old_value == "10"
+        assert row.new_value == "16"
+        assert int(row.new_value) - int(row.old_value) == movement.delta
+        assert movement.sale_id == sale.pk
+
+    def test_sale_linked_entry_when_the_audit_write_fails_should_write_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Movement and audit row land together or not at all."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        monkeypatch.setattr("apps.inventory.services.log_action", _explode_audit_log)
+        with pytest.raises(AuditLogWriteError), transaction.atomic():
+            register_entry(
+                product,
+                quantity=6,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+
+    def test_sale_linked_entry_when_the_balance_write_fails_should_write_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed balance write aborts the entry before any audit row exists."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        monkeypatch.setattr(StockLevel, "save", _explode_balance_save)
+        with pytest.raises(IntegrityError), transaction.atomic():
+            register_entry(
+                product,
+                quantity=6,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
         assert not AuditLog.objects.filter(
             action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
         ).exists()
@@ -891,8 +1347,9 @@ class TestPendingDeduction:
             actor=administrator,
         )
         # The direct model write above moves the ledger but not the cached
-        # balance; ticket 06's service will write both together. Moving it
-        # here keeps the test's world coherent (quantity == SUM(delta)).
+        # balance; the sale-linked entry service writes both together.
+        # Moving it here keeps the test's world coherent (quantity ==
+        # SUM(delta)).
         StockLevel.objects.filter(product=product).update(quantity=15)
         assert pending_deduction(sale, product) == 10
         record_sale_return(sale, product, quantity=10, actor=administrator)
@@ -939,8 +1396,8 @@ class TestRecordSaleReturn:
     over-return never reaches the ledger and a second return meets
     whatever pending the first one left. A Sale from a closed generation
     is refused with the typed prior-generation error (BR-031) - that
-    merchandise re-enters stock through the entry path (ticket 06), never
-    as a ``sale_return``.
+    merchandise re-enters stock through the ``sale_return`` entry path,
+    never as a ``sale_return``.
     """
 
     def test_record_sale_return_when_the_pending_allows_it_should_restock(

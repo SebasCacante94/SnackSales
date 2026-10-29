@@ -34,6 +34,12 @@ module later, and every one of them follows the same three disciplines:
    The movement rows themselves carry the Product, the generation and
    the resulting balance.
 
+``register_entry`` is the one door for physical entries and it takes
+either origin: ``general`` for a plain arrival of merchandise, and
+``sale_return`` for merchandise coming back against the Sale it was sold
+from - the second one carrying the Sale reference and a mandatory note,
+and judged against the not-yet-reentered quantity before it may write.
+
 A sale return rides the same three disciplines and adds the two that are
 its own. First, the cap: it may only consume the Sale's **pending
 deduction** (BR-030), computed by ``pending_deduction`` as the negated
@@ -44,14 +50,14 @@ commercial reference can never leak into the arithmetic. Second, the
 generation boundary (BR-031): merchandise a Sale deducted under a
 *closed* generation has nothing to return here, and the service refuses
 with ``PriorGenerationReturnError`` rather than pretending otherwise -
-that merchandise re-enters stock through the physical-entry path (ticket
-06), never as a ``sale_return``. Because the ADR fixes exactly six stock
-audit actions and none of them is a dedicated "return registered" one,
-the movement's own ``kind`` is what distinguishes a return from any
-other stock increase, and the audit row is emitted as
-``STOCK_ENTRY_REGISTERED`` - physically a return *is* merchandise
-entering the warehouse, and the ledger row the audit describes carries
-the ``sale`` reference.
+that merchandise re-enters stock through the ``sale_return`` origin of
+``register_entry``, never as a ``sale_return`` of its own. Because the
+ADR fixes exactly six stock audit actions and none of them is a
+dedicated "return registered" one, the movement's own ``kind`` is what
+distinguishes a return from any other stock increase, and the audit row
+is emitted as ``STOCK_ENTRY_REGISTERED`` - physically a return *is*
+merchandise entering the warehouse, and the ledger row the audit
+describes carries the ``sale`` reference.
 
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
@@ -76,6 +82,12 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.inventory.exceptions import (
+    EntryDeductionNotFoundError,
+    EntryExceedsReentryQuotaError,
+    EntryNoteRequiredError,
+    EntrySaleNotFoundError,
+    EntrySaleReferenceNotAllowedError,
+    EntrySaleReferenceRequiredError,
     InsufficientStockError,
     InvalidEntryOriginError,
     InvalidStockCountError,
@@ -256,8 +268,10 @@ def _record_movement(
             every caller gates the permission first).
         note: Free-text note carried verbatim into the movement.
         action: The semantic audit action for this operation.
-        sale: Optional Sale the movement participates in - the lifecycle
-            reference of a sale return, never a manual operation's own.
+        sale: Optional Sale the movement references: lifecycle
+            participation for a sale return, or - on a ``receipt`` - the
+            commercial origin of merchandise coming back against the Sale
+            it was sold from.
 
     Returns:
         The persisted ``StockMovement``.
@@ -287,6 +301,37 @@ def _record_movement(
         new_value=balance_after,
     )
     return movement
+
+
+def _locked_active_level(product: Product) -> StockLevel:
+    """Lock the Product's balance row and refuse a Product that is not under control.
+
+    The guard every manual movement writer starts from, shared so entries
+    (either origin), losses, corrections and sale returns judge the
+    control state against one definition instead of four copies: lock the
+    ``StockLevel`` (the global lock order puts it here, after the Sale a
+    caller may already hold, ADR 0016), then refuse when there is no row
+    or it is frozen.
+
+    Callers must run inside a ``transaction.atomic()`` block - the row
+    lock only lasts to the end of the transaction - and this must be
+    their StockLevel moment in the lock order, so concurrent writers for
+    the Product serialize against each other.
+
+    Args:
+        product: The Product whose balance is being read for a write.
+
+    Returns:
+        The locked, active ``StockLevel`` of the Product.
+
+    Raises:
+        StockControlInactiveError: If the Product has no active control -
+            a frozen or never-activated balance accepts no movement.
+    """
+    level = StockLevel.objects.select_for_update().filter(product=product).first()
+    if level is None or not level.is_active:
+        raise StockControlInactiveError(product.name)
+    return level
 
 
 def _apply_manual_movement(
@@ -328,9 +373,7 @@ def _apply_manual_movement(
             negative, which no physical quantity can be.
     """
     with transaction.atomic():
-        level = StockLevel.objects.select_for_update().filter(product=product).first()
-        if level is None or not level.is_active:
-            raise StockControlInactiveError(product.name)
+        level = _locked_active_level(product)
         if level.quantity + delta < 0:
             raise StockBalanceWouldGoNegativeError(product.name, level.quantity, delta)
         return _record_movement(
@@ -796,8 +839,9 @@ def register_entry(
     origin: str | None = None,
     actor: User | None = None,
     note: str = "",
+    sale: Sale | None = None,
 ) -> StockMovement:
-    """Record merchandise physically entering the warehouse (FR-039).
+    """Record merchandise physically entering the warehouse (FR-039 / FR-041).
 
     The one door for physical entries: an arrival of merchandise is a
     positive ``receipt`` movement of the current control generation that
@@ -806,23 +850,35 @@ def register_entry(
     is exactly the kind of number-no-one-can-explain the ledger exists to
     prevent; ``note`` is free text carried verbatim.
 
-    Today the accepted origin is ``general`` (a plain arrival): the
-    ``sale_return`` origin must first validate its Sale reference, its
-    mandatory note and its not-yet-reentered quota, and until those
-    checks exist an entry carrying it is refused rather than recorded
-    unexplained (the sale-linked path lands with the prior-generation
-    ticket). The ``origin`` parameter defaults to ``None`` deliberately:
-    an omitted keyword argument must surface as ``InvalidEntryOriginError``
-    with its domain message, never as a raw ``TypeError`` at the caller.
+    The two origins carry different contracts. ``general`` is a plain
+    arrival and accepts no Sale: there is no commercial origin to
+    explain, so a reference offered with it is refused rather than
+    silently dropped. ``sale_return`` is merchandise coming back against
+    the Sale it was sold from - the door a return from a *closed*
+    control generation takes (FR-041), because recording it as a
+    ``sale_return`` would reach into history that is over (BR-031) - and
+    it demands the ``sale`` reference, a non-empty ``note`` identifying
+    the return, and the not-yet-reentered quota. Its movement is still a
+    plain ``receipt`` of the generation in force carrying the Sale as
+    *commercial origin*: it never counts as a sale return, never touches
+    that Sale's pending deduction, and the capped quota makes double
+    counting impossible.
+
+    The ``origin`` parameter defaults to ``None`` deliberately: an omitted
+    keyword argument must surface as ``InvalidEntryOriginError`` with its
+    domain message, never as a raw ``TypeError`` at the caller.
 
     Args:
         product: The Product receiving the merchandise.
         quantity: Whole units entering the warehouse, greater than zero.
         origin: Where the merchandise comes from (see ``EntryOrigin``);
-            omitted, empty or unsupported origins are rejected.
+            omitted, empty or unknown origins are rejected.
         actor: The Administrator registering the entry (audit and
             permission).
-        note: Optional free-text note.
+        note: Free-text note, mandatory and non-blank for a sale-linked
+            entry and optional for a general one.
+        sale: The Sale the merchandise comes back from - mandatory for
+            ``origin="sale_return"``, rejected for any other origin.
 
     Returns:
         The persisted ``receipt`` movement.
@@ -831,16 +887,38 @@ def register_entry(
         InventoryPermissionDeniedError: If ``actor`` is None or does not
             hold ``inventory.adjust``.
         InvalidEntryOriginError: If ``origin`` is missing, empty or not
-            an origin this path accepts yet.
+            an origin this path accepts.
         InvalidStockQuantityError: If ``quantity`` is not a positive
             whole number of units.
+        EntrySaleReferenceRequiredError: If ``origin="sale_return"`` and
+            no Sale accompanies it.
+        EntryNoteRequiredError: If ``origin="sale_return"`` and the note
+            is empty or blank.
+        EntrySaleReferenceNotAllowedError: If a Sale accompanies an
+            origin that is not ``sale_return``.
         StockControlInactiveError: If the Product is not under active
             stock control.
+        EntrySaleNotFoundError: (sale-linked) If the referenced Sale is
+            not in the database.
+        EntryDeductionNotFoundError: (sale-linked) If that Sale never
+            deducted this Product.
+        EntryExceedsReentryQuotaError: (sale-linked) If ``quantity``
+            exceeds what has not come back yet for that Sale.
     """
     _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
-    if origin != EntryOrigin.GENERAL:
+    if origin not in EntryOrigin.values:
         raise InvalidEntryOriginError(origin)
     _validate_positive_quantity(quantity)
+    if origin == EntryOrigin.SALE_RETURN:
+        if sale is None:
+            raise EntrySaleReferenceRequiredError(product.name)
+        if not note.strip():
+            raise EntryNoteRequiredError(product.name, sale.pk)
+        return _register_sale_linked_entry(
+            product, sale=sale, quantity=quantity, actor=actor, note=note
+        )
+    if sale is not None:
+        raise EntrySaleReferenceNotAllowedError(origin)
     return _apply_manual_movement(
         product,
         kind=StockMovement.Kind.RECEIPT,
@@ -849,6 +927,112 @@ def register_entry(
         note=note,
         action=AuditLog.Action.STOCK_ENTRY_REGISTERED,
     )
+
+
+def _register_sale_linked_entry(
+    product: Product, *, sale: Sale, quantity: int, actor: User | None, note: str
+) -> StockMovement:
+    """Record merchandise coming back from a Sale as a commercial-reference entry.
+
+    The prior-generation return door (FR-041 / ADR 0016): that Sale's
+    deduction belongs to a closed generation, so nothing written here may
+    participate in it. The movement is a positive ``receipt`` of the
+    generation in force that carries the Sale as its *commercial origin*
+    - which is exactly why the pending formula reads only the three
+    lifecycle kinds by name and can never see this row.
+
+    Every judgment runs inside one transaction under the Product's
+    ``StockLevel`` row lock, in a fixed order: control state first (a
+    frozen balance writes nothing whatever the commercial arithmetic
+    says), then that the Sale exists, then that its historical deduction
+    of this Product is real, then the not-yet-reentered quota. The lock
+    is what makes that quota trustworthy against a concurrent writer: two
+    entries for the same Product cannot both judge against the same
+    remaining units, because the second one waits for the first one's
+    committed receipt.
+
+    Args:
+        product: The Product receiving the merchandise.
+        sale: The Sale the merchandise comes back from.
+        quantity: Whole units entering the warehouse, greater than zero.
+        actor: The Administrator registering the entry (audit and
+            permission).
+        note: Non-empty note identifying the return.
+
+    Returns:
+        The persisted ``receipt`` movement, stamped with the generation
+        in force and referencing the Sale.
+
+    Raises:
+        StockControlInactiveError: If the Product is not under active
+            stock control.
+        EntrySaleNotFoundError: If the referenced Sale is not in the
+            database.
+        EntryDeductionNotFoundError: If that Sale never deducted this
+            Product.
+        EntryExceedsReentryQuotaError: If ``quantity`` exceeds what has
+            not come back yet for that Sale and Product.
+    """
+    with transaction.atomic():
+        level = _locked_active_level(product)
+        if not Sale.objects.filter(pk=sale.pk).exists():
+            raise EntrySaleNotFoundError(product.name, sale.pk)
+        if not _lifecycle_movements(sale, product).exists():
+            raise EntryDeductionNotFoundError(product.name, sale.pk)
+        quota = _not_yet_reentered_quantity(sale, product)
+        if quantity > quota:
+            raise EntryExceedsReentryQuotaError(product.name, quantity, quota)
+        return _record_movement(
+            level,
+            product=product,
+            kind=StockMovement.Kind.RECEIPT,
+            delta=quantity,
+            actor=actor,
+            note=note,
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED,
+            sale=sale,
+        )
+
+
+def _not_yet_reentered_quantity(sale: Sale, product: Product) -> int:
+    """Units of ``product`` sold from ``sale`` that have not come back yet (BR-031).
+
+    ``historical deduction - prior linked reentries``: what that Sale took
+    out of this Product across *every* control generation it took part
+    in, minus the ``receipt`` rows that already brought some of it back
+    carrying the Sale as commercial origin. Both readings are
+    generation-wide on purpose: unlike ``pending_deduction`` - which is a
+    current-generation number by rule (BR-028), because a closed
+    generation's arithmetic must stay closed - this quota asks the whole
+    commercial history of that Sale and Product, which is the only
+    truthful measure of how much of it is still out in the world.
+
+    Nothing is clamped. A Sale whose edits left it with a non-positive
+    net deduction simply has an empty (or negative) quota, so every
+    attempt is refused rather than rounded up to a fiction.
+
+    Callers hold the Product's ``StockLevel`` row lock, so the reentries
+    this subtracts cannot land underneath them.
+
+    Args:
+        sale: The Sale the merchandise comes back from.
+        product: The Product being re-entered.
+
+    Returns:
+        Units still able to re-enter for that Sale and Product; zero when
+        everything already came back, negative when the Sale's
+        edits left more merchandise in the warehouse than it took out.
+    """
+    historical: int = (
+        _lifecycle_movements(sale, product).aggregate(total=Sum("delta"))["total"] or 0
+    )
+    reentered: int = (
+        StockMovement.objects.filter(
+            sale=sale, product=product, kind=StockMovement.Kind.RECEIPT
+        ).aggregate(total=Sum("delta"))["total"]
+        or 0
+    )
+    return -historical - reentered
 
 
 def register_loss(
@@ -948,13 +1132,16 @@ def register_correction(
 
 
 def _lifecycle_movements(sale: Sale, product: Product) -> QuerySet[StockMovement]:
-    """That Sale and Product's movements the pending formula reads.
+    """That Sale and Product's movements the lifecycle formulas read.
 
     Scoped to the three lifecycle kinds *by name* (ADR 0016's subtle
     invariant): a ``receipt`` carrying the Sale as commercial origin is
-    deliberately outside this queryset, so every reader of the pending -
-    the public seam and the writer's generation guard - shares one
-    definition of lifecycle participation.
+    deliberately outside this queryset, so every reader of lifecycle
+    participation - the pending-deduction seam, the writer's generation
+    guard, and the entry quota's historical deduction - shares one
+    definition instead of re-deriving it. The historical read keeps every
+    generation (that deduction is all-generations by design), while the
+    pending reads only the generation in force.
     """
     return StockMovement.objects.filter(
         sale=sale, product=product, kind__in=PENDING_DEDUCTION_KINDS
@@ -1089,9 +1276,9 @@ def record_sale_return(
     A Sale whose deduction belongs to a closed control generation is
     refused here with ``PriorGenerationReturnError`` (BR-031): that
     merchandise re-enters stock through the physical-entry path (the
-    ``sale_return`` origin of ``register_entry``, ticket 06) as a
-    ``receipt`` that keeps the commercial reference, never as a
-    ``sale_return`` that would alter a closed generation's arithmetic.
+    ``sale_return`` origin of ``register_entry``) as a ``receipt`` that
+    keeps the commercial reference, never as a ``sale_return`` that would
+    alter a closed generation's arithmetic.
 
     Args:
         sale: The Sale the merchandise is being returned against.
@@ -1124,9 +1311,7 @@ def record_sale_return(
         # against the same pending, so two of them can never both consume
         # the same last units (the global lock order puts StockLevel here,
         # after the Sale a caller may already hold).
-        level = StockLevel.objects.select_for_update().filter(product=product).first()
-        if level is None or not level.is_active:
-            raise StockControlInactiveError(product.name)
+        level = _locked_active_level(product)
         _require_current_generation_deduction(sale, product, level)
         pending = pending_deduction(sale, product)
         if quantity > pending:

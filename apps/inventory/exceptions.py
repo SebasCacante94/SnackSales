@@ -80,8 +80,10 @@ class InvalidEntryOriginError(SnackSalesError):
 
     The origin is what makes a ``receipt`` row explainable: an unlabeled
     entry is exactly the number-no-one-can-explain the ledger exists to
-    prevent, so a missing, empty or not-yet-supported origin is refused
-    loudly instead of recorded as an anonymous arrival (FR-039).
+    prevent, so a missing, empty or unknown origin is refused loudly
+    instead of recorded as an anonymous arrival (FR-039). The two origins
+    that exist are ``general`` (a plain arrival) and ``sale_return``
+    (merchandise coming back against the Sale it was sold from).
     """
 
     def __init__(self, origin: object) -> None:
@@ -92,8 +94,162 @@ class InvalidEntryOriginError(SnackSalesError):
         """
         self.origin = origin
         super().__init__(
-            "El origen de la entrada es obligatorio y debe ser 'general'. "
-            f"Se recibió: {origin!r}."
+            "El origen de la entrada es obligatorio y debe ser 'general' o "
+            f"'sale_return'. Se recibió: {origin!r}."
+        )
+
+
+class EntrySaleReferenceRequiredError(SnackSalesError):
+    """Raised when a sale-linked entry carries no Sale reference.
+
+    ``register_entry(origin="sale_return")`` exists to record merchandise
+    coming back *against the Sale it was sold from* (FR-041 / ADR 0016),
+    so the commercial origin is the whole point of the movement: without
+    it the ``receipt`` row would be an anonymous arrival claiming a return
+    nobody can trace, which is exactly what the ledger is there to
+    prevent.
+    """
+
+    def __init__(self, product_name: str) -> None:
+        """Initialize with the Product for error context.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+        """
+        self.product_name = product_name
+        super().__init__(
+            f"La entrada de '{product_name}' con origen 'sale_return' debe "
+            "indicar la venta de origen de la mercancía."
+        )
+
+
+class EntryNoteRequiredError(SnackSalesError):
+    """Raised when a sale-linked entry carries no identifying note.
+
+    The ADR makes the note mandatory on this path alone: a ``receipt`` row
+    that keeps the commercial reference must also say in words which
+    return it is, so the business can still understand the movement when
+    reading the ledger without reconstructing it from foreign keys
+    (FR-041). Whitespace alone is not a note.
+    """
+
+    def __init__(self, product_name: str, sale_id: UUID) -> None:
+        """Initialize with the Product and the Sale the note must identify.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+            sale_id: Primary key of the Sale the entry references.
+        """
+        self.product_name = product_name
+        self.sale_id = sale_id
+        super().__init__(
+            f"La entrada de '{product_name}' asociada a la venta {sale_id} debe "
+            "llevar una nota que identifique la devolución."
+        )
+
+
+class EntrySaleReferenceNotAllowedError(SnackSalesError):
+    """Raised when a plain arrival is given a Sale it may not carry.
+
+    ``general`` is a merchandise arrival with no commercial origin
+    (FR-039): accepting a Sale there would either drop the reference the
+    caller believes was recorded, or record one the origin does not
+    explain. The ``sale`` reference belongs to ``origin="sale_return"``
+    alone, so the mismatch is refused rather than silently resolved.
+    """
+
+    def __init__(self, origin: object) -> None:
+        """Initialize with the origin that carried the reference.
+
+        Args:
+            origin: The submitted origin, rendered into the message.
+        """
+        self.origin = origin
+        super().__init__(
+            "Una entrada con un origen que no es 'sale_return' no puede llevar "
+            "una venta de origen: la referencia comercial corresponde "
+            f"exclusivamente a 'sale_return'. Se recibió el origen: {origin!r}."
+        )
+
+
+class EntrySaleNotFoundError(SnackSalesError):
+    """Raised when the Sale a sale-linked entry points at does not exist.
+
+    The service resolves the reference before believing it (ADR 0016):
+    an instance that was never persisted - or an identifier handed over
+    by a future screen - carries a key but no history, and a commercial
+    reference to nothing must never become stock.
+    """
+
+    def __init__(self, product_name: str, sale_id: UUID) -> None:
+        """Initialize with the Product and the unresolvable Sale.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+            sale_id: Primary key of the Sale that could not be found.
+        """
+        self.product_name = product_name
+        self.sale_id = sale_id
+        super().__init__(
+            f"La venta {sale_id} no existe: la entrada de '{product_name}' no "
+            "puede conservar una referencia comercial a una venta desconocida."
+        )
+
+
+class EntryDeductionNotFoundError(SnackSalesError):
+    """Raised when the referenced Sale never deducted the Product.
+
+    The entry path only re-enters merchandise a Sale really took out: the
+    historical deduction is what makes the commercial origin true and
+    what the not-yet-reentered quota is measured against (ADR 0016). A
+    Sale with no lifecycle movement for this Product took none of it, so
+    letting merchandise in against it would invent stock from a
+    reference that never happened.
+    """
+
+    def __init__(self, product_name: str, sale_id: UUID) -> None:
+        """Initialize with the Product and the Sale that deducted nothing.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+            sale_id: Primary key of the Sale without a deduction.
+        """
+        self.product_name = product_name
+        self.sale_id = sale_id
+        super().__init__(
+            f"La venta {sale_id} nunca descontó el producto '{product_name}': "
+            "no hay mercancía de esa venta que pueda volver a entrar."
+        )
+
+
+class EntryExceedsReentryQuotaError(SnackSalesError):
+    """Raised when a sale-linked entry exceeds what has not come back yet.
+
+    The quota is the Sale's historical deduction minus the entries that
+    already re-entered against it (BR-031), so a second entry only ever
+    meets what the first one left and double counting is impossible by
+    construction. Exceeding it would claim merchandise arrived from a
+    Sale that never gave it out - or gave it out once, already returned -
+    so the service refuses with the numbers the attempt was judged
+    against, leaving no movement, no balance change and no audit row.
+    """
+
+    def __init__(self, product_name: str, requested: int, quota: int) -> None:
+        """Initialize with the Product and the arithmetic behind the refusal.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+            requested: Units the entry tried to register.
+            quota: Units of that Sale still able to re-enter.
+        """
+        self.product_name = product_name
+        self.requested = requested
+        self.quota = quota
+        super().__init__(
+            f"La entrada de {requested} unidades de '{product_name}' excede la "
+            f"cantidad de la venta que todavía puede reingresar ({quota} "
+            "unidades). Solo puede entrar la mercancía descontada por esa venta "
+            "que aún no ha vuelto al almacén."
         )
 
 
@@ -226,7 +382,7 @@ class PriorGenerationReturnError(SnackSalesError):
     deduction belongs to history and history is untouchable (BR-031). The
     physical reality is still captured, but through the other door - a
     physical entry that keeps the commercial reference
-    (``register_entry(origin="sale_return")``, ticket 06) - so the refusal
+    (``register_entry(origin="sale_return")``) - so the refusal
     names the right path instead of silently mis-recording a return that
     would corrupt a closed generation's arithmetic.
     """
