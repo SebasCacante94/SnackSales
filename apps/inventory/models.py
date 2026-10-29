@@ -86,6 +86,15 @@ SALE_REFERENCE_KINDS = frozenset(
     }
 )
 
+#: Kinds the pending-deduction formula sums, scoped **by name** (ADR 0016).
+#: The set is ``SALE_REFERENCE_KINDS`` minus ``receipt`` on purpose: a
+#: ``receipt`` row may carry a ``sale`` reference as the *commercial origin*
+#: of merchandise re-entering stock, and letting it into this arithmetic
+#: would let a physical entry claim that a Sale's merchandise left again.
+#: Any future kind that may carry a ``sale`` FK must be classified into one
+#: set or the other deliberately, never added to the enum and trusted.
+PENDING_DEDUCTION_KINDS = SALE_REFERENCE_KINDS - {StockMovementKind.RECEIPT}
+
 
 class EntryOrigin(models.TextChoices):
     """Where physically entering merchandise comes from (``register_entry``).

@@ -1,6 +1,7 @@
 """Domain exceptions for the inventory domain."""
 
 from dataclasses import dataclass
+from uuid import UUID
 
 from core.exceptions import SnackSalesError
 
@@ -213,6 +214,71 @@ class StockBalanceWouldGoNegativeError(SnackSalesError):
             f"La operación dejaría el saldo de '{product_name}' en "
             f"{balance + delta} unidades, por debajo de cero. El saldo actual "
             f"es {balance} unidades y el cambio solicitado es {delta:+d}."
+        )
+
+
+class PriorGenerationReturnError(SnackSalesError):
+    """Raised when a sale return targets a Sale from a closed generation.
+
+    The pending deduction is computed only over the *current* control
+    generation (BR-028), so merchandise that a Sale deducted under a
+    generation that has since closed has nothing left to return here: its
+    deduction belongs to history and history is untouchable (BR-031). The
+    physical reality is still captured, but through the other door - a
+    physical entry that keeps the commercial reference
+    (``register_entry(origin="sale_return")``, ticket 06) - so the refusal
+    names the right path instead of silently mis-recording a return that
+    would corrupt a closed generation's arithmetic.
+    """
+
+    def __init__(
+        self, product_name: str, sale_id: UUID, current_generation: int
+    ) -> None:
+        """Initialize with the Product, the Sale and the generation in force.
+
+        Args:
+            product_name: Name of the Product whose control moved on.
+            sale_id: Primary key of the refused Sale, for a future screen.
+            current_generation: The control generation currently in force.
+        """
+        self.product_name = product_name
+        self.sale_id = sale_id
+        self.current_generation = current_generation
+        super().__init__(
+            f"La venta {sale_id} descontó el producto '{product_name}' en una "
+            "generación de control anterior (la vigente es la "
+            f"{current_generation}). Esa mercancía se registra como una entrada "
+            "física asociada a la venta de origen, nunca como devolución de venta."
+        )
+
+
+class SaleReturnExceedsPendingError(SnackSalesError):
+    """Raised when a sale return exceeds what the Sale still has deducted.
+
+    A return can only consume the pending deduction of the Sale (BR-030):
+    units sold and not yet returned inside the current control generation.
+    Exceeding it - or returning against a Sale with nothing pending - would
+    claim merchandise came back that was never deducted, so the service
+    refuses with the numbers the attempt was judged against, leaving no
+    movement, no balance change and no audit row.
+    """
+
+    def __init__(self, product_name: str, requested: int, pending: int) -> None:
+        """Initialize with the Product and the arithmetic behind the refusal.
+
+        Args:
+            product_name: Name of the Product being returned.
+            requested: Units the return tried to register.
+            pending: Units the Sale still has deducted for that Product.
+        """
+        self.product_name = product_name
+        self.requested = requested
+        self.pending = pending
+        super().__init__(
+            f"La devolución de {requested} unidades de '{product_name}' excede el "
+            f"pendiente realmente descontado de la venta ({pending} unidades). Solo "
+            "puede devolverse la mercancía que la venta todavía tiene descontada "
+            "en la generación de control vigente."
         )
 
 

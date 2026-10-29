@@ -7,8 +7,12 @@ the frozen balance through an ``initial`` movement, and a deactivation
 freezes the balance without deleting anything. The manual-operation
 classes cover the physical events that move stock outside of sales -
 general entries, losses and corrections - each writing one audited
-movement whose physical sign matches the change it records. Every state
-change is audited in the same transaction.
+movement whose physical sign matches the change it records. The return
+classes cover the other half of the physical-reality door: the pending
+formula (a current-generation number, scoped to three movement kinds by
+name) and ``record_sale_return``, which consumes it, caps every attempt
+at it and refuses a Sale from a closed generation. Every state change is
+audited in the same transaction.
 
 Setup goes through the services themselves: the only coherent way to
 build a controlled Product is the activation seam, so the inventory app
@@ -17,13 +21,15 @@ ships no factory for its models (see ``test_models.py``).
 
 from __future__ import annotations
 
+from threading import Barrier, Thread
 from typing import cast
 
 import pytest
-from django.db import transaction
+from django.db import IntegrityError, connections, transaction
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import AdministratorFactory
+from apps.accounts.permissions import sync_permission_catalog
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.audit.exceptions import AuditLogWriteError
 from apps.audit.models import AuditLog
 from apps.inventory.exceptions import (
@@ -31,26 +37,44 @@ from apps.inventory.exceptions import (
     InvalidStockCountError,
     InvalidStockDeltaError,
     InvalidStockQuantityError,
+    PriorGenerationReturnError,
+    SaleReturnExceedsPendingError,
     StockBalanceWouldGoNegativeError,
     StockControlAlreadyActiveError,
     StockControlInactiveError,
 )
-from apps.inventory.models import EntryOrigin, StockLevel, StockMovement
+from apps.inventory.models import (
+    PENDING_DEDUCTION_KINDS,
+    EntryOrigin,
+    StockLevel,
+    StockMovement,
+)
 from apps.inventory.services import (
     activate_stock_control,
+    adjust_stock_for_sale_modification,
     deactivate_stock_control,
+    deduct_stock_for_sale,
     is_control_active,
+    pending_deduction,
+    record_sale_return,
     register_correction,
     register_entry,
     register_loss,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
+from apps.sales.models import Sale
+from apps.sales.tests.factories import SaleFactory
 
 
 def _administrator() -> User:
     """Return the business Administrator that may operate stock control."""
     return cast(User, AdministratorFactory())
+
+
+def _vendor() -> User:
+    """Return the Vendor whose sales move stock without any inventory codename."""
+    return cast(User, VendorFactory())
 
 
 def _ledger_sum(product: Product) -> int:
@@ -63,6 +87,31 @@ def _ledger_sum(product: Product) -> int:
 def _explode_audit_log(**_: object) -> AuditLog:
     """Stand in for ``log_action`` so the audit write fails inside the transaction."""
     raise AuditLogWriteError()
+
+
+def _explode_balance_save(_self: StockLevel, *_args: object, **_kwargs: object) -> None:
+    """Stand in for the balance write, so the failure lands mid-transaction."""
+    raise IntegrityError("balance write refused")
+
+
+def _controlled_sale(
+    product: Product, *, deducted: int, administrator: User, vendor: User
+) -> tuple[Sale, StockLevel]:
+    """Return the Sale and balance of a controlled Product that Sale deducted.
+
+    The sanctioned setup for a current-generation deduction: control is
+    opened through the activation seam (a ``StockLevel`` without its
+    bridging movement would be incoherent), and the deduction rides
+    ``deduct_stock_for_sale`` - the sale-derived writer that owns the only
+    ``sale`` movement the pending formula reads. The balance is returned
+    stale on purpose: the deduction does not touch this in-memory row, so
+    a test that asserts on it refreshes first, exactly as the sales suite
+    does.
+    """
+    level = activate_stock_control(product, count=deducted * 2, actor=administrator)
+    sale = cast(Sale, SaleFactory(vendor=vendor))
+    deduct_stock_for_sale(sale=sale, lines=[(product, deducted)], actor=vendor)
+    return sale, level
 
 
 _NON_POSITIVE_WHOLE_QUANTITY = [0, -3, 2.5, "5", True, None]
@@ -752,3 +801,519 @@ class TestManualOperationsKeepTheLedgerCoherent:
         register_correction(product, delta=-2, actor=actor)
         movements = StockMovement.objects.filter(product=product)
         assert not movements.exclude(sale__isnull=True).exists()
+
+
+@pytest.mark.django_db
+class TestPendingDeduction:
+    """The pending formula: that Sale's lifecycle kinds, current generation only.
+
+    ``pending = -SUM(delta)`` over the Sale's ``sale``,
+    ``sale_modification`` and ``sale_return`` movements for the Product in
+    the control generation in force (BR-028 / BR-030). The scoping is the
+    rule, not an implementation detail: a ``receipt`` row carrying the
+    Sale as commercial origin and a closed generation's deduction are both
+    outside it by name.
+    """
+
+    def test_pending_deduction_when_a_sale_deducted_should_negate_the_sum(
+        self,
+    ) -> None:
+        """A Sale that deducted 10 units has 10 pending for that Product."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        assert pending_deduction(sale, product) == 10
+
+    def test_pending_deduction_when_a_return_already_landed_should_count_what_remains(
+        self,
+    ) -> None:
+        """A return consumes pending: 10 sold, 4 returned, 6 still deductible."""
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        record_sale_return(sale, product, quantity=4, actor=administrator)
+        assert pending_deduction(sale, product) == 6
+
+    def test_pending_deduction_when_a_modification_restocked_should_reduce_it(
+        self,
+    ) -> None:
+        """A restocking edit gives merchandise back, so the pending shrinks.
+
+        The physical delta of an edit is what counts, not the line's final
+        quantity: reducing a line by 4 units returns 4 to the shelf and
+        leaves 6 of the Sale's 10 still deducted.
+        """
+        product = cast(Product, ProductFactory())
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        adjust_stock_for_sale_modification(
+            sale=sale, changes=[(product, 4)], actor=vendor
+        )
+        assert pending_deduction(sale, product) == 6
+
+    def test_pending_deduction_when_a_receipt_carries_the_sale_should_not_leak(
+        self,
+    ) -> None:
+        """A ``receipt`` row's ``sale`` is commercial origin, not participation.
+
+        The formula is scoped to the three lifecycle kinds *by name*
+        (ADR 0016): a physical entry that happens to carry the Sale as its
+        origin must never read as merchandise leaving the Sale again. So
+        the pending stays 10 after the entry, the full 10 can still be
+        returned afterwards, and the entry's units never count as a
+        ``sale_return`` of that Sale. (Ticket 06 will own the service that
+        writes this row; seeding it here through the model is the only
+        coherent way to pin the formula's boundary before that path
+        exists.)
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        StockMovement.objects.create(
+            product=product,
+            kind=StockMovement.Kind.RECEIPT,
+            delta=5,
+            balance_after=15,
+            seq=3,
+            control_generation=level.control_generation,
+            sale=sale,
+            actor=administrator,
+        )
+        # The direct model write above moves the ledger but not the cached
+        # balance; ticket 06's service will write both together. Moving it
+        # here keeps the test's world coherent (quantity == SUM(delta)).
+        StockLevel.objects.filter(product=product).update(quantity=15)
+        assert pending_deduction(sale, product) == 10
+        record_sale_return(sale, product, quantity=10, actor=administrator)
+        returns = StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        )
+        assert list(returns.values_list("delta", flat=True)) == [10]
+        assert pending_deduction(sale, product) == 0
+        assert StockLevel.objects.get(product=product).quantity == 25
+
+    def test_pending_deduction_when_the_sale_predates_the_generation_should_be_zero(
+        self,
+    ) -> None:
+        """A Sale that deducted under a closed generation owes nothing now.
+
+        Generations close without deleting anything, and the pending is a
+        current-generation number by definition (BR-028): the historical
+        deduction stays visible in the ledger and stays outside the cap.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        deactivate_stock_control(product, actor=administrator)
+        reactivated = activate_stock_control(product, count=5, actor=administrator)
+        assert reactivated.control_generation == 2
+        assert pending_deduction(sale, product) == 0
+
+    def test_pending_deduction_when_control_was_never_activated_should_be_zero(
+        self,
+    ) -> None:
+        """Nothing was ever deducted for a Product nobody counted."""
+        assert pending_deduction(SaleFactory(vendor=_vendor()), ProductFactory()) == 0
+
+
+@pytest.mark.django_db
+class TestRecordSaleReturn:
+    """A return consumes the Sale's pending deduction, audited, atomically (FR-040).
+
+    The cap is the whole rule (BR-030): what the Sale still has deducted
+    in the current generation is all a return may bring back, so an
+    over-return never reaches the ledger and a second return meets
+    whatever pending the first one left. A Sale from a closed generation
+    is refused with the typed prior-generation error (BR-031) - that
+    merchandise re-enters stock through the entry path (ticket 06), never
+    as a ``sale_return``.
+    """
+
+    def test_record_sale_return_when_the_pending_allows_it_should_restock(
+        self,
+    ) -> None:
+        """The accepted return is a positive ``sale_return`` movement."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        movement = record_sale_return(
+            sale, product, quantity=4, actor=administrator, note="Daño en ruta"
+        )
+        level = StockLevel.objects.get(product=product)
+        assert movement.kind == StockMovement.Kind.SALE_RETURN
+        assert movement.delta == 4
+        assert movement.balance_after == 14
+        assert movement.sale_id == sale.pk
+        assert movement.actor_id == administrator.pk
+        assert movement.note == "Daño en ruta"
+        assert movement.control_generation == 1
+        assert movement.seq == 3  # activation, sale, return
+        assert level.quantity == 14
+        assert _ledger_sum(product) == 14
+
+    def test_record_sale_return_when_a_second_return_lands_should_cap_by_what_remains(
+        self,
+    ) -> None:
+        """10 sold and 4 returned leaves 6: the next 5 fits, the one after does not.
+
+        The cap is the remaining pending (BR-030), not the original sold
+        quantity, so a second return meets only what the first one left.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        record_sale_return(sale, product, quantity=4, actor=administrator)
+        assert pending_deduction(sale, product) == 6
+        record_sale_return(sale, product, quantity=5, actor=administrator)
+        assert pending_deduction(sale, product) == 1
+        with pytest.raises(SaleReturnExceedsPendingError):
+            record_sale_return(sale, product, quantity=2, actor=administrator)
+        assert StockLevel.objects.get(product=product).quantity == 19
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_RETURN
+            ).count()
+            == 2
+        )
+
+    def test_record_sale_return_when_it_exceeds_the_pending_should_write_nothing(
+        self,
+    ) -> None:
+        """The rejection leaves no movement, no balance change and no audit row."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(sale, product, quantity=11, actor=administrator)
+        assert excinfo.value.requested == 11
+        assert excinfo.value.pending == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_record_sale_return_when_nothing_is_pending_should_refuse_any_return(
+        self,
+    ) -> None:
+        """A fully returned Sale has a pending of zero: nothing else may come back."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        record_sale_return(sale, product, quantity=10, actor=administrator)
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(sale, product, quantity=1, actor=administrator)
+        assert excinfo.value.pending == 0
+        assert StockLevel.objects.get(product=product).quantity == 20
+
+    def test_record_sale_return_when_a_restock_broke_the_pending_should_refuse(
+        self,
+    ) -> None:
+        """A prior-generation Sale restocked now leaves a negative pending - refused.
+
+        A *foreseen* consequence of two approved rules, not an invalid
+        state created by the edit (ticket 04's open point 1, handed off
+        to this ticket): the restock physically happened in the generation
+        in force, so ADR 0016 stamps it there - blocking the edit would
+        either reach into a closed generation or silence a real physical
+        event, both rejected by approved rules (BR-008, ADR 0005) - while
+        BR-028 scopes the pending to the current generation. The Sale
+        *does* have a current-generation lifecycle movement, so the
+        classification is the over-return cap judged against the pending
+        as computed (-4), never the prior-generation error; and every
+        attempt is refused before any write. The commercial truth stays in
+        the ledger across generations: 10 sold, 4 restocked, 6 units
+        still out in the world.
+        """
+        product = cast(Product, ProductFactory())
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        deactivate_stock_control(product, actor=administrator)
+        activate_stock_control(product, count=20, actor=administrator)
+        adjust_stock_for_sale_modification(
+            sale=sale, changes=[(product, 4)], actor=vendor
+        )
+        assert pending_deduction(sale, product) == -4
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(sale, product, quantity=1, actor=administrator)
+        assert excinfo.value.requested == 1
+        assert excinfo.value.pending == -4
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+        # The Sale's all-generation net is the true outstanding quantity:
+        # -10 (closed generation) + 4 (restocked now) = 6 units still out.
+        net = sum(
+            StockMovement.objects.filter(
+                sale=sale, product=product, kind__in=PENDING_DEDUCTION_KINDS
+            ).values_list("delta", flat=True)
+        )
+        assert net == -6
+        # And the physical ledger stays coherent around all of it.
+        level = StockLevel.objects.get(product=product)
+        assert _ledger_sum(product) == level.quantity
+
+    def test_record_sale_return_when_control_is_frozen_should_refuse_a_prior_generation_sale(  # noqa: E501
+        self,
+    ) -> None:
+        """Frozen control outranks the generation boundary in the refusal order.
+
+        The ticket pins the order - control state before the generation
+        boundary. A Sale whose deduction sits in a closed generation and
+        whose control has since frozen again is refused as *frozen*:
+        there is no generation in force to judge a boundary against, and
+        nothing may write either way.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        deactivate_stock_control(product, actor=administrator)
+        activate_stock_control(product, count=20, actor=administrator)
+        deactivate_stock_control(product, actor=administrator)  # frozen again
+        with pytest.raises(StockControlInactiveError):
+            record_sale_return(sale, product, quantity=3, actor=administrator)
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+
+    def test_record_sale_return_when_the_sale_predates_the_generation_should_raise(
+        self,
+    ) -> None:
+        """A closed generation's deduction is refused, loudly and without a trace."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        deactivate_stock_control(product, actor=administrator)
+        activate_stock_control(product, count=5, actor=administrator)
+        with pytest.raises(PriorGenerationReturnError) as excinfo:
+            record_sale_return(sale, product, quantity=3, actor=administrator)
+        assert excinfo.value.sale_id == sale.pk
+        assert excinfo.value.product_name == product.name
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+        assert StockLevel.objects.get(product=product).quantity == 5
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_record_sale_return_when_control_is_frozen_should_raise(self) -> None:
+        """A frozen balance accepts no movement, current generation or not."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        deactivate_stock_control(product, actor=administrator)
+        with pytest.raises(StockControlInactiveError):
+            record_sale_return(sale, product, quantity=3, actor=administrator)
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+
+    def test_record_sale_return_when_control_was_never_activated_should_raise(
+        self,
+    ) -> None:
+        """A Product nobody counted has no balance to receive the merchandise."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            record_sale_return(
+                SaleFactory(vendor=_vendor()),
+                product,
+                quantity=3,
+                actor=_administrator(),
+            )
+        assert not StockLevel.objects.filter(product=product).exists()
+
+    @pytest.mark.parametrize("quantity", _NON_POSITIVE_WHOLE_QUANTITY)
+    def test_record_sale_return_when_quantity_is_not_a_positive_whole_int_should_raise(
+        self, quantity: object
+    ) -> None:
+        """Returns are whole units above zero, exactly like every manual quantity."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        with pytest.raises(InvalidStockQuantityError):
+            record_sale_return(
+                sale, product, quantity=cast(int, quantity), actor=administrator
+            )
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    def test_record_sale_return_when_it_succeeds_should_emit_the_audit_row(
+        self,
+    ) -> None:
+        """STOCK_ENTRY_REGISTERED identifies product, quantity, actor and Sale.
+
+        The row is the stock vocabulary's own (a return physically is
+        merchandise entering the warehouse) and it carries no redundant
+        field: the movement it describes names the Sale of origin, and the
+        audited before/after balances are exactly that movement's delta.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        record_sale_return(sale, product, quantity=4, actor=administrator)
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        )
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        )
+        assert row.user_id == administrator.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_quantity"
+        assert row.old_value == "10"
+        assert row.new_value == "14"
+        assert int(row.new_value) - int(row.old_value) == movement.delta
+        assert movement.sale_id == sale.pk
+
+    def test_record_sale_return_when_the_audit_write_fails_should_write_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Movement and audit row land together or not at all."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        monkeypatch.setattr("apps.inventory.services.log_action", _explode_audit_log)
+        with pytest.raises(AuditLogWriteError), transaction.atomic():
+            record_sale_return(sale, product, quantity=4, actor=administrator)
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+
+    def test_record_sale_return_when_the_balance_write_fails_should_write_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed balance write aborts the return before any audit row exists.
+
+        The movement is written first and the audit row last, so this is
+        the other half of the same atomicity: whatever already ran inside
+        the transaction is reverted with it.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        monkeypatch.setattr(StockLevel, "save", _explode_balance_save)
+        with pytest.raises(IntegrityError), transaction.atomic():
+            record_sale_return(sale, product, quantity=4, actor=administrator)
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestRecordSaleReturnConcurrency:
+    """Two racing returns can never both consume the same last units.
+
+    Uses the real test database transactionally (``transaction=True``)
+    so each worker talks to PostgreSQL over its own connection,
+    mirroring the stock races of tickets 03-04. The two returns contend
+    on the same Sale, Product and pending: the Sale deducted 10 and each
+    attempt wants 6, so under *any* serialization exactly one may consume
+    the pending and the loser must be refused whole. The ``StockLevel``
+    row lock is what serializes them - the guarantee
+    ``record_sale_return``'s docstring claims, proved here against real
+    PostgreSQL per the spec's Testing Decisions.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_returns_should_never_both_consume_the_same_pending(
+        self,
+    ) -> None:
+        """Exactly one return lands; the loser sees what the winner left."""
+        sync_permission_catalog()
+        administrator = _administrator()
+        vendor = _vendor()
+        product = ProductFactory(name="Papas Limón")
+        # ``deduct_stock_for_sale`` takes its StockLevel lock inside the
+        # caller's transaction (in production, the sale transaction of
+        # ADR 0003), so the setup provides one exactly like that caller.
+        with transaction.atomic():
+            sale, _level = _controlled_sale(
+                product, deducted=10, administrator=administrator, vendor=vendor
+            )
+
+        barrier = Barrier(2)
+        accepted: list[int] = []
+        rejected: list[SaleReturnExceedsPendingError] = []
+        unexpected: list[BaseException] = []
+
+        def attempt() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                record_sale_return(sale, product, quantity=6, actor=administrator)
+                accepted.append(1)
+            except SaleReturnExceedsPendingError as exc:
+                rejected.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [Thread(target=attempt), Thread(target=attempt)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert len(accepted) == 1, "exactly one return may consume the pending"
+        assert len(rejected) == 1, "the loser must be refused, not merged"
+        # The loser judged against the winner's committed result: 10 - 6 = 4.
+        assert rejected[0].requested == 6
+        assert rejected[0].pending == 4
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 16  # 10 after the sale, +6 from the winner
+        assert _ledger_sum(product) == 16
+        assert list(
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_RETURN
+            ).values_list("delta", flat=True)
+        ) == [6]
