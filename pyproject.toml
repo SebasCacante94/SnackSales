@@ -94,6 +94,14 @@ ignore_missing_imports = true
 module = ["uuid_utils._uuid_utils"]
 ignore_missing_imports = true
 
+# The apps' test modules build their world through factory-boy factories
+# (``ProductFactory()``, ``AdministratorFactory()``, ...), which are typed
+# as returning the *factory* class itself rather than the domain model, so
+# a factory value used where a ``Product``/``User`` belongs is expected
+# inference noise rather than a defect - in an argument position
+# (``arg-type``) or inside a literal list/tuple of domain objects
+# (``list-item``, e.g. the ``(Product, count)`` pairs of a batch count).
+# The remaining codes cover the same untyped-factory fallbacks.
 [[tool.mypy.overrides]]
 module = [
     "apps.accounts.tests.*",
@@ -106,7 +114,7 @@ module = [
     "apps.inventory.tests.*",
 ]
 ignore_missing_imports = true
-disable_error_code = ["attr-defined", "no-untyped-call", "type-arg", "no-untyped-def", "arg-type", "comparison-overlap", "misc", "operator", "typeddict-item"]
+disable_error_code = ["attr-defined", "no-untyped-call", "type-arg", "no-untyped-def", "arg-type", "list-item", "comparison-overlap", "misc", "operator", "typeddict-item"]
 
 [[tool.mypy.overrides]]
 module = ["factory"]
