@@ -8,9 +8,11 @@ The manual physical operations - ``register_entry``, ``register_loss``
 and ``register_correction`` - live here, and so do the two sale-derived
 writers (``deduct_stock_for_sale`` for a registration,
 ``adjust_stock_for_sale_modification`` for the physical deltas an edit
-implies) and the current-generation physical return (``record_sale_return``,
-capped by ``pending_deduction``); counting and reconciliation extend this
-module later, and every one of them follows the same three disciplines:
+implies), the current-generation physical return (``record_sale_return``,
+capped by ``pending_deduction``) and the counting door (``register_count``
+individually, ``register_batch_counts`` coordinating a shelf walk);
+reconciliation extends this module later, and every one of them follows
+the same three disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -59,6 +61,25 @@ is emitted as ``STOCK_ENTRY_REGISTERED`` - physically a return *is*
 merchandise entering the warehouse, and the ledger row the audit
 describes carries the ``sale`` reference.
 
+Counting is the third physical door (FR-039 / BR-032). A recount sets
+the balance to the counted units through a ``count_adjustment`` movement
+whose delta carries the physical sign - zero included, because "counted
+and it matched" is evidence. Given an ``operation_id`` it is idempotent
+per Product through the ``(operation_id, product)`` uniqueness: a replay
+whose recorded content still matches is reported as ``already_applied``,
+one that would record something different - a different count, note or
+actor - is a ``conflict``, and the movement already on the ledger is
+never rewritten. The semantics are identical whether the duplicate was
+found by the pre-read or by the uniqueness constraint itself (SQLSTATE
+23505 on exactly that constraint, never on any other integrity error), so
+a concurrent replay resolves the same way a sequential one does.
+``register_batch_counts`` is that same count repeated over a shelf walk:
+one transaction per Product, all rows tagged with one shared operation
+id, and every submitted row returns exactly one of BR-032's four
+categories - ``applied``, ``already_applied``, ``conflict`` or ``error``
+- so a Product that refuses the recount never discards the rows that
+counted correctly.
+
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
 by ascending Product -> ReceiptSequence, ADR 0016); the per-product
@@ -72,7 +93,9 @@ error a sequential double activation raises.
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Max, QuerySet, Sum
@@ -104,6 +127,8 @@ from apps.inventory.exceptions import (
 )
 from apps.inventory.models import (
     PENDING_DEDUCTION_KINDS,
+    UNIQUE_OPERATION_PRODUCT_CONSTRAINT,
+    CountOutcome,
     EntryOrigin,
     StockLevel,
     StockMovement,
@@ -112,6 +137,7 @@ from apps.inventory.models import (
 from apps.products.models import Product
 from apps.products.services import PRODUCT_ENTITY_TYPE
 from apps.sales.models import Sale
+from core.exceptions import SnackSalesError
 
 #: Catalog codenames the manual stock operations require. Activation and
 #: deactivation manage the control itself (``inventory.configure``);
@@ -135,6 +161,14 @@ STOCK_LOCK_TIMEOUT = "5s"
 #: else would launder a genuine database bug into a "try again" that
 #: cannot succeed.
 CONTENTION_SQLSTATES = frozenset({"55P03", "40P01"})
+
+#: PostgreSQL SQLSTATE for a unique-constraint violation. The counting
+#: services translate it *only* when the violated constraint is
+#: ``UNIQUE_OPERATION_PRODUCT_CONSTRAINT`` (checked through the
+#: diagnostics of the original psycopg error): any other unique
+#: violation - or any other integrity error - is a genuine bug and is
+#: re-raised instead of being laundered into an idempotent replay.
+UNIQUE_VIOLATION_SQLSTATE = "23505"
 
 #: The audit field describing the control lifecycle on a Product's timeline,
 #: distinct from the Product's own ``is_active`` field.
@@ -247,12 +281,14 @@ def _record_movement(
     note: str,
     action: AuditLog.Action,
     sale: Sale | None = None,
+    operation_id: uuid.UUID | None = None,
 ) -> StockMovement:
     """Append one movement, move the balance and emit its audit row.
 
     The writing tail every manual writer shares, so entries, losses,
-    corrections and sale returns land their ledger row, their balance and
-    their audit evidence as one unit instead of four near copies. It opens
+    corrections, counts and sale returns land their ledger row, their
+    balance and their audit evidence as one unit instead of five near
+    copies. It opens
     **no transaction of its own**: callers must already hold the
     Product's ``StockLevel`` row lock (the global lock order puts it
     here, ADR 0016) inside a ``transaction.atomic()`` block, which is what
@@ -272,6 +308,9 @@ def _record_movement(
             participation for a sale return, or - on a ``receipt`` - the
             commercial origin of merchandise coming back against the Sale
             it was sold from.
+        operation_id: Optional idempotency tag shared by every Product of
+            one counting operation; ``(operation_id, product)`` is unique
+            in the database, so replaying a count never double-applies.
 
     Returns:
         The persisted ``StockMovement``.
@@ -286,6 +325,7 @@ def _record_movement(
         seq=_next_seq(product),
         control_generation=level.control_generation,
         sale=sale,
+        operation_id=operation_id,
         actor=actor,
         note=note,
     )
@@ -1326,3 +1366,348 @@ def record_sale_return(
             action=AuditLog.Action.STOCK_ENTRY_REGISTERED,
             sale=sale,
         )
+
+
+@dataclass(frozen=True)
+class CountResult:
+    """One Product's submitted count and how it came back (BR-032).
+
+    A count is always *classified*, never surfaced as a crash: the four
+    categories of BR-032 travel as data so a caller - a batch row, a
+    future screen - can report every Product's fate instead of only the
+    first one that failed. ``movement`` is the ledger row the count
+    appended (or, on ``already_applied``, the one the operation had
+    already recorded); it is None whenever nothing was written by this
+    call - a ``conflict`` and an ``error`` never append anything.
+
+    Attributes:
+        product: The Product the count was submitted for.
+        count: The submitted physical count, in whole units.
+        outcome: The category this row came back as.
+        movement: The recorded (or previously recorded) movement, or
+            None when this call wrote nothing.
+        message: Human-readable Spanish explanation for a ``conflict``
+            or an ``error``; empty for ``applied`` and ``already_applied``.
+    """
+
+    product: Product
+    count: int
+    outcome: CountOutcome
+    movement: StockMovement | None = None
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class BatchCountResult:
+    """Every submitted row of a batch count, with its category (BR-032).
+
+    Attributes:
+        operation_id: The idempotency tag every row of this batch shares;
+            a caller that lost the response may replay the whole batch
+            with it and receive ``already_applied`` instead of a second
+            set of movements.
+        rows: One result per submitted count, in input order - duplicates
+            included, so ``len(rows)`` always equals the number of
+            submitted counts.
+    """
+
+    operation_id: uuid.UUID
+    rows: tuple[CountResult, ...]
+
+    @property
+    def applied(self) -> tuple[CountResult, ...]:
+        """Rows whose count was recorded by this call."""
+        return tuple(row for row in self.rows if row.outcome == CountOutcome.APPLIED)
+
+    @property
+    def already_applied(self) -> tuple[CountResult, ...]:
+        """Rows whose operation was already recorded with the same content."""
+        return tuple(
+            row for row in self.rows if row.outcome == CountOutcome.ALREADY_APPLIED
+        )
+
+    @property
+    def conflicts(self) -> tuple[CountResult, ...]:
+        """Rows whose operation already existed with different content."""
+        return tuple(row for row in self.rows if row.outcome == CountOutcome.CONFLICT)
+
+    @property
+    def errors(self) -> tuple[CountResult, ...]:
+        """Rows that could not be processed for any other reason."""
+        return tuple(row for row in self.rows if row.outcome == CountOutcome.ERROR)
+
+
+def _classify_existing_count(
+    existing: StockMovement,
+    *,
+    product: Product,
+    count: int,
+    note: str,
+    actor: User | None,
+) -> CountResult:
+    """Classify a submitted count against the movement its operation already recorded.
+
+    The one comparison behind both replay doors - the pre-read and the
+    uniqueness-collision re-read - so a sequential and a concurrent
+    replay of the same count can never disagree (BR-032). The comparison
+    covers every operation-relevant field, not only the quantity: the
+    kind proves the existing row is a count of this same kind, the
+    resulting balance is the counted units, and the note and the author
+    are part of what the count claims. Anything different is reported as
+    a conflict - the recorded movement is evidence and is never
+    rewritten to match a later submission.
+
+    Args:
+        existing: The movement already recorded for this operation and
+            Product.
+        product: The Product the count was submitted for.
+        count: The submitted physical count, in whole units.
+        note: The submitted free-text note.
+        actor: The User the count was submitted by.
+
+    Returns:
+        A result classified as ``already_applied`` (content matches) or
+        ``conflict`` (content differs), never as ``applied``.
+    """
+    matches = (
+        existing.kind == StockMovement.Kind.COUNT_ADJUSTMENT
+        and existing.balance_after == count
+        and existing.note == note
+        and existing.actor_id == (actor.pk if actor is not None else None)
+    )
+    if matches:
+        return CountResult(
+            product=product,
+            count=count,
+            outcome=CountOutcome.ALREADY_APPLIED,
+            movement=existing,
+        )
+    return CountResult(
+        product=product,
+        count=count,
+        outcome=CountOutcome.CONFLICT,
+        message=(
+            f"La operación ya registró un conteo para '{product.name}' con "
+            "valores distintos a los enviados. Revisa el conteo ya registrado "
+            "antes de reintentar; el saldo no fue modificado."
+        ),
+    )
+
+
+def _is_operation_uniqueness_violation(exc: IntegrityError) -> bool:
+    """Return whether ``exc`` is the ``(operation_id, product)`` uniqueness tripping.
+
+    A concurrent replay loses the insert race and surfaces as an
+    ``IntegrityError``, but the counting services translate *only* this
+    exact violation: SQLSTATE ``23505`` reported against
+    ``UNIQUE_OPERATION_PRODUCT_CONSTRAINT``, read from the diagnostics of
+    the original psycopg error (the Django wrapper drops both). Any other
+    integrity error is a genuine database bug and must keep bubbling up
+    instead of being mistaken for an idempotent replay.
+
+    Args:
+        exc: The caught database exception.
+
+    Returns:
+        True only for a unique violation of the operation-product
+        constraint; False for anything else.
+    """
+    for candidate in (exc, exc.__cause__):
+        if getattr(candidate, "sqlstate", None) != UNIQUE_VIOLATION_SQLSTATE:
+            continue
+        diagnostics = getattr(candidate, "diag", None)
+        if getattr(diagnostics, "constraint_name", None) == (
+            UNIQUE_OPERATION_PRODUCT_CONSTRAINT
+        ):
+            return True
+    return False
+
+
+def register_count(
+    product: Product,
+    *,
+    count: int,
+    actor: User | None = None,
+    note: str = "",
+    operation_id: uuid.UUID | None = None,
+) -> CountResult:
+    """Recount one Product's balance, audited and optionally idempotent (FR-039).
+
+    The individual form of a physical count: the shelf says ``count``
+    units, so the balance becomes exactly that through a
+    ``count_adjustment`` movement whose delta carries the physical sign
+    (positive when the shelf has more than the ledger claims, negative
+    when it has less, zero when it matched - and a zero delta is kept as
+    evidence that someone counted, ADR 0016). The ledger row, the balance
+    and the ``STOCK_ADJUSTMENT_REGISTERED`` audit row land in one
+    transaction, or none of them does.
+
+    Given an ``operation_id`` the call is idempotent *per Product* through
+    the ``(operation_id, product)`` uniqueness: a replay whose recorded
+    content still matches is reported as ``already_applied`` with the
+    original movement, and one that would record something different is
+    reported as a ``conflict`` instead of being merged silently. Both
+    replay doors - the pre-read before writing and the uniqueness
+    collision when a concurrent writer got there first - classify through
+    the same comparison, so sequential and concurrent executions are
+    indistinguishable (BR-032). The replay is judged *before* the control
+    state: an operation that already landed and is being replayed against
+    a since-frozen balance reports ``already_applied``, because the count
+    was applied when it was submitted and a replay only ever reports what
+    the ledger already holds. Without an operation id every call is its
+    own, independent count.
+
+    Args:
+        product: The Product being recounted.
+        count: The physical count in whole units, never negative.
+        actor: The Administrator performing the recount (audit and
+            permission).
+        note: Optional free-text note carried into the movement and
+            compared on replay.
+        operation_id: Optional idempotency tag; a caller retrying the
+            same logical count reuses it.
+
+    Returns:
+        A ``CountResult`` classified as ``applied``, ``already_applied``
+        or ``conflict``; the movement is None exactly when nothing was
+        written.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust``.
+        InvalidStockCountError: If ``count`` is not a whole,
+            non-negative number of units.
+        StockControlInactiveError: If the Product is not under active
+            stock control - a frozen balance accepts no recount.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    _validate_count(count)
+    with transaction.atomic():
+        if operation_id is not None:
+            existing = StockMovement.objects.filter(
+                operation_id=operation_id, product=product
+            ).first()
+            if existing is not None:
+                return _classify_existing_count(
+                    existing, product=product, count=count, note=note, actor=actor
+                )
+        level = _locked_active_level(product)
+        try:
+            # The savepoint keeps the surrounding transaction usable when a
+            # concurrent replay trips the uniqueness: only the failed insert
+            # rolls back, so the winner can be read and classified right here.
+            with transaction.atomic():
+                movement = _record_movement(
+                    level,
+                    product=product,
+                    kind=StockMovement.Kind.COUNT_ADJUSTMENT,
+                    delta=count - level.quantity,
+                    actor=actor,
+                    note=note,
+                    action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+                    operation_id=operation_id,
+                )
+        except IntegrityError as exc:
+            if operation_id is None or not _is_operation_uniqueness_violation(exc):
+                raise
+            winner = StockMovement.objects.get(
+                operation_id=operation_id, product=product
+            )
+            return _classify_existing_count(
+                winner, product=product, count=count, note=note, actor=actor
+            )
+        return CountResult(
+            product=product,
+            count=count,
+            outcome=CountOutcome.APPLIED,
+            movement=movement,
+        )
+
+
+def register_batch_counts(
+    counts: Iterable[tuple[Product, int]],
+    *,
+    actor: User | None = None,
+    note: str = "",
+    operation_id: uuid.UUID | None = None,
+) -> BatchCountResult:
+    """Recount many Products as one shelf walk, one transaction per Product (BR-032).
+
+    The batch form of FR-039: a walk of the warehouse submits many counts
+    under one operation id, and every submitted row comes back with
+    exactly one of the four categories - ``applied``, ``already_applied``,
+    ``conflict`` or ``error`` - so a Product that refuses the recount
+    never discards the rows that counted correctly. Each row runs
+    ``register_count`` inside its own transaction, so a row's movement,
+    balance and audit row commit or roll back together and independently
+    of every other row; nothing here opens a transaction spanning the
+    whole batch.
+
+    A Product submitted twice in the same request has *both* rows
+    classified as ``conflict`` and neither is recorded: the service never
+    silently picks one of the two counts, because deciding which one
+    prevails is a decision only a human can make. Replaying the whole
+    batch with the returned ``operation_id`` reports every already
+    recorded row as ``already_applied``, exactly like replaying a single
+    count.
+
+    Args:
+        counts: ``(Product, count)`` pairs in input order; counts are
+            whole, non-negative units.
+        actor: The Administrator performing the walk (audit and
+            permission, shared by every row).
+        note: Optional free-text note shared by every row and compared on
+            replay.
+        operation_id: Optional idempotency tag shared by every row; one
+            is minted when omitted and returned in the result.
+
+    Returns:
+        A ``BatchCountResult`` whose ``rows`` carry one classification
+        per submitted count, in input order.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust`` - raised before any row is
+            classified, because the whole walk is one human act.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    operation = operation_id if operation_id is not None else uuid.uuid4()
+    submitted = list(counts)
+    occurrences: Counter[uuid.UUID] = Counter(product.pk for product, _ in submitted)
+    duplicated = {pk for pk, total in occurrences.items() if total > 1}
+    rows: list[CountResult] = []
+    for product, count in submitted:
+        if product.pk in duplicated:
+            rows.append(
+                CountResult(
+                    product=product,
+                    count=count,
+                    outcome=CountOutcome.CONFLICT,
+                    message=(
+                        f"El producto '{product.name}' aparece más de una vez "
+                        "en el mismo conteo. Envía un solo conteo por producto; "
+                        "ninguno de los conteos repetidos fue registrado."
+                    ),
+                )
+            )
+            continue
+        try:
+            rows.append(
+                register_count(
+                    product,
+                    count=count,
+                    actor=actor,
+                    note=note,
+                    operation_id=operation,
+                )
+            )
+        except SnackSalesError as exc:
+            rows.append(
+                CountResult(
+                    product=product,
+                    count=count,
+                    outcome=CountOutcome.ERROR,
+                    message=str(exc),
+                )
+            )
+    return BatchCountResult(operation_id=operation, rows=tuple(rows))

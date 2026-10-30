@@ -1,14 +1,15 @@
-"""Authorization tests for the manual inventory services (tickets 01-02, 05-06).
+"""Authorization tests for the manual inventory services (tickets 01-02, 05-07).
 
 Manual stock writes are Administrator-only through the ``inventory.*``
 catalog codenames (ADR 0016, BR-033), enforced **in the service layer**:
 every case here invokes the service directly with otherwise valid
 arguments - no presentation exists to hide behind - and the denial must
 happen before any row is written. The control lifecycle requires
-``inventory.configure``; entries (both origins), losses, corrections and
-sale returns require ``inventory.adjust``. Catalog seeding itself is a
-separate suite (``apps/accounts/tests/test_permission_catalog_seeding.py``);
-this module only proves effective authorization at the service seam.
+``inventory.configure``; entries (both origins), losses, corrections,
+counts (individual and batch) and sale returns require
+``inventory.adjust``. Catalog seeding itself is a separate suite
+(``apps/accounts/tests/test_permission_catalog_seeding.py``); this module
+only proves effective authorization at the service seam.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from apps.accounts.tests.factories import (
 )
 from apps.audit.models import AuditLog
 from apps.inventory.exceptions import InventoryPermissionDeniedError
-from apps.inventory.models import EntryOrigin, StockLevel, StockMovement
+from apps.inventory.models import CountOutcome, EntryOrigin, StockLevel, StockMovement
 from apps.inventory.services import (
     INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
@@ -33,7 +34,9 @@ from apps.inventory.services import (
     deactivate_stock_control,
     deduct_stock_for_sale,
     record_sale_return,
+    register_batch_counts,
     register_correction,
+    register_count,
     register_entry,
     register_loss,
 )
@@ -286,6 +289,57 @@ class TestUsuarioGeneralIsDeniedManualInventory:
             )
         assert StockLevel.objects.get(product=product).quantity == 10
 
+    def test_register_count_when_actor_is_usuario_general_should_deny(self) -> None:
+        """Counting a shelf is a manual write: refused in the service itself."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            register_count(product, count=12, actor=cast(User, VendorFactory()))
+        assert excinfo.value.codename == INVENTORY_ADJUST_CODENAME
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 1
+
+    def test_register_count_when_actor_is_none_should_deny(self) -> None:
+        """No actor, no operation: a recount is always attributable to a human."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError):
+            register_count(product, count=12, actor=None)
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    def test_register_batch_counts_when_actor_is_usuario_general_should_deny(
+        self,
+    ) -> None:
+        """A whole shelf walk is refused before a single row is classified."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            register_batch_counts([(product, 12)], actor=cast(User, VendorFactory()))
+        assert excinfo.value.codename == INVENTORY_ADJUST_CODENAME
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        ).exists()
+
+    def test_register_batch_counts_when_actor_is_none_should_deny(self) -> None:
+        """The batch is a human act too: no actor, no rows classified."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError):
+            register_batch_counts([(product, 12)], actor=None)
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 1
+
 
 @pytest.mark.django_db
 class TestAdministratorCanOperateStockControl:
@@ -390,3 +444,35 @@ class TestAdministratorCanAdjustStock:
         assert movement.delta == 4
         assert movement.sale_id == sale.pk
         assert StockLevel.objects.get(product=product).quantity == 14
+
+    def test_register_count_when_actor_is_administrator_should_proceed(self) -> None:
+        """The same operator may recount a Product (FR-039, individual form)."""
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+
+        result = register_count(product, count=13, actor=administrator)
+
+        assert result.outcome == CountOutcome.APPLIED
+        assert StockLevel.objects.get(product=product).quantity == 13
+
+    def test_register_batch_counts_when_actor_is_administrator_should_proceed(
+        self,
+    ) -> None:
+        """And may recount a whole shelf in one operation (FR-039, batch form)."""
+        product = ProductFactory()
+        other = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+        activate_stock_control(other, count=20, actor=administrator)
+
+        result = register_batch_counts(
+            [(product, 13), (other, 18)], actor=administrator
+        )
+
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.APPLIED,
+            CountOutcome.APPLIED,
+        ]
+        assert StockLevel.objects.get(product=product).quantity == 13
+        assert StockLevel.objects.get(product=other).quantity == 18

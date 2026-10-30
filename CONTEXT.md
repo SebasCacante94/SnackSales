@@ -80,7 +80,7 @@ _Avoid_: lista de precios, tarifa
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
 
-### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular y devoluciones (generación vigente y de generación anterior) implementados; resto del alcance pendiente)*
+### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular, devoluciones (generación vigente y de generación anterior) y conteos (individual y por lote, idempotentes por operación) implementados; resto del alcance pendiente)*
 
 **StockLevel**:
 Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra.
@@ -97,6 +97,10 @@ _Avoid_: generación (solo), versión de inventario
 **Physical return**:
 Reingreso físico de mercancía registrado como entrada (tipo `receipt`) del StockMovement. Cuando corresponde a una Venta de la generación vigente es una `sale_return` que consume el pendiente descontado de esa Venta. Cuando corresponde a una Venta de una generación anterior de control es exclusivamente una entrada física de la generación vigente que conserva la referencia comercial de la Venta de origen: nunca se cuenta como devolución de venta, no altera el pendiente de esa Venta ni permite doble contabilización.
 _Avoid_: devolución automática, restock, reposición
+
+**Stock count**:
+Reconteo físico de las unidades de un Product que ajusta el saldo a lo contado mediante un movimiento `count_adjustment` (delta con el signo físico; delta 0 cuando el conteo coincide con el saldo, guardado como evidencia de que alguien contó). Individual (`register_count`) o por lote (`register_batch_counts`): cada Product se procesa en su propia transacción y cada fila enviada se clasifica `applied`, `already_applied`, `conflict` o `error`; la etiqueta `operation_id` hace el reenvío idempotente por (operación, producto), de modo que un conteo repetido nunca se aplica dos veces.
+_Avoid_: recuento, ajuste manual (eso es la corrección), conteo inicial (eso es la activación del control)
 
 ### Sales
 

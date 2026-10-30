@@ -114,6 +114,35 @@ class EntryOrigin(models.TextChoices):
     SALE_RETURN = "sale_return", "Devolución de venta"
 
 
+#: Name of the ``(operation_id, product)`` uniqueness constraint. Declared
+#: at module level so the counting services can recognize the exact
+#: violation - by SQLSTATE 23505 **and** this name - instead of treating
+#: every ``IntegrityError`` as a replay.
+UNIQUE_OPERATION_PRODUCT_CONSTRAINT = "unique_stock_movement_operation_product"
+
+
+class CountOutcome(models.TextChoices):
+    """How each submitted row of a stock count came back (BR-032).
+
+    A recount - individually or as part of a batch - is always
+    *classified*, never surfaced as a crash: ``APPLIED`` the count was
+    recorded, ``ALREADY_APPLIED`` the very same operation was already
+    recorded for that Product (an idempotent replay), ``CONFLICT`` the
+    operation already exists but the submitted content differs, and
+    ``ERROR`` the row could not be processed for any other reason
+    (validation, frozen control, permission on the actor, ...).
+
+    It is a service result vocabulary, declared here with the domain's
+    other closed vocabularies so the services and their callers share one
+    source of truth.
+    """
+
+    APPLIED = "applied", "Aplicado"
+    ALREADY_APPLIED = "already_applied", "Ya aplicado"
+    CONFLICT = "conflict", "Conflicto"
+    ERROR = "error", "Error"
+
+
 class StockLevel(UUIDModel):
     """Physical balance of a Product while its stock control is active.
 
@@ -386,7 +415,7 @@ class StockMovement(UUIDModel):
         constraints = [
             models.UniqueConstraint(
                 fields=["operation_id", "product"],
-                name="unique_stock_movement_operation_product",
+                name=UNIQUE_OPERATION_PRODUCT_CONSTRAINT,
             ),
             models.CheckConstraint(
                 condition=~models.Q(kind__in=NEGATIVE_DELTA_KINDS)

@@ -15,7 +15,12 @@ at it and refuses a Sale from a closed generation - whose merchandise
 re-enters instead through the sale-linked entry class: a ``receipt`` of
 the current generation carrying the Sale as commercial origin, judged
 against the not-yet-reentered quantity and never touching that Sale's
-pending. Every state change is audited in the same transaction.
+pending. The counting classes cover the third door of FR-039: a recount
+of one Product (``register_count``) and the shelf-wide batch that
+coordinates it (``register_batch_counts``), one transaction per Product,
+deduplicated per (operation, product) and classified into the four
+categories of BR-032. Every state change is audited in the same
+transaction.
 
 Setup goes through the services themselves: the only coherent way to
 build a controlled Product is the activation seam, so the inventory app
@@ -24,6 +29,7 @@ ships no factory for its models (see ``test_models.py``).
 
 from __future__ import annotations
 
+import uuid
 from threading import Barrier, Thread
 from typing import cast
 
@@ -35,6 +41,7 @@ from apps.accounts.permissions import sync_permission_catalog
 from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.audit.exceptions import AuditLogWriteError
 from apps.audit.models import AuditLog
+from apps.audit.services import log_action
 from apps.inventory.exceptions import (
     EntryDeductionNotFoundError,
     EntryExceedsReentryQuotaError,
@@ -54,11 +61,13 @@ from apps.inventory.exceptions import (
 )
 from apps.inventory.models import (
     PENDING_DEDUCTION_KINDS,
+    CountOutcome,
     EntryOrigin,
     StockLevel,
     StockMovement,
 )
 from apps.inventory.services import (
+    BatchCountResult,
     activate_stock_control,
     adjust_stock_for_sale_modification,
     deactivate_stock_control,
@@ -66,7 +75,9 @@ from apps.inventory.services import (
     is_control_active,
     pending_deduction,
     record_sale_return,
+    register_batch_counts,
     register_correction,
+    register_count,
     register_entry,
     register_loss,
 )
@@ -150,6 +161,9 @@ def _prior_generation_sale(
 
 _NON_POSITIVE_WHOLE_QUANTITY = [0, -3, 2.5, "5", True, None]
 _NON_WHOLE_INT_DELTA = [2.5, "5", True, None]
+# A count may be zero ("nothing on the shelf"), so every other rejection
+# of the sale-quantity rule still applies to it without the zero.
+_NON_WHOLE_NON_NEGATIVE_COUNT = [-3, 2.5, "5", True, None]
 
 
 @pytest.mark.django_db
@@ -1774,3 +1788,675 @@ class TestRecordSaleReturnConcurrency:
                 product=product, kind=StockMovement.Kind.SALE_RETURN
             ).values_list("delta", flat=True)
         ) == [6]
+
+
+@pytest.mark.django_db
+class TestRegisterCount:
+    """The individual count of FR-039: one Product, one audited recount.
+
+    A recount sets the balance to the counted units through a
+    ``count_adjustment`` movement whose delta carries the physical sign -
+    zero included, because "counted and it matched" is evidence (ADR
+    0016). Given an ``operation_id`` the call is idempotent per Product:
+    a replay whose recorded content still matches is reported as
+    ``already_applied``, and one that would record something different is
+    reported as a ``conflict`` instead of being merged silently.
+    Without an operation id every call is its own, independent count.
+    """
+
+    def test_register_count_when_the_count_matches_should_record_a_zero_delta(
+        self,
+    ) -> None:
+        """ "I counted and it matched" stays in the ledger as evidence."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        result = register_count(product, count=40, actor=administrator)
+
+        movement = result.movement
+        assert result.outcome == CountOutcome.APPLIED
+        assert movement is not None
+        assert movement.kind == StockMovement.Kind.COUNT_ADJUSTMENT
+        assert movement.delta == 0
+        assert movement.balance_after == 40
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert _ledger_sum(product) == 40
+
+    def test_register_count_when_the_count_exceeds_the_balance_should_raise_it(
+        self,
+    ) -> None:
+        """More units on the shelf than the balance claims is a positive delta."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        result = register_count(product, count=45, actor=administrator)
+
+        movement = result.movement
+        assert movement is not None
+        assert movement.delta == 5
+        assert movement.balance_after == 45
+        assert StockLevel.objects.get(product=product).quantity == 45
+        assert _ledger_sum(product) == 45
+
+    def test_register_count_when_the_count_is_below_the_balance_should_lower_it(
+        self,
+    ) -> None:
+        """Fewer units on the shelf is a negative delta - the physical sign."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        result = register_count(product, count=37, actor=administrator)
+
+        movement = result.movement
+        assert movement is not None
+        assert movement.delta == -3
+        assert movement.balance_after == 37
+        assert StockLevel.objects.get(product=product).quantity == 37
+        assert _ledger_sum(product) == 37
+
+    @pytest.mark.parametrize("count", _NON_WHOLE_NON_NEGATIVE_COUNT)
+    def test_register_count_when_the_count_is_invalid_should_write_nothing(
+        self, count: object
+    ) -> None:
+        """A count is whole, non-negative units: never rounded, never guessed."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        with pytest.raises(InvalidStockCountError):
+            register_count(product, count=cast(int, count), actor=administrator)
+
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert StockMovement.objects.filter(product=product).count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        ).exists()
+
+    def test_register_count_when_control_is_frozen_should_write_nothing(
+        self,
+    ) -> None:
+        """A frozen balance accepts no recount: the generation is closed."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        deactivate_stock_control(product, actor=administrator)
+
+        with pytest.raises(StockControlInactiveError):
+            register_count(product, count=45, actor=administrator)
+
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert StockMovement.objects.filter(product=product).count() == 1
+
+    def test_register_count_when_control_was_never_activated_should_raise(
+        self,
+    ) -> None:
+        """A Product nobody counted has no balance a recount could move."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            register_count(product, count=5, actor=_administrator())
+        assert not StockLevel.objects.filter(product=product).exists()
+
+    def test_register_count_when_it_applies_should_emit_the_audit_row(
+        self,
+    ) -> None:
+        """The count is evidence: actor, Product and before/after balance."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        register_count(product, count=45, actor=administrator)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        )
+        assert row.user_id == administrator.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_quantity"
+        assert row.old_value == "40"
+        assert row.new_value == "45"
+
+    def test_register_count_when_the_audit_write_fails_should_write_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Movement, balance and audit row land together or not at all."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        monkeypatch.setattr("apps.inventory.services.log_action", _explode_audit_log)
+
+        with pytest.raises(AuditLogWriteError), transaction.atomic():
+            register_count(product, count=45, actor=administrator)
+
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert StockMovement.objects.filter(product=product).count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        ).exists()
+
+    def test_register_count_when_replayed_with_equal_content_should_be_already_applied(
+        self,
+    ) -> None:
+        """The same operation and the same content apply exactly once."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        operation = uuid.uuid4()
+
+        first = register_count(
+            product, count=45, actor=administrator, operation_id=operation
+        )
+        replay = register_count(
+            product, count=45, actor=administrator, operation_id=operation
+        )
+
+        movement = replay.movement
+        assert first.outcome == CountOutcome.APPLIED
+        assert replay.outcome == CountOutcome.ALREADY_APPLIED
+        assert movement is not None
+        assert first.movement is not None
+        assert movement.pk == first.movement.pk
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            ).count()
+            == 1
+        )
+        assert StockLevel.objects.get(product=product).quantity == 45
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+                entity_id=product.pk,
+            ).count()
+            == 1
+        )
+
+    def test_register_count_when_replayed_with_another_count_should_conflict(
+        self,
+    ) -> None:
+        """A different count for the same operation is reported, never merged."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        operation = uuid.uuid4()
+        register_count(product, count=45, actor=administrator, operation_id=operation)
+
+        replay = register_count(
+            product, count=46, actor=administrator, operation_id=operation
+        )
+
+        assert replay.outcome == CountOutcome.CONFLICT
+        assert replay.message
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            ).count()
+            == 1
+        )
+        assert StockLevel.objects.get(product=product).quantity == 45
+
+    def test_register_count_when_replayed_with_another_note_should_conflict(
+        self,
+    ) -> None:
+        """The note is part of what the count says, so it is compared too."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        operation = uuid.uuid4()
+        register_count(
+            product,
+            count=45,
+            actor=administrator,
+            note="Conteo de la estantería A",
+            operation_id=operation,
+        )
+
+        replay = register_count(
+            product,
+            count=45,
+            actor=administrator,
+            note="Conteo de la estantería B",
+            operation_id=operation,
+        )
+
+        assert replay.outcome == CountOutcome.CONFLICT
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            ).count()
+            == 1
+        )
+
+    def test_register_count_when_replayed_by_another_actor_should_conflict(
+        self,
+    ) -> None:
+        """Another Administrator reusing the operation claims no count of theirs."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+        operation = uuid.uuid4()
+        register_count(product, count=45, actor=administrator, operation_id=operation)
+
+        replay = register_count(
+            product, count=45, actor=_administrator(), operation_id=operation
+        )
+
+        assert replay.outcome == CountOutcome.CONFLICT
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+        )
+        assert movement.actor_id == administrator.pk
+
+    def test_register_count_without_an_operation_id_should_apply_every_call(
+        self,
+    ) -> None:
+        """Two recounts of one Product are two movements, never deduplicated."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        first = register_count(product, count=42, actor=administrator)
+        second = register_count(product, count=41, actor=administrator)
+
+        assert first.outcome == CountOutcome.APPLIED
+        assert second.outcome == CountOutcome.APPLIED
+        movements = StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+        )
+        assert movements.count() == 2
+        assert not movements.filter(operation_id__isnull=False).exists()
+        assert StockLevel.objects.get(product=product).quantity == 41
+
+
+@pytest.mark.django_db
+class TestRegisterBatchCounts:
+    """The batch of BR-032: one transaction per Product, four categories.
+
+    A shelf walk is submitted as many counts under one operation id, and
+    every submitted row comes back with exactly one category - applied,
+    already applied, conflict or error - so one Product that refuses the
+    recount never discards the ones that counted correctly. Deduplication
+    is per (operation, Product) and its classification is identical
+    whether the row was found by the pre-read or by the uniqueness
+    constraint itself.
+    """
+
+    def test_register_batch_counts_when_all_counts_are_valid_should_apply_them(
+        self,
+    ) -> None:
+        """Every row is classified, in input order, and tagged with the operation."""
+        administrator = _administrator()
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Galletas Dulces")
+        third = ProductFactory(name="Gaseosas Cola")
+        activate_stock_control(first, count=10, actor=administrator)
+        activate_stock_control(second, count=20, actor=administrator)
+        activate_stock_control(third, count=30, actor=administrator)
+
+        result = register_batch_counts(
+            [(first, 13), (second, 17), (third, 30)], actor=administrator
+        )
+
+        assert len(result.rows) == 3
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.APPLIED,
+            CountOutcome.APPLIED,
+            CountOutcome.APPLIED,
+        ]
+        assert [row.product.pk for row in result.rows] == [
+            first.pk,
+            second.pk,
+            third.pk,
+        ]
+        assert len(result.applied) == 3
+        assert not result.already_applied
+        assert not result.conflicts
+        assert not result.errors
+        for product, expected in ((first, 13), (second, 17), (third, 30)):
+            movement = StockMovement.objects.get(
+                product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            )
+            assert StockLevel.objects.get(product=product).quantity == expected
+            assert movement.balance_after == expected
+            assert movement.operation_id == result.operation_id
+            assert movement.actor_id == administrator.pk
+            assert _ledger_sum(product) == expected
+
+    def test_register_batch_counts_when_a_count_matches_should_record_zero_delta(
+        self,
+    ) -> None:
+        """A counted balance that already matched still earns its evidence row."""
+        administrator = _administrator()
+        product = ProductFactory()
+        activate_stock_control(product, count=40, actor=administrator)
+
+        result = register_batch_counts([(product, 40)], actor=administrator)
+
+        row = result.rows[0]
+        movement = row.movement
+        assert row.outcome == CountOutcome.APPLIED
+        assert movement is not None
+        assert movement.delta == 0
+        assert movement.balance_after == 40
+        assert StockLevel.objects.get(product=product).quantity == 40
+        assert _ledger_sum(product) == 40
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        ).exists()
+
+    def test_register_batch_counts_when_replayed_should_report_every_row_applied(
+        self,
+    ) -> None:
+        """A replayed batch is idempotent: same operation, no second movement."""
+        administrator = _administrator()
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Galletas Dulces")
+        activate_stock_control(first, count=10, actor=administrator)
+        activate_stock_control(second, count=20, actor=administrator)
+        counts = [(first, 13), (second, 17)]
+        operation = uuid.uuid4()
+
+        register_batch_counts(counts, actor=administrator, operation_id=operation)
+        replay = register_batch_counts(
+            counts, actor=administrator, operation_id=operation
+        )
+
+        assert replay.operation_id == operation
+        assert [row.outcome for row in replay.rows] == [
+            CountOutcome.ALREADY_APPLIED,
+            CountOutcome.ALREADY_APPLIED,
+        ]
+        for product, expected in ((first, 13), (second, 17)):
+            assert (
+                StockMovement.objects.filter(
+                    product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+                ).count()
+                == 1
+            )
+            assert StockLevel.objects.get(product=product).quantity == expected
+            assert (
+                AuditLog.objects.filter(
+                    action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+                    entity_id=product.pk,
+                ).count()
+                == 1
+            )
+
+    def test_register_batch_counts_when_a_replayed_row_differs_should_conflict(
+        self,
+    ) -> None:
+        """The same operation with another count is reported per Product."""
+        administrator = _administrator()
+        changed = ProductFactory(name="Papas Limón")
+        unchanged = ProductFactory(name="Galletas Dulces")
+        activate_stock_control(changed, count=10, actor=administrator)
+        activate_stock_control(unchanged, count=20, actor=administrator)
+        operation = uuid.uuid4()
+        register_batch_counts(
+            [(changed, 12), (unchanged, 22)],
+            actor=administrator,
+            operation_id=operation,
+        )
+
+        result = register_batch_counts(
+            [(changed, 13), (unchanged, 22)],
+            actor=administrator,
+            operation_id=operation,
+        )
+
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.CONFLICT,
+            CountOutcome.ALREADY_APPLIED,
+        ]
+        assert result.rows[0].message
+        assert StockLevel.objects.get(product=changed).quantity == 12
+        assert (
+            StockMovement.objects.filter(
+                product=changed, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            ).count()
+            == 1
+        )
+
+    def test_register_batch_counts_when_a_row_fails_should_keep_the_applied_rows(
+        self,
+    ) -> None:
+        """A mixed batch leaves the valid rows applied and reports the rest.
+
+        The three refused-or-applied states travel together on purpose:
+        one row applies, one Product is under a frozen control (an error)
+        and one was already counted under this operation with a different
+        number (a conflict). None of the two failures may revert the row
+        that counted correctly (BR-032).
+        """
+        administrator = _administrator()
+        applied = ProductFactory(name="Papas Limón")
+        frozen = ProductFactory(name="Galletas Dulces")
+        counted = ProductFactory(name="Gaseosas Cola")
+        activate_stock_control(applied, count=10, actor=administrator)
+        activate_stock_control(frozen, count=20, actor=administrator)
+        activate_stock_control(counted, count=30, actor=administrator)
+        deactivate_stock_control(frozen, actor=administrator)
+        operation = uuid.uuid4()
+        register_batch_counts(
+            [(counted, 33)], actor=administrator, operation_id=operation
+        )
+
+        result = register_batch_counts(
+            [(applied, 14), (frozen, 21), (counted, 34)],
+            actor=administrator,
+            operation_id=operation,
+        )
+
+        assert len(result.rows) == 3
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.APPLIED,
+            CountOutcome.ERROR,
+            CountOutcome.CONFLICT,
+        ]
+        assert len(result.applied) + len(result.already_applied) + len(
+            result.conflicts
+        ) + len(result.errors) == len(result.rows)
+        assert result.rows[1].message != ""
+        assert result.rows[2].message != ""
+        # The applied row survived both failures.
+        assert StockLevel.objects.get(product=applied).quantity == 14
+        # The frozen Product kept its balance and gained no movement.
+        assert StockLevel.objects.get(product=frozen).quantity == 20
+        assert not StockMovement.objects.filter(
+            product=frozen, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+        ).exists()
+        # The conflicting Product kept the count the operation already recorded.
+        assert StockLevel.objects.get(product=counted).quantity == 33
+        assert (
+            StockMovement.objects.filter(
+                product=counted, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+            ).count()
+            == 1
+        )
+
+    def test_register_batch_counts_when_a_product_has_no_balance_should_report_error(
+        self,
+    ) -> None:
+        """A Product nobody controls is a per-product error, not a batch failure."""
+        administrator = _administrator()
+        uncontrolled = ProductFactory(name="Papas Limón")
+        controlled = ProductFactory(name="Galletas Dulces")
+        activate_stock_control(controlled, count=10, actor=administrator)
+
+        result = register_batch_counts(
+            [(uncontrolled, 5), (controlled, 11)], actor=administrator
+        )
+
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.ERROR,
+            CountOutcome.APPLIED,
+        ]
+        assert "control de existencias" in result.rows[0].message
+        assert not StockLevel.objects.filter(product=uncontrolled).exists()
+        assert not StockMovement.objects.filter(product=uncontrolled).exists()
+        assert StockLevel.objects.get(product=controlled).quantity == 11
+
+    def test_register_batch_counts_when_a_product_repeats_should_conflict_each_row(
+        self,
+    ) -> None:
+        """Two counts for one Product in one request: no row decides between them."""
+        administrator = _administrator()
+        repeated = ProductFactory(name="Papas Limón")
+        other = ProductFactory(name="Galletas Dulces")
+        activate_stock_control(repeated, count=10, actor=administrator)
+        activate_stock_control(other, count=20, actor=administrator)
+
+        result = register_batch_counts(
+            [(repeated, 11), (repeated, 12), (other, 21)], actor=administrator
+        )
+
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.CONFLICT,
+            CountOutcome.CONFLICT,
+            CountOutcome.APPLIED,
+        ]
+        assert all(row.message for row in result.rows[:2])
+        assert not StockMovement.objects.filter(
+            product=repeated, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+        ).exists()
+        assert StockLevel.objects.get(product=repeated).quantity == 10
+        assert StockLevel.objects.get(product=other).quantity == 21
+
+    def test_register_batch_counts_when_one_audit_write_fails_should_leave_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An aborted row leaves neither movement nor audit, nor a moved balance."""
+        administrator = _administrator()
+        product = ProductFactory(name="Papas Limón")
+        doomed = ProductFactory(name="Galletas Dulces")
+        activate_stock_control(product, count=10, actor=administrator)
+        activate_stock_control(doomed, count=20, actor=administrator)
+        doomed_pk = doomed.pk
+
+        def fail_only_for_the_doomed_product(**kwargs: object) -> AuditLog:
+            if kwargs.get("entity_id") == doomed_pk:
+                raise AuditLogWriteError()
+            return log_action(**kwargs)
+
+        monkeypatch.setattr(
+            "apps.inventory.services.log_action", fail_only_for_the_doomed_product
+        )
+
+        result = register_batch_counts(
+            [(product, 14), (doomed, 24)], actor=administrator
+        )
+
+        assert [row.outcome for row in result.rows] == [
+            CountOutcome.APPLIED,
+            CountOutcome.ERROR,
+        ]
+        assert result.rows[1].movement is None
+        assert StockLevel.objects.get(product=doomed).quantity == 20
+        assert not StockMovement.objects.filter(
+            product=doomed, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=doomed.pk,
+        ).exists()
+        # The row before it committed with its own audit evidence.
+        assert StockLevel.objects.get(product=product).quantity == 14
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+        ).exists()
+
+    def test_register_batch_counts_when_submitted_empty_should_return_no_rows(
+        self,
+    ) -> None:
+        """Nothing to count is nothing to classify - not an error."""
+        result = register_batch_counts([], actor=_administrator())
+
+        assert result.rows == ()
+        assert isinstance(result.operation_id, uuid.UUID)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestRegisterBatchCountsConcurrency:
+    """Two racing replays of one batch can never double-apply a count (BR-032).
+
+    Uses the real test database transactionally (``transaction=True``)
+    so each worker talks to PostgreSQL over its own connection, mirroring
+    the stock races of tickets 03-05. Both threads replay the *same*
+    operation id with the *same* counts: the ``(operation_id, product)``
+    uniqueness is what must resolve them, and whichever way a row loses -
+    found by its pre-read or refused by the constraint - it has to be
+    classified against the winner's committed content, never applied a
+    second time.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_replays_of_the_same_batch_should_not_double_apply(
+        self,
+    ) -> None:
+        """Each Product is applied exactly once; the losing row reports the replay."""
+        sync_permission_catalog()
+        administrator = _administrator()
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Galletas Dulces")
+        with transaction.atomic():
+            activate_stock_control(first, count=10, actor=administrator)
+            activate_stock_control(second, count=20, actor=administrator)
+
+        operation = uuid.uuid4()
+        counts = [(first, 13), (second, 17)]
+        barrier = Barrier(2)
+        results: list[BatchCountResult] = []
+        unexpected: list[BaseException] = []
+
+        def replay() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                results.append(
+                    register_batch_counts(
+                        counts, actor=administrator, operation_id=operation
+                    )
+                )
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [Thread(target=replay), Thread(target=replay)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert len(results) == 2
+        for product, expected in ((first, 13), (second, 17)):
+            # One transaction per Product means the threads may split the
+            # wins (each applying a different Product), so the invariant is
+            # asserted per Product and never as a thread-level pattern:
+            # whoever wins the row applies it exactly once, and the other -
+            # by pre-read or by constraint collision - reports the replay.
+            outcomes = [
+                row.outcome
+                for result in results
+                for row in result.rows
+                if row.product.pk == product.pk
+            ]
+            assert outcomes.count(CountOutcome.APPLIED) == 1
+            assert outcomes.count(CountOutcome.ALREADY_APPLIED) == 1
+            assert (
+                StockMovement.objects.filter(
+                    product=product, kind=StockMovement.Kind.COUNT_ADJUSTMENT
+                ).count()
+                == 1
+            ), "a replay may never double-apply a count"
+            assert StockLevel.objects.get(product=product).quantity == expected
+            assert _ledger_sum(product) == expected
