@@ -19,8 +19,13 @@ pending. The counting classes cover the third door of FR-039: a recount
 of one Product (``register_count``) and the shelf-wide batch that
 coordinates it (``register_batch_counts``), one transaction per Product,
 deduplicated per (operation, product) and classified into the four
-categories of BR-032. Every state change is audited in the same
-transaction.
+categories of BR-032. The consistency classes cover the ledger's read
+side (ticket 08): ``check_stock_consistency`` classifies a Product's
+balance against its movement chain in one lock-free statement, and
+``repair_stock_balance`` is the only path that rewrites a balance from
+the ledger - explicitly, attributed, audited, and refusing a corrupted
+chain or orphaned movements with a typed incident error. Every state
+change is audited in the same transaction.
 
 Setup goes through the services themselves: the only coherent way to
 build a controlled Product is the activation seam, so the inventory app
@@ -30,11 +35,12 @@ ships no factory for its models (see ``test_models.py``).
 from __future__ import annotations
 
 import uuid
-from threading import Barrier, Thread
-from typing import cast
+from threading import Barrier, Event, Thread
+from typing import Any, cast
 
 import pytest
 from django.db import IntegrityError, connections, transaction
+from django.db.models import Max
 
 from apps.accounts.models import User
 from apps.accounts.permissions import sync_permission_catalog
@@ -58,9 +64,11 @@ from apps.inventory.exceptions import (
     StockBalanceWouldGoNegativeError,
     StockControlAlreadyActiveError,
     StockControlInactiveError,
+    StockLedgerCorruptError,
 )
 from apps.inventory.models import (
     PENDING_DEDUCTION_KINDS,
+    ConsistencyVerdict,
     CountOutcome,
     EntryOrigin,
     StockLevel,
@@ -68,8 +76,10 @@ from apps.inventory.models import (
 )
 from apps.inventory.services import (
     BatchCountResult,
+    ConsistencyCheckResult,
     activate_stock_control,
     adjust_stock_for_sale_modification,
+    check_stock_consistency,
     deactivate_stock_control,
     deduct_stock_for_sale,
     is_control_active,
@@ -80,6 +90,7 @@ from apps.inventory.services import (
     register_count,
     register_entry,
     register_loss,
+    repair_stock_balance,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -102,6 +113,105 @@ def _ledger_sum(product: Product) -> int:
     return sum(
         StockMovement.objects.filter(product=product).values_list("delta", flat=True)
     )
+
+
+def _last_seq(product: Product) -> int:
+    """Return the product's highest recorded movement sequence (0 when empty)."""
+    return (
+        StockMovement.objects.filter(product=product).aggregate(last=Max("seq"))["last"]
+        or 0
+    )
+
+
+def _append_movement(
+    product: Product, *, delta: int, balance_after: int, control_generation: int
+) -> None:
+    """Append one movement directly, bypassing every service (test-only seeding).
+
+    The single mechanics under the three inconsistency seeds below: no
+    service produces the ledger states the consistency door has to
+    classify, because those are precisely the states the services can
+    never write. The ``CORRECTION`` kind and the next per-product
+    ``seq`` are incidental to what is being seeded - the defect lives in
+    the delta, the resulting balance or the generation.
+
+    Args:
+        product: The Product whose ledger is being seeded.
+        delta: The movement's signed delta (the physical change).
+        balance_after: The stored resulting balance (the chain field).
+        control_generation: The generation the movement claims.
+    """
+    StockMovement.objects.create(
+        product=product,
+        kind=StockMovement.Kind.CORRECTION,
+        delta=delta,
+        balance_after=balance_after,
+        seq=_last_seq(product) + 1,
+        control_generation=control_generation,
+    )
+
+
+def _seed_balance_divergence(product: Product, *, tampered_balance: int) -> None:
+    """Tamper the cached balance directly - the only way a divergence exists.
+
+    Every service writer moves the balance and the ledger together inside
+    one transaction, so a wrong balance can only come from writing the
+    column behind the services' back - exactly the tampering the check
+    exists to detect. There is no guard on ``StockLevel.update`` because
+    the ledger, not the balance, is the source of truth.
+    """
+    assert (
+        StockLevel.objects.filter(product=product).update(quantity=tampered_balance)
+        == 1
+    )
+
+
+def _seed_chain_corruption(product: Product, *, broken_balance_after: int) -> None:
+    """Append a movement whose stored resulting balance ignores its predecessor.
+
+    The seeding respects the append-only guard (it appends, it never
+    edits) while breaking the one invariant the chain is verified on:
+    ``balance_after`` no longer equals predecessor plus delta. The delta
+    is zero so the *sum* still matches the balance - the break is only in
+    the stored chain, which is what classifies it as corruption rather
+    than a divergence.
+    """
+    level = StockLevel.objects.get(product=product)
+    _append_movement(
+        product,
+        delta=0,
+        balance_after=broken_balance_after,
+        control_generation=level.control_generation,
+    )
+
+
+def _seed_orphan_beyond_generation(product: Product) -> None:
+    """Append a movement past the balance's control generation.
+
+    A movement whose generation cannot be reconciled with the balance row
+    is an orphan: no balance carries it and the generation in force does
+    not explain it. The chain stays coherent and the sum stays unchanged,
+    so the generation is the *only* defect - no service would ever write
+    this row, which is precisely why its presence is an incident.
+    """
+    level = StockLevel.objects.get(product=product)
+    _append_movement(
+        product,
+        delta=0,
+        balance_after=level.quantity,
+        control_generation=level.control_generation + 1,
+    )
+
+
+def _seed_movement_without_a_level(product: Product) -> None:
+    """Append a movement for a Product that has no balance row at all.
+
+    The second orphan flavour: the movement exists but nothing to
+    reconcile it against does. It is seeded directly because no service
+    writes movements for an uncontrolled Product - the absence of the
+    balance row is what makes the row unreconcilable.
+    """
+    _append_movement(product, delta=5, balance_after=5, control_generation=1)
 
 
 def _explode_audit_log(**_: object) -> AuditLog:
@@ -2460,3 +2570,592 @@ class TestRegisterBatchCountsConcurrency:
             ), "a replay may never double-apply a count"
             assert StockLevel.objects.get(product=product).quantity == expected
             assert _ledger_sum(product) == expected
+
+
+@pytest.mark.django_db
+class TestCheckStockConsistency:
+    """The check compares the balance against the ledger, read-only (ticket 08).
+
+    Every inconsistency is seeded the only way it can exist in this
+    system - the services always move balance and ledger together, so a
+    divergence is a direct tamper of the balance column and a corruption
+    is a movement appended with a resulting balance that ignores its
+    predecessor. The check itself must never write to either.
+    """
+
+    def test_check_when_ledger_matches_balance_should_report_consistent(
+        self,
+    ) -> None:
+        """A balance equal to the sum of its deltas is the coherent case."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.CONSISTENT
+        assert result.stored_balance == 10
+        assert result.ledger_sum == 10
+
+    def test_check_when_balance_was_tampered_should_report_repairable_divergence(
+        self,
+    ) -> None:
+        """A wrong balance over a coherent chain is classified as repairable.
+
+        The verdict carries both numbers so a caller - and the audit row -
+        sees exactly what disagreed: the cached 99 against the ledger's 10.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.BALANCE_DIVERGENCE
+        assert result.stored_balance == 99
+        assert result.ledger_sum == 10
+
+    def test_check_when_resulting_balance_was_broken_should_report_chain_corruption(
+        self,
+    ) -> None:
+        """A stored resulting balance ignoring its predecessor breaks the chain.
+
+        Seeded with a zero-delta movement (so the sum still matches and
+        the break is *only* in the stored chain), which is what makes the
+        classification unambiguous.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_chain_corruption(product, broken_balance_after=999)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.CHAIN_CORRUPTION
+
+    def test_check_when_movement_is_beyond_generation_should_report_orphans(
+        self,
+    ) -> None:
+        """A movement the generation in force cannot reconcile is an orphan."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_orphan_beyond_generation(product)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.ORPHAN_MOVEMENTS
+
+    def test_check_when_movement_has_no_balance_row_should_report_orphans(
+        self,
+    ) -> None:
+        """A movement with nothing to reconcile against reports no balance.
+
+        The Product was never controlled, yet the ledger has a row for it:
+        that is not "never activated" (which refuses) but unreconcilable
+        history - an orphan, with no stored balance to name.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        _seed_movement_without_a_level(product)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.ORPHAN_MOVEMENTS
+        assert result.stored_balance is None
+        assert result.ledger_sum == 5
+
+    def test_check_when_product_was_never_controlled_should_raise(self) -> None:
+        """No balance and no movements means there is nothing to check."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            check_stock_consistency(product, actor=_administrator())
+
+    def test_check_when_control_is_frozen_should_check_the_frozen_balance(
+        self,
+    ) -> None:
+        """The invariant has no is_active qualifier: history must always agree."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        deactivate_stock_control(product, actor=administrator)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.CONSISTENT
+        assert result.stored_balance == 10
+
+    def test_check_when_chain_is_broken_and_balance_diverges_should_report_the_chain(
+        self,
+    ) -> None:
+        """Corruption outranks divergence: the ledger itself cannot be trusted."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_chain_corruption(product, broken_balance_after=999)
+        _seed_balance_divergence(product, tampered_balance=50)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.CHAIN_CORRUPTION
+
+    def test_check_when_verdict_is_consistent_should_audit_it(self) -> None:
+        """The verdict lands on the Product's timeline, attributed to the actor."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+
+        check_stock_consistency(product, actor=administrator)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        )
+        assert row.user_id == administrator.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_integrity.consistent"
+        assert row.old_value == "10"
+        assert row.new_value == "10"
+
+    def test_check_when_verdict_is_divergence_should_audit_both_numbers(
+        self,
+    ) -> None:
+        """The audit row records the stored balance and the ledger's truth."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        check_stock_consistency(product, actor=administrator)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        )
+        assert row.field == "stock_integrity.balance_divergence"
+        assert row.old_value == "99"
+        assert row.new_value == "10"
+
+    def test_check_when_orphan_has_no_balance_should_audit_a_null_old_value(
+        self,
+    ) -> None:
+        """An orphan over a balance-less Product records the absence honestly."""
+        product = ProductFactory()
+        administrator = _administrator()
+        _seed_movement_without_a_level(product)
+
+        check_stock_consistency(product, actor=administrator)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        )
+        assert row.field == "stock_integrity.orphan_movements"
+        assert row.old_value is None
+        assert row.new_value == "5"
+
+    def test_check_when_triggering_transaction_aborts_should_leave_no_verdict(
+        self,
+    ) -> None:
+        """The verdict row and the operation that triggered it land together.
+
+        The check opens no transaction of its own beyond the one wrapping
+        its statement and its audit row, so an abort of the enclosing
+        operation takes the verdict with it - never a verdict claiming a
+        change that was rolled back.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+
+        def _check_then_abort() -> None:
+            with transaction.atomic():
+                check_stock_consistency(product, actor=administrator)
+                raise RuntimeError("the triggering operation aborts")
+
+        with pytest.raises(RuntimeError):
+            _check_then_abort()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()
+
+    def test_check_should_write_neither_a_movement_nor_the_balance(self) -> None:
+        """The check is read-only apart from its own verdict row (ticket 08)."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        check_stock_consistency(product, actor=administrator)
+
+        # The divergence is still there: reporting it changed nothing.
+        assert StockLevel.objects.get(product=product).quantity == 99
+        assert StockMovement.objects.filter(product=product).count() == 1
+
+
+@pytest.mark.django_db
+class TestRepairStockBalance:
+    """Repair recomputes a divergent balance from the ledger, explicitly.
+
+    The movement chain is the truth (ADR 0016), so a balance that
+    disagrees with it is fixed by rewriting the *balance* - the one and
+    only path in the codebase that may do so without appending a
+    movement, and never an automatic one. A ledger that disagrees with
+    *itself* has no truth to recompute from and refuses repair.
+    """
+
+    def test_repair_when_balance_diverged_should_recompute_from_ledger_sum(
+        self,
+    ) -> None:
+        """The repaired balance equals SUM(delta), taken from the ledger."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        level = repair_stock_balance(product, actor=administrator)
+
+        assert level.quantity == 10
+        assert level.quantity == _ledger_sum(product)
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    def test_repair_when_balance_diverged_should_attribute_and_audit_the_repair(
+        self,
+    ) -> None:
+        """The adjustment row names the actor and the before/after balance."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        repair_stock_balance(product, actor=administrator)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        )
+        assert row.user_id == administrator.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_quantity"
+        assert row.old_value == "99"
+        assert row.new_value == "10"
+
+    def test_repair_when_balance_diverged_should_audit_the_verdict_too(
+        self,
+    ) -> None:
+        """The repair triggers the check: both rows land in one transaction."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        repair_stock_balance(product, actor=administrator)
+
+        verdict = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        )
+        assert verdict.field == "stock_integrity.balance_divergence"
+        assert verdict.old_value == "99"
+        assert verdict.new_value == "10"
+
+    def test_repair_when_ledger_is_coherent_should_be_a_no_op(self) -> None:
+        """A consistent Product needs no adjustment and gets no audit row."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+
+        level = repair_stock_balance(product, actor=administrator)
+
+        assert level.quantity == 10
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_when_chain_is_corrupt_should_refuse_with_typed_error(
+        self,
+    ) -> None:
+        """A broken chain has no trustworthy truth to recompute from."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_chain_corruption(product, broken_balance_after=999)
+
+        with pytest.raises(StockLedgerCorruptError) as excinfo:
+            repair_stock_balance(product, actor=administrator)
+
+        assert excinfo.value.verdict == ConsistencyVerdict.CHAIN_CORRUPTION
+        assert excinfo.value.product_name == product.name
+
+    def test_repair_when_chain_is_corrupt_should_write_nothing(self) -> None:
+        """The refusal keeps the balance, the ledger and the audit trail intact."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_chain_corruption(product, broken_balance_after=999)
+
+        with pytest.raises(StockLedgerCorruptError):
+            repair_stock_balance(product, actor=administrator)
+
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert StockMovement.objects.filter(product=product).count() == 2
+        # Even the verdict row rolls back with the refusal: an incident is
+        # not "repaired" and not silently recorded as handled either.
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_when_movements_are_orphaned_should_refuse_with_typed_error(
+        self,
+    ) -> None:
+        """Orphaned movements refuse with the same typed ledger-corruption error."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_orphan_beyond_generation(product)
+
+        with pytest.raises(StockLedgerCorruptError) as excinfo:
+            repair_stock_balance(product, actor=administrator)
+
+        assert excinfo.value.verdict == ConsistencyVerdict.ORPHAN_MOVEMENTS
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_when_product_was_never_controlled_should_raise(self) -> None:
+        """There is no balance to repair before control is activated."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            repair_stock_balance(product, actor=_administrator())
+
+    def test_repair_when_control_is_frozen_should_repair_the_frozen_balance(
+        self,
+    ) -> None:
+        """The invariant survives deactivation, so the repair does too."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        deactivate_stock_control(product, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        level = repair_stock_balance(product, actor=administrator)
+
+        assert level.quantity == 10
+        assert level.is_active is False
+
+    def test_repair_when_balance_write_fails_should_leave_no_audit_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The adjustment row lands with the recomputation or not at all."""
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+        monkeypatch.setattr(StockLevel, "save", _explode_balance_save)
+        with pytest.raises(IntegrityError), transaction.atomic():
+            repair_stock_balance(product, actor=administrator)
+        assert StockLevel.objects.get(product=product).quantity == 99
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        ).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_should_never_append_a_movement(self) -> None:
+        """The ledger is evidence: repair rewrites the cache, never the history.
+
+        This is the "no automatic repair path" invariant in executable
+        form - recomputation touches only the balance column, so
+        ``SUM(delta)`` of the untouched ledger remains the truth the next
+        check reads.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        activate_stock_control(product, count=10, actor=administrator)
+        _seed_balance_divergence(product, tampered_balance=99)
+
+        repair_stock_balance(product, actor=administrator)
+
+        assert StockMovement.objects.filter(product=product).count() == 1
+        movement = StockMovement.objects.get(product=product)
+        assert movement.kind == StockMovement.Kind.INITIAL
+        assert movement.balance_after == 10
+
+
+@pytest.mark.django_db(transaction=True)
+class TestCheckStockConsistencyConcurrency:
+    """The check never blocks a concurrent writer, nor waits for one (ticket 08).
+
+    Uses the real test database transactionally (``transaction=True``)
+    so each worker talks to PostgreSQL over its own connection, mirroring
+    the stock races of tickets 03-07. Both directions of "no lock
+    contention while concurrent operations run" get one test each: the
+    check must not queue behind a writer holding the ``StockLevel`` row
+    lock - the very lock every movement writer takes (ADR 0016) - and a
+    writer must not queue behind a check whose verdict transaction is
+    still open. The first direction is what makes "the verdict is audited
+    in the same transaction as the operation that triggered it" usable:
+    an operation may ask for the verdict without being serialized against
+    unrelated writers, and the numbers it gets are the committed ones.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_check_when_writer_holds_balance_lock_should_not_wait(self) -> None:
+        """The check finishes while the lock is held and reads committed state."""
+        sync_permission_catalog()
+        administrator = _administrator()
+        product = ProductFactory(name="Papas Limón")
+        with transaction.atomic():
+            activate_stock_control(product, count=10, actor=administrator)
+
+        locked = Event()
+        release = Event()
+        results: list[ConsistencyCheckResult] = []
+        unexpected: list[BaseException] = []
+
+        def hold_the_lock() -> None:
+            connections.close_all()
+            try:
+                with transaction.atomic():
+                    level = StockLevel.objects.select_for_update().get(product=product)
+                    # An uncommitted tamper: if the check could see this, it
+                    # would report a divergence instead of the committed
+                    # truth, and if it waited, it would not return at all.
+                    level.quantity = 999
+                    level.save(update_fields=["quantity"])
+                    locked.set()
+                    if not release.wait(timeout=60):  # pragma: no cover - guard
+                        raise AssertionError("the release signal never arrived")
+                    transaction.set_rollback(True)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+                locked.set()
+            finally:
+                connections.close_all()
+
+        def run_the_check() -> None:
+            connections.close_all()
+            try:
+                results.append(check_stock_consistency(product, actor=administrator))
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        holder = Thread(target=hold_the_lock)
+        holder.start()
+        try:
+            assert locked.wait(timeout=60), "the holder never took the row lock"
+            worker = Thread(target=run_the_check)
+            worker.start()
+            worker.join(timeout=15)
+            # The proof: the check returned while the writer still held the
+            # lock, so its statement took no lock of its own.
+            assert not worker.is_alive(), "the check waited on the row lock"
+        finally:
+            release.set()
+            holder.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure: {unexpected}"
+        (result,) = results
+        # MVCC: the check read the committed balance, never the writer's
+        # uncommitted 999, and the holder's rollback left the real state.
+        assert result.verdict == ConsistencyVerdict.CONSISTENT
+        assert result.stored_balance == 10
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    @pytest.mark.django_db(transaction=True)
+    def test_check_while_in_flight_should_not_delay_a_movement_writer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A manual writer proceeds while the check's verdict transaction is open.
+
+        The mirror of the test above, and the other half of the
+        acceptance criterion: not only does the check never wait for a
+        writer, a writer never waits for the check. The check is parked
+        *inside* its own transaction - its verdict audit write does not
+        return until the writer has had its turn - and while it hangs
+        there ``register_entry`` must complete: the statement's SELECTs
+        hold no row lock, so an open check is invisible to a writer.
+        """
+        sync_permission_catalog()
+        administrator = _administrator()
+        product = ProductFactory(name="Papas Limón")
+        with transaction.atomic():
+            activate_stock_control(product, count=10, actor=administrator)
+
+        in_flight = Event()
+        writer_done = Event()
+        results: list[ConsistencyCheckResult] = []
+        unexpected: list[BaseException] = []
+
+        def gate_the_verdict(**kwargs: Any) -> AuditLog:
+            # Park only the *check's* verdict write - the writer's own
+            # audit row must keep flowing, or the gate would be the very
+            # contention the test is looking for.
+            if kwargs.get("action") == AuditLog.Action.STOCK_INTEGRITY_CHECKED:
+                in_flight.set()
+                if not writer_done.wait(timeout=60):  # pragma: no cover - guard
+                    raise AssertionError("the release signal never arrived")
+            return log_action(**kwargs)
+
+        def run_the_check() -> None:
+            connections.close_all()
+            try:
+                results.append(check_stock_consistency(product, actor=administrator))
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        def run_the_writer() -> None:
+            connections.close_all()
+            try:
+                register_entry(
+                    product,
+                    quantity=3,
+                    origin=EntryOrigin.GENERAL,
+                    actor=administrator,
+                )
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        monkeypatch.setattr("apps.inventory.services.log_action", gate_the_verdict)
+        checker = Thread(target=run_the_check)
+        writer: Thread | None = None
+        checker.start()
+        try:
+            assert in_flight.wait(timeout=60), "the check never opened its transaction"
+            writer = Thread(target=run_the_writer)
+            writer.start()
+            writer.join(timeout=15)
+            # The proof: the entry committed while the check still held an
+            # open transaction, so an in-flight check takes no lock a
+            # writer could wait on.
+            assert not writer.is_alive(), "the movement writer waited on the check"
+            assert checker.is_alive(), "the check must still be parked for the proof"
+        finally:
+            writer_done.set()
+            checker.join(timeout=60)
+            if writer is not None:
+                writer.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure: {unexpected}"
+        (result,) = results
+        # The statement ran before the writer (that is where the check is
+        # parked), so its snapshot is the pre-entry balance - the verdict
+        # is a point-in-time reading, not a live feed.
+        assert result.verdict == ConsistencyVerdict.CONSISTENT
+        assert result.stored_balance == 10
+        # Both audit rows landed: the entry the writer committed and the
+        # verdict the check parked - in that order, neither lost.
+        assert StockLevel.objects.get(product=product).quantity == 13
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ENTRY_REGISTERED, entity_id=product.pk
+        ).exists()
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()

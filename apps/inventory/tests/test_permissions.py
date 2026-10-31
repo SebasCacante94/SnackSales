@@ -1,4 +1,4 @@
-"""Authorization tests for the manual inventory services (tickets 01-02, 05-07).
+"""Authorization tests for the manual inventory services (tickets 01-02, 05-08).
 
 Manual stock writes are Administrator-only through the ``inventory.*``
 catalog codenames (ADR 0016, BR-033), enforced **in the service layer**:
@@ -7,9 +7,10 @@ arguments - no presentation exists to hide behind - and the denial must
 happen before any row is written. The control lifecycle requires
 ``inventory.configure``; entries (both origins), losses, corrections,
 counts (individual and batch) and sale returns require
-``inventory.adjust``. Catalog seeding itself is a separate suite
-(``apps/accounts/tests/test_permission_catalog_seeding.py``); this module
-only proves effective authorization at the service seam.
+``inventory.adjust``; the consistency check requires ``inventory.view``
+and its repair requires ``inventory.adjust``. Catalog seeding itself is
+a separate suite (``apps/accounts/tests/test_permission_catalog_seeding.py``);
+this module only proves effective authorization at the service seam.
 """
 
 from __future__ import annotations
@@ -26,11 +27,19 @@ from apps.accounts.tests.factories import (
 )
 from apps.audit.models import AuditLog
 from apps.inventory.exceptions import InventoryPermissionDeniedError
-from apps.inventory.models import CountOutcome, EntryOrigin, StockLevel, StockMovement
+from apps.inventory.models import (
+    ConsistencyVerdict,
+    CountOutcome,
+    EntryOrigin,
+    StockLevel,
+    StockMovement,
+)
 from apps.inventory.services import (
     INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
+    INVENTORY_VIEW_CODENAME,
     activate_stock_control,
+    check_stock_consistency,
     deactivate_stock_control,
     deduct_stock_for_sale,
     record_sale_return,
@@ -39,6 +48,7 @@ from apps.inventory.services import (
     register_count,
     register_entry,
     register_loss,
+    repair_stock_balance,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -340,6 +350,67 @@ class TestUsuarioGeneralIsDeniedManualInventory:
         assert StockLevel.objects.get(product=product).quantity == 10
         assert StockMovement.objects.filter(product=product).count() == 1
 
+    def test_check_consistency_when_actor_is_usuario_general_should_deny(
+        self,
+    ) -> None:
+        """Reading the verdict is a catalogued capability, not free knowledge.
+
+        The setup is otherwise valid - a controlled Product with a
+        coherent ledger - so the refusal is the permission, not the
+        arguments, and no verdict row is emitted for a denied actor.
+        """
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            check_stock_consistency(product, actor=cast(User, VendorFactory()))
+        assert excinfo.value.codename == INVENTORY_VIEW_CODENAME
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()
+
+    def test_check_consistency_when_actor_is_none_should_deny(self) -> None:
+        """A verdict always names who ran it: no actor, no check."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError):
+            check_stock_consistency(product, actor=None)
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_when_actor_is_usuario_general_should_deny(self) -> None:
+        """Repairing a balance is a manual write: refused in the service.
+
+        The Product really is divergent (the balance was tampered with),
+        so without the permission gate the repair would succeed - the
+        denial, not the state, is what leaves the balance untouched.
+        """
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+        StockLevel.objects.filter(product=product).update(quantity=99)
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            repair_stock_balance(product, actor=cast(User, VendorFactory()))
+        assert excinfo.value.codename == INVENTORY_ADJUST_CODENAME
+        assert StockLevel.objects.get(product=product).quantity == 99
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED, entity_id=product.pk
+        ).exists()
+
+    def test_repair_when_actor_is_none_should_deny(self) -> None:
+        """A balance rewrite is always attributable to a human."""
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+        StockLevel.objects.filter(product=product).update(quantity=99)
+        with pytest.raises(InventoryPermissionDeniedError):
+            repair_stock_balance(product, actor=None)
+        assert StockLevel.objects.get(product=product).quantity == 99
+
 
 @pytest.mark.django_db
 class TestAdministratorCanOperateStockControl:
@@ -476,3 +547,42 @@ class TestAdministratorCanAdjustStock:
         ]
         assert StockLevel.objects.get(product=product).quantity == 13
         assert StockLevel.objects.get(product=other).quantity == 18
+
+
+@pytest.mark.django_db
+class TestAdministratorCanCheckAndRepairStock:
+    """The consistency door (ticket 08) is reachable by the Administrator.
+
+    ``inventory.view`` - seeded for ``Administrador`` by ``accounts.0007``,
+    and until this ticket the only catalog codename with no consuming
+    service - is what the check requires; the repair rides
+    ``inventory.adjust`` with the other manual writes (BR-033).
+    """
+
+    def test_check_consistency_when_actor_is_administrator_should_proceed(
+        self,
+    ) -> None:
+        """A non-superuser Administrator holds inventory.view by rule."""
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+
+        result = check_stock_consistency(product, actor=administrator)
+
+        assert result.verdict == ConsistencyVerdict.CONSISTENT
+
+    def test_repair_when_actor_is_administrator_should_proceed(self) -> None:
+        """And may recompute a divergent balance from the ledger."""
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+        StockLevel.objects.filter(product=product).update(quantity=99)
+
+        level = repair_stock_balance(product, actor=administrator)
+
+        assert level.quantity == 10
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_id=product.pk,
+            user_id=administrator.pk,
+        ).exists()

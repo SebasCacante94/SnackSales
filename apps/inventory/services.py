@@ -10,9 +10,10 @@ writers (``deduct_stock_for_sale`` for a registration,
 ``adjust_stock_for_sale_modification`` for the physical deltas an edit
 implies), the current-generation physical return (``record_sale_return``,
 capped by ``pending_deduction``) and the counting door (``register_count``
-individually, ``register_batch_counts`` coordinating a shelf walk);
-reconciliation extends this module later, and every one of them follows
-the same three disciplines:
+individually, ``register_batch_counts`` coordinating a shelf walk); the
+ledger's read side is the consistency door (``check_stock_consistency``
+classifying, ``repair_stock_balance`` recomputing a divergent balance),
+and every one of them follows the same three disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -32,7 +33,8 @@ the same three disciplines:
    Product is the domain anchor the business asks about and the audit
    index makes "history of this Product" a single filter; the field
    names carry the specifics (``stock_control_active`` for the control
-   lifecycle, ``stock_quantity`` for a movement's before/after balance).
+   lifecycle, ``stock_quantity`` for a movement's before/after balance,
+   ``stock_integrity.<verdict>`` for a consistency verdict).
    The movement rows themselves carry the Product, the generation and
    the resulting balance.
 
@@ -80,6 +82,19 @@ categories - ``applied``, ``already_applied``, ``conflict`` or ``error``
 - so a Product that refuses the recount never discards the rows that
 counted correctly.
 
+The consistency door is the ledger's read side. ``check_stock_consistency``
+classifies one Product's balance against its movement chain in a single
+lock-free statement, auditing the verdict on the Product's timeline:
+``consistent``, or the one repairable case (``balance_divergence``, the
+cached balance disagreeing with the ledger while the chain itself is
+coherent), or an incident (``chain_corruption``, ``orphan_movements``).
+``repair_stock_balance`` is the one and only path that may rewrite a
+balance without appending a movement - explicitly, permission-gated on
+``inventory.adjust``, attributed, audited, and refusing incidents with
+``StockLedgerCorruptError`` instead of picking a number. There is no
+automatic repair anywhere: the ledger is evidence, and history is never
+rewritten to make a repair possible.
+
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
 by ascending Product -> ReceiptSequence, ADR 0016); the per-product
@@ -123,11 +138,13 @@ from apps.inventory.exceptions import (
     StockContentionError,
     StockControlAlreadyActiveError,
     StockControlInactiveError,
+    StockLedgerCorruptError,
     StockShortfall,
 )
 from apps.inventory.models import (
     PENDING_DEDUCTION_KINDS,
     UNIQUE_OPERATION_PRODUCT_CONSTRAINT,
+    ConsistencyVerdict,
     CountOutcome,
     EntryOrigin,
     StockLevel,
@@ -142,9 +159,13 @@ from core.exceptions import SnackSalesError
 #: Catalog codenames the manual stock operations require. Activation and
 #: deactivation manage the control itself (``inventory.configure``);
 #: entries, losses, corrections and counting adjust the balance
-#: (``inventory.adjust``).
+#: (``inventory.adjust``); the consistency check only *reads* the ledger
+#: and its verdict (``inventory.view``, whose first consuming service
+#: this ticket ships), while repairing a divergent balance is a manual
+#: write and therefore rides ``inventory.adjust``.
 INVENTORY_CONFIGURE_CODENAME = "inventory.configure"
 INVENTORY_ADJUST_CODENAME = "inventory.adjust"
+INVENTORY_VIEW_CODENAME = "inventory.view"
 
 #: PostgreSQL lock timeout applied *only* around the stock locks the sale
 #: services take (ADR 0016). It is set immediately before locking the
@@ -177,6 +198,13 @@ STOCK_CONTROL_FIELD = "stock_control_active"
 #: The audit field a movement-based operation reports its before/after on:
 #: the Product's balance, which is the value the business is asking about.
 STOCK_QUANTITY_FIELD = "stock_quantity"
+
+#: The audit field the consistency verdict is reported on: a dotted path
+#: (``stock_integrity.<verdict>``) so the Product's timeline names both
+#: what was checked and how it came back, following the dotted-path
+#: precedent of ``permission.<codename>`` on permission changes. The
+#: before/after values carry the stored balance and the ledger sum.
+STOCK_INTEGRITY_FIELD = "stock_integrity"
 
 
 def _require_inventory_permission(actor: User | None, codename: str) -> None:
@@ -1711,3 +1739,322 @@ def register_batch_counts(
                 )
             )
     return BatchCountResult(operation_id=operation, rows=tuple(rows))
+
+
+@dataclass(frozen=True)
+class ConsistencyCheckResult:
+    """One Product's stock consistency verdict and the numbers behind it (ticket 08).
+
+    The check's whole answer travels as data so a caller - the repair,
+    a future screen, the audit reader - reports exactly what was
+    classified without re-running the statement. ``stored_balance`` is
+    the cached ``StockLevel.quantity`` as it was when the statement ran
+    (None when the Product has no balance row, which is itself one of
+    the unreconcilable cases), and ``ledger_sum`` is ``SUM(delta)`` over
+    every movement of the Product: the truth the balance is judged
+    against and the number a repair would recompute it to.
+
+    Attributes:
+        product: The Product whose ledger was checked.
+        verdict: The classification the statement produced.
+        stored_balance: The cached balance at check time, or None when
+            no balance row exists.
+        ledger_sum: The sum of the movement deltas (the invariant's
+            right-hand side).
+    """
+
+    product: Product
+    verdict: ConsistencyVerdict
+    stored_balance: int | None
+    ledger_sum: int
+
+
+#: One read-only statement classifying a Product's stock consistency
+#: (ticket 08). The ``ordered`` CTE reproduces the ledger's physical
+#: chronology - ``(seq, id)``, which every writer assigns in the same
+#: transaction that locks the balance row - and attaches each movement's
+#: predecessor through ``LAG``; the chain is verified as
+#: ``balance_after == predecessor + delta`` for every row, with the
+#: predecessor of a generation's first movement being the *previous*
+#: generation's last balance (a reactivation bridges the frozen balance
+#: through its ``initial`` movement), or zero when the Product's history
+#: starts from nothing. The ``facts`` CTE aggregates that chain over the
+#: ledger sum in a single row (``BOOL_OR`` without ``GROUP BY``), and the
+#: final ``SELECT`` joins the stored balance - a left join, because a
+#: movement whose Product has no balance row is itself an incident - and
+#: reports the orphan existence check.
+#:
+#: The orphan predicate covers both unreconcilable flavours: no
+#: ``StockLevel`` row exists for the Product, or the movement belongs to
+#: a control generation the balance in force does not recognise (the
+#: balance froze at its own generation's end; nothing may write past it
+#: without reactivation, so such a row can only be the ledger equivalent
+#: of an orphaned child).
+#:
+#: It is deliberately a single statement with no ``FOR UPDATE`` and no
+#: writes: it reads the *committed* state while writers are free to move
+#: the balance underneath it, so the verdict is a snapshot of what was
+#: true when it ran.
+_CONSISTENCY_SQL = """
+    WITH ordered AS (
+        SELECT
+            m.id,
+            m.delta,
+            m.balance_after,
+            m.control_generation,
+            LAG(m.balance_after) OVER (ORDER BY m.seq, m.id) AS previous_balance_after
+        FROM inventory_stockmovement AS m
+        WHERE m.product_id = %(product_id)s
+    ),
+    facts AS (
+        SELECT
+            COALESCE(SUM(o.delta), 0) AS ledger_sum,
+            COALESCE(
+                BOOL_OR(
+                    o.balance_after
+                    <> COALESCE(o.previous_balance_after, 0) + o.delta
+                ),
+                FALSE
+            ) AS chain_broken,
+            COUNT(o.id) AS movement_count
+        FROM ordered AS o
+    )
+    SELECT
+        f.ledger_sum,
+        f.chain_broken,
+        f.movement_count,
+        l.quantity AS stored_balance,
+        EXISTS (
+            SELECT 1
+            FROM ordered AS o
+            LEFT JOIN inventory_stocklevel AS ol ON ol.product_id = %(product_id)s
+            WHERE ol.id IS NULL OR o.control_generation > ol.control_generation
+        ) AS has_orphans
+    FROM facts AS f
+    LEFT JOIN inventory_stocklevel AS l ON l.product_id = %(product_id)s
+"""
+
+
+def _classify_consistency(
+    *,
+    has_orphans: bool,
+    chain_broken: bool,
+    stored_balance: int | None,
+    ledger_sum: int,
+) -> ConsistencyVerdict:
+    """Turn the statement's facts into one verdict, most severe first.
+
+    The order is the order the repair judges in: orphaned movements or a
+    broken chain mean the *ledger* cannot be trusted, so they outrank a
+    balance divergence, whose fix (recomputing the balance from the sum
+    of the deltas) presupposes a ledger that agrees with itself.
+
+    Args:
+        has_orphans: Whether any movement is unreconcilable with the
+            balance row (no row at all, or a generation past it).
+        chain_broken: Whether any stored resulting balance disagrees
+            with predecessor plus delta.
+        stored_balance: The cached balance as read, or None when no
+            balance row exists.
+        ledger_sum: The sum of the movement deltas.
+
+    Returns:
+        The single verdict classifying the Product's ledger.
+    """
+    if has_orphans:
+        return ConsistencyVerdict.ORPHAN_MOVEMENTS
+    if chain_broken:
+        return ConsistencyVerdict.CHAIN_CORRUPTION
+    if stored_balance != ledger_sum:
+        return ConsistencyVerdict.BALANCE_DIVERGENCE
+    return ConsistencyVerdict.CONSISTENT
+
+
+def _consistency_check(
+    product: Product, *, actor: User | None
+) -> ConsistencyCheckResult:
+    """Run the consistency statement once and audit the verdict it produced.
+
+    The single private seam both public doors share: the check reports a
+    verdict, and the repair *must* judge against exactly the same facts
+    before it recomputes, so classification logic that only one of them
+    performed would be a door the other could disagree with. The caller
+    owns the transaction: the verdict audit row written here lands or
+    rolls back together with whatever operation triggered the check
+    (ticket 08).
+
+    Args:
+        product: The Product whose ledger is being classified.
+        actor: The User the verdict is attributed to (always - a verdict
+            always names who ran it; the permission gate of the public
+            door already refused an anonymous caller).
+
+    Returns:
+        The classified result, carrying the stored balance and the
+        ledger sum the verdict was judged on.
+
+    Raises:
+        StockControlInactiveError: If the Product never had stock
+            control at all (no balance row and no movements): there is
+            nothing to check, and it is not an incident.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(_CONSISTENCY_SQL, {"product_id": product.pk})
+        summary = cursor.fetchone()
+    # The ``facts`` CTE has no GROUP BY, so the statement always returns
+    # exactly one row; the guard keeps mypy honest about the cursor shape.
+    assert summary is not None
+    ledger_sum = int(summary[0])
+    chain_broken = bool(summary[1])
+    movement_count = int(summary[2])
+    stored_balance_raw = summary[3]
+    has_orphans = bool(summary[4])
+
+    stored_balance = None if stored_balance_raw is None else int(stored_balance_raw)
+    if movement_count == 0 and stored_balance is None:
+        raise StockControlInactiveError(
+            f"'{product.name}' nunca ha tenido control de existencias activo."
+        )
+
+    verdict = _classify_consistency(
+        has_orphans=has_orphans,
+        chain_broken=chain_broken,
+        stored_balance=stored_balance,
+        ledger_sum=ledger_sum,
+    )
+    log_action(
+        action=AuditLog.Action.STOCK_INTEGRITY_CHECKED,
+        entity_type=PRODUCT_ENTITY_TYPE,
+        entity_id=product.pk,
+        field=f"{STOCK_INTEGRITY_FIELD}.{verdict.value}",
+        old_value=stored_balance,
+        new_value=ledger_sum,
+        user=actor,
+    )
+    return ConsistencyCheckResult(
+        product=product,
+        verdict=verdict,
+        stored_balance=stored_balance,
+        ledger_sum=ledger_sum,
+    )
+
+
+def check_stock_consistency(
+    product: Product, *, actor: User | None = None
+) -> ConsistencyCheckResult:
+    """Classify one Product's balance against its movement ledger (ticket 08).
+
+    The authority on the ``quantity == SUM(delta)`` invariant (ADR
+    0016): it *reports*, it never repairs. A coherent ledger whose
+    cached balance disagrees (``balance_divergence``) is classified
+    repairable and left untouched for ``repair_stock_balance``, while a
+    corrupted chain or orphaned movements (``chain_corruption``,
+    ``orphan_movements``) are incidents for manual investigation. The
+    verdict is audited on the Product's timeline, attributed to the
+    actor, so a screen showing a check and the business changes made
+    around it share one timeline.
+
+    Requires the ``inventory.view`` catalog permission: reading the
+    verdict is a catalogued capability (BR-033), not free knowledge.
+
+    The statement itself takes no locks and writes nothing, so a caller
+    running inside its own transaction (a sale, a manual operation) may
+    ask for the verdict without serializing against unrelated writers -
+    the numbers it gets are the committed ones, and the verdict row
+    lands or rolls back with that operation.
+
+    Args:
+        product: The Product whose ledger is being checked.
+        actor: The Administrator running the check (audit and
+            permission).
+
+    Returns:
+        The classified result, carrying the stored balance and the
+        ledger sum the verdict was judged on.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.view``.
+        StockControlInactiveError: If the Product never had stock
+            control at all.
+    """
+    _require_inventory_permission(actor, INVENTORY_VIEW_CODENAME)
+    with transaction.atomic():
+        return _consistency_check(product, actor=actor)
+
+
+def repair_stock_balance(product: Product, *, actor: User | None = None) -> StockLevel:
+    """Recompute one Product's balance from its movement ledger, explicitly (ticket 08).
+
+    The movement chain is the truth (ADR 0016), so a balance that
+    disagrees with it is fixed by rewriting the *balance* to
+    ``SUM(delta)`` - the one and only path in the codebase that may do so
+    without appending a movement, and never an automatic one: it runs
+    under the ``inventory.adjust`` catalog permission (BR-033), it needs
+    this explicit call, and it leaves an ``STOCK_ADJUSTMENT_REGISTERED``
+    audit row naming the actor and the before/after balance, next to the
+    ``STOCK_INTEGRITY_CHECKED`` verdict row the triggered check writes.
+
+    A ledger that disagrees with *itself* has no trustworthy truth to
+    recompute from: a broken chain or orphaned movements raise
+    ``StockLedgerCorruptError`` and leave everything - balance, ledger
+    and audit trail - untouched, for manual investigation. History is
+    never rewritten to make a repair possible. A coherent Product is a
+    no-op: its balance is returned with no adjustment and no adjustment
+    row.
+
+    The balance row is locked first (the global lock order, ADR 0016),
+    so the balance being recomputed cannot move between the check and
+    the write.
+
+    Args:
+        product: The Product whose balance is being repaired.
+        actor: The Administrator performing the repair (audit and
+            permission).
+
+    Returns:
+        The ``StockLevel`` whose ``quantity`` now equals ``SUM(delta)``
+        (or already did).
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.adjust``.
+        StockControlInactiveError: If the Product never had stock
+            control at all - there is no balance to repair.
+        StockLedgerCorruptError: If the ledger is an incident
+            (``chain_corruption`` or ``orphan_movements``) rather than a
+            repairable divergence.
+    """
+    _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
+    with transaction.atomic():
+        # The row is locked before anything is judged (the global lock
+        # order, ADR 0016); a Product with no row to lock still runs the
+        # check, the one authority on whether there is any ledger at all.
+        level = StockLevel.objects.select_for_update().filter(product=product).first()
+        result = _consistency_check(product, actor=actor)
+        if result.verdict in (
+            ConsistencyVerdict.CHAIN_CORRUPTION,
+            ConsistencyVerdict.ORPHAN_MOVEMENTS,
+        ):
+            # Raising rolls the verdict row back with everything else: an
+            # incident is neither repaired nor silently recorded as
+            # handled, and no transaction may commit a refusal alongside
+            # a verdict claiming it was judged.
+            raise StockLedgerCorruptError(product.name, result.verdict)
+        if result.verdict == ConsistencyVerdict.CONSISTENT:
+            assert level is not None, "a coherent balance always has its row"
+            return level
+        assert level is not None, "a divergence is only classified with its row"
+        assert result.stored_balance is not None
+        level.quantity = result.ledger_sum
+        level.save(update_fields=["quantity"])
+        log_action(
+            action=AuditLog.Action.STOCK_ADJUSTMENT_REGISTERED,
+            entity_type=PRODUCT_ENTITY_TYPE,
+            entity_id=product.pk,
+            field=STOCK_QUANTITY_FIELD,
+            old_value=result.stored_balance,
+            new_value=result.ledger_sum,
+            user=actor,
+        )
+        return level

@@ -143,6 +143,33 @@ class CountOutcome(models.TextChoices):
     ERROR = "error", "Error"
 
 
+class ConsistencyVerdict(models.TextChoices):
+    """Verdict of the stock consistency check over one Product (ticket 08).
+
+    Four outcomes, ordered by severity in the way the services judge
+    them: ``CONSISTENT`` the balance equals the sum of the deltas and
+    every stored resulting balance follows its predecessor;
+    ``BALANCE_DIVERGENCE`` the chain is coherent but the cached balance
+    disagrees with the ledger, which is the one *repairable* case because
+    the movement chain is the truth; ``CHAIN_CORRUPTION`` a stored
+    resulting balance no longer follows predecessor plus delta, so the
+    ledger disagrees with itself and has no trustworthy truth to
+    recompute from; ``ORPHAN_MOVEMENTS`` a movement whose balance or
+    control generation cannot be reconciled with the Product's balance
+    row at all. The last two are incidents: they refuse repair with a
+    typed domain error and are never repaired automatically.
+
+    It is a service result vocabulary, declared here with the domain's
+    other closed vocabularies so the services and their callers share one
+    source of truth.
+    """
+
+    CONSISTENT = "consistent", "Coherente"
+    BALANCE_DIVERGENCE = "balance_divergence", "Saldo divergente"
+    CHAIN_CORRUPTION = "chain_corruption", "Cadena corrupta"
+    ORPHAN_MOVEMENTS = "orphan_movements", "Movimientos huérfanos"
+
+
 class StockLevel(UUIDModel):
     """Physical balance of a Product while its stock control is active.
 

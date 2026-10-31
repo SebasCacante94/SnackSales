@@ -1,9 +1,15 @@
 """Domain exceptions for the inventory domain."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from core.exceptions import SnackSalesError
+
+if TYPE_CHECKING:
+    from apps.inventory.models import ConsistencyVerdict
 
 
 @dataclass(frozen=True)
@@ -447,6 +453,43 @@ class StockMovementWriteError(SnackSalesError):
     balance is repaired by an explicit, audited recomputation of the
     *balance*, never by rewriting the history that produced it.
     """
+
+
+class StockLedgerCorruptError(SnackSalesError):
+    """Raised when a repair finds an incident the ledger cannot answer.
+
+    A balance divergence is repairable precisely because the movement
+    chain is the truth the balance can be recomputed from. But a stored
+    resulting balance that disagrees with its predecessor plus its delta,
+    or a movement whose balance or generation cannot be reconciled at
+    all, means the *ledger itself* is incoherent (ticket 08): there is no
+    trustworthy source to recompute from, so ``repair_stock_balance``
+    refuses instead of picking a number, and the incident is left for
+    manual investigation. History is never rewritten to make a repair
+    possible - no automatic repair path exists anywhere.
+
+    The verdict it carries is the classification the check produced, so
+    a caller can report *which* incident was found without re-running the
+    statement.
+    """
+
+    def __init__(self, product_name: str, verdict: ConsistencyVerdict) -> None:
+        """Initialize with the Product and the verdict that refused repair.
+
+        Args:
+            product_name: Name of the Product whose ledger is corrupt.
+            verdict: The consistency verdict classifying the incident
+                (``chain_corruption`` or ``orphan_movements``).
+        """
+        self.product_name = product_name
+        self.verdict = verdict
+        super().__init__(
+            f"El libro de existencias de '{product_name}' está corrupto: "
+            f"{verdict.label}. La reparación fue rechazada porque el propio "
+            "libro no es confiable como fuente de verdad. Revisa los "
+            "movimientos de este producto manualmente; el historial nunca se "
+            "reescribe automáticamente."
+        )
 
 
 class InsufficientStockError(SnackSalesError):
