@@ -458,7 +458,11 @@ executable checks in services, not as comments:
   never a `sale_return`, never altering that Sale's pending.
 - Cancelling a Sale never restocks; a physical return of a current-
   generation Sale is explicit, audited, and capped at that Sale's pending
-  deduction. Manual inventory writes require the `inventory.*` catalog
+  deduction. Cancellation is read-only commercially, not a closed physical
+  door: the explicit return and the prior-generation linked entry stay
+  available for a cancelled Sale, and neither edits it (no status change,
+  no version bump, no frozen-data rewrite). Manual inventory writes require
+  the `inventory.*` catalog
   permissions (Administrator-only); sale-derived movements ride on the
   existing sale permissions, and Vendor-facing availability is
   informational - the server re-validates at confirmation.
@@ -888,9 +892,17 @@ treat these as non-negotiable coverage, not aspirational:
     identical, resolving only the matching constraint's `23505`); reconciliation (`balance_divergence`
     repairable only with a coherent chain; `chain_corruption`/`orphan_movements`
     are incidents, never auto-repaired); contention translation (`55P03`/`40P01`
-    -> `StockContentionError`); and the permission matrix (manual writes
+    -> `StockContentionError`); the permission matrix (manual writes
     Administrator-only via `inventory.*`, sale-derived movements on sale
-    permissions, availability without a codename). Real PostgreSQL, like the
+    permissions, availability without a codename); the cancelled-Sale
+    ratification (the explicit current-generation return and the
+    closed-generation linked entry both stay available after cancellation,
+    and the cancelled Sale is left untouched); and the concurrent *first*
+    activation race, where no balance row exists to lock (two real
+    connections, exactly one winner, the loser gets
+    `StockControlAlreadyActiveError`, one `initial` movement, balance ==
+    count == ledger sum, only that table's SQLSTATE `23505` translated and
+    any other integrity error re-raised). Real PostgreSQL, like the
     receipt-numbering seam above.
 
 ---

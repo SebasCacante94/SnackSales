@@ -95,7 +95,7 @@ Ciclo de control de existencias de un Product: se abre con un conteo inicial (qu
 _Avoid_: generación (solo), versión de inventario
 
 **Physical return**:
-Reingreso físico de mercancía registrado como entrada (tipo `receipt`) del StockMovement. Cuando corresponde a una Venta de la generación vigente es una `sale_return` que consume el pendiente descontado de esa Venta. Cuando corresponde a una Venta de una generación anterior de control es exclusivamente una entrada física de la generación vigente que conserva la referencia comercial de la Venta de origen: nunca se cuenta como devolución de venta, no altera el pendiente de esa Venta ni permite doble contabilización.
+Reingreso físico de mercancía registrado como entrada (tipo `receipt`) del StockMovement. Cuando corresponde a una Venta de la generación vigente es una `sale_return` que consume el pendiente descontado de esa Venta. Cuando corresponde a una Venta de una generación anterior de control es exclusivamente una entrada física de la generación vigente que conserva la referencia comercial de la Venta de origen: nunca se cuenta como devolución de venta, no altera el pendiente de esa Venta ni permite doble contabilización. Anular una Venta no cierra esta puerta física: la devolución y el reingreso explícitos siguen disponibles para una Venta anulada y la operación de inventario nunca modifica esa Venta.
 _Avoid_: devolución automática, restock, reposición
 
 **Stock count**:
