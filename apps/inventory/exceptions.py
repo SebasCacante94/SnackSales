@@ -207,7 +207,7 @@ class EntryDeductionNotFoundError(SnackSalesError):
 
     The entry path only re-enters merchandise a Sale really took out: the
     historical deduction is what makes the commercial origin true and
-    what the not-yet-reentered quota is measured against (ADR 0016). A
+    what the prior-generation quota is measured against (ADR 0016). A
     Sale with no lifecycle movement for this Product took none of it, so
     letting merchandise in against it would invent stock from a
     reference that never happened.
@@ -225,6 +225,39 @@ class EntryDeductionNotFoundError(SnackSalesError):
         super().__init__(
             f"La venta {sale_id} nunca descontó el producto '{product_name}': "
             "no hay mercancía de esa venta que pueda volver a entrar."
+        )
+
+
+class EntryCurrentGenerationSaleError(SnackSalesError):
+    """Raised when a sale-linked entry targets a Sale with no prior deduction.
+
+    The linked entry door re-enters merchandise a Sale deducted under a
+    *closed* control generation (BR-031). A Sale whose net deduction sits
+    entirely in the generation in force - or whose prior deduction was
+    already fully returned inside those closed generations - has no
+    prior-generation units to bring back through it: the current
+    generation's units are returned with ``record_sale_return``, which
+    consumes the pending. Refusing with this error - distinct from an
+    exhausted quota - tells the caller which door the merchandise belongs
+    to instead of reporting a misleading "nothing left to re-enter" when
+    the current generation is exactly where the deduction lives.
+    """
+
+    def __init__(self, product_name: str, sale_id: UUID) -> None:
+        """Initialize with the Product and the current-generation Sale.
+
+        Args:
+            product_name: Name of the Product the entry targets.
+            sale_id: Primary key of the Sale without a prior deduction.
+        """
+        self.product_name = product_name
+        self.sale_id = sale_id
+        super().__init__(
+            f"La venta {sale_id} no tiene deducciones netas en generaciones "
+            f"anteriores del producto '{product_name}': la entrada asociada a "
+            "una venta reingresa únicamente mercancía descontada en una "
+            "generación cerrada. Las unidades descontadas en la generación "
+            "vigente se devuelven con la devolución de venta."
         )
 
 

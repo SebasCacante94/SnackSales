@@ -14,8 +14,12 @@ name) and ``record_sale_return``, which consumes it, caps every attempt
 at it and refuses a Sale from a closed generation - whose merchandise
 re-enters instead through the sale-linked entry class: a ``receipt`` of
 the current generation carrying the Sale as commercial origin, judged
-against the not-yet-reentered quantity and never touching that Sale's
-pending. The counting classes cover the third door of FR-039: a recount
+against the closed-generation deduction it has not re-entered yet and
+never touching that Sale's pending. The two return doors therefore spend
+separate quotas - ``pending`` for ``record_sale_return``, ``prior_quota``
+bounded by ``outstanding`` for the linked entry - so neither can
+double-count the other's units in any order. The counting classes cover
+the third door of FR-039: a recount
 of one Product (``register_count``) and the shelf-wide batch that
 coordinates it (``register_batch_counts``), one transaction per Product,
 deduplicated per (operation, product) and classified into the four
@@ -51,6 +55,7 @@ from apps.audit.exceptions import AuditLogWriteError
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.inventory.exceptions import (
+    EntryCurrentGenerationSaleError,
     EntryDeductionNotFoundError,
     EntryExceedsReentryQuotaError,
     EntryNoteRequiredError,
@@ -93,6 +98,7 @@ from apps.inventory.services import (
     register_entry,
     register_loss,
     repair_stock_balance,
+    sale_linked_entry_quota,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -296,6 +302,34 @@ def _prior_generation_sale(
     deduct_stock_for_sale(sale=sale, lines=[(product, deducted)], actor=vendor)
     deactivate_stock_control(product, actor=administrator)
     level = activate_stock_control(product, count=deducted, actor=administrator)
+    return sale, level
+
+
+def _mixed_generation_sale(
+    product: Product,
+    *,
+    deducted: int,
+    added: int,
+    administrator: User,
+    vendor: User,
+) -> tuple[Sale, StockLevel]:
+    """Return a Sale that deducted in a closed generation and again now.
+
+    The legitimate mixed case B' must preserve: the Sale took units out
+    under generation 1, control closed and reopened, and an edit in
+    generation 2 added more units. Its current-generation pending is
+    ``added`` while its closed-generation deduction is ``deducted``, so
+    the two return doors have genuinely different numbers to consume and
+    must never borrow from each other. The reopened balance equals what
+    the first count left (``deducted``) and the edit deducts ``added``
+    more, so the ledger invariant holds throughout.
+    """
+    sale, level = _prior_generation_sale(
+        product, deducted=deducted, administrator=administrator, vendor=vendor
+    )
+    adjust_stock_for_sale_modification(
+        sale=sale, changes=[(product, -added)], actor=vendor
+    )
     return sale, level
 
 
@@ -887,10 +921,16 @@ class TestRegisterSaleLinkedEntry:
     ``PriorGenerationReturnError``. The door is
     ``register_entry(origin="sale_return")`` - a positive ``receipt`` of
     the generation in force carrying the ``sale`` commercial reference and
-    a mandatory note identifying it - judged against the not-yet-
-    reentered quantity (historical deduction minus prior linked
-    reentries). It is therefore never a ``sale_return``, never feeds the
-    pending formula, and a second entry meets whatever the first one left.
+    a mandatory note identifying it - judged against
+    ``prior_quota = prior_deduction - reentered``, the units that Sale
+    deducted in closed generations and has not already re-entered, and
+    additionally bounded by ``outstanding`` so a restocking edit in the
+    current generation cannot widen it. It is therefore never a
+    ``sale_return``, never feeds the pending formula, and a second entry
+    meets whatever the first one left. A Sale whose deduction lives in the
+    generation in force is refused with
+    ``EntryCurrentGenerationSaleError``: those units belong to
+    ``record_sale_return``.
     """
 
     @pytest.mark.parametrize("note", ["", "   "])
@@ -1046,7 +1086,7 @@ class TestRegisterSaleLinkedEntry:
         assert cancelled.status == Sale.Status.CANCELLED
         assert cancelled.version == 2  # the cancellation only
 
-    def test_sale_linked_entry_when_it_exceeds_the_not_yet_reentered_should_raise(
+    def test_sale_linked_entry_when_it_exceeds_the_prior_quota_should_raise(
         self,
     ) -> None:
         """The quota is what the Sale still owes: 10 sold, 10 may come back."""
@@ -1316,6 +1356,513 @@ class TestRegisterSaleLinkedEntry:
 
 
 @pytest.mark.django_db
+class TestSaleLinkedEntryQuota:
+    """The read seam of the closed-generation door (BR-031).
+
+    ``sale_linked_entry_quota`` mirrors ``pending_deduction`` for the other
+    return door. It answers ``max(0, min(prior_quota, outstanding))``:
+    only units the Sale deducted in *closed* generations and has not
+    already re-entered, never more than the Sale still owes physically.
+    Pinning the seam independently of the writer is what keeps the two
+    numbers from silently drifting into each other's territory.
+    """
+
+    def test_sale_linked_entry_quota_when_the_deduction_is_prior_should_return_it(
+        self,
+    ) -> None:
+        """A Sale that deducted 10 under a closed generation has 10 to re-enter."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        assert sale_linked_entry_quota(sale, product) == 10
+
+    def test_sale_linked_entry_quota_when_everything_already_came_back_should_be_zero(
+        self,
+    ) -> None:
+        """Re-entered units are subtracted: nothing left, nothing offered."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        register_entry(
+            product,
+            quantity=10,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución completa",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 0
+
+    def test_sale_linked_entry_quota_when_the_deduction_is_current_should_be_zero(
+        self,
+    ) -> None:
+        """The entry door never sees the current generation's pending."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        assert pending_deduction(sale, product) == 10
+        assert sale_linked_entry_quota(sale, product) == 0
+
+    def test_sale_linked_entry_quota_when_pending_is_negative_should_cap_by_outstanding(
+        self,
+    ) -> None:
+        """A restocking edit narrows the entry to what the Sale still owes.
+
+        The Sale deducted 10 in a closed generation, but an edit in the
+        current one already brought 8 back: only 2 of that historical
+        deduction is still out in the world, so the entry may re-enter at
+        most 2 even though ``prior_quota`` is still 10.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        adjust_stock_for_sale_modification(
+            sale=sale, changes=[(product, 8)], actor=vendor
+        )
+        assert pending_deduction(sale, product) == -8
+        assert sale_linked_entry_quota(sale, product) == 2
+
+    def test_sale_linked_entry_quota_when_never_controlled_should_be_zero(
+        self,
+    ) -> None:
+        """No generation in force means no quota to read."""
+        sale = cast(Sale, SaleFactory(vendor=_vendor()))
+        assert sale_linked_entry_quota(sale, ProductFactory()) == 0
+
+
+@pytest.mark.django_db
+class TestReturnDoorSeparation:
+    """Each return door spends only its own quota, in any order (BR-030 / BR-031).
+
+    B' splits what a Sale still owes into two numbers that are never
+    interchangeable: ``pending`` (units deducted in the generation in
+    force, spent by ``record_sale_return``) and ``prior_quota`` (units
+    deducted in closed generations and not re-entered, spent by
+    ``register_entry(origin="sale_return")``, capped by ``outstanding``). A
+    mixed Sale - one that deducted in a closed generation and again in the
+    current one - is the case that proves the separation, because both
+    numbers are non-zero and each door must see exactly its own.
+    """
+
+    def test_mixed_sale_should_report_each_quota_separately(self) -> None:
+        """A Sale that deducted in both generations has two different caps."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _mixed_generation_sale(
+            product,
+            deducted=10,
+            added=6,
+            administrator=administrator,
+            vendor=_vendor(),
+        )
+        assert pending_deduction(sale, product) == 6
+        assert sale_linked_entry_quota(sale, product) == 10
+
+    def test_return_door_when_prior_entry_lands_first_should_leave_pending_untouched(
+        self,
+    ) -> None:
+        """Entry then return: the entry spends prior units, the pending stays whole."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _mixed_generation_sale(
+            product,
+            deducted=10,
+            added=6,
+            administrator=administrator,
+            vendor=_vendor(),
+        )
+        register_entry(
+            product,
+            quantity=4,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de la generación cerrada",
+            sale=sale,
+        )
+        assert pending_deduction(sale, product) == 6
+        assert sale_linked_entry_quota(sale, product) == 6
+        record_sale_return(sale, product, quantity=6, actor=administrator)
+        assert pending_deduction(sale, product) == 0
+        register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución restante de la generación cerrada",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 0
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.quota == 0
+        with pytest.raises(SaleReturnExceedsPendingError) as return_excinfo:
+            record_sale_return(sale, product, quantity=1, actor=administrator)
+        assert return_excinfo.value.pending == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20
+        assert _ledger_sum(product) == 20
+
+    def test_return_door_when_current_return_is_first_should_leave_prior_quota(
+        self,
+    ) -> None:
+        """Return then entry: the return spends the pending, prior units stay whole."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _mixed_generation_sale(
+            product,
+            deducted=10,
+            added=6,
+            administrator=administrator,
+            vendor=_vendor(),
+        )
+        record_sale_return(sale, product, quantity=6, actor=administrator)
+        assert pending_deduction(sale, product) == 0
+        assert sale_linked_entry_quota(sale, product) == 10
+        register_entry(
+            product,
+            quantity=10,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de la generación cerrada",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 0
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.quota == 0
+        with pytest.raises(SaleReturnExceedsPendingError) as return_excinfo:
+            record_sale_return(sale, product, quantity=1, actor=administrator)
+        assert return_excinfo.value.pending == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20
+        assert _ledger_sum(product) == 20
+
+    def test_return_doors_when_interleaved_should_each_consume_only_its_own_quota(
+        self,
+    ) -> None:
+        """Alternating the two doors never borrows from the other's number."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _mixed_generation_sale(
+            product,
+            deducted=10,
+            added=8,
+            administrator=administrator,
+            vendor=_vendor(),
+        )
+        # pending 8, prior quota 10, outstanding 18; the edit left the
+        # shelf with 2 units.
+        register_entry(
+            product,
+            quantity=3,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Entrada 1",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 7
+        assert pending_deduction(sale, product) == 8
+        record_sale_return(sale, product, quantity=5, actor=administrator)
+        assert pending_deduction(sale, product) == 3
+        assert sale_linked_entry_quota(sale, product) == 7
+        register_entry(
+            product,
+            quantity=2,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Entrada 2",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 5
+        record_sale_return(sale, product, quantity=3, actor=administrator)
+        assert pending_deduction(sale, product) == 0
+        assert sale_linked_entry_quota(sale, product) == 5
+        register_entry(
+            product,
+            quantity=5,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Entrada 3",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 0
+        assert pending_deduction(sale, product) == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20
+        assert _ledger_sum(product) == 20
+
+    def test_return_door_when_each_exceeds_its_quota_should_refuse_independently(
+        self,
+    ) -> None:
+        """The pending and the prior quota are two ceilings, not one pool."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _mixed_generation_sale(
+            product,
+            deducted=10,
+            added=6,
+            administrator=administrator,
+            vendor=_vendor(),
+        )
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(sale, product, quantity=7, actor=administrator)
+        assert excinfo.value.requested == 7
+        assert excinfo.value.pending == 6
+        with pytest.raises(EntryExceedsReentryQuotaError) as entry_excinfo:
+            register_entry(
+                product,
+                quantity=11,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert entry_excinfo.value.requested == 11
+        assert entry_excinfo.value.quota == 10
+        # Neither refusal wrote anything: the shelf still holds the edit's 4.
+        assert StockLevel.objects.get(product=product).quantity == 4
+        register_entry(
+            product,
+            quantity=10,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de la generación cerrada",
+            sale=sale,
+        )
+        record_sale_return(sale, product, quantity=6, actor=administrator)
+        assert StockLevel.objects.get(product=product).quantity == 20
+        assert _ledger_sum(product) == 20
+
+    def test_sale_linked_entry_when_the_sale_only_deducted_now_should_raise(
+        self,
+    ) -> None:
+        """No prior deduction means the entry door names the right door."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        with pytest.raises(EntryCurrentGenerationSaleError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+        assert excinfo.value.product_name == product.name
+        assert excinfo.value.sale_id == sale.pk
+        assert StockLevel.objects.get(product=product).quantity == 10
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.RECEIPT
+        ).exists()
+        assert pending_deduction(sale, product) == 10
+
+    def test_sale_linked_entry_when_the_prior_deduction_is_net_zero_should_raise(
+        self,
+    ) -> None:
+        """A prior deduction already returned inside its generation is gone.
+
+        The Sale deducted 10 in generation 1 and the full 10 walked back
+        before control closed, so the *net* prior deduction is zero even
+        though lifecycle history exists. The entry door must refuse with
+        the typed current-generation error, not offer units that are no
+        longer out.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        record_sale_return(sale, product, quantity=10, actor=administrator)
+        deactivate_stock_control(product, actor=administrator)
+        activate_stock_control(product, count=20, actor=administrator)
+        assert pending_deduction(sale, product) == 0
+        assert sale_linked_entry_quota(sale, product) == 0
+        with pytest.raises(EntryCurrentGenerationSaleError):
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de ruta",
+                sale=sale,
+            )
+
+    def test_sale_linked_entry_when_prior_quota_is_exhausted_should_raise_quota_error(
+        self,
+    ) -> None:
+        """Prior deductions existed, so exhaustion is not the typed door error."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        register_entry(
+            product,
+            quantity=10,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución completa",
+            sale=sale,
+        )
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.quota == 0
+
+    def test_sale_linked_entry_when_pending_is_negative_should_cap_by_outstanding(
+        self,
+    ) -> None:
+        """The entry never brings back more than the Sale still owes.
+
+        The Sale deducted 10 in a closed generation and a current-generation
+        edit already returned 8, so ``prior_quota`` is still 10 but only 2
+        units are physically attributable to the Sale. The entry is capped
+        at 2 and, once they come back, refuses everything else - including
+        units the prior quota would still nominally allow.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        adjust_stock_for_sale_modification(
+            sale=sale, changes=[(product, 8)], actor=vendor
+        )
+        assert pending_deduction(sale, product) == -8
+        assert sale_linked_entry_quota(sale, product) == 2
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=3,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.requested == 3
+        assert excinfo.value.quota == 2
+        register_entry(
+            product,
+            quantity=2,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de lo que queda",
+            sale=sale,
+        )
+        assert sale_linked_entry_quota(sale, product) == 0
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=1,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Devolución de más",
+                sale=sale,
+            )
+        assert excinfo.value.quota == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20
+        assert _ledger_sum(product) == 20
+
+    def test_sale_linked_entry_when_replayed_after_success_should_not_reenter_twice(
+        self,
+    ) -> None:
+        """A retry meets the quota the first attempt left, so it cannot duplicate.
+
+        The return doors carry no ``operation_id`` by design; their replay
+        protection is the quota itself, read under the balance lock. The
+        identifier-reuse contract (``already_applied`` / ``conflict``)
+        belongs to the counting door and is pinned in
+        ``TestRegisterCount``.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución parcial",
+            sale=sale,
+        )
+        with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
+            register_entry(
+                product,
+                quantity=6,
+                origin=EntryOrigin.SALE_RETURN,
+                actor=administrator,
+                note="Reintento de la misma devolución",
+                sale=sale,
+            )
+        assert excinfo.value.quota == 4
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.RECEIPT
+            ).count()
+            == 1
+        )
+        assert StockLevel.objects.get(product=product).quantity == 16
+
+    def test_record_sale_return_when_replayed_after_success_should_not_return_twice(
+        self,
+    ) -> None:
+        """A retried return meets an empty pending instead of restocking again."""
+        product = ProductFactory()
+        administrator = _administrator()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=_vendor()
+        )
+        record_sale_return(sale, product, quantity=10, actor=administrator)
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(sale, product, quantity=10, actor=administrator)
+        assert excinfo.value.pending == 0
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_RETURN
+            ).count()
+            == 1
+        )
+        assert StockLevel.objects.get(product=product).quantity == 20
+
+
+@pytest.mark.django_db
 class TestRegisterLoss:
     """Losses: merchandise physically leaving, with the mandatory author."""
 
@@ -1571,7 +2118,10 @@ class TestPendingDeduction:
     the control generation in force (BR-028 / BR-030). The scoping is the
     rule, not an implementation detail: a ``receipt`` row carrying the
     Sale as commercial origin and a closed generation's deduction are both
-    outside it by name.
+    outside it by name. This is the cap of ``record_sale_return`` and of
+    nothing else - the linked entry door reads
+    ``sale_linked_entry_quota``, so the two doors never spend the same
+    units.
     """
 
     def test_pending_deduction_when_a_sale_deducted_should_negate_the_sum(
@@ -1628,10 +2178,13 @@ class TestPendingDeduction:
         origin must never read as merchandise leaving the Sale again. So
         the pending stays 10 after the entry, the full 10 can still be
         returned afterwards, and the entry's units never count as a
-        ``sale_return`` of that Sale. (Ticket 06 will own the service that
-        writes this row; seeding it here through the model is the only
-        coherent way to pin the formula's boundary before that path
-        exists.)
+        ``sale_return`` of that Sale. Since B' the service refuses to
+        write this combination by rule (a linked receipt belongs to a
+        closed-generation deduction, and this Sale deducted in the
+        generation in force, so it would raise
+        ``EntryCurrentGenerationSaleError``), which is exactly why the row
+        is seeded through the model here: the formula's boundary must hold
+        even for a row the current writers would not produce.
         """
         product = ProductFactory()
         administrator = _administrator()
@@ -2112,6 +2665,151 @@ class TestRecordSaleReturnConcurrency:
                 product=product, kind=StockMovement.Kind.SALE_RETURN
             ).values_list("delta", flat=True)
         ) == [6]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestRegisterSaleLinkedEntryConcurrency:
+    """Racing entries can never both re-enter the same closed-generation units.
+
+    Uses the real test database transactionally (``transaction=True``) so
+    each worker talks to PostgreSQL over its own connection, like the
+    other stock races. The Sale deducted 10 under generation 1 and each
+    attempt wants 6, so under any serialization exactly one may consume
+    the prior quota and the loser must be refused whole against what the
+    winner left. The ``StockLevel`` row lock is what serializes them.
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_entries_should_never_both_reenter_the_same_units(self) -> None:
+        """Exactly one entry lands; the loser sees the remaining 4."""
+        sync_permission_catalog()
+        administrator = _administrator()
+        vendor = _vendor()
+        product = ProductFactory(name="Papas Limón")
+        # ``deduct_stock_for_sale`` takes its StockLevel lock inside the
+        # caller's transaction (in production, the sale transaction of
+        # ADR 0003), so the setup provides one exactly like that caller.
+        with transaction.atomic():
+            sale, _level = _prior_generation_sale(
+                product, deducted=10, administrator=administrator, vendor=vendor
+            )
+
+        barrier = Barrier(2)
+        accepted: list[int] = []
+        rejected: list[EntryExceedsReentryQuotaError] = []
+        unexpected: list[BaseException] = []
+
+        def attempt() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                register_entry(
+                    product,
+                    quantity=6,
+                    origin=EntryOrigin.SALE_RETURN,
+                    actor=administrator,
+                    note="Devolución de ruta",
+                    sale=sale,
+                )
+                accepted.append(1)
+            except EntryExceedsReentryQuotaError as exc:
+                rejected.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [Thread(target=attempt), Thread(target=attempt)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert len(accepted) == 1, "exactly one entry may consume the prior quota"
+        assert len(rejected) == 1, "the loser must be refused, not merged"
+        # The loser judged against the winner's committed result: 10 - 6 = 4.
+        assert rejected[0].requested == 6
+        assert rejected[0].quota == 4
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 16  # 10 after the sale, +6 from the winner
+        assert _ledger_sum(product) == 16
+        assert list(
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.RECEIPT
+            ).values_list("delta", flat=True)
+        ) == [6]
+
+    @pytest.mark.django_db(transaction=True)
+    def test_racing_return_and_entry_should_each_spend_only_its_own_quota(
+        self,
+    ) -> None:
+        """Both doors serialize on the same row and still spend different units.
+
+        The mixed Sale has 10 pending and 10 prior units, so a return of 10
+        and an entry of 10 are each within their own cap and neither
+        consumes the other's. Under either order both succeed, and the
+        ledger ends at the original 20 - which is exactly the no-double-
+        counting guarantee the separation exists to provide.
+        """
+        sync_permission_catalog()
+        administrator = _administrator()
+        vendor = _vendor()
+        product = ProductFactory(name="Papas Limón")
+        with transaction.atomic():
+            sale, _level = _mixed_generation_sale(
+                product,
+                deducted=10,
+                added=10,
+                administrator=administrator,
+                vendor=vendor,
+            )
+        assert pending_deduction(sale, product) == 10
+        assert sale_linked_entry_quota(sale, product) == 10
+
+        barrier = Barrier(2)
+        outcomes: list[str] = []
+        unexpected: list[BaseException] = []
+
+        def attempt(kind: str) -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                if kind == "return":
+                    record_sale_return(sale, product, quantity=10, actor=administrator)
+                else:
+                    register_entry(
+                        product,
+                        quantity=10,
+                        origin=EntryOrigin.SALE_RETURN,
+                        actor=administrator,
+                        note="Devolución de la generación cerrada",
+                        sale=sale,
+                    )
+                outcomes.append(kind)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [
+            Thread(target=attempt, args=("return",)),
+            Thread(target=attempt, args=("entry",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert sorted(outcomes) == ["entry", "return"]
+        assert pending_deduction(sale, product) == 0
+        assert sale_linked_entry_quota(sale, product) == 0
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 20
+        assert _ledger_sum(product) == 20
 
 
 @pytest.mark.django_db

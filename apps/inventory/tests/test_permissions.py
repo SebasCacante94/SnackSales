@@ -83,7 +83,7 @@ def _closed_generation_sale(
     the generation is then closed and reopened with a fresh physical
     count, so every argument handed to ``register_entry`` is valid and
     the permission is the only possible refusal. A Sale of 10 units
-    against a reopened balance of 10 leaves the not-yet-reentered quota
+    against a reopened balance of 10 leaves the prior-generation quota
     at 10 - the state every case here judges. (The service suite's own
     helper builds the same world with a configurable deduction and
     returns the ``StockLevel`` too; the names stay distinct so one never

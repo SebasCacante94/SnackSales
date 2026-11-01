@@ -42,19 +42,30 @@ and every one of them follows the same three disciplines:
 either origin: ``general`` for a plain arrival of merchandise, and
 ``sale_return`` for merchandise coming back against the Sale it was sold
 from - the second one carrying the Sale reference and a mandatory note,
-and judged against the not-yet-reentered quantity before it may write.
+and judged against the units that Sale deducted in *closed* generations
+and has not re-entered yet (BR-031), before it may write.
 
-A sale return rides the same three disciplines and adds the two that are
-its own. First, the cap: it may only consume the Sale's **pending
-deduction** (BR-030), computed by ``pending_deduction`` as the negated
-sum of that Sale's ``sale``/``sale_modification``/``sale_return`` deltas
-in the current control generation only - scoped *by name*
-(``PENDING_DEDUCTION_KINDS``), so a ``receipt`` row carrying a ``sale``
-commercial reference can never leak into the arithmetic. Second, the
-generation boundary (BR-031): merchandise a Sale deducted under a
-*closed* generation has nothing to return here, and the service refuses
-with ``PriorGenerationReturnError`` rather than pretending otherwise -
-that merchandise re-enters stock through the ``sale_return`` origin of
+The two return doors never share a quota, which is what makes double
+counting impossible in either order. ``record_sale_return`` consumes only
+the Sale's **pending deduction** (BR-030): ``pending = -SUM(delta)`` over
+that Sale's ``sale``/``sale_modification``/``sale_return`` deltas in the
+current control generation. ``register_entry(origin="sale_return")``
+consumes only ``prior_quota = prior_deduction - reentered``, where
+``prior_deduction = -SUM(delta)`` over the same lifecycle kinds in
+*closed* generations and ``reentered`` is the sum of ``receipt`` rows
+already linked to the Sale; its cap is additionally bounded by
+``outstanding = pending + prior_quota``, so a negative pending (an edit
+that restocked in the current generation) can never let the entry bring
+back more than the Sale still owes physically. Both formulas are scoped
+*by name* (``PENDING_DEDUCTION_KINDS``), so a ``receipt`` row carrying a
+``sale`` commercial reference can never leak into the arithmetic. A Sale
+with no prior deduction is refused by the entry door with
+``EntryCurrentGenerationSaleError`` - those units belong to
+``record_sale_return``, and reporting an exhausted quota there would
+misname the reason. A return whose deduction belongs to a closed
+generation is refused by ``record_sale_return`` with
+``PriorGenerationReturnError`` rather than pretending otherwise: that
+merchandise re-enters stock through the ``sale_return`` origin of
 ``register_entry``, never as a ``sale_return`` of its own. Because the
 ADR fixes exactly six stock audit actions and none of them is a
 dedicated "return registered" one, the movement's own ``kind`` is what
@@ -121,6 +132,7 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.inventory.exceptions import (
+    EntryCurrentGenerationSaleError,
     EntryDeductionNotFoundError,
     EntryExceedsReentryQuotaError,
     EntryNoteRequiredError,
@@ -961,7 +973,8 @@ def register_entry(
     control generation takes (FR-041), because recording it as a
     ``sale_return`` would reach into history that is over (BR-031) - and
     it demands the ``sale`` reference, a non-empty ``note`` identifying
-    the return, and the not-yet-reentered quota. Its movement is still a
+    the return, and the prior-generation quota, bounded by what the Sale
+    still owes physically. Its movement is still a
     plain ``receipt`` of the generation in force carrying the Sale as
     *commercial origin*: it never counts as a sale return, never touches
     that Sale's pending deduction, and the capped quota makes double
@@ -1005,8 +1018,11 @@ def register_entry(
             not in the database.
         EntryDeductionNotFoundError: (sale-linked) If that Sale never
             deducted this Product.
+        EntryCurrentGenerationSaleError: (sale-linked) If the Sale's
+            deduction sits entirely in the generation in force, so there
+            is no closed-generation deduction this door may re-enter.
         EntryExceedsReentryQuotaError: (sale-linked) If ``quantity``
-            exceeds what has not come back yet for that Sale.
+            exceeds the units still able to re-enter for that Sale.
     """
     _require_inventory_permission(actor, INVENTORY_ADJUST_CODENAME)
     if origin not in EntryOrigin.values:
@@ -1048,11 +1064,20 @@ def _register_sale_linked_entry(
     ``StockLevel`` row lock, in a fixed order: control state first (a
     frozen balance writes nothing whatever the commercial arithmetic
     says), then that the Sale exists, then that its historical deduction
-    of this Product is real, then the not-yet-reentered quota. The lock
-    is what makes that quota trustworthy against a concurrent writer: two
-    entries for the same Product cannot both judge against the same
-    remaining units, because the second one waits for the first one's
-    committed receipt.
+    of this Product is real, then that the deduction it is re-entering
+    belongs to a *closed* generation, then the quota. That last pair is
+    the separation this door enforces: ``prior_deduction`` is the Sale's
+    net deduction in generations before the one in force, and a Sale
+    whose deduction lives only in the current generation is refused with
+    ``EntryCurrentGenerationSaleError`` - those units are
+    ``record_sale_return``'s to return, and the entry door must never
+    consume the current pending. The quota itself is
+    ``max(0, min(prior_quota, outstanding))``, so a restocking edit that
+    left the pending negative cannot let the entry bring back more than
+    the Sale still owes physically. The lock is what makes all of it
+    trustworthy against a concurrent writer: two entries for the same
+    Product cannot both judge against the same remaining units, because
+    the second one waits for the first one's committed receipt.
 
     Args:
         product: The Product receiving the merchandise.
@@ -1073,8 +1098,11 @@ def _register_sale_linked_entry(
             database.
         EntryDeductionNotFoundError: If that Sale never deducted this
             Product.
-        EntryExceedsReentryQuotaError: If ``quantity`` exceeds what has
-            not come back yet for that Sale and Product.
+        EntryCurrentGenerationSaleError: If the Sale's deduction of this
+            Product sits entirely in the generation in force, so there is
+            no prior-generation deduction this door may re-enter.
+        EntryExceedsReentryQuotaError: If ``quantity`` exceeds the units
+            still able to re-enter for that Sale and Product.
     """
     with transaction.atomic():
         level = _locked_active_level(product)
@@ -1082,7 +1110,12 @@ def _register_sale_linked_entry(
             raise EntrySaleNotFoundError(product.name, sale.pk)
         if not _lifecycle_movements(sale, product).exists():
             raise EntryDeductionNotFoundError(product.name, sale.pk)
-        quota = _not_yet_reentered_quantity(sale, product)
+        prior_deduction = _prior_generation_deduction(
+            sale, product, level.control_generation
+        )
+        if prior_deduction == 0:
+            raise EntryCurrentGenerationSaleError(product.name, sale.pk)
+        quota = _linked_entry_quota(sale, product, level.control_generation)
         if quantity > quota:
             raise EntryExceedsReentryQuotaError(product.name, quantity, quota)
         return _record_movement(
@@ -1097,45 +1130,98 @@ def _register_sale_linked_entry(
         )
 
 
-def _not_yet_reentered_quantity(sale: Sale, product: Product) -> int:
-    """Units of ``product`` sold from ``sale`` that have not come back yet (BR-031).
+def _current_generation(product: Product) -> int | None:
+    """Return the control generation in force for ``product``, if any.
 
-    ``historical deduction - prior linked reentries``: what that Sale took
-    out of this Product across *every* control generation it took part
-    in, minus the ``receipt`` rows that already brought some of it back
-    carrying the Sale as commercial origin. Both readings are
-    generation-wide on purpose: unlike ``pending_deduction`` - which is a
-    current-generation number by rule (BR-028), because a closed
-    generation's arithmetic must stay closed - this quota asks the whole
-    commercial history of that Sale and Product, which is the only
-    truthful measure of how much of it is still out in the world.
-
-    Nothing is clamped. A Sale whose edits left it with a non-positive
-    net deduction simply has an empty (or negative) quota, so every
-    attempt is refused rather than rounded up to a fiction.
-
-    Callers hold the Product's ``StockLevel`` row lock, so the reentries
-    this subtracts cannot land underneath them.
-
-    Args:
-        sale: The Sale the merchandise comes back from.
-        product: The Product being re-entered.
-
-    Returns:
-        Units still able to re-enter for that Sale and Product; zero when
-        everything already came back, negative when the Sale's
-        edits left more merchandise in the warehouse than it took out.
+    ``None`` means the Product has no ``StockLevel`` at all (it was never
+    counted), which every reader treats as "no generation to judge
+    against" rather than as generation zero.
     """
-    historical: int = (
-        _lifecycle_movements(sale, product).aggregate(total=Sum("delta"))["total"] or 0
+    return (
+        StockLevel.objects.filter(product=product)
+        .values_list("control_generation", flat=True)
+        .first()
     )
-    reentered: int = (
-        StockMovement.objects.filter(
-            sale=sale, product=product, kind=StockMovement.Kind.RECEIPT
-        ).aggregate(total=Sum("delta"))["total"]
-        or 0
+
+
+def _deduction_in_generation(sale: Sale, product: Product, generation: int) -> int:
+    """Return that Sale's net deduction of ``product`` in one generation.
+
+    The negated sum of the lifecycle kinds' deltas (``PENDING_DEDUCTION_KINDS``)
+    stamped with ``generation``: what the Sale took out of this Product and
+    has not given back through a ``sale_return`` inside that generation. It
+    is the shared arithmetic behind ``pending_deduction`` (generation in
+    force) and the prior-generation deduction (every earlier generation).
+    """
+    total = (
+        _lifecycle_movements(sale, product)
+        .filter(control_generation=generation)
+        .aggregate(total=Sum("delta"))["total"]
     )
-    return -historical - reentered
+    return -(total or 0)
+
+
+def _prior_generation_deduction(
+    sale: Sale, product: Product, current_generation: int
+) -> int:
+    """Return that Sale's net deduction of ``product`` in closed generations.
+
+    ``prior_deduction = -SUM(delta)`` over the Sale's lifecycle movements
+    stamped with a generation *earlier* than ``current_generation``. A
+    ``sale_return`` that landed while those generations were in force is
+    inside the sum, so it already reduced the net deduction: those units
+    came back then and cannot be counted as still out now. The linked
+    entry door consumes exactly this number (minus the reentries), never
+    the current generation's pending.
+    """
+    total = (
+        _lifecycle_movements(sale, product)
+        .filter(control_generation__lt=current_generation)
+        .aggregate(total=Sum("delta"))["total"]
+    )
+    return -(total or 0)
+
+
+def _reentered_quantity(sale: Sale, product: Product) -> int:
+    """Return the units already re-entered through ``receipt`` rows of that Sale.
+
+    Generation-wide on purpose: a linked entry is stamped with the
+    generation in force when it is written, and later generations must
+    keep counting it. Scoping it to the current generation would forget
+    an entry as soon as control closed and reopened, and the next entry
+    could re-enter the same units a second time.
+    """
+    total = StockMovement.objects.filter(
+        sale=sale, product=product, kind=StockMovement.Kind.RECEIPT
+    ).aggregate(total=Sum("delta"))["total"]
+    return total or 0
+
+
+def _linked_entry_quota(sale: Sale, product: Product, current_generation: int) -> int:
+    """Return the units a sale-linked entry may still re-enter.
+
+    Two ceilings, both enforced by this single number:
+
+    - ``prior_quota = prior_deduction - reentered``: only deductions from
+      *closed* generations that have not already walked back in. This is
+      what keeps the entry door from consuming the current generation's
+      pending, which belongs to ``record_sale_return``.
+    - ``outstanding = pending + prior_quota``: everything the Sale still
+      owes physically. A restocking edit in the current generation leaves
+      a negative pending, and without this ceiling the entry could bring
+      back more than the Sale still has out in the world.
+
+    The result is clamped at zero, so a negative quota (a Sale whose edits
+    left it owing nothing, or owing less than nothing) refuses every entry
+    instead of turning into a positive allowance.
+    """
+    prior_quota = _prior_generation_deduction(
+        sale, product, current_generation
+    ) - _reentered_quantity(sale, product)
+    outstanding = (
+        _deduction_in_generation(sale, product, current_generation) + prior_quota
+    )
+    return max(0, min(prior_quota, outstanding))
 
 
 def register_loss(
@@ -1241,7 +1327,7 @@ def _lifecycle_movements(sale: Sale, product: Product) -> QuerySet[StockMovement
     invariant): a ``receipt`` carrying the Sale as commercial origin is
     deliberately outside this queryset, so every reader of lifecycle
     participation - the pending-deduction seam, the writer's generation
-    guard, and the entry quota's historical deduction - shares one
+    guard, and the entry quota's prior-generation deduction - shares one
     definition instead of re-deriving it. The historical read keeps every
     generation (that deduction is all-generations by design), while the
     pending reads only the generation in force.
@@ -1272,6 +1358,11 @@ def pending_deduction(sale: Sale, product: Product) -> int:
     zero here: that history belongs to a generation that is over, and
     nothing that happens now may pretend otherwise.
 
+    This is the cap of ``record_sale_return`` and of nothing else: the
+    sale-linked entry door consumes ``sale_linked_entry_quota`` (the
+    closed-generation deduction, never this number), so the two doors
+    cannot spend the same units.
+
     A negative total is possible and meaningful: modifying a
     prior-generation Sale in the current one can restock merchandise
     (``sale_modification`` positive), which leaves the current generation
@@ -1293,19 +1384,50 @@ def pending_deduction(sale: Sale, product: Product) -> int:
         generation; zero when nothing was ever deducted for it, or when
         the Product has no ``StockLevel`` at all.
     """
-    current_generation = (
-        StockLevel.objects.filter(product=product)
-        .values_list("control_generation", flat=True)
-        .first()
-    )
+    current_generation = _current_generation(product)
     if current_generation is None:
         return 0
-    total = (
-        _lifecycle_movements(sale, product)
-        .filter(control_generation=current_generation)
-        .aggregate(total=Sum("delta"))["total"]
-    )
-    return -(total or 0)
+    return _deduction_in_generation(sale, product, current_generation)
+
+
+def sale_linked_entry_quota(sale: Sale, product: Product) -> int:
+    """Units the sale-linked entry door may still re-enter (BR-031).
+
+    The read seam for the second return door, mirroring
+    ``pending_deduction`` for the first: an entry against a Sale may bring
+    back only what that Sale deducted in *closed* generations and has not
+    already re-entered (``prior_quota``), additionally bounded by
+    everything the Sale still owes physically
+    (``outstanding = pending + prior_quota``). The result is
+    ``max(0, min(prior_quota, outstanding))``, so a negative pending (a
+    restocking edit in the current generation) narrows the entry instead
+    of widening it, and a Sale that owes nothing refuses every entry.
+
+    The value is the cap only: the entry service still distinguishes
+    ``prior_deduction == 0`` (a Sale whose deduction lives in the current
+    generation, refused with ``EntryCurrentGenerationSaleError``) from an
+    exhausted quota (``EntryExceedsReentryQuotaError``), because the two
+    are different business facts even though both leave zero units able
+    to enter.
+
+    Called from a writer it runs under the Product's locked
+    ``StockLevel``, so the generation and the reentries it reads cannot
+    move underneath the caller.
+
+    Args:
+        sale: The Sale the merchandise comes back from.
+        product: The Product being re-entered.
+
+    Returns:
+        Units still able to re-enter for that Sale and Product; zero when
+        the Product has no ``StockLevel``, when the Sale has no
+        closed-generation deduction, or when everything already came
+        back.
+    """
+    current_generation = _current_generation(product)
+    if current_generation is None:
+        return 0
+    return _linked_entry_quota(sale, product, current_generation)
 
 
 def _require_current_generation_deduction(
