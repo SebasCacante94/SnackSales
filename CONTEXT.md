@@ -91,12 +91,20 @@ Entrada inmutable del libro de existencias: cada cambio físico se registra una 
 _Avoid_: transacción de inventario, registro de stock
 
 **Control generation**:
-Ciclo de control de existencias de un Product: se abre con un conteo inicial (que puentea el saldo congelado) y se cierra al desactivar el control. El pendiente de devolución de una Venta se calcula únicamente con los movimientos de su generación vigente; una generación cerrada nunca se reabre ni se le agregan movimientos retroactivos.
+Ciclo de control de existencias de un Product: se abre con un conteo inicial (que puentea el saldo congelado) y se cierra al desactivar el control. El pendiente de devolución de una Venta se calcula únicamente con los movimientos de su generación vigente; una generación cerrada nunca se reabre ni se le agregan movimientos retroactivos. Las generaciones cerradas conservan la deducción anterior de la Venta, que es el cupo exclusivo de la entrada física ligada a ella.
 _Avoid_: generación (solo), versión de inventario
 
 **Physical return**:
 Reingreso físico de mercancía registrado como entrada (tipo `receipt`) del StockMovement. Cuando corresponde a una Venta de la generación vigente es una `sale_return` que consume el pendiente descontado de esa Venta. Cuando corresponde a una Venta de una generación anterior de control es exclusivamente una entrada física de la generación vigente que conserva la referencia comercial de la Venta de origen: nunca se cuenta como devolución de venta, no altera el pendiente de esa Venta ni permite doble contabilización. Anular una Venta no cierra esta puerta física: la devolución y el reingreso explícitos siguen disponibles para una Venta anulada y la operación de inventario nunca modifica esa Venta.
 _Avoid_: devolución automática, restock, reposición
+
+**Pending deduction**:
+Unidades de un Product que una Venta descontó en la generación de control vigente y todavía no devolvió: `pending = -SUM(delta)` sobre los movimientos de venta, modificación de venta y devolución de venta de esa Venta en la generación vigente. Es el cupo exclusivo de la devolución de venta (`record_sale_return`); una entrada física ligada a la Venta nunca lo consume. Puede ser negativo cuando una modificación de la generación vigente repuso más de lo descontado.
+_Avoid_: pendiente histórico (eso es la deducción anterior), saldo pendiente
+
+**Reentry quota**:
+Cupo exclusivo de la entrada física ligada a una Venta de una generación anterior: deducción neta de esa Venta en generaciones cerradas menos las unidades ya reingresadas mediante entradas ligadas a ella, acotado por lo que la Venta todavía adeuda físicamente (pendiente vigente más ese cupo), es decir `max(0, min(prior_quota, outstanding))`. Una Venta sin deducción neta anterior no tiene cupo de reingreso y su mercancía se devuelve con la devolución de venta; una Venta cuyo cupo ya se agotó lo informa como cupo agotado.
+_Avoid_: cupo de devolución (sin distinguir la puerta), pendiente
 
 **Stock count**:
 Reconteo físico de las unidades de un Product que ajusta el saldo a lo contado mediante un movimiento `count_adjustment` (delta con el signo físico; delta 0 cuando el conteo coincide con el saldo, guardado como evidencia de que alguien contó). Individual (`register_count`) o por lote (`register_batch_counts`): cada Product se procesa en su propia transacción y cada fila enviada se clasifica `applied`, `already_applied`, `conflict` o `error`; la etiqueta `operation_id` hace el reenvío idempotente por (operación, producto), de modo que un conteo repetido nunca se aplica dos veces.
@@ -234,4 +242,5 @@ _Avoid_: listado de productos, gestor de productos
 - Stock movements carry the sign of the physical change, not of the business event, and exist only within a control generation; sales made while control was inactive generate no movements, and reactivation requires a fresh physical count that bridges the frozen balance (ADR 0016).
 - Cancelling a Sale never restocks; a physical return of a current-generation Sale is explicit, audited, and capped at that Sale's pending deduction (ADR 0016).
 - A physical return linked to a Sale from a previous control generation is exclusively an entry of the current generation that keeps the commercial origin reference: it is never a sale_return, never alters that Sale's pending, and never double-counts (ADR 0016).
+- The two return doors have independent quotas: `record_sale_return` consumes only the pending of the current generation, and the linked entry consumes only the prior-generation reentry quota, capped by what the Sale still owes physically. Neither door may spend the other's units, in any order (ADR 0016, precision 2026-10).
 - Manual inventory writes require the Administrator's inventory catalog permissions; sale-derived movements ride on the existing sale permissions, and availability shown to the Vendor is informational - the server re-validates at confirmation (ADR 0016).
