@@ -97,6 +97,7 @@ from apps.inventory.services import (
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
+from apps.sales.services import cancel_sale
 from apps.sales.tests.factories import SaleFactory
 
 
@@ -1003,6 +1004,48 @@ class TestRegisterSaleLinkedEntry:
             product=product, kind=StockMovement.Kind.RECEIPT
         ).exists()
 
+    def test_sale_linked_entry_when_the_sale_is_cancelled_should_still_reenter(
+        self,
+    ) -> None:
+        """A cancelled prior-generation Sale still re-enters as a receipt.
+
+        Cancellation does not restock and does not close the physical
+        door: merchandise a closed generation deducted may still walk
+        back in, and it does so as a ``receipt`` of the generation in
+        force carrying the Sale as commercial origin - never as a
+        ``sale_return``, never touching that Sale's pending (FR-038 /
+        BR-029 / BR-031). The cancelled Sale is left exactly as it was.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _prior_generation_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        cancelled = cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.ERROR_AL_REGISTRAR,
+        )
+        movement = register_entry(
+            product,
+            quantity=6,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=administrator,
+            note="Devolución de ruta tras la anulación",
+            sale=cancelled,
+        )
+        assert movement.kind == StockMovement.Kind.RECEIPT
+        assert movement.delta == 6
+        assert movement.sale_id == sale.pk
+        assert movement.control_generation == 2
+        assert pending_deduction(sale, product) == 0
+        assert StockLevel.objects.get(product=product).quantity == 16
+        assert _ledger_sum(product) == 16
+        cancelled.refresh_from_db()
+        assert cancelled.status == Sale.Status.CANCELLED
+        assert cancelled.version == 2  # the cancellation only
+
     def test_sale_linked_entry_when_it_exceeds_the_not_yet_reentered_should_raise(
         self,
     ) -> None:
@@ -1859,6 +1902,41 @@ class TestRecordSaleReturn:
         assert not StockMovement.objects.filter(
             product=product, kind=StockMovement.Kind.SALE_RETURN
         ).exists()
+
+    def test_record_sale_return_when_the_sale_is_cancelled_should_still_restock(
+        self,
+    ) -> None:
+        """Cancelling restocks nothing; the explicit return still re-enters.
+
+        A cancelled Sale is read-only in the commercial domain, but its
+        merchandise is still physically with the customer, so the
+        Administrator may register the return later. The inventory
+        operation writes its own movement and audit row and leaves the
+        cancelled Sale untouched: cancelling restocks nothing (FR-038 /
+        BR-029), and returning does not un-cancel or edit the Sale.
+        """
+        product = ProductFactory()
+        administrator = _administrator()
+        vendor = _vendor()
+        sale, _level = _controlled_sale(
+            product, deducted=10, administrator=administrator, vendor=vendor
+        )
+        cancelled = cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.ERROR_AL_REGISTRAR,
+        )
+        movement = record_sale_return(
+            sale=cancelled, product=product, quantity=4, actor=administrator
+        )
+        assert movement.kind == StockMovement.Kind.SALE_RETURN
+        assert movement.delta == 4
+        assert movement.sale_id == sale.pk
+        assert StockLevel.objects.get(product=product).quantity == 14
+        assert _ledger_sum(product) == 14
+        cancelled.refresh_from_db()
+        assert cancelled.status == Sale.Status.CANCELLED
+        assert cancelled.version == 2  # the cancellation only
 
     def test_record_sale_return_when_control_was_never_activated_should_raise(
         self,
