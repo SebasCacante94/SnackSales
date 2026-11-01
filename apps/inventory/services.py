@@ -101,8 +101,9 @@ by ascending Product -> ReceiptSequence, ADR 0016); the per-product
 ``seq`` is therefore computed under that lock and cannot fork. The
 one case a lock cannot cover - two concurrent *first* activations, where
 no row exists to lock yet - is resolved by the one-to-one uniqueness on
-``(product)``, whose ``IntegrityError`` is translated to the same domain
-error a sequential double activation raises.
+``(product)``: the losing INSERT's SQLSTATE 23505 against exactly that
+rule is translated to the same domain error a sequential double
+activation raises, and any other integrity failure propagates as itself.
 """
 
 from __future__ import annotations
@@ -455,6 +456,37 @@ def _apply_manual_movement(
         )
 
 
+def _is_stock_level_product_uniqueness_violation(exc: IntegrityError) -> bool:
+    """Return whether ``exc`` is the ``StockLevel.product`` one-to-one tripping.
+
+    A concurrent *first* activation has no balance row to lock, so the
+    race is decided by the database: the loser's INSERT violates the
+    unique rule on ``inventory_stocklevel.product_id`` with SQLSTATE
+    ``23505``. Django's wrapper drops the code and the diagnostics, so
+    they are read from the original psycopg error (or the exception
+    itself). The rule is that table's only unique constraint - Django
+    emits it inline from the ``OneToOneField``, so PostgreSQL names it and
+    the name is not the codebase's to pin - which is why the diagnostics
+    are matched on the table rather than on a constraint name no migration
+    declares. Any other integrity error is a genuine bug and must keep
+    bubbling up instead of masquerading as an already-active control.
+
+    Args:
+        exc: The caught database exception.
+
+    Returns:
+        True only for the one-to-one unique violation on ``StockLevel``;
+        False for anything else.
+    """
+    for candidate in (exc, exc.__cause__):
+        if getattr(candidate, "sqlstate", None) != UNIQUE_VIOLATION_SQLSTATE:
+            continue
+        diagnostics = getattr(candidate, "diag", None)
+        if getattr(diagnostics, "table_name", None) == StockLevel._meta.db_table:
+            return True
+    return False
+
+
 def activate_stock_control(
     product: Product, *, count: int, actor: User | None = None
 ) -> StockLevel:
@@ -489,7 +521,8 @@ def activate_stock_control(
             activation never silently replaces a live balance (a recount
             is a counting operation, not an activation), and a concurrent
             first activation that trips the one-to-one uniqueness is
-            surfaced as this same error.
+            surfaced as this same error. Only that unique violation is
+            translated; any other integrity error propagates as itself.
     """
     _require_inventory_permission(actor, INVENTORY_CONFIGURE_CODENAME)
     _validate_count(count)
@@ -523,7 +556,9 @@ def activate_stock_control(
                         control_generation=generation,
                         is_active=True,
                     )
-            except IntegrityError:
+            except IntegrityError as exc:
+                if not _is_stock_level_product_uniqueness_violation(exc):
+                    raise
                 raise StockControlAlreadyActiveError(product.name) from None
         StockMovement.objects.create(
             product=product,

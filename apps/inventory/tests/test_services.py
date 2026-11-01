@@ -35,7 +35,9 @@ ships no factory for its models (see ``test_models.py``).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from threading import Barrier, Event, Thread
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -224,6 +226,33 @@ def _explode_balance_save(_self: StockLevel, *_args: object, **_kwargs: object) 
     raise IntegrityError("balance write refused")
 
 
+class _FakePsycopgError(Exception):
+    """Stand-in for a psycopg error carrying the two fields the guard reads.
+
+    A real ``psycopg.errors`` instance cannot be given a chosen table - its
+    diagnostics are filled by libpq when the statement actually fails - so
+    the "not this constraint" cases are driven by this minimal stand-in.
+    The guard must read only ``sqlstate`` and ``diag.table_name``, which is
+    exactly what it sees here.
+    """
+
+    def __init__(self, *, sqlstate: str, table_name: str) -> None:
+        super().__init__(f"{sqlstate} reported on {table_name}")
+        self.sqlstate = sqlstate
+        self.diag = SimpleNamespace(table_name=table_name)
+
+
+def _explode_stock_level_save(sqlstate: str, table_name: str) -> Callable[..., None]:
+    """Stand in for the balance insert, failing with a chosen database error."""
+
+    def explode(_self: StockLevel, *_args: object, **_kwargs: object) -> None:
+        raise IntegrityError("balance insert refused") from _FakePsycopgError(
+            sqlstate=sqlstate, table_name=table_name
+        )
+
+    return explode
+
+
 def _controlled_sale(
     product: Product, *, deducted: int, administrator: User, vendor: User
 ) -> tuple[Sale, StockLevel]:
@@ -369,22 +398,6 @@ class TestActivateStockControl:
         assert level.quantity == 40
         assert StockMovement.objects.filter(product=product).count() == 1
 
-    def test_activate_when_a_concurrent_first_activation_landed_should_raise(
-        self,
-    ) -> None:
-        """A row inserted past the pre-check still trips the one-to-one guard.
-
-        The re-read below emulates the interleaving where two first
-        activations both observe "no balance yet": the second insert trips
-        the database's one-to-one uniqueness and is surfaced as the same
-        domain error a sequential double activation produces, never as a
-        raw ``IntegrityError``.
-        """
-        product = ProductFactory()
-        StockLevel.objects.create(product=product, quantity=7)
-        with pytest.raises(StockControlAlreadyActiveError):
-            activate_stock_control(product, count=5, actor=_administrator())
-
     def test_activate_when_it_succeeds_should_emit_the_audit_row_atomically(
         self,
     ) -> None:
@@ -412,6 +425,129 @@ class TestActivateStockControl:
             activate_stock_control(product, count=40, actor=_administrator())
         assert not StockLevel.objects.filter(product=product).exists()
         assert not StockMovement.objects.filter(product=product).exists()
+
+
+@pytest.mark.django_db
+class TestActivateStockControlIntegrityErrors:
+    """Only the one-to-one uniqueness is translated to "already active".
+
+    A concurrent first activation is the one race no row lock can decide,
+    so the database's unique rule on ``StockLevel.product`` is the arbiter
+    and its SQLSTATE 23505 is the one failure that means "someone else
+    opened the control first". Every other integrity failure - another
+    code, or a unique violation on another table - is a genuine bug and
+    must surface as itself instead of being laundered into a misleading
+    "already active".
+    """
+
+    def test_activate_when_the_insert_fails_on_another_integrity_rule_should_propagate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A foreign-key failure is not an activation already active."""
+        product = ProductFactory()
+        monkeypatch.setattr(
+            StockLevel,
+            "save",
+            _explode_stock_level_save("23503", StockLevel._meta.db_table),
+        )
+        with pytest.raises(IntegrityError):
+            activate_stock_control(product, count=40, actor=_administrator())
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+
+    def test_activate_when_a_unique_violation_lands_on_another_table_should_propagate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SQLSTATE 23505 alone is not enough: the table must be the balance's."""
+        product = ProductFactory()
+        monkeypatch.setattr(
+            StockLevel,
+            "save",
+            _explode_stock_level_save("23505", "some_other_table"),
+        )
+        with pytest.raises(IntegrityError):
+            activate_stock_control(product, count=40, actor=_administrator())
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestActivateStockControlConcurrency:
+    """Two racing first activations: exactly one opens the generation.
+
+    With no balance row to lock yet, the race is decided by the database's
+    unique rule on ``StockLevel.product``. Each worker runs on its own
+    connection (``transaction=True``), mirroring the sale-return race, and
+    the insert gate forces both attempts past the "no balance yet"
+    pre-check before either INSERT reaches PostgreSQL - so the losing
+    INSERT, not the pre-check, is what gets exercised. The loser must see
+    the domain error (never a raw ``IntegrityError``), the winner must
+    leave exactly one ``initial`` movement, and the balance must equal the
+    count and the ledger sum.
+    """
+
+    def test_racing_first_activations_should_let_exactly_one_win(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exactly one activation lands; the other is refused whole."""
+        sync_permission_catalog()
+        administrator = _administrator()
+        product = ProductFactory(name="Papas Limón")
+
+        inserts_at_the_gate = Barrier(2)
+        real_save = StockLevel.save
+
+        def save_behind_the_gate(level: StockLevel, *args: Any, **kwargs: Any) -> None:
+            inserts_at_the_gate.wait(timeout=60)
+            real_save(level, *args, **kwargs)
+
+        monkeypatch.setattr(StockLevel, "save", save_behind_the_gate)
+
+        barrier = Barrier(2)
+        accepted: list[int] = []
+        rejected: list[StockControlAlreadyActiveError] = []
+        unexpected: list[BaseException] = []
+
+        def attempt() -> None:
+            connections.close_all()
+            try:
+                barrier.wait()
+                activate_stock_control(product, count=40, actor=administrator)
+                accepted.append(1)
+            except StockControlAlreadyActiveError as exc:
+                rejected.append(exc)
+            except BaseException as exc:  # pragma: no cover - unexpected
+                unexpected.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [Thread(target=attempt), Thread(target=attempt)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not unexpected, f"unexpected failure (deadlock?): {unexpected}"
+        assert not any(thread.is_alive() for thread in threads)
+        assert len(accepted) == 1, "exactly one activation may open the generation"
+        assert len(rejected) == 1, "the loser must be refused, not merged"
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 40
+        assert level.control_generation == 1
+        assert level.is_active is True
+        assert _ledger_sum(product) == 40
+        assert list(
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.INITIAL
+            ).values_list("delta", flat=True)
+        ) == [40]
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.STOCK_CONTROL_ACTIVATED,
+                entity_id=product.pk,
+            ).count()
+            == 1
+        )
 
 
 @pytest.mark.django_db
