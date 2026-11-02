@@ -112,6 +112,9 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
     ),
     NavItem("products.view", "Productos", "products:admin_list", "cube", "CATÁLOGO"),
     NavItem(
+        "inventory.view", "Inventario", "inventory:stocks", "archive-box", "CATÁLOGO"
+    ),
+    NavItem(
         "price_lists.view",
         "Listas de precios",
         "pricing:admin_list",

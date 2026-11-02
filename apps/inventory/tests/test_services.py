@@ -84,6 +84,7 @@ from apps.inventory.models import (
 from apps.inventory.services import (
     BatchCountResult,
     ConsistencyCheckResult,
+    StockState,
     activate_stock_control,
     adjust_stock_for_sale_modification,
     check_stock_consistency,
@@ -99,6 +100,8 @@ from apps.inventory.services import (
     register_loss,
     repair_stock_balance,
     sale_linked_entry_quota,
+    stock_state,
+    with_stock_state,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -4071,3 +4074,126 @@ class TestCheckStockConsistencyConcurrency:
         assert AuditLog.objects.filter(
             action=AuditLog.Action.STOCK_INTEGRITY_CHECKED, entity_id=product.pk
         ).exists()
+
+
+#: ``(quantity, min_level, is_control_active, expected state)`` over the whole
+#: value matrix the parity must survive: no balance row at all, a frozen row
+#: (control deactivated), a controlled zero, a zero minimum, a quantity at and
+#: below the minimum and one above it. A ``None`` quantity means "the Product
+#: has no ``StockLevel`` row"; every other cell is opened through the
+#: activation seam, so the ledger keeps explaining the balance classified.
+_STOCK_STATE_MATRIX: tuple[tuple[int | None, int | None, bool, StockState], ...] = (
+    (None, None, False, StockState.UNCONTROLLED),
+    (5, 3, False, StockState.UNCONTROLLED),
+    (0, 0, False, StockState.UNCONTROLLED),
+    (0, 0, True, StockState.OUT_OF_STOCK),
+    (0, 5, True, StockState.OUT_OF_STOCK),
+    (1, 1, True, StockState.LOW),
+    (5, 5, True, StockState.LOW),
+    (5, 10, True, StockState.LOW),
+    (1, 0, True, StockState.NORMAL),
+    (5, 0, True, StockState.NORMAL),
+    (10, 5, True, StockState.NORMAL),
+)
+
+
+class TestStockStatePredicate:
+    """The one stock-state vocabulary, decided by the pure predicate.
+
+    ``uncontrolled`` is a fact about the *control*, never about the
+    quantity: it short-circuits on the control flag, so an absent balance
+    and a frozen zero both stay "Sin control" and never "Agotado" (FR-044,
+    BR-034). ``min_level == 0`` means "never warn", so only a controlled
+    zero reports ``out_of_stock``.
+    """
+
+    @pytest.mark.parametrize(
+        ("quantity", "min_level", "is_control_active", "expected"),
+        _STOCK_STATE_MATRIX,
+        ids=[
+            f"{quantity}-{min_level}-{'active' if active else 'inactive'}"
+            for quantity, min_level, active, _ in _STOCK_STATE_MATRIX
+        ],
+    )
+    def test_predicate_should_classify_the_value_matrix(
+        self,
+        quantity: int | None,
+        min_level: int | None,
+        is_control_active: bool,
+        expected: StockState,
+    ) -> None:
+        assert (
+            stock_state(quantity, min_level, is_control_active=is_control_active)
+            == expected
+        )
+
+    def test_predicate_when_control_is_inactive_should_ignore_a_frozen_zero(
+        self,
+    ) -> None:
+        """A deactivated balance of zero is unknown stock, not sold-out stock."""
+        assert stock_state(0, 0, is_control_active=False) is StockState.UNCONTROLLED
+
+
+@pytest.mark.django_db
+class TestStockStateAnnotation:
+    """``with_stock_state`` classifies in SQL exactly as the predicate does.
+
+    Lists, chip counters, the badge and the dashboard filter and count in
+    the database, so the annotation is the same rule rather than a second
+    reading of it - which is what the parity matrix below proves.
+    """
+
+    def _controlled(
+        self,
+        quantity: int | None,
+        min_level: int | None,
+        *,
+        is_active: bool,
+        administrator: User,
+    ) -> Product:
+        """Return a Product whose balance row carries exactly the given values.
+
+        The balance is opened through the activation seam, so the ledger
+        keeps explaining it; only ``min_level`` is written directly,
+        because no service owns that column until ``set_minimum_level``
+        lands. A ``None`` quantity returns an uncontrolled Product with no
+        balance row at all.
+        """
+        product = cast(Product, ProductFactory())
+        if quantity is None:
+            return product
+        activate_stock_control(product, count=quantity, actor=administrator)
+        StockLevel.objects.filter(product=product).update(min_level=min_level or 0)
+        if not is_active:
+            deactivate_stock_control(product, actor=administrator)
+        return product
+
+    def test_annotation_should_agree_with_the_predicate_over_the_value_matrix(
+        self,
+    ) -> None:
+        administrator = _administrator()
+        cells = [
+            (
+                self._controlled(
+                    quantity,
+                    min_level,
+                    is_active=control_active,
+                    administrator=administrator,
+                ),
+                quantity,
+                min_level,
+                control_active,
+            )
+            for quantity, min_level, control_active, _ in _STOCK_STATE_MATRIX
+        ]
+        annotated = {
+            product.pk: StockState(product.stock_state)
+            for product in with_stock_state(
+                Product.objects.filter(pk__in=[product.pk for product, *_ in cells])
+            )
+        }
+
+        for product, quantity, min_level, control_active in cells:
+            assert annotated[product.pk] == stock_state(
+                quantity, min_level, is_control_active=control_active
+            ), f"the annotation and the predicate disagree for {product.name}"

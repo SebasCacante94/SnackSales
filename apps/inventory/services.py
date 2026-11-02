@@ -13,7 +13,9 @@ capped by ``pending_deduction``) and the counting door (``register_count``
 individually, ``register_batch_counts`` coordinating a shelf walk); the
 ledger's read side is the consistency door (``check_stock_consistency``
 classifying, ``repair_stock_balance`` recomputing a divergent balance),
-and every one of them follows the same three disciplines:
+and ``stock_state`` holds the single classification - predicate and SQL
+annotation - every surface renders (FR-044). The writers among them
+follow the same three disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -124,8 +126,19 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import Max, QuerySet, Sum
+from django.db import IntegrityError, OperationalError, connection, models, transaction
+from django.db.models import (
+    Case,
+    CharField,
+    F,
+    IntegerField,
+    Max,
+    Q,
+    QuerySet,
+    Sum,
+    Value,
+    When,
+)
 
 from apps.accounts.models import User
 from apps.accounts.permissions import has_permission
@@ -218,6 +231,119 @@ STOCK_QUANTITY_FIELD = "stock_quantity"
 #: precedent of ``permission.<codename>`` on permission changes. The
 #: before/after values carry the stored balance and the ledger sum.
 STOCK_INTEGRITY_FIELD = "stock_integrity"
+
+
+class StockState(models.TextChoices):
+    """The single stock-state vocabulary every surface classifies with (FR-044).
+
+    Four values, decided once here and reused by the Existencias list, its
+    chip counters, the sidebar badge, the dashboard counters and the Vendor
+    availability, so no surface ever invents its own comparison between a
+    quantity and a minimum. ``UNCONTROLLED`` is a fact about the *control*
+    and never about the quantity: it covers both "the Product never had a
+    balance row" and "the row exists with control deactivated" (the frozen
+    balance stays readable but is unknown as stock), which is why a Product
+    without active control is never ``out_of_stock``. The Spanish labels
+    travel with the values, so a screen renders the very words the domain
+    decides with.
+    """
+
+    UNCONTROLLED = "uncontrolled", "Sin control"
+    OUT_OF_STOCK = "out_of_stock", "Agotado"
+    LOW = "low", "Existencia baja"
+    NORMAL = "normal", "Normal"
+
+
+def stock_state(
+    quantity: int | None,
+    min_level: int | None,
+    *,
+    is_control_active: bool,
+) -> StockState:
+    """Classify one balance - the definition every surface reuses.
+
+    The control flag is evaluated first and short-circuits, so an absent
+    balance is never read as a zero balance: "no control" and "out of
+    stock" stay different facts wherever they are rendered. A minimum of
+    ``0`` (or none at all) never warns - only a controlled zero reports
+    ``out_of_stock`` - and a quantity at or below a positive minimum is
+    ``low``.
+
+    Args:
+        quantity: The balance in whole units, or None when the Product has
+            no balance row.
+        min_level: The configured minimum, or None when the Product has no
+            balance row.
+        is_control_active: The control flag (``StockLevel.is_active``) of
+            the balance row; False also means "no row at all".
+
+    Returns:
+        The state of that balance, one of the four vocabulary values.
+    """
+    if not is_control_active:
+        return StockState.UNCONTROLLED
+    if quantity == 0:
+        return StockState.OUT_OF_STOCK
+    if (
+        quantity is not None
+        and min_level is not None
+        and min_level > 0
+        and quantity <= min_level
+    ):
+        return StockState.LOW
+    return StockState.NORMAL
+
+
+def with_stock_state(queryset: QuerySet[Product]) -> QuerySet[Product]:
+    """Annotate the same classification in SQL, plus its attention rank.
+
+    Lists, chip counters, the badge and the dashboard must count and
+    filter states in the database instead of loading every Product to
+    classify it in Python, so this annotation is the SQL twin of
+    :func:`stock_state`: the two agree by construction and by the parity
+    matrix in ``apps/inventory/tests/test_services.py``. The control flag
+    is again evaluated first (``stock_level`` is left-joined, so "no row"
+    and "row deactivated" annotate identically), and ``min_level == 0``
+    can never yield ``low`` because the threshold guard excludes it
+    explicitly rather than relying on the ordering of the branches.
+
+    ``stock_state_rank`` orders by attention - out of stock first, then
+    low, then normal, then uncontrolled - deriving that order from the
+    state instead of restating the classification, so the two cannot
+    drift. It is a companion of the state, not a second vocabulary: it is
+    not part of the public read API and only a list's ordering consumes
+    it.
+
+    Args:
+        queryset: The Product queryset to annotate.
+
+    Returns:
+        The same queryset with ``stock_state`` and ``stock_state_rank``
+        annotated.
+    """
+    classified = queryset.annotate(
+        stock_state=Case(
+            When(stock_level__isnull=True, then=Value(StockState.UNCONTROLLED)),
+            When(stock_level__is_active=False, then=Value(StockState.UNCONTROLLED)),
+            When(stock_level__quantity=0, then=Value(StockState.OUT_OF_STOCK)),
+            When(
+                Q(stock_level__min_level__gt=0)
+                & Q(stock_level__quantity__lte=F("stock_level__min_level")),
+                then=Value(StockState.LOW),
+            ),
+            default=Value(StockState.NORMAL),
+            output_field=CharField(),
+        )
+    )
+    return classified.annotate(
+        stock_state_rank=Case(
+            When(stock_state=StockState.OUT_OF_STOCK, then=Value(0)),
+            When(stock_state=StockState.LOW, then=Value(1)),
+            When(stock_state=StockState.NORMAL, then=Value(2)),
+            When(stock_state=StockState.UNCONTROLLED, then=Value(3)),
+            output_field=IntegerField(),
+        )
+    )
 
 
 def _require_inventory_permission(actor: User | None, codename: str) -> None:

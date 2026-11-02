@@ -227,6 +227,24 @@ class TestNavItemFields:
 
         assert labels["Productos"] == "products:admin_list"
 
+    def test_sidebar_inventario_points_to_stock_list(self) -> None:
+        """The Existencias list is a shell screen (inventory-admin ticket 01)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Inventario"] == "inventory:stocks"
+
+    def test_sidebar_inventario_sits_right_after_productos(self) -> None:
+        """Inventario joins CATÁLOGO where the spec places it (ticket 01)."""
+        items = list(SIDEBAR_ADMIN_NAV)
+        inventario = next(item for item in items if item.label == "Inventario")
+
+        assert inventario.category == "CATÁLOGO"
+        assert (
+            items.index(inventario)
+            == items.index(next(item for item in items if item.label == "Productos"))
+            + 1
+        )
+
     def test_sidebar_listas_de_precios_points_to_admin_list(self) -> None:
         """Price-list management moves into the shell (ADR 0009)."""
         labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
@@ -264,6 +282,7 @@ class TestSidebarGroups:
             "Dashboard",
             "Ventas",
             "Productos",
+            "Inventario",
             "Listas de precios",
             "Clientes",
             "Usuarios",
@@ -406,7 +425,9 @@ class TestSidebarGroups:
         assert labels == ["Nueva venta", "Mis ventas", "Cartera de clientes"]
 
     def test_empty_category_is_dropped(self, administrador: User) -> None:
-        for codename in ("products.view", "price_lists.view"):
+        # Every CATÁLOGO item must go, not just two of them: the category
+        # survives the inventory entry until that one is revoked too.
+        for codename in ("products.view", "price_lists.view", "inventory.view"):
             UserPermissionOverride.objects.create(
                 user=administrador,
                 permission=Permission.objects.get(codename=codename),
@@ -416,6 +437,26 @@ class TestSidebarGroups:
 
         labels = [g.label for g in groups]
         assert "CATÁLOGO" not in labels
+
+    def test_inventario_hides_when_inventory_view_is_revoked(
+        self, administrador: User
+    ) -> None:
+        """The item follows the effective permission, like every other one.
+
+        Navigation is not a security boundary, but an item that stays visible
+        after its permission was revoked would send the Administrator to a
+        403. ``inventory.view`` is revoked the same way as the others: a
+        standing override, which beats the group grant (BR-010).
+        """
+        UserPermissionOverride.objects.create(
+            user=administrador,
+            permission=Permission.objects.get(codename="inventory.view"),
+        )
+
+        labels = self._flatten(sidebar_groups_for(administrador))
+
+        assert "Inventario" not in labels
+        assert "Productos" in labels
 
     def test_superuser_gets_full_sidebar(self) -> None:
         groups = sidebar_groups_for(AdminFactory())

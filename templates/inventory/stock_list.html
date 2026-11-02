@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% load units %}
+
+{% comment %}
+  Existencias (ticket 01): the Administrator's stock list. One row per
+  Product, never one per StockLevel, and every number on this screen comes
+  from the server's classification - the template never compares a quantity
+  against a minimum and never decides a state.
+
+  The chips and the pagination are plain GET links and therefore ride the
+  shell's boosted navigation (hx-select="#main-content"): they must NOT grow
+  an hx-select of their own, because a page-level response filtered by one
+  would be swallowed by that boost. The search field is the one place that
+  swaps a fragment instead (#stock-results), with its own explicit hx-select,
+  so typing keeps focus. The chip counters live inside that swapped region
+  because they move with the search, while the form carrying the active chip
+  stays outside it and is refreshed by the boosted navigation a chip click
+  performs.
+{% endcomment %}
+
+{% block title %}Existencias - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-6xl mx-auto space-y-4">
+    {# Header #}
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Existencias</h2>
+      <p class="text-sm text-gray-500">
+        Existencia física de cada producto, con su estado y su último movimiento.
+      </p>
+    </div>
+
+    {% if rows or has_active_filter %}
+      {% comment %}
+        Live search: it swaps only #stock-results so the input keeps focus,
+        while hx-push-url moves the URL. The form never carries a ``page``
+        field, so any filter or search change lands back on page 1, and it
+        does carry the active chip so a JS-less submit keeps it.
+      {% endcomment %}
+      <form method="get" action="{{ search_url }}" role="search">
+        {% if state != "unknown" %}
+          <input type="hidden" name="state" value="{{ state }}">
+        {% endif %}
+        <input type="search" name="q" value="{{ q }}"
+               placeholder="Buscar por nombre o código"
+               autocomplete="off"
+               aria-label="Buscar productos por nombre o código"
+               class="w-full rounded border border-gray-300 px-3 py-2 text-sm"
+               hx-get="{{ search_url }}"
+               hx-trigger="input changed delay:300ms"
+               hx-include="closest form"
+               hx-target="#stock-results"
+               hx-select="#stock-results"
+               hx-swap="outerHTML"
+               hx-push-url="true">
+      </form>
+
+      {# Results: chips, table and pagination live in the swapped region #}
+      <section id="stock-results" aria-live="polite" class="space-y-4">
+        {% comment %}
+          The counters are computed on the same base queryset the rows come
+          from, under the active search, so a chip always shows the number of
+          rows its own filter would return.
+        {% endcomment %}
+        <nav aria-label="Filtrar por estado" class="flex flex-wrap gap-2">
+          {% for chip in chips %}
+            {% if chip.is_active %}
+              <span aria-current="true"
+                    class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+                {{ chip.label }} ({{ chip.count }})
+              </span>
+            {% else %}
+              <a href="{{ chip.url }}"
+                 class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                {{ chip.label }} ({{ chip.count }})
+              </a>
+            {% endif %}
+          {% endfor %}
+        </nav>
+
+        {% if rows %}
+          {# Results table #}
+          <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+            <table class="min-w-full text-sm">
+              <thead>
+                <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                  <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Existencia</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Mínimo</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Estado</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Último movimiento</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in rows %}
+                  {# A commercially inactive product keeps its stock visible #}
+                  <tr class="border-b border-gray-100 last:border-0{% if not row.product.is_active %} opacity-60{% endif %}">
+                    <td class="px-3 py-2 text-gray-900">
+                      <span class="font-medium">{{ row.product.name }}</span>
+                      {% if row.product.code %}
+                        <span class="block text-xs text-gray-500">{{ row.product.code }}</span>
+                      {% endif %}
+                    </td>
+                    {# ``units`` renders the em dash where the domain has no number #}
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.balance|units }}</td>
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.min_level|units }}</td>
+                    <td class="px-3 py-2 whitespace-nowrap">
+                      {% if row.state == "out_of_stock" %}
+                        <span class="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ row.state_label }}</span>
+                      {% elif row.state == "low" %}
+                        <span class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ row.state_label }}</span>
+                      {% elif row.state == "normal" %}
+                        <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ row.state_label }}</span>
+                      {% else %}
+                        <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">{{ row.state_label }}</span>
+                      {% endif %}
+                      {% if not row.product.is_active %}
+                        <span class="ml-1 inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Producto inactivo</span>
+                      {% endif %}
+                    </td>
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">
+                      {% if row.last_movement %}
+                        {{ row.last_movement|date:"d/m/Y H:i" }}
+                      {% else %}
+                        —
+                      {% endif %}
+                    </td>
+                    {# Acciones is born empty: its operations land in later tickets #}
+                    <td class="px-3 py-2 whitespace-nowrap"></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          {% if page_obj.paginator.num_pages > 1 %}
+            <nav aria-label="Paginación" class="flex items-center justify-between">
+              {% if previous_url %}
+                <a href="{{ previous_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Anterior
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+              {% endif %}
+
+              <div class="flex items-center gap-1">
+                {% for link in page_links %}
+                  {% if link.is_ellipsis %}
+                    <span class="px-2 text-gray-400">...</span>
+                  {% elif link.is_current %}
+                    <span aria-current="page"
+                          class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                  {% else %}
+                    <a href="{{ link.href }}"
+                       class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                  {% endif %}
+                {% endfor %}
+              </div>
+
+              {% if next_url %}
+                <a href="{{ next_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Siguiente
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+              {% endif %}
+            </nav>
+          {% endif %}
+        {% else %}
+          {% comment %}
+            The filter or the search matched nothing. There is no way for an
+            unfiltered, searched-free page to be empty without the catalog
+            being empty, and that case never reaches this branch, so this
+            reply never mislabels a fresh install.
+          {% endcomment %}
+          <div id="stock-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+            <p class="text-gray-600">No hay productos que coincidan con el filtro.</p>
+            <a href="{{ search_url }}"
+               class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Limpiar filtro
+            </a>
+          </div>
+        {% endif %}
+      </section>
+    {% else %}
+      {# Empty catalog: no search box or chips over a catalog that cannot answer them #}
+      <div id="stock-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+        <p class="text-gray-600">Todavía no hay productos registrados.</p>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}
