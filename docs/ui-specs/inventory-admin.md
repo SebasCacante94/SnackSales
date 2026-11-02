@@ -1,0 +1,678 @@
+# UI Spec: Inventario (Administrador) y disponibilidad del Vendedor
+
+Status: **specified - pending product-owner review; not implemented.** This is
+the interface and interaction specification of the Administrator inventory
+module (Existencias, Movimientos, entradas, mermas, correcciones, conteos,
+mínimo por producto, integridad y alertas) plus the Vendor-side availability
+information in the sale flow. The functional decisions were approved with the
+product owner over 2026-11 in two interview rounds, but **this consolidated
+version is still pending the product owner's final review**; the domain
+decisions it depends on are recorded as dated amendments in `docs/PRD.md`
+(FR-043, BR-034), `docs/spec-mvp.md` and
+`docs/adr/0016-inventory-stock-control.md`.
+
+**No implementation is authorized by this document.** It authorizes writing and
+reviewing the spec only: services, migrations, views, forms, templates, URLconf
+and tests remain pending an explicit, separate instruction, and this revision
+does not grant it. Every section below states whether the behavior is already
+backed by shipped domain code or depends on an approved-but-unbuilt service (see
+"Domain dependencies").
+
+The referent domain design is ADR 0016 (balance + immutable ledger, control
+generations, movement kinds). This spec never restates a domain rule as a UI
+rule: the server is the authority, and the screen only presents a verdict the
+services already produced.
+
+## Scope
+
+In scope (v1):
+
+- **Existencias** (`inventory.stocks`): the Administrator's stock list, with
+  per-product state, filters and row actions.
+- **Movimientos** (`inventory.movements`): read-only movement history with
+  filters.
+- **Configurar mínimo**: per-product minimum, inside the row expansion.
+- **Conteo** (`inventory.count`) and **Conteo masivo**
+  (`inventory.batch_count`).
+- **Activar control** (`inventory.activate`) and **Desactivar control**.
+- **Historial de existencias** (`inventory.history`): the Movimientos page
+  filtered by one product.
+- **Integridad**: per-product consistency check and the explicit repair path.
+- **Alertas**: sidebar badge, dashboard counters and operation toasts.
+- **Vendor availability**: informational, in the sale flow only.
+
+Out of scope (v1, decided):
+
+- Both explicit return doors (`record_sale_return` and
+  `register_entry(origin="sale_return")`): no screen and no form. Movements
+  still **render** `sale_return` and `receipt` rows when they exist.
+- Inventory export, movement editing or deletion, stock by location/vehicle/
+  vendor, reservations, demand forecasting, email/WhatsApp notifications,
+  polling, WebSockets, product expiry dates, a bulk/global integrity check.
+- Any change to `products:list` (the Vendor's read-only catalog).
+- A seventh dashboard module card (the inventory counters are the link).
+
+## Navigation and routes
+
+- Sidebar entry **Inventario** in the **CATÁLOGO** group, immediately after
+  "Productos", gated by `inventory.view` (`SIDEBAR_ADMIN_NAV` in
+  `apps/accounts/navigation.py`; no new category is introduced).
+- The entry opens **Existencias**. From its header there are links to
+  **Movimientos** and to **Conteo masivo**.
+- Every page extends `templates/base.html` (Application Shell, ADR 0006),
+  declares `active_nav` (the inventory item) and sets `data-page-title` on its
+  `<main>`. HTMX navigates within the shell through the existing
+  `hx-select="#main-content"` mechanism.
+- No tabs, no side panels, no client-side routing, no second shell.
+- Proposed URL names (namespaced, resource oriented):
+  `inventory:stocks`, `inventory:movements`, `inventory:count`,
+  `inventory:batch_count`, `inventory:activate`, `inventory:history`.
+  Row expansions are fragment endpoints on the same resources (see "Row
+  expansion").
+- The confirmation dialog is the shared `templates/components/status_modal.html`
+  rendered once by the shell. Screens never include it, never pass a
+  show-modal flag, and never use `hx-confirm` or `window.confirm`.
+
+## Stock state (single definition)
+
+The state of a product is one closed vocabulary, defined once in the domain
+(`apps/inventory/services.py`, to be added) and reused by every surface:
+
+| State | Condition |
+|---|---|
+| `uncontrolled` | stock control is not active: **no `StockLevel` row exists** for the product, **or** the row exists with `is_active == False` (control deactivated; the row is frozen, never deleted) |
+| `out_of_stock` | control active and `quantity == 0` |
+| `low` | control active and `0 < quantity <= min_level` |
+| `normal` | control active and `quantity > min_level` |
+
+- **What "uncontrolled" means at the row level.** The domain has no separate
+  "tracked" flag: `StockLevel.is_active` *is* the control flag (there is no
+  `is_tracked` field). So `uncontrolled` covers exactly two situations - the
+  product never had its control activated (no row), and the product whose
+  control was deactivated (row present, `is_active = False`, balance frozen and
+  readable). Both are the same state for every surface: `Sin control`, an empty
+  balance in the list, no alert, no counter, no Vendor availability. The frozen
+  row still carries `quantity`, `min_level`, `control_generation` and its
+  movement history, which is why `Historial` and `Activar control` stay
+  available while counting, entry, loss, correction, minimum and integrity do
+  not.
+- The pure predicate receives the control flag explicitly:
+  `stock_state(quantity: int | None, min_level: int | None, *, is_control_active: bool)`.
+  It never infers `uncontrolled` from `quantity == 0`; the control flag is
+  evaluated **first** and short-circuits, so an absent balance is not a zero
+  balance.
+- `min_level == 0` can never produce `low` (with `quantity > 0` it is always
+  `normal`). Only `quantity == 0` reports `out_of_stock`.
+- `with_stock_state(queryset)` annotates the same classification in SQL
+  (`Case/When` over the joined `StockLevel`), so lists, chip counters, the badge
+  and the dashboard filter and count in the database. Both paths must agree: a
+  test asserts parity over a value matrix, including `min_level == 0`, `0`, and
+  uncontrolled products.
+- **Templates never compute a state or compare a quantity against a minimum.**
+  They render the state the annotation or the service produced.
+- **Uncontrolled is not out of stock.** A product without active control shows
+  `Sin control` and an empty balance; it is never counted as agotado, never
+  alerts, and never appears as unavailable in the sale flow.
+- Counter scope (badge, dashboard, chips of alert): products with control
+  active **and** `Product.is_active` true, in `out_of_stock` or `low`. A
+  commercially inactive product keeps its state in the table but never enters a
+  counter, the badge, an alert or the Vendor availability. The dashboard note
+  **"N productos con control activo"** uses that same scope, so it counts only
+  controlled **catalog-active** products and never a commercially inactive one -
+  otherwise the note would describe a population larger than the one the two
+  alert counters are drawn from. A commercially inactive product with control
+  active therefore appears in Existencias (dimmed, chip `Producto inactivo`) and
+  in no counter anywhere.
+
+## Existencias (`inventory.stocks`)
+
+Page title: **Existencias**.
+
+### Columns
+
+| Column | Content |
+|---|---|
+| Producto | Name, with the optional `code` as a secondary line |
+| Existencia | Balance in whole units, `1.250` format; `—` when uncontrolled |
+| Mínimo | `min_level` in the same format; `—` when uncontrolled |
+| Estado | Chip: Agotado / Existencia baja / Normal / Sin control |
+| Último movimiento | `MAX(StockMovement.created_at)` of the product, local time, `dd/mm/aaaa hh:mm`; `—` with no movements |
+| Acciones | See "Row actions" |
+
+- The column is **"Último movimiento"**, not "Última actualización": the value
+  comes from the ledger and does not cover configuration changes (minimum,
+  control activation/deactivation).
+- `Último movimiento` is resolved with **one correlated aggregate in the list
+  queryset** (`Subquery(Max("movements__created_at"))` or equivalent), never a
+  query per row.
+- Quantities are integers with a dot thousands separator (`1.250`), never
+  decimals and never currency symbols. A delta is rendered with its ASCII sign
+  (`+12`, `-3`, `0`).
+
+### Composition
+
+- **All products appear**, including those without control (`Sin control`, empty
+  balance) and commercially inactive ones. A commercial inactive product is
+  dimmed and carries the chip **Producto inactivo** in addition to its state
+  chip; its physical stock stays fully visible.
+- Order: `out_of_stock` first, then `low`, then `normal`, then `uncontrolled`,
+  and by name inside each group. The order is the order of attention.
+- Filters (chips with counters): **Todos**, **Agotado**, **Existencia baja**,
+  **Sin control**. Chip counters reflect the active search and the same base
+  queryset, so the number shown is the number the filter would return.
+- Search: case-insensitive substring over product name and `code`.
+- Pagination: the same pattern and page size as the Auditoría and Ventas lists.
+- Empty states: no products in the catalog ("Todavía no hay productos
+  registrados.") versus no rows for the filter/search ("No hay productos que
+  coincidan con el filtro.").
+
+### Row actions
+
+| Action | Effective permission | Shape |
+|---|---|---|
+| Entrada | `inventory.adjust` | row expansion |
+| Merma | `inventory.adjust` | row expansion |
+| Corrección | `inventory.adjust` | row expansion |
+| Conteo | `inventory.adjust` | page (`inventory.count`) |
+| Historial | `inventory.view` | page (`inventory.history`) |
+| Configurar mínimo | `inventory.configure` | row expansion |
+| Verificar integridad | `inventory.view` | inside the Configurar expansion |
+| Reparar saldo | `inventory.adjust` | inside Configurar, only when verdict is `balance_divergence`, after the shared confirmation dialog |
+| Activar control | `inventory.configure` | page (`inventory.activate`), only for uncontrolled rows |
+| Desactivar control | `inventory.configure` | inside the Configurar expansion, after the shared confirmation dialog |
+
+- An action whose permission is not effectively held is **not rendered** on the
+  row (the endpoint still denies it with 403).
+- Uncontrolled rows offer only **Activar control** and **Historial**; the
+  movements of a frozen generation remain readable. Counting, entry, loss,
+  correction, minimum and integrity require active control and are not offered.
+- Commercially inactive rows keep every physical action the permissions allow
+  (entry, loss, correction, count, deactivation). Their inactivity is
+  commercial, not physical, and it never hides their stock.
+
+### Row expansion
+
+- Entry, loss, correction and Configurar open **inside the table**: the row's
+  `<tr>` is replaced by a pair of rows (the summary plus a detail row) through a
+  fragment response, so the filters, the search, the page and the surrounding
+  table survive the interaction.
+- Only one row is open at a time; opening another closes the previous one.
+- Each form shows the **balance at the moment of opening** ("Existencia actual:
+  12") and never claims it is live.
+- Field contract, mirroring the services exactly:
+  - **Entrada**: `quantity` (whole, `> 0`), `note` (optional). Creates a
+    `receipt` with `origin="general"`.
+  - **Merma**: `quantity` (whole, `> 0`), `note` (optional). Creates a negative
+    `loss`.
+  - **Corrección**: `delta` (whole, signed, `0` legal), `note` (optional).
+    Creates a `correction`; the screen explains that the sign is the physical
+    direction and that `0` records a verified balance.
+  - **Configurar**: `min_level` (whole, `>= 0`, default the current value),
+    plus the control and integrity actions of that product.
+- On success: the row returns collapsed, re-rendered with the new balance, state
+  and "Último movimiento", and the operation message appears (see "Alerts").
+- On a domain error: the expansion stays open with the service's message inline
+  and no write happened. On a form error: the message is attached to the field.
+- Forms are HTMX posts; a non-HTMX submission falls back to a normal POST plus
+  PRG redirect, so the screen works without the fragment path.
+
+## Conteo individual (`inventory.count`)
+
+- Its own page: it is the operation that rewrites the balance, and it deserves
+  the reading space.
+- Opening shows: product, **"Existencia del sistema: N"** and the count field
+  (`count`, whole, `>= 0`).
+- **The physical count is authoritative at registration.** There is no
+  `expected_quantity` and no optimistic guard; the screen never promises to
+  detect a balance that changed while the Administrator was typing.
+- After saving, the page reports the result **against the balance the server
+  actually had**: "Conteo aplicado: 10. Existencia anterior en el servidor: 12.
+  Diferencia: -2." A zero difference is reported as "sin diferencia" and the
+  movement is kept as evidence.
+- A `conflict` result is shown with the BR-032 meaning only: the same operation
+  key was already recorded for that product **with different content**. It is
+  never used to represent a concurrent balance change.
+- The count is submitted with an operation key (see "Count draft"), so a retry
+  is idempotent instead of a second movement.
+
+## Conteo masivo (`inventory.batch_count`)
+
+- Its own page, reached from the Existencias header.
+- It lists **all** products as one shelf walk: `Producto`, `Existencia del
+  sistema`, `Conteo`, `Resultado`.
+- Products with control active are editable. Products **without** control are
+  rendered disabled with the reason "Sin control activo: actívelo primero".
+  Counting never activates control and never opens a generation; activation
+  stays an explicit, separate operation.
+- Commercially inactive products appear with the **Producto inactivo** chip and
+  are countable (physical reality), but do not count as alerts.
+- One submission carries one `operation_id`; each product is one transaction.
+- Results are per row, with the four BR-032 categories: **Aplicado**, **Ya
+  aplicado**, **Conflicto**, **Error**. An error row never discards the rows
+  that applied. Each applied row shows the count and the server's resulting
+  balance; a conflict row keeps its input and explains the conflict; an error
+  row shows the service's message.
+- A product repeated in one batch is refused for that product (every one of its
+  rows is `conflict`); the screen prevents that by construction (one field per
+  product).
+
+## Activar control (`inventory.activate`)
+
+- Its own page, and only for products whose control is not active.
+- It explains, before the field: that activation opens a new **control
+  generation**; that the count typed here is the physical truth from which the
+  balance starts; and, on reactivation, that the frozen balance will be bridged
+  by an `initial` movement (`delta = count - frozen balance`) and that the
+  previous movement history is kept untouched.
+- Field: `count` (whole, `>= 0`). Then a normal form POST (no confirmation
+  dialog: the dialog confirms an operation without input, this form has an
+  input).
+- On reactivation the page shows the frozen balance next to the field.
+- If control is already active (including a lost race), the page states "El
+  control ya está activo" and offers no form; `StockControlAlreadyActiveError`
+  maps to that state, never to a 500.
+
+## Desactivar control
+
+- Trigger inside the Configurar expansion, guarded by the shared confirmation
+  dialog (`data-confirm-open`, `tone="danger"`).
+- Consequence text: freezes the balance at its current value, stops sale
+  deductions, keeps the ledger and the minimum, and states that reactivation
+  will require a new physical count.
+- The dialog is the only confirmation; the service is idempotent and writes no
+  audit row when there was nothing to freeze, so a double submit is harmless.
+
+## Configurar mínimo
+
+- Inside the Configurar expansion, for controlled products only.
+- Field: `min_level` (whole, `>= 0`), help text: "Si la existencia es igual o
+  menor que este valor, el producto se marca como existencia baja. Un mínimo de
+  0 desactiva el aviso."
+- Saved through the new domain service `set_minimum_level` (see "Domain
+  dependencies"), gated by `inventory.configure`.
+- A save that does not change the value writes nothing and emits no audit row;
+  the screen says "El mínimo no cambió" instead of pretending to have saved.
+- Uncontrolled rows show "Active el control para definir un mínimo" and no
+  field: a minimum is never stored without a `StockLevel` row.
+- Deactivating control keeps the minimum; a reactivation brings it back with the
+  frozen balance's row.
+
+## Integridad
+
+- Trigger: **Verificar integridad**, inside the Configurar expansion, per
+  product. No global or bulk check exists: each verdict is per product and each
+  one writes its own audit row.
+- **Visible and executable with `inventory.view`**, honoring the shipped
+  contract of `check_stock_consistency`. Writing a `STOCK_INTEGRITY_CHECKED` row
+  does not make it an adjustment: it is a diagnosis that changes neither the
+  balance nor the ledger.
+- Result, inline: the verdict label and its two numbers ("Saldo guardado: 12 ·
+  Suma del libro: 10"). Verdicts: **Coherente** (`consistent`), **Saldo
+  divergente** (`balance_divergence`), **Cadena corrupta** (`chain_corruption`),
+  **Movimientos huérfanos** (`orphan_movements`).
+- **Reparar saldo** appears only when the verdict is `balance_divergence` **and**
+  the viewer holds `inventory.adjust`, behind the shared confirmation dialog
+  (the number is recomputed from the ledger and the repair is audited).
+- `chain_corruption` and `orphan_movements` are incidents: the screen explains
+  that the ledger does not add up with itself, states that it is not repaired
+  automatically, and offers no action. The repair endpoint refuses them with
+  `StockLedgerCorruptError`.
+
+## Movimientos (`inventory.movements`)
+
+Page title: **Movimientos**. Read-only: no editing, no deleting, no row actions.
+
+| Column | Content |
+|---|---|
+| Fecha y hora | Local time, `dd/mm/aaaa hh:mm` |
+| Producto | Name (with `code` as secondary text) |
+| Tipo | The model's Spanish label, unchanged |
+| Cambio | Signed delta, `+12` / `-3` / `0` |
+| Saldo resultante | `balance_after` |
+| Referencia | The Sale number when the movement carries one; `—` otherwise |
+| Autor | Full name of the actor, or `—` when `actor` is null (system/sale-derived rows) |
+| Nota | The stored note, truncated with the full text available on hover/focus; `—` when empty |
+
+- Filters: **producto** (search by name/code), **tipo** (the eight kinds below),
+  and a **date range** defaulting to the current month. The date rules are the
+  ones the sales and audit screens already share: no date after today, no
+  inverted range, pickers bounded accordingly, and the same wording for each
+  error.
+- No actor filter in v1 (the actor is in the row).
+- Pagination as in Auditoría. **Order, deterministic:** newest first,
+  `ORDER BY created_at DESC, seq DESC, id DESC`.
+  - `created_at` is the movement's own timestamp (`auto_now_add`) and
+    `StockMovement.Meta.ordering` is `["created_at"]`; the screen only reverses
+    it.
+  - `seq` is the ledger's **per-product** counter, counted from 1 and assigned
+    under the Product's balance-row lock (the global lock order of ADR 0016), so
+    it is the authoritative order **within one product** and the correct
+    tiebreak when two movements of the same product share a timestamp. It is
+    **not** a global sequence (every Product restarts at 1) and it has no
+    database uniqueness constraint, so it cannot order the cross-product list by
+    itself - using it alone would interleave unrelated products arbitrarily.
+  - `id` is the UUIDv7 primary key: unique and time-ordered. It closes the
+    order, so no two rows can tie and pagination can never repeat or skip a
+    movement.
+  - **Historial de existencias** is a single product, so it orders by the
+    ledger's own `seq DESC` (no timestamp tiebreak needed): there, `seq` is
+    exact by construction.
+  - No ordering by `balance_after`, no renumbering and no "last N per product"
+    semantics: the screen reads the order the domain already defines and never
+    invents one.
+- Counters or totals are not offered: the ledger is a list of facts, not a
+  balance to sum on screen.
+
+**Sale reference and the real access contract.** The reference is rendered as a
+link to `sales:detail` only when that viewer would actually reach the Sale:
+`sales.view_all`, **or** the movement's Sale belongs to the viewer and they hold
+`sales.view_own`. `sales:detail` is gated by
+`require_any_catalog_permission("sales.view_own", "sales.view_all")` and
+`_load_sale_for_actor` answers a non-owner without `sales.view_all` with **404**
+(not 403), so the rule is per Sale, not per codename. In every other case the
+Sale number is plain text. A link that would 404 is never rendered.
+
+### Movement kinds and which surface creates them
+
+| Kind | Screen label | Created by |
+|---|---|---|
+| `sale` | Venta | Sale registration |
+| `sale_modification` | Modificación de venta | Sale modification |
+| `sale_return` | Devolución de venta | `record_sale_return` (no screen in v1, still rendered) |
+| `receipt` | Entrada física | `register_entry` (Entrada form; the sale-linked origin has no screen in v1, still rendered) |
+| `loss` | Merma | Merma form |
+| `correction` | Corrección | Corrección form |
+| `initial` | Conteo inicial | Activar control page |
+| `count_adjustment` | Ajuste por conteo | Conteo and Conteo masivo |
+
+There is deliberately no "Anulación" kind: cancelling a Sale writes no stock
+movement (BR-029). "Saldo inicial" is not a manual operation of this screen
+either; it only appears as the `initial` movement of an activation or
+reactivation.
+
+## Historial de existencias (`inventory.history`)
+
+The Movimientos page filtered by one product and restricted to it: same columns,
+same filters minus the product selector, plus a header naming the product and
+its current balance/state when control is active. Reached from a row's
+**Historial** action; it is a page, not a panel.
+
+## Alerts
+
+Three surfaces, one rule, no polling.
+
+1. **Sidebar badge** on the Inventario item: the count of products with control
+   active, catalog-active, in `out_of_stock` or `low`. It is computed **only for
+   viewers holding `inventory.view`** (a Vendor pays no query and sees no
+   inventory navigation), and only on **full page loads**. `0` renders no badge;
+   the count is exposed to assistive technology with an accessible label ("N
+   productos requieren atención").
+2. **Dashboard section** (see `docs/ui-specs/dashboard-admin.md`): **Agotados**,
+   **Existencia baja** and the note **"N productos con control activo"**, with
+   each counter linking to Existencias already filtered. All three share the
+   counter scope above: control active **and** catalog-active, so the total
+   **excludes** commercially inactive products (it is the denominator of the two
+   alert counters). A commercially inactive product with active control is never
+   counted in any of the three.
+3. **Operation message**: an inline `role="status"` region inside
+   `#main-content`, filled by the response of the operation the user just
+   performed ("Entrada registrada. Existencia: 12. Estado: Existencia baja."),
+   dismissed on navigation or by the user. It is server-rendered markup, not a
+   client-side toast library, and there is no such thing as a spontaneous alert:
+   without polling there is no moment in which "another product ran out" could
+   be raised.
+
+**Accepted staleness, documented on purpose:** the shell navigates with
+`hx-select="#main-content"`, so the sidebar is not re-rendered in-shell. The
+badge can therefore lag one navigation behind until the next full page load.
+That is the accepted cost of "no polling, no WebSockets, no refresh mechanism";
+the Existencias page header always shows its own freshly computed counters.
+
+## Vendor availability (sale flow)
+
+- The only surface is the sale flow's product list
+  (`templates/sales/partials/product_list.html`): the row that offers "+ Agregar"
+  shows, for controlled products, **"Disponible: N"** (integer format). At `0` it
+  shows **"Agotado"**, and adding is disabled visually.
+- The availability also rides with the corresponding **cart line summary**
+  (`templates/sales/partials/cart.html`), and there it shows two distinct
+  figures, because the Vendor needs to know both how much exists and how much
+  can still be added to that line:
+  - **Existencia**: the product's physical balance (`StockLevel.quantity`) as
+    read by the server on the last render. This is the same snapshot the product
+    row shows; it is **not** net of the cart.
+  - **Disponible para esta línea**: `max(0, existencia - cantidad ya en el
+    carrito)`, i.e. the units that can still be added to **that** line before it
+    reaches the balance that was read. With 5 units in the line and
+    `Existencia: 12`, it reads `Disponible para esta línea: 7`.
+  - Suggested rendering: `Existencia: 12 · Disponible para esta línea: 7`.
+    When the line already holds the whole balance it reads `Sin unidades
+    adicionales`; when the balance is `0` it reads `Agotado`.
+  - **How it updates:** the cart is fully server-rendered on every mutation -
+    each quantity edit posts the **absolute** quantity to `sales:add_item` and
+    re-renders `#cart` (`hx-target="#cart"`, `hx-swap="innerHTML"`), and removal
+    posts to `sales:remove_item` the same way. The inventory read is repeated in
+    that render, so raising the line quantity lowers `Disponible para esta
+    línea` by the same amount and lowering it raises the figure back, while
+    `Existencia` is refreshed at the same time and can also change because
+    another sale consumed stock in the meantime. There is **no client-side
+    arithmetic, no optimistic decrement and no polling**: the two numbers are
+    always the result of the last server read and the cart quantity the server
+    just persisted.
+  - The cart quantity is **not** silently clamped to availability: the Vendor
+    can keep a line above the balance (the domain bound is still `1..999`),
+    `Disponible para esta línea` renders `0`, and the confirmation rejects the
+    sale and names the shortfall. Silently rewriting the quantity would hide the
+    truth the Vendor has to see.
+- Uncontrolled products show nothing: there is no number to show and none is
+  invented.
+- `products:list` (the Vendor's read-only catalog) is untouched.
+- **Informational, never a reservation.** There is no cart hold and no soft
+  commitment: the number may change after it is shown, and the definitive
+  validation happens in the sale service at confirmation, which rejects the
+  whole confirmation per product and names the shortfall. Client-side limits
+  never replace that check, and the quantity bounds remain the domain's own
+  `1..999`.
+- The availability read is **centralized in the inventory domain** and consumed
+  by the sales flow, returning the balances of the whole product set in one
+  read. No per-product query is introduced in the listing or the cart summary.
+
+## Count draft (sessionStorage)
+
+Purpose: survive an accidental reload mid count without inventing server state.
+
+- Keys are isolated per user and per form: `inventory.count.draft.<userId>.<scope>`,
+  where `scope` is `individual:<productId>` or `batch`.
+- Stored content: **the typed quantities and the operation key only**
+  (`{quantities: {productId: int}, operationId: uuid, savedAt: ISO }`). The
+  system balance is **never** stored as if it were current; it is re-read from
+  the server on every render.
+- On restore, a clear notice is shown: "Se recuperó un conteo sin enviar."
+- The operation key is **reused** on restore and on every retry of that same
+  draft. A new draft is a new key; the same draft never mints a second one.
+  Because the key is deduplicated per `(operation_id, product)`, resending a
+  subset of unresolved rows under the same key is safe and cannot double-apply
+  an applied row.
+- Cleared **only** after a definitive response that completes the operation:
+  every submitted row classified `applied` or `already_applied`. Rows returned
+  `conflict` or `error` are kept in the draft for the human to resolve; applied
+  rows are dropped from it.
+- On a connection error or an uncertain response, the draft and its key are
+  **kept**, so a retry is idempotent rather than a second movement.
+- An explicit **Descartar borrador** control removes it without sending.
+
+## Data contracts and query budgets
+
+Ceilings to pin in tests when the screens are implemented:
+
+- **Existencias**: a fixed number of queries independent of the row count - one
+  count for pagination, one page of products with the state annotation and the
+  last-movement subquery, one grouped aggregate for the chip counters, plus the
+  shell's own reads. No query per row, no Python-side classification.
+- **Movimientos / Historial**: one count plus one page with
+  `select_related("product", "sale", "actor")`.
+- **Conteo masivo**: one read for the page (product plus balance), one
+  transaction per submitted product, results classified in the response.
+- **Sale flow availability**: one extra read for the whole product set on the
+  listing render, one for the cart summary render; never per product.
+- **Badge**: at most one count per full page load, and none for a viewer without
+  `inventory.view`.
+- **Dashboard**: the inventory section adds one grouped query; the section
+  budget moves from 7 to 8 and the full GET from 12 to 13 (target documented in
+  `docs/ui-specs/dashboard-admin.md`; measured at implementation, never lowered
+  silently).
+
+All read-only aggregation that exists to serve one of these screens lives with
+the inventory app; no query repository is created.
+
+## Audit query path (no new filter module)
+
+- Inventory events are stored with `entity_type="products.product"`, so they are
+  queried from the **Productos** module of the Auditoría screen, identified by
+  their action: `STOCK_CONTROL_ACTIVATED`, `STOCK_CONTROL_DEACTIVATED`,
+  `STOCK_ENTRY_REGISTERED`, `STOCK_LOSS_REGISTERED`,
+  `STOCK_ADJUSTMENT_REGISTERED`, `STOCK_INTEGRITY_CHECKED` and, once
+  implemented, `STOCK_MINIMUM_LEVEL_CHANGED`.
+- No "Inventario" module is added to the audit filter and no `entity_type`
+  mapping changes. `MODULE_ENTITY_TYPES["products"]` already contains
+  `products.product`, and `AUDIT_ACTION_CHOICES` is derived from
+  `AuditLog.Action.choices`, so the new action appears in the filter without a
+  forms change.
+
+## Permissions
+
+| Surface | Requirement |
+|---|---|
+| Inventario pages (Existencias, Movimientos, Historial) | `inventory.view` |
+| Dashboard inventory section | `inventory.view` |
+| Sidebar badge and entry | `inventory.view` |
+| Entrada, Merma, Corrección, Conteo, Conteo masivo, Reparar saldo | `inventory.adjust` |
+| Configurar mínimo, Activar control, Desactivar control | `inventory.configure` |
+| Verificar integridad | `inventory.view` (service contract) |
+| Vendor availability in the sale flow | no inventory permission (rides the sale flow) |
+
+Gating uses `require_catalog_permission` / `require_any_catalog_permission`
+after `login_required`; no `permission_required` with auto-permission codenames,
+no group-name checks, no new codename. The admin catalog is Administrator-only
+in the seeded Groups, so in practice these are Administrator screens; the
+Interfaces never assume a role, only effective permissions.
+
+## Microcopy
+
+| Concept | Text |
+|---|---|
+| Sidebar entry | **Inventario** |
+| Page titles | **Existencias**, **Movimientos**, **Conteo**, **Conteo masivo**, **Activar control**, **Historial de existencias** |
+| States | **Agotado**, **Existencia baja**, **Normal**, **Sin control** |
+| Product chip | **Producto inactivo** |
+| Balance noun | **Existencia** (never "stock" on screen) |
+| Actions | **Entrada**, **Merma**, **Corrección**, **Conteo**, **Conteo masivo**, **Configurar**, **Activar control**, **Desactivar control**, **Verificar integridad**, **Reparar saldo** |
+| Minimum field | **Mínimo**, help: "Si la existencia es igual o menor que este valor, el producto se marca como existencia baja. Un mínimo de 0 desactiva el aviso." |
+| Empty values | `—` |
+| Empty list | "Todavía no hay productos registrados." / "No hay productos que coincidan con el filtro." |
+| Empty history | "Este producto no tiene movimientos." |
+| Uncontrolled row | "Sin control activo: actívelo primero." |
+| Restored draft | "Se recuperó un conteo sin enviar." |
+| No-op minimum | "El mínimo no cambió." |
+| Incident verdict | "El libro no cuadra consigo mismo. No se repara automáticamente; requiere revisión técnica." |
+
+## Domain dependencies
+
+**Blocking (approved, not implemented).** These must land before or with the
+screens; the screens never emulate them.
+
+1. **Minimum per product (PRD FR-043 / BR-034, dated amendment 2026-11).**
+   `StockLevel.min_level` exists today but no rule reads it. Needs:
+   - `set_minimum_level(product, *, min_level: int, actor: User | None = None) -> StockLevel`
+     gated by `inventory.configure`, whole `>= 0`, `select_for_update` on the
+     row, refusing with `StockControlInactiveError` when there is no active
+     control (a `StockLevel` row is never created just to hold a minimum), and
+     an idempotent no-op when the value does not change.
+   - `InvalidMinimumLevelError` in `apps/inventory/exceptions.py` for invalid
+     values (not `InvalidStockCountError`, which would speak of a count).
+   - Deactivation keeps the value; reactivation reuses the frozen row and
+     therefore the value.
+2. **Minimum audit action (approved 2026-11).**
+   `STOCK_MINIMUM_LEVEL_CHANGED` = `"Mínimo de existencias cambiado"`, with
+   `entity_type="products.product"`, `entity_id=product.id`,
+   `field="stock_min_level"` (new module constant `STOCK_MINIMUM_FIELD`), and the
+   old/new integers, emitted in the same `transaction.atomic()` as the update
+   and only on a real change. Consequences: `apps/audit/models.py` (the catalog
+   becomes 30 actions), one `AlterField` migration on `action` (no-op at the
+   database), the catalog-drift test (`apps/audit/tests/test_models.py`), the
+   audit spec list in `docs/spec-mvp.md` and PRD section 15, and the stale
+   "23 real actions" docstring in `apps/audit/forms.py` (29 today, 30 after).
+   `PRODUCT_UPDATED` and `STOCK_ADJUSTMENT_REGISTERED` are deliberately not
+   reused.
+3. **Centralized stock-state predicate.** `StockState` (`uncontrolled`,
+   `out_of_stock`, `low`, `normal`), the pure `stock_state(...)` predicate with
+   an explicit control flag, and the `with_stock_state(queryset)` ORM annotation
+   with a parity test.
+4. **Centralized availability read for the sale flow.** One inventory read that
+   returns the balances of a set of products, consumed by `sales` for the listing
+   and the cart summary. No per-product queries, no client-side state.
+5. **Dashboard section.** An inventory aggregation gated by `inventory.view`
+   inside `dashboard_sections(user, period)`, plus the budget test moving 7 to 8
+   (full GET 12 to 13).
+6. **Badge read.** An `inventory` read returning the alert count, consumed by a
+   template tag in `apps/inventory/templatetags/` (the first template tag in the
+   project that reads the database; `money` and `trend` only format).
+7. **The screens themselves**: URLconf, views, forms, templates and fragments in
+   `apps/inventory` (which today has no `views.py`, `urls.py`, `admin.py` or
+   templates). This is a new surface, not an Admin-to-shell migration.
+
+**Already backed by shipped domain code (buildable as soon as the screens are
+authorized):** activation with an initial count and deactivation; entries with a
+mandatory origin; losses; signed corrections; individual and batch counting with
+the four BR-032 categories and per-product idempotency; the movement ledger with
+`balance_after`, `seq`, `actor`, `note` and the optional `sale` reference; the
+consistency check and the explicit repair with its incident refusal; the **six
+inventory audit actions already shipped** (`STOCK_CONTROL_ACTIVATED`,
+`STOCK_CONTROL_DEACTIVATED`, `STOCK_ENTRY_REGISTERED`, `STOCK_LOSS_REGISTERED`,
+`STOCK_ADJUSTMENT_REGISTERED`, `STOCK_INTEGRITY_CHECKED`);
+`STOCK_MINIMUM_LEVEL_CHANGED` would be the **seventh inventory-specific action**
+and is still pending implementation (blocking item 2 above); the eight movement
+kinds with their Spanish labels.
+
+**Explicitly not buildable from this spec:** the return screens (both doors), any
+form that creates `sale_return` or a sale-linked `receipt`.
+
+## Test seams (to implement with the screens)
+
+- **S1 - state definition**: pure predicate (including `min_level == 0`,
+  `quantity == 0`, and uncontrolled) and SQL parity with `with_stock_state`;
+  counter scope excludes uncontrolled and commercially inactive products.
+- **S2 - Existencias**: ordering, chips and their counters under a search,
+  empty states, `Último movimiento` from the ledger with no per-row query,
+  `Sin control` rendering with an empty balance (not `0`), inactive chip,
+  action visibility per effective permission on both row and expansion.
+- **S3 - expansion operations**: entry/loss/correction field contracts,
+  success re-render, inline domain error with no write, no-op correction,
+  preserved filters and page, the non-HTMX PRG fallback, and the deactivation
+  confirmation through the shared dialog.
+- **S4 - counting**: individual count result reported against the server's
+  balance, zero delta kept, BR-032 `conflict` meaning only, batch disabled rows
+  for uncontrolled products, four categories, a repeated product refused, and
+  draft restore/key reuse/clearing rules.
+- **S5 - activation**: new generation explained, `initial` bridging on
+  reactivation, already-active state instead of a crash.
+- **S6 - minimum**: audit row on a real change, no audit and no write on a
+  no-op, refusal without active control, value preserved across
+  deactivation/reactivation, `inventory.configure` enforcement.
+- **S7 - integrity**: verdict rendering for the four classes, verify available
+  with `inventory.view`, repair only for `inventory.adjust` and only on
+  `balance_divergence`, incidents with no action.
+- **S8 - Movimientos**: filters and date rules, read-only, kind labels, the
+  deterministic order (`created_at DESC, seq DESC, id DESC`; no ties across a
+  page boundary), single-product history ordered by `seq DESC`, and the
+  sale reference link rule (`sales.view_all`, or own Sale plus `sales.view_own`,
+  plain text otherwise, never a link that 404s).
+- **S9 - alerts**: badge only with `inventory.view` and only on full loads,
+  dashboard counters linking to filtered Existencias with the total counting only
+  controlled catalog-active products, operation message as the only toast, and no
+  polling/refresh code.
+- **S10 - Vendor availability**: shown for controlled products only, `Agotado`
+  at zero, the cart line summary distinguishing physical balance from
+  `max(0, existencia - cantidad en el carrito)` and refreshing on each server
+  render, absence in `products:list`, one read for the whole set (no N+1), and
+  the confirmation still rejecting a shortfall server-side.

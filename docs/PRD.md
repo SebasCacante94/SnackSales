@@ -71,7 +71,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Generación de comprobante digital interno por cada venta (sin validez fiscal/DIAN).
 - Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
 - Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
-- Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas y entradas/mermas/ajustes manuales auditados. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. La interfaz administrativa de inventario se definirá en una etapa posterior; la implementación requiere autorización expresa y separada.)*
+- Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas, entradas/mermas/ajustes manuales auditados, mínimo de existencias por producto y disponibilidad informativa para el Vendedor. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. Enmienda datada 2026-11: se aprueban el mínimo por producto y la clasificación centralizada de estados, y se registra la especificación de interfaz `docs/ui-specs/inventory-admin.md`, **pendiente de revisión final del responsable del producto**; la implementación de servicios, migraciones y pantallas requiere autorización expresa y separada.)*
 - Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
 
 ### Post-MVP
@@ -86,7 +86,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 ### Fuera de alcance
 
 - Facturación electrónica con validez fiscal ante la DIAN (numeración autorizada, resolución de facturación, firma digital).
-- ~~Gestión de inventario, stock o producción.~~ **(Enmienda datada 2026-10, ADR 0016:** el control de existencias central por producto dejó de estar fuera de alcance y ahora forma parte del MVP (ver FR-035 a FR-042 y BR-027 a BR-033). Permanecen fuera de alcance la producción, el inventario por ubicación/vehículo/vendedor, las reservas de stock y la previsión de demanda.**)**
+- ~~Gestión de inventario, stock o producción.~~ **(Enmienda datada 2026-10, ADR 0016:** el control de existencias central por producto dejó de estar fuera de alcance y ahora forma parte del MVP (ver FR-035 a FR-044 y BR-027 a BR-034). Permanecen fuera de alcance la producción, el inventario por ubicación/vehículo/vendedor, las reservas de stock y la previsión de demanda. Precisión datada 2026-11: la interfaz administrativa de inventario está especificada en `docs/ui-specs/inventory-admin.md` y su implementación requiere autorización separada; las pantallas de devolución quedan fuera de la primera versión.**)**
 - Modo offline con sincronización posterior (descartado deliberadamente por riesgo de conflictos de concurrencia entre vendedores).
 - Arquitectura multi-tenant / comercialización a otros negocios (es visión a largo plazo, no un requisito actual).
 - Impresión física de comprobantes (impresoras portátiles/bluetooth).
@@ -110,6 +110,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Asignar listas de precios a clientes.
 - Consultar y filtrar todas las ventas del sistema.
 - Modificar o anular cualquier venta.
+- Gestionar las existencias: activar/desactivar el control, registrar entradas, mermas, correcciones y conteos, definir mínimos y comprobar la integridad del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11.)*
 - Consultar registros de auditoría.
 
 **Permisos:** Acceso completo por defecto a todos los módulos.
@@ -281,6 +282,22 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Errores:** Credenciales inválidas → el sistema deniega el acceso. Cuenta desactivada → el sistema deniega el acceso. En ambos casos el mensaje es **idéntico e genérico** ("Correo o contraseña incorrectos."): el formulario de inicio de sesión no debe permitir descubrir qué correos están registrados ni si una cuenta existe pero está desactivada. Que la cuenta permanezca desactivada se comunica al Usuario por el canal administrativo, no por un mensaje differentiated en el login.
 - **Postcondiciones:** El usuario queda autenticado con una sesión activa, o recibe instrucciones para restablecer su contraseña.
 
+### UC-009 — Gestionar existencias *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*
+
+- **Actor:** Administrador.
+- **Precondiciones:** El producto existe en el catálogo.
+- **Flujo principal:**
+  1. El Administrador abre **Existencias** y consulta el saldo, el mínimo, el estado y el último movimiento de cada producto.
+  2. Activa el control con un conteo físico inicial, o registra una entrada, una merma, una corrección o un conteo sobre un producto con control activo.
+  3. Define o modifica el mínimo de existencias de un producto con control activo.
+  4. Consulta el historial de movimientos del producto, de solo lectura.
+- **Flujos alternativos:**
+  2a. Cuenta varios productos en un recorrido por lote: cada producto se procesa de forma independiente y el resultado se informa por fila.
+  3a. Desactiva el control de un producto: el saldo y el historial se conservan; el mínimo se mantiene para una reactivación posterior.
+  4a. Ejecuta una comprobación de integridad; si el saldo diverge y la cadena es coherente, puede repararlo mediante una acción explícita y auditada.
+- **Errores:** Un producto sin control activo no admite mínimo, conteo, entrada, merma, corrección ni verificación de integridad. Una cantidad inválida o un permiso insuficiente rechazan la operación sin escribir movimientos ni auditoría. El intento de reparar una cadena corrupta se informa como incidente y no se ejecuta.
+- **Postcondiciones:** Cada operación aceptada queda registrada como movimiento inmutable con su auditoría asociada, y el saldo coincide con la suma del libro.
+
 ---
 
 ## 7. Requisitos funcionales
@@ -328,6 +345,8 @@ FR-039  El Administrador puede registrar entradas físicas, mermas, correcciones
 FR-040  El Administrador puede registrar la devolución física de una venta vigente como una entrada que consume únicamente el pendiente realmente descontado de esa venta en la generación vigente de control; la devolución no puede exceder ese pendiente, no consume deducciones de generaciones anteriores y no puede aplicarse dos veces al mismo producto. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-10.)*
 FR-041  Una entrada física asociada a una venta anterior a la generación actual de control se registra como una entrada de la generación vigente que conserva la referencia comercial de la venta de origen (venta y nota identificándola); no se cuenta como devolución de venta, no altera el pendiente de esa venta ni permite doble contabilización. Su cupo es la deducción neta de esa venta en generaciones anteriores menos las unidades ya reingresadas mediante entradas ligadas a ella, acotado además por lo que la venta todavía adeuda físicamente (pendiente vigente más ese cupo anterior), y nunca consume el pendiente de la generación vigente. Si la venta no tiene deducciones netas en generaciones anteriores, el sistema rechaza la entrada con un error tipado que remite a la devolución de venta; si existieron deducciones anteriores pero el cupo ya se agotó, informa el cupo agotado. El sistema rechaza registrar esa devolución como devolución de venta. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-10.)*
 FR-042  El Administrador puede ejecutar una comprobación de consistencia entre el saldo y el libro de movimientos; la comprobación es de solo lectura y auditable, y la reparación del saldo es una acción explícita y auditada, nunca automática, procediendo únicamente cuando la cadena de movimientos es coherente. *(Enmienda datada 2026-10, ADR 0016.)*
+FR-043  El Administrador puede definir, por producto con control de existencias activo, un nivel mínimo entero (≥ 0) que clasifica la existencia en cuatro estados: sin control (control inactivo), agotado (control activo y existencia 0), existencia baja (control activo, existencia mayor que 0 y menor o igual al mínimo) y normal (control activo y existencia mayor que el mínimo). Un mínimo de 0 desactiva el aviso de existencia baja. El mínimo solo puede establecerse mientras el control está activo, se conserva al desactivarlo y se mantiene al reactivarlo; el sistema nunca crea un saldo únicamente para almacenar un mínimo. La clasificación se define una sola vez en el dominio y la reutilizan todas las superficies. *(Enmienda datada 2026-11, ADR 0016.)*
+FR-044  El Administrador dispone de un módulo de inventario en la interfaz de negocio: listado de existencias por producto con estado, filtros, búsqueda y acciones; historial de movimientos de solo lectura; entradas, mermas, correcciones y conteos (individuales y por lote); configuración del mínimo y del control; y comprobación y reparación de integridad. Las operaciones manuales requieren los permisos de inventario del catálogo. La disponibilidad que ve el Vendedor en el flujo de venta es informativa, no reserva unidades y se valida definitivamente en el servidor al confirmar la venta. *(Enmienda datada 2026-11, ADR 0016; especificación de interfaz en `docs/ui-specs/inventory-admin.md`.)*
 ```
 
 ---
@@ -368,6 +387,7 @@ BR-030  Una devolución de venta solo puede consumir el pendiente realmente desc
 BR-031  Una entrada física asociada a una venta registrada antes de la activación de la generación actual de control es exclusivamente una entrada física de la generación vigente: conserva la referencia comercial de la venta de origen, pero no se cuenta como devolución de venta, no altera el pendiente de esa venta ni de ninguna otra, y no permite doble contabilización (la deducción de esa venta pertenece a una generación cerrada). Su cupo es la deducción neta de la venta en generaciones anteriores menos las unidades ya reingresadas mediante entradas ligadas a ella, acotado por lo que la venta todavía adeuda físicamente (pendiente de la generación vigente más ese cupo anterior), y nunca consume el pendiente vigente. Si no existe deducción neta anterior, el sistema rechaza la entrada con un error tipado que remite a la devolución de venta; si existió y el cupo ya se agotó, informa el cupo agotado. En particular, el sistema rechaza registrar esa devolución como devolución de venta. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-10.)*
 BR-032  Los conteos por lote se procesan producto por producto con transacciones independientes; el resultado distingue productos aplicados, ya aplicados (idempotentes), en conflicto y con error, y el conflicto de un producto no revierte los ya aplicados. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-033  La disponibilidad mostrada al Vendedor es informativa; la validación definitiva de existencias ocurre en el servidor al confirmar la venta. Los movimientos derivados de ventas se registran con los permisos de venta existentes; las operaciones manuales de inventario requieren los permisos de inventario del catálogo, sin un sistema de permisos paralelo. *(Enmienda datada 2026-10, ADR 0016.)*
+BR-034  El mínimo de existencias es configuración del producto, no parte del saldo físico ni de la generación de control: solo se define con el control activo, se conserva al desactivarlo y se mantiene al reactivarlo, y un mínimo de 0 nunca produce existencia baja. La clasificación de estados (sin control / agotado / existencia baja / normal) se define una sola vez en el dominio; un producto sin control nunca se considera agotado. Cambiar el mínimo se audita como una operación propia, nunca como una edición genérica del producto ni como un ajuste de existencias. La disponibilidad del Vendedor no reserva unidades: el saldo puede cambiar después de mostrarse y el servidor revalida al confirmar. *(Enmienda datada 2026-11, ADR 0016.)*
 ```
 
 ---
@@ -404,7 +424,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal, y una copia congelada del nombre y código del producto.
 - **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
 - **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
-- **Saldo de existencias** *(Enmienda datada 2026-10, ADR 0016)*: existencias físicas de un Producto en el almacén central. Atributos: producto (relación uno a uno), saldo (entero de unidades, mínimo 0), nivel mínimo (entero, por defecto 0, sin regla asociada todavía) y generación de control. Solo existe para productos con el control activado; desactivar no lo borra.
+- **Saldo de existencias** *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*: existencias físicas de un Producto en el almacén central. Atributos: producto (relación uno a uno), saldo (entero de unidades, mínimo 0), nivel mínimo (entero, por defecto 0: configuración del producto que clasifica la existencia baja, no forma parte del saldo ni de la generación y solo se define con el control activo) y generación de control. Solo existe para productos con el control activado; desactivar no lo borra y conserva el nivel mínimo para una reactivación posterior.
 - **Movimiento de existencias** *(Enmienda datada 2026-10, ADR 0016)*: entrada inmutable del libro de existencias. Atributos: producto, tipo (venta, modificación de venta, devolución de venta, entrada física, merma, corrección, inicial, ajuste por conteo), delta con signo físico (positivo = entrada, negativo = salida), saldo resultante, secuencia, generación de control, venta (opcional), operación de lote (opcional), autor, nota y fecha/hora. Solo inserciones: nunca se edita ni se borra.
 
 ### Relaciones clave
@@ -415,7 +435,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
 - Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
 - Cada Venta tiene un Comprobante asociado.
-- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios) genera un Registro de auditoría. *(Enmienda datada 2026-10: se suman las operaciones de existencias - activación/desactivación del control, entradas, mermas, ajustes, devoluciones y comprobaciones de consistencia.)*
+- Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios; cambiar el mínimo de existencias de un Producto) genera un Registro de auditoría. *(Enmienda datada 2026-10: se suman las operaciones de existencias - activación/desactivación del control, entradas, mermas, ajustes, devoluciones y comprobaciones de consistencia. Precisión datada 2026-11: se suma el cambio del mínimo de existencias, con acción propia.)*
 - Un Producto tiene como máximo un Saldo de existencias; cada Movimiento de existencias pertenece a un único Producto y puede referenciar una Venta. *(Enmienda datada 2026-10, ADR 0016.)*
 
 ### Estados relevantes
@@ -426,6 +446,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Venta:** activa / modificada / anulada (sin eliminación física).
 - **Usuario:** activo / inactivo.
 - **Control de existencias de un producto:** activo / inactivo, por generaciones (cada activación abre una generación nueva). *(Enmienda datada 2026-10, ADR 0016.)*
+- **Estado de existencias de un producto:** sin control (control inactivo) / agotado (control activo y existencia 0) / existencia baja (control activo, existencia mayor que 0 y menor o igual al mínimo) / normal (control activo y existencia mayor que el mínimo). Es una clasificación derivada, definida una sola vez en el dominio y reutilizada por todas las superficies; un producto sin control nunca se considera agotado. *(Enmienda datada 2026-11, ADR 0016.)*
 
 ### Invariantes
 
@@ -442,6 +463,10 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - El saldo de existencias de un producto con control activo es siempre la suma de los deltas de su libro de movimientos, y el libro es inmutable. *(Enmienda datada 2026-10, ADR 0016.)*
 - Anular una venta nunca repone existencias automáticamente. *(Enmienda datada 2026-10, ADR 0016.)*
 - El pendiente de devolución de una venta solo se calcula con los movimientos de la generación vigente de control y solo lo consume la devolución de venta; una entrada física asociada a una venta de una generación anterior es una entrada de la generación vigente que conserva la referencia comercial de esa venta, nunca cuenta como devolución de venta ni altera su pendiente, y consume únicamente el cupo de deducciones anteriores aún no reingresadas, acotado por lo que la venta todavía adeuda físicamente. Ambos cupos son independientes: ninguna de las dos puertas puede consumir el cupo de la otra. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-10.)*
+- Un producto con control inactivo no tiene estado agotado ni existencia baja: su existencia es desconocida para el sistema, no cero. *(Enmienda datada 2026-11, ADR 0016.)*
+- El nivel mínimo nunca crea un Saldo de existencias ni se modifica como efecto de un movimiento: solo se define con el control activo y su cambio se audita como operación propia. *(Enmienda datada 2026-11, ADR 0016.)*
+- Los productos comercialmente inactivos conservan su saldo, su estado y su historial, pero no participan en contadores de alerta, badge ni disponibilidad de venta. *(Enmienda datada 2026-11, ADR 0016.)*
+- La disponibilidad mostrada al Vendedor no reserva unidades: el saldo puede cambiar después de mostrarse y la validación definitiva ocurre en el servidor al confirmar la venta. *(Enmienda datada 2026-11, ADR 0016.)*
 
 ---
 
@@ -465,6 +490,9 @@ Administrador crea producto (nombre, descripción opcional, foto opcional) → p
 ### Gestión de listas de precios
 Administrador crea una lista → define precios por producto dentro de ella → asigna la lista a los clientes correspondientes → puede marcar una lista como predeterminada (fallback). La predeterminada es intocable (no se desactiva ni elimina) y una lista con clientes asignados tampoco puede desactivarse; a lo sumo existen 5 listas activas. Una lista sin clientes y no predeterminada puede desactivarse, preservando su historial, y reactivarse después si hay cupo disponible.
 
+### Gestión de existencias *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*
+Administrador abre Existencias → consulta saldo, mínimo, estado y último movimiento por producto → activa el control con un conteo inicial o registra entrada, merma, corrección o conteo → define el mínimo de un producto con control activo → consulta el historial de movimientos de solo lectura. Los productos sin control se muestran como «Sin control» y nunca como agotados. La disponibilidad que ve el Vendedor en el flujo de venta es informativa y no reserva unidades.
+
 ### Registro de venta
 Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante.
 
@@ -483,6 +511,7 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 - Confirmación clara antes de registrar la venta (evitar errores costosos de corregir en campo).
 - Tras confirmar, mostrar el comprobante generado de forma inmediata y accesible (sin necesidad de imprimir).
 - Pantalla de "mis ventas" simple, donde el vendedor pueda ver, editar o anular únicamente lo que él registró.
+- En el catálogo de venta, la disponibilidad de un producto con control activo se muestra como información («Disponible: N»; «Agotado» en 0): no reserva unidades y la validación definitiva ocurre al confirmar. Un producto sin control no muestra cifra.
 - No requiere pantallas de gestión de clientes, productos, precios o usuarios (fuera de su alcance de permisos).
 
 ### Administrador desktop
@@ -493,6 +522,7 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 - Vista de asignación de lista de precios a clientes, y de precios por producto dentro de cada lista.
 - Vista de gestión de permisos por usuario (activar/desactivar permisos individuales).
 - Vista de auditoría (consulta de registros de cambios).
+- Módulo de inventario: existencias por producto con estado, filtros y acciones; movimientos de solo lectura; entradas, mermas, correcciones, conteos individuales y por lote; configuración del mínimo y del control; comprobación y reparación de integridad por producto; alertas de agotados y existencia baja. *(Enmienda datada 2026-11, ADR 0016; especificación en `docs/ui-specs/inventory-admin.md`.)*
 - Vista de totales/consulta agregada de ventas como base para futura evolución a dashboards.
 
 ---
@@ -522,7 +552,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 
 ## 15. Auditoría
 
-- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), datos de clientes/productos (creación, edición, activación/reactivación y desactivación), y existencias (activación/desactivación del control, entradas físicas, mermas, ajustes por conteo o corrección, devoluciones de venta y comprobaciones de consistencia entre saldo y libro). *(Enmienda datada 2026-10, ADR 0016.)*
+- El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), datos de clientes/productos (creación, edición, activación/reactivación y desactivación), existencias (activación/desactivación del control, entradas físicas, mermas, ajustes por conteo o corrección, devoluciones de venta y comprobaciones de consistencia entre saldo y libro) y mínimo de existencias por producto (cambio del nivel mínimo, con acción propia). *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11.)*
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
@@ -536,6 +566,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Totales agregados sobre el listado filtrado (monto total vendido en el período/filtro aplicado).
 - Consulta del detalle y comprobante de una venta individual.
 - *(Enmienda datada 2026-10)* Dashboard del Administrador ampliado: selector de período (Hoy / Últimos 7 días / Este mes), comparación con el período anterior equivalente, valor promedio por venta registrada, tendencia diaria del importe en SVG generado en servidor y dos rankings top 5 (vendedores y productos), con autorización por sección según permisos efectivos. Especificación de interfaz: `docs/ui-specs/dashboard-admin.md`; decisiones de implementación: `docs/spec-mvp.md` (Dashboard scope extension). Todas las cifras de ventas incluyen ventas anuladas y nunca representan ingreso neto ni dinero recaudado.
+- *(Enmienda datada 2026-11, ADR 0016)* Sección **Existencias** del Dashboard, visible con `inventory.view`: productos agotados y con existencia baja (control activo y producto comercialmente activo), y el total de productos con control activo **y comercialmente activos** (mismo alcance que los dos contadores de alerta; un producto comercialmente inactivo no suma en ninguno de los tres). Cada contador enlaza a Existencias con el filtro correspondiente; se resuelve con una consulta agrupada y no incluye top-5. Especificación: `docs/ui-specs/inventory-admin.md` y `docs/ui-specs/dashboard-admin.md`.
 
 ### Post-MVP
 - ~~Dashboards visuales (gráficos de ventas por período, por producto, por cliente, por vendedor).~~ **(Enmienda datada 2026-10:** parcialmente incorporado al MVP como se describe arriba - tendencia diaria del importe y ranking de productos más vendidos del período. Permanecen Post-MVP los desgloses por cliente, los dashboards visuales más allá del Dashboard aprobado y cualquier biblioteca de gráficos.**)**
@@ -771,6 +802,59 @@ Then el sistema informa el defecto (sin bloquear el resto de la operación que l
 Given un conteo por lote de varios productos donde uno de ellos tiene un conflicto
 When el administrador lo envía
 Then los productos sin conflicto quedan aplicados, el conflicto se informa por producto y no revierte los ya aplicados
+
+# Mínimo de existencias, estados y módulo de inventario (Enmienda datada 2026-11, ADR 0016)
+Given un producto con control de existencias activo y existencia 12
+When el administrador define un mínimo de 15
+Then el producto queda en estado «Existencia baja», el saldo no cambia y se registra una auditoría de cambio de mínimo con el valor anterior y el nuevo
+
+Given un producto con control de existencias activo y mínimo 15
+When el administrador cambia el mínimo al mismo valor
+Then el sistema no escribe cambios ni auditoría e informa que el mínimo no cambió
+
+Given un producto sin control de existencias
+When el administrador intenta definir un mínimo
+Then el sistema rechaza la operación sin crear un saldo y explica que debe activar el control primero
+
+Given un producto con mínimo 10 y control activo
+When el administrador desactiva el control y después lo reactiva con un conteo físico
+Then el mínimo se conserva en 10 y la reactivación mantiene el valor anterior
+
+Given un producto con control activo, existencia mayor que 0 y mínimo 0
+When el sistema clasifica su estado
+Then el estado es «Normal»: un mínimo de 0 nunca produce existencia baja
+
+Given un producto sin control de existencias
+When el administrador consulta Existencias y los contadores de alerta
+Then el producto aparece como «Sin control» con existencia vacía, nunca como agotado, y no suma al badge, a las alertas ni a la disponibilidad de venta
+
+Given un producto comercialmente inactivo con control activo y existencia 0
+When el administrador consulta Existencias, el badge y el flujo de venta
+Then el producto sigue visible en Existencias con su estado e historial, pero no participa en contadores, badge ni disponibilidad de venta
+
+Given un administrador abriendo el conteo individual de un producto con existencia del sistema 12
+When registra un conteo físico de 10
+Then el sistema aplica el conteo como verdad física, informa la diferencia -2 contra el saldo que el servidor tenía y conserva el movimiento aunque la diferencia sea 0
+
+Given un conteo masivo con productos con y sin control activo
+When el administrador lo envía
+Then los productos sin control se muestran deshabilitados con su explicación, el conteo nunca activa el control y cada producto se procesa de forma independiente
+
+Given un vendedor consultando el catálogo de venta de un producto con control activo
+When el saldo mostrado cambia antes de confirmar la venta
+Then la disponibilidad mostrada era informativa y no reservó unidades; el servidor revalida al confirmar y rechaza la venta completa indicando la falta por producto
+
+Given un movimiento de existencias con referencia a una venta
+When el administrador consulta Movimientos sin autorización sobre esa venta concreta
+Then el número de venta se muestra como texto plano, sin un enlace que termine en 404; con autorización sobre la venta, se muestra como enlace a su detalle
+
+Given un usuario sin el permiso `inventory.view`
+When navega por la interfaz de negocio
+Then no ve la entrada de Inventario ni el badge de alertas, y el badge no ejecuta consultas para él
+
+Given un cambio real del mínimo de existencias
+When la actualización se confirma
+Then la actualización del saldo y la fila de auditoría `STOCK_MINIMUM_LEVEL_CHANGED` se escriben en la misma transacción, o no se escribe ninguna de las dos
 ```
 
 ---
@@ -782,7 +866,7 @@ El MVP debe permitir que el negocio opere completamente su ciclo de venta digita
 - Administrador puede dar de alta usuarios, clientes, productos y listas de precios, y asignar precios y listas a clientes.
 - Vendedor puede iniciar sesión desde su celular, seleccionar un cliente, ver productos con el precio correcto ya resuelto, registrar una venta y obtener un comprobante digital.
 - Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
-- Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; pendiente de implementación.)*
+- Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones, definir mínimos, consultar la disponibilidad y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11; pendiente de implementación.)*
 - La interfaz es utilizable cómodamente tanto en celular como en escritorio.
 
 No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.

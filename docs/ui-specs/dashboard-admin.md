@@ -188,6 +188,25 @@ window or status set):
   instantaneous, period-independent, `0` when the catalog is empty (US 28-29).
 - Each card carries its own permission, so either half can stand alone.
 
+### Inventory counts (dated amendment 2026-11; specified, pending product-owner review, not implemented)
+
+- **Agotados** and **Existencia baja** counters plus the note "N productos con
+  control activo": Products with control active **and** `Product.is_active=True`
+  (full contract in `docs/ui-specs/inventory-admin.md`). A commercially inactive
+  Product is excluded even when its balance is zero; an uncontrolled Product is
+  never agotado.
+- The note's total uses **exactly that same scope**: it counts controlled
+  **catalog-active** products only, so it is the denominator of the two alert
+  counters and never a larger population. A commercially inactive Product with
+  active control appears in Existencias (dimmed, chip "Producto inactivo") and in
+  none of the three figures.
+- Each counter links to Existencias (`inventory:stocks`) with its matching
+  filter; the total links unfiltered.
+- One grouped query inside `inventory_section`; no top-5, no chart, no period
+  dependence.
+- Permission: `inventory.view` (without it the section is absent and the
+  aggregation is never invoked).
+
 ## Section authorization
 
 Single composition point `apps/reports/services.py::dashboard_sections(user,
@@ -203,6 +222,7 @@ distinct states (US 57-58).
 | Sales cards, comparison, average, trend, both rankings | `sales.view_all` |
 | Clientes activos | `customers.view` |
 | Productos activos | `products.view` |
+| Agotados, existencia baja y total con control activo | `inventory.view` |
 | Product rows' catalog link | `products.view` (gates the link, not the ranking) |
 | Module cards | their own per-item codename |
 | Sidebar "Dashboard" entry, hub access | role decision, not a permission |
@@ -231,15 +251,18 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
 
 - **Query budget, measured** (dashboard-extension ticket 07,
   `apps/accounts/tests/test_dashboard_query_budget.py`): the metrics sections
-  cost at most **7 queries** and do not grow with row volume; the **full GET**
-  costs at most **12 queries**, pinned as the ceiling on the reference
+  cost at most **8 queries** (7 before the dated 2026-11 inventory section) and
+  do not grow with row volume; the **full GET**
+  costs at most **13 queries** (12 measured in 2026-10, before the inventory
+  section), pinned as the ceiling on the reference
   scenario. The reference scenario is an active non-superuser
   `Administrador` holding the full group baseline, `GET /panel/?periodo=7dias`
   (the most expensive period, because it draws the trend), over a database
   that already holds Sales, Clients and Products (12 Sales across the window,
   4 Clients, 4 Products, 3 vendors): 2 authentication reads (session +
-  account), 1 role gate, 3 effective-permission reads, 6 section
-  aggregations. The first measurement was **19** queries; the gap was closed
+  account), 1 role gate, 3 effective-permission reads, and the section
+  aggregations (6 measured in 2026-10; the inventory section adds one grouped
+  query). The first measurement was **19** queries; the gap was closed
   by having the view read the role decision and the effective permissions
   **once** and hand both to the sidebar, the module grid and the section
   composition point - the budget was met by removing redundancy, never by
@@ -255,8 +278,10 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
 Custom date ranges, charting libraries, client-side chart JavaScript,
 WebSockets/SSE/polling, auto-refresh, a refresh button, caching of any kind,
 precomputed summaries, new endpoints, new models or migrations, and new
-catalog permissions. See `docs/spec-mvp.md` -> "Out of Scope" for the dated
-amendment that governs this boundary.
+catalog permissions. The dated 2026-11 inventory section adds no exception:
+one grouped counter query, no inventory top-5 and no chart. See
+`docs/spec-mvp.md` -> "Out of Scope" for the dated amendment that governs this
+boundary.
 
 ## Test seams
 
@@ -265,8 +290,10 @@ amendment that governs this boundary.
   aggregations asserted not invoked when unauthorized, copy and money output,
   six module cards returning 200, deep-links and the unlinked inactive-vendor
   row, SVG accessibility markup, `aria-current`, query budget and
-  non-growth.
+  non-growth, and the inventory section's presence/absence by `inventory.view`
+  with its counters linking to filtered Existencias.
 - **S2 - service aggregations** (`apps/reports/tests/test_dashboard_*.py`):
   exact numeric contracts without rendering - window cuts (day 31 vs a 30-day
   previous month, day 1), local-day resolution, zero/`—` semantics, ranking
-  order/ties/limit, trend buckets.
+  order/ties/limit, trend buckets, and `inventory_section`'s counter scope
+  (control active, catalog-active only, uncontrolled never agotado).

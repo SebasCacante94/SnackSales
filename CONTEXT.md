@@ -80,10 +80,10 @@ _Avoid_: lista de precios, tarifa
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
 
-### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular, devoluciones (generación vigente y de generación anterior) y conteos (individual y por lote, idempotentes por operación) implementados; resto del alcance pendiente)*
+### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular, devoluciones (generación vigente y de generación anterior) y conteos (individual y por lote, idempotentes por operación) implementados; mínimo por producto, clasificación de estados e interfaz administrativa especificados 2026-11, no implementados; resto del alcance pendiente)*
 
 **StockLevel**:
-Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra.
+Saldo físico de un Product en el almacén central, solo mientras su control de existencias está activo. Un Product tiene como máximo un StockLevel. Se almacena como unidades enteras, mínimo 0, y siempre debe coincidir con la suma de los deltas de sus StockMovements. Desactivar el control lo congela, no lo borra, y conserva su Minimum stock level.
 _Avoid_: inventario (como entidad), stock, bodega
 
 **StockMovement**:
@@ -109,6 +109,14 @@ _Avoid_: cupo de devolución (sin distinguir la puerta), pendiente
 **Stock count**:
 Reconteo físico de las unidades de un Product que ajusta el saldo a lo contado mediante un movimiento `count_adjustment` (delta con el signo físico; delta 0 cuando el conteo coincide con el saldo, guardado como evidencia de que alguien contó). Individual (`register_count`) o por lote (`register_batch_counts`): cada Product se procesa en su propia transacción y cada fila enviada se clasifica `applied`, `already_applied`, `conflict` o `error`; la etiqueta `operation_id` hace el reenvío idempotente por (operación, producto), de modo que un conteo repetido nunca se aplica dos veces.
 _Avoid_: recuento, ajuste manual (eso es la corrección), conteo inicial (eso es la activación del control)
+
+**Minimum stock level**:
+Umbral entero (≥ 0, por defecto 0) configurado por Product que clasifica su existencia como existencia baja. Es configuración del producto, no parte del saldo ni de la generación de control: solo se define mientras el control está activo, se conserva al desactivarlo y se mantiene al reactivarlo. Un mínimo de 0 desactiva el aviso: con existencia mayor que 0 el estado es normal. Nunca crea un StockLevel por sí mismo y su cambio se audita como `STOCK_MINIMUM_LEVEL_CHANGED`, nunca como una edición genérica del producto ni como un ajuste de existencias.
+_Avoid_: stock mínimo (como saldo), punto de reorden, alerta (el estado es la alerta)
+
+**Stock state**:
+Clasificación derivada de la existencia de un Product, definida una sola vez en el dominio y reutilizada por todas las superficies: `uncontrolled` (control inactivo), `out_of_stock` (control activo y existencia 0), `low` (control activo, existencia > 0 y ≤ mínimo) y `normal` (control activo y existencia > mínimo). El indicador de control activo se recibe explícitamente: `uncontrolled` nunca se infiere de una existencia 0. Un Product sin control no está agotado. Los Products comercialmente inactivos conservan su estado e historial pero no participan en contadores, badge ni disponibilidad de venta.
+_Avoid_: estado de inventario, semáforo, alerta
 
 ### Sales
 
@@ -244,3 +252,7 @@ _Avoid_: listado de productos, gestor de productos
 - A physical return linked to a Sale from a previous control generation is exclusively an entry of the current generation that keeps the commercial origin reference: it is never a sale_return, never alters that Sale's pending, and never double-counts (ADR 0016).
 - The two return doors have independent quotas: `record_sale_return` consumes only the pending of the current generation, and the linked entry consumes only the prior-generation reentry quota, capped by what the Sale still owes physically. Neither door may spend the other's units, in any order (ADR 0016, precision 2026-10).
 - Manual inventory writes require the Administrator's inventory catalog permissions; sale-derived movements ride on the existing sale permissions, and availability shown to the Vendor is informational - the server re-validates at confirmation (ADR 0016).
+- A Product whose control is inactive has state `uncontrolled`: its balance is unknown to the system, not zero, and it is never counted as out of stock (ampliación aprobada 2026-11, ADR 0016).
+- The minimum stock level is product configuration, not balance or generation state: it is only set while control is active, is preserved by deactivation and kept by reactivation, and a minimum of 0 never produces `low`. A change is audited as `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction (ADR 0016, precisión 2026-11).
+- Commercially inactive Products keep their balance, state and movement history, but are excluded from alert counters, the sidebar badge and Vendor availability (ADR 0016, precisión 2026-11).
+- Vendor availability never reserves units: the balance can change after it is shown, and the sale service re-validates at confirmation (ADR 0016, precisión 2026-11).
