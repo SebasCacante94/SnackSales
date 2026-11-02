@@ -14,8 +14,10 @@ individually, ``register_batch_counts`` coordinating a shelf walk); the
 ledger's read side is the consistency door (``check_stock_consistency``
 classifying, ``repair_stock_balance`` recomputing a divergent balance),
 and ``stock_state`` holds the single classification - predicate and SQL
-annotation - every surface renders (FR-044). The writers among them
-follow the same three disciplines:
+annotation - every surface renders (FR-044); ``set_minimum_level`` is the
+single write path for the per-product minimum (FR-034), configuration
+that lives on the balance row rather than stock that moves. The writers
+among them follow the same three disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -108,6 +110,17 @@ balance without appending a movement - explicitly, permission-gated on
 automatic repair anywhere: the ledger is evidence, and history is never
 rewritten to make a repair possible.
 
+The per-product minimum is configuration, not stock (FR-034 / BR-034).
+``set_minimum_level`` is its only write path: gated on
+``inventory.configure``, judged by its own typed error rather than the
+count one, refusing a Product that is not under active control instead
+of creating a ``StockLevel`` just to hold a threshold, a no-op when the
+value is unchanged, and audited as ``STOCK_MINIMUM_LEVEL_CHANGED`` in
+the same transaction as the update. It takes the same row lock as the
+movement writers, which is also what lets it survive the control cycle:
+deactivation freezes that row and a reactivation reuses it, so the
+threshold set before a pause is the one the new generation starts with.
+
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
 by ascending Product -> ReceiptSequence, ADR 0016); the per-product
@@ -154,6 +167,7 @@ from apps.inventory.exceptions import (
     EntrySaleReferenceRequiredError,
     InsufficientStockError,
     InvalidEntryOriginError,
+    InvalidMinimumLevelError,
     InvalidStockCountError,
     InvalidStockDeltaError,
     InvalidStockQuantityError,
@@ -231,6 +245,13 @@ STOCK_QUANTITY_FIELD = "stock_quantity"
 #: precedent of ``permission.<codename>`` on permission changes. The
 #: before/after values carry the stored balance and the ledger sum.
 STOCK_INTEGRITY_FIELD = "stock_integrity"
+
+#: The audit field a minimum change reports its before/after on: the
+#: Product's configured threshold. Deliberately neither
+#: ``STOCK_QUANTITY_FIELD`` (a minimum change moves no stock) nor
+#: ``STOCK_CONTROL_FIELD`` (it opens and closes no generation), so the
+#: timeline reads it as the configuration event it is (BR-034).
+STOCK_MINIMUM_FIELD = "stock_min_level"
 
 
 class StockState(models.TextChoices):
@@ -381,6 +402,27 @@ def _validate_count(count: int) -> None:
         raise InvalidStockCountError(count)
 
 
+def _validate_minimum_level(min_level: int) -> None:
+    """Reject a minimum that is not a whole, non-negative number of units.
+
+    The minimum is a threshold the business chooses (FR-034), not a count
+    of what is on the shelf: a negative one would classify no stock at
+    all and a fractional one would have to be rounded or truncated, which
+    must never happen silently. ``bool`` is rejected even though it is an
+    ``int`` subclass, matching the sale-quantity rule.
+
+    Args:
+        min_level: The submitted minimum.
+
+    Raises:
+        InvalidMinimumLevelError: If ``min_level`` is negative, fractional
+            or not an ``int`` at all - never the count error, which would
+            speak of a count the caller never entered.
+    """
+    if type(min_level) is not int or min_level < 0:
+        raise InvalidMinimumLevelError(min_level)
+
+
 def _validate_positive_quantity(quantity: int) -> None:
     """Reject a quantity that is not a whole, positive number of units.
 
@@ -513,9 +555,10 @@ def _record_movement(
 def _locked_active_level(product: Product) -> StockLevel:
     """Lock the Product's balance row and refuse a Product that is not under control.
 
-    The guard every manual movement writer starts from, shared so entries
-    (either origin), losses, corrections and sale returns judge the
-    control state against one definition instead of four copies: lock the
+    The guard every manual stock write starts from, shared so entries
+    (either origin), losses, corrections, sale returns and the minimum
+    configuration judge the control state against one definition instead
+    of five copies: lock the
     ``StockLevel`` (the global lock order puts it here, after the Sale a
     caller may already hold, ADR 0016), then refuse when there is no row
     or it is frozen.
@@ -784,6 +827,93 @@ def is_control_active(product: Product) -> bool:
         True when an active ``StockLevel`` exists; False otherwise.
     """
     return StockLevel.objects.filter(product=product, is_active=True).exists()
+
+
+@dataclass(frozen=True)
+class MinimumLevelResult:
+    """One ``set_minimum_level`` call: the balance row and whether it moved.
+
+    The whole answer travels as data so a caller reports exactly what the
+    call did. ``changed`` is decided *under the row lock*, inside the
+    transaction that performed (or declined) the write: BR-034's no-op is a
+    fact of the service, so a screen can say "the minimum did not change"
+    without peeking at the value beforehand and re-deriving the rule outside
+    the transaction that owns it.
+
+    Attributes:
+        level: The Product's balance row, carrying the effective minimum.
+        changed: False for the idempotent no-op (nothing written, nothing
+            audited), True when this call stored the value.
+    """
+
+    level: StockLevel
+    changed: bool
+
+
+def set_minimum_level(
+    product: Product, *, min_level: int, actor: User | None = None
+) -> MinimumLevelResult:
+    """Set a Product's minimum stock level (FR-034 / BR-034).
+
+    The one write path for the per-product minimum, and it is *configuration*
+    rather than stock: no movement is appended, the balance does not move, and
+    a ``StockLevel`` is never created just to hold a threshold - a Product
+    that is not under active control is refused with the shipped
+    inactive-control error instead. The whole act - the update and its
+    ``STOCK_MINIMUM_LEVEL_CHANGED`` audit row - commits or rolls back
+    together, and an unchanged value is an idempotent no-op that writes
+    nothing and audits nothing.
+
+    The result carries whether this call actually wrote, decided under the
+    row lock rather than by any caller peeking at the value beforehand: a
+    no-op is BR-034's fact to report, so a screen can say "the minimum did
+    not change" without re-deriving the rule outside the transaction that
+    owns it.
+
+    The threshold lives on the balance row, which is exactly why it survives
+    the control cycle: deactivation freezes that row and a reactivation reuses
+    it, so the minimum configured before a pause is the one the new
+    generation starts with.
+
+    Args:
+        product: The Product whose minimum is being configured.
+        min_level: Whole units, greater than or equal to zero.
+        actor: The Administrator configuring it (audit and permission).
+
+    Returns:
+        The balance row carrying the effective minimum, plus whether this
+        call changed it.
+
+    Raises:
+        InventoryPermissionDeniedError: If ``actor`` is None or does not
+            hold ``inventory.configure``.
+        InvalidMinimumLevelError: If ``min_level`` is not a whole,
+            non-negative number.
+        StockControlInactiveError: If the Product has no active control -
+            the minimum is set only while control is active (FR-043).
+    """
+    _require_inventory_permission(actor, INVENTORY_CONFIGURE_CODENAME)
+    _validate_minimum_level(min_level)
+    with transaction.atomic():
+        # Lock the balance row so a concurrent movement, reactivation or
+        # second configuration cannot interleave between the read and the
+        # commit (the global lock order puts StockLevel here, after Sale).
+        level = _locked_active_level(product)
+        if level.min_level == min_level:
+            return MinimumLevelResult(level=level, changed=False)
+        previous = level.min_level
+        level.min_level = min_level
+        level.save(update_fields=["min_level"])
+        log_action(
+            user=actor,
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED,
+            entity_type=PRODUCT_ENTITY_TYPE,
+            entity_id=product.pk,
+            field=STOCK_MINIMUM_FIELD,
+            old_value=previous,
+            new_value=min_level,
+        )
+    return MinimumLevelResult(level=level, changed=True)
 
 
 def _sqlstate_of(exc: BaseException) -> str | None:

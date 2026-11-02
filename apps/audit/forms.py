@@ -60,7 +60,7 @@ AUDIT_MODULE_CHOICES: list[tuple[str, str]] = [
 ]
 
 #: The action filter is ``AuditLog.Action.choices`` unchanged plus the one
-#: neutral option; the enum is the authoritative catalog of the 23 real
+#: neutral option; the enum is the authoritative catalog of the 30 real
 #: actions and their Spanish labels (models.py).
 AUDIT_ACTION_CHOICES: list[tuple[str, str]] = [
     ("", "Todas"),

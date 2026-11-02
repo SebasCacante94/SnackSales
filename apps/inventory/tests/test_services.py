@@ -23,7 +23,10 @@ the third door of FR-039: a recount
 of one Product (``register_count``) and the shelf-wide batch that
 coordinates it (``register_batch_counts``), one transaction per Product,
 deduplicated per (operation, product) and classified into the four
-categories of BR-032. The consistency classes cover the ledger's read
+categories of BR-032. The configuration class covers the per-product
+minimum (``set_minimum_level``): one audited write of a threshold that
+moves no stock, refuses to exist without active control and survives the
+control cycle. The consistency classes cover the ledger's read
 side (ticket 08): ``check_stock_consistency`` classifies a Product's
 balance against its movement chain in one lock-free statement, and
 ``repair_stock_balance`` is the only path that rewrites a balance from
@@ -45,8 +48,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from django.db import IntegrityError, connections, transaction
+from django.db import IntegrityError, connection, connections, transaction
 from django.db.models import Max
+from django.test.utils import CaptureQueriesContext
 
 from apps.accounts.models import User
 from apps.accounts.permissions import sync_permission_catalog
@@ -63,6 +67,7 @@ from apps.inventory.exceptions import (
     EntrySaleReferenceNotAllowedError,
     EntrySaleReferenceRequiredError,
     InvalidEntryOriginError,
+    InvalidMinimumLevelError,
     InvalidStockCountError,
     InvalidStockDeltaError,
     InvalidStockQuantityError,
@@ -100,6 +105,7 @@ from apps.inventory.services import (
     register_loss,
     repair_stock_balance,
     sale_linked_entry_quota,
+    set_minimum_level,
     stock_state,
     with_stock_state,
 )
@@ -750,6 +756,189 @@ class TestControlActiveState:
         deactivate_stock_control(product, actor=actor)
         activate_stock_control(product, count=6, actor=actor)
         assert is_control_active(product) is True
+
+
+@pytest.mark.django_db
+class TestSetMinimumLevel:
+    """The minimum is configuration: one audited write, never a movement."""
+
+    def test_set_minimum_when_control_is_active_should_store_the_value(self) -> None:
+        """The configured threshold lands on the existing balance row."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=12, actor=actor)
+
+        result = set_minimum_level(product, min_level=5, actor=actor)
+
+        assert result.changed is True
+        assert result.level.min_level == 5
+        assert StockLevel.objects.get(product=product).min_level == 5
+
+    def test_set_minimum_should_lock_the_balance_row(self) -> None:
+        """The write takes the row lock the domain's lock order names.
+
+        The seam's "locking" clause, pinned against the SQL: the minimum is
+        judged and stored under ``SELECT ... FOR UPDATE`` on the balance row,
+        so a concurrent movement, reactivation or second configuration can
+        never interleave between the two.
+        """
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+
+        with CaptureQueriesContext(connection) as queries:
+            set_minimum_level(product, min_level=5, actor=actor)
+
+        locked = [
+            query["sql"]
+            for query in queries.captured_queries
+            if "inventory_stocklevel" in query["sql"] and "FOR UPDATE" in query["sql"]
+        ]
+        assert locked, "the minimum must be written under the balance row lock"
+
+    def test_set_minimum_should_never_move_stock_or_append_a_movement(self) -> None:
+        """A threshold is not a physical event: the ledger does not notice it."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=12, actor=actor)
+
+        set_minimum_level(product, min_level=5, actor=actor)
+
+        level = StockLevel.objects.get(product=product)
+        assert level.quantity == 12
+        assert StockMovement.objects.filter(product=product).count() == 1
+        assert level.quantity == _ledger_sum(product)
+
+    def test_set_minimum_when_it_succeeds_should_emit_the_audit_row_atomically(
+        self,
+    ) -> None:
+        """STOCK_MINIMUM_LEVEL_CHANGED carries actor, Product and before/after."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=12, actor=actor)
+
+        set_minimum_level(product, min_level=5, actor=actor)
+
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED,
+            entity_id=product.pk,
+        )
+        assert row.user_id == actor.pk
+        assert row.entity_type == "products.product"
+        assert row.field == "stock_min_level"
+        assert row.old_value == "0"
+        assert row.new_value == "5"
+
+    def test_set_minimum_when_the_value_is_unchanged_should_write_nothing(
+        self,
+    ) -> None:
+        """A no-op saves neither a row nor an audit record (BR-034)."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=12, actor=actor)
+        set_minimum_level(product, min_level=5, actor=actor)
+        audits = AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+        ).count()
+        movements = StockMovement.objects.filter(product=product).count()
+
+        result = set_minimum_level(product, min_level=5, actor=actor)
+
+        # The no-op is reported by the service itself, decided under the row
+        # lock - a caller never has to guess it from a value it read earlier.
+        assert result.changed is False
+        assert result.level.min_level == 5
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+            ).count()
+            == audits
+        )
+        assert StockMovement.objects.filter(product=product).count() == movements
+
+    def test_set_minimum_when_never_controlled_should_raise_and_create_nothing(
+        self,
+    ) -> None:
+        """No balance row is created just to hold a threshold (FR-043)."""
+        product = ProductFactory()
+        with pytest.raises(StockControlInactiveError):
+            set_minimum_level(product, min_level=5, actor=_administrator())
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+        ).exists()
+
+    def test_set_minimum_when_control_is_frozen_should_raise_and_keep_the_value(
+        self,
+    ) -> None:
+        """A minimum is set only while control is active (FR-043)."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+        set_minimum_level(product, min_level=4, actor=actor)
+        deactivate_stock_control(product, actor=actor)
+
+        with pytest.raises(StockControlInactiveError):
+            set_minimum_level(product, min_level=9, actor=actor)
+
+        level = StockLevel.objects.get(product=product)
+        assert level.is_active is False
+        assert level.min_level == 4
+
+    def test_set_minimum_should_survive_deactivation_and_reactivation(self) -> None:
+        """The threshold lives on the frozen row the reactivation reuses."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+        set_minimum_level(product, min_level=4, actor=actor)
+        deactivate_stock_control(product, actor=actor)
+
+        activate_stock_control(product, count=7, actor=actor)
+
+        level = StockLevel.objects.get(product=product)
+        assert level.min_level == 4
+        assert level.quantity == 7
+
+    def test_set_minimum_when_negative_should_raise_the_minimum_error(self) -> None:
+        """Its own error, naming a minimum - never the count's wording."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+        with pytest.raises(InvalidMinimumLevelError) as excinfo:
+            set_minimum_level(product, min_level=-1, actor=actor)
+        assert "mínimo" in str(excinfo.value)
+        assert "conteo" not in str(excinfo.value)
+        assert StockLevel.objects.get(product=product).min_level == 0
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+        ).exists()
+
+    @pytest.mark.parametrize("min_level", [2.5, "5", True, None])
+    def test_set_minimum_when_not_a_whole_non_negative_int_should_raise(
+        self, min_level: object
+    ) -> None:
+        """Fractions, strings, bools and None are refused as themselves."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+        with pytest.raises(InvalidMinimumLevelError):
+            set_minimum_level(product, min_level=cast(int, min_level), actor=actor)
+        assert StockLevel.objects.get(product=product).min_level == 0
+
+    def test_set_minimum_when_the_audit_write_fails_should_leave_the_value_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed audit row aborts the update: the threshold stays put."""
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=10, actor=actor)
+        monkeypatch.setattr("apps.inventory.services.log_action", _explode_audit_log)
+        with pytest.raises(AuditLogWriteError), transaction.atomic():
+            set_minimum_level(product, min_level=5, actor=actor)
+        assert StockLevel.objects.get(product=product).min_level == 0
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+        ).exists()
 
 
 @pytest.mark.django_db

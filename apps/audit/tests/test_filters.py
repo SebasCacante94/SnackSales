@@ -180,7 +180,7 @@ class TestModuleFilter:
 
 
 class TestActionFilter:
-    """The action select is built from the real 23 actions plus "Todas"."""
+    """The action select is built from the real 30 actions plus "Todas"."""
 
     def test_real_action_value_filters(self, administrador: User) -> None:
         sale = _log(action=AuditLog.Action.SALE_MODIFIED, entity_type="sales.sale")

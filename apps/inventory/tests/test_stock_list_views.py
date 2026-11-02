@@ -21,7 +21,6 @@ import pytest
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
-from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import (
@@ -29,32 +28,27 @@ from apps.accounts.tests.factories import (
     AdministratorFactory,
     VendorFactory,
 )
-from apps.inventory.models import StockLevel
-from apps.inventory.services import activate_stock_control
 from apps.inventory.tests.http_auth import _admin_with, _login
-from apps.products.models import Product
+from apps.inventory.tests.stock_list_support import (
+    _CHIP_NAV_RE,
+    URL,
+    _cells,
+    _chip_counts,
+    _controlled,
+    _html,
+    _row_for,
+    _tbody,
+)
 from apps.products.tests.factories import ProductFactory
 from tests.markup import confirm_trigger_count, control_opening_tag, page_body
 
 pytestmark = pytest.mark.django_db
 
-URL = reverse("inventory:stocks")
-
 _ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
-_CHIP_NAV_RE = re.compile(r'<nav aria-label="Filtrar por estado".*?</nav>', re.DOTALL)
-_CHIP_RE = re.compile(
-    r">\s*(Todos|Agotado|Existencia baja|Sin control)\s*\((\d+)\)\s*<"
-)
 _ACTIVE_CHIP_RE = re.compile(
     r'<span aria-current="true"[^>]*>\s*([^<]+?)\s*</span>', re.DOTALL
 )
 _MOVEMENT_STAMP_RE = re.compile(r"\b\d{2}/\d{2}/\d{4} \d{2}:\d{2}\b")
-_CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL)
-
-
-def _html(user: User, params: dict[str, str] | None = None) -> str:
-    """Return the full rendered Existencias page for ``user`` with ``params``."""
-    return _login(user).get(URL, params).content.decode()
 
 
 def _active_nav_state(html: str) -> tuple[str, int]:
@@ -71,58 +65,11 @@ def _active_nav_state(html: str) -> tuple[str, int]:
     return active, html.count(f'data-nav-name="{active}"')
 
 
-def _tbody(html: str) -> str:
-    """Return the ``<tbody>`` slice of the rendered results table."""
-    body = page_body(html)
-    start = body.index("<tbody>")
-    end = body.index("</tbody>")
-    return body[start:end]
-
-
-def _row_for(html: str, name: str) -> str:
-    """Return the single table row whose Producto cell holds ``name``."""
-    rows = [row for row in _tbody(html).split("<tr") if name in row]
-    assert len(rows) == 1, f"expected exactly one row for {name!r}, got {len(rows)}"
-    return rows[0]
-
-
-def _cells(row: str) -> list[str]:
-    """Return the inner HTML of each cell of one table row, in column order."""
-    cells = [cell.strip() for cell in _CELL_RE.findall(row)]
-    assert len(cells) == 6, f"expected 6 columns, got {len(cells)}"
-    return cells
-
-
-def _chip_counts(html: str) -> dict[str, int]:
-    """Return the four chip counters in the order they render."""
-    nav = _CHIP_NAV_RE.search(page_body(html))
-    assert nav is not None, "the results region must render the state chips"
-    return {label: int(count) for label, count in _CHIP_RE.findall(nav.group(0))}
-
-
 def _active_chip(html: str) -> str:
     """Return the label and counter of the chip marked as current."""
     match = _ACTIVE_CHIP_RE.search(page_body(html))
     assert match is not None, "exactly one chip must be marked aria-current"
     return match.group(1)
-
-
-def _controlled(
-    product: Product, quantity: int, *, min_level: int = 0, actor: User
-) -> StockLevel:
-    """Open control on ``product`` through the service, then set its minimum.
-
-    The activation rides the sanctioned service (it also opens the ledger the
-    "Último movimiento" column reads), but the minimum is written directly:
-    ``set_minimum_level`` is ticket 02 and does not exist yet, so no screen
-    test may wait on it. This composes a workflow; it does not duplicate a
-    factory, which is the line AGENTS.md section 11 draws.
-    """
-    level = activate_stock_control(product, count=quantity, actor=actor)
-    if min_level:
-        StockLevel.objects.filter(pk=level.pk).update(min_level=min_level)
-        level.refresh_from_db()
-    return level
 
 
 class TestStockListPermissions:
@@ -333,10 +280,17 @@ class TestRowRendering:
         assert cells[4] == "—"
 
     def test_actions_column_should_exist_and_hold_no_control(self) -> None:
+        """The column offers nothing to a viewer without ``inventory.configure``.
+
+        The column itself ships with ticket 01 and stays empty until an
+        operation exists; Configurar (ticket 02) is the first one and is
+        gated on its own codename, so ``inventory.view`` alone - the viewer
+        this test speaks for - is still offered no control at all.
+        """
         administrator = cast(User, AdministratorFactory())
         _controlled(ProductFactory(name="Papas Clásicas"), 10, actor=administrator)
 
-        html = _html(administrator)
+        html = _html(_admin_with("inventory.view"))
 
         assert "Acciones" in page_body(html)
         assert _cells(_row_for(html, "Papas Clásicas"))[5] == ""

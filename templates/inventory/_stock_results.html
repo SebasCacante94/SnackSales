@@ -1,0 +1,249 @@
+{% load units %}
+
+{% comment %}
+  The results region of Existencias - the one thing the search, the chips and
+  the Configurar expansion all swap, and the only shape an HTMX interaction
+  with this screen answers with.
+
+  It is rendered twice on purpose: included by stock_list.html inside the
+  Application Shell for a full page (and for a plain browser request to the
+  expansion endpoint), and - for an HTMX request to inventory:configure - as
+  the whole response, which is what makes that endpoint the fragment endpoint
+  AGENTS.md section 9 names, while the row pair, the chip counters and the
+  announced status still arrive together and exactly one row is open.
+
+  Every number and every state in here comes from the server's
+  classification: the template never compares a quantity against a minimum.
+{% endcomment %}
+
+      <section id="stock-results" aria-live="polite" class="space-y-4">
+        {% if notice %}
+          {% comment %}
+            The operation message of the save just performed: server-rendered
+            inside the swapped region, so a screen reader hears it and the
+            next interaction re-renders the region without it. The error tone
+            is for the complaint of a row that had already left this page -
+            it is announced rather than dropped.
+          {% endcomment %}
+          <p role="status"
+             class="rounded border px-4 py-3 text-sm font-medium{% if notice_tone == 'error' %} border-red-200 bg-red-50 text-red-700{% else %} border-green-200 bg-green-50 text-green-800{% endif %}">
+            {{ notice }}
+          </p>
+        {% endif %}
+        {% comment %}
+          The counters are computed on the same base queryset the rows come
+          from, under the active search, so a chip always shows the number of
+          rows its own filter would return.
+        {% endcomment %}
+        <nav aria-label="Filtrar por estado" class="flex flex-wrap gap-2">
+          {% for chip in chips %}
+            {% if chip.is_active %}
+              <span aria-current="true"
+                    class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+                {{ chip.label }} ({{ chip.count }})
+              </span>
+            {% else %}
+              <a href="{{ chip.url }}"
+                 class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                {{ chip.label }} ({{ chip.count }})
+              </a>
+            {% endif %}
+          {% endfor %}
+        </nav>
+
+        {% if rows %}
+          {# Results table #}
+          <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+            <table class="min-w-full text-sm">
+              <thead>
+                <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                  <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Existencia</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Mínimo</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Estado</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Último movimiento</th>
+                  <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in rows %}
+                  {# A commercially inactive product keeps its stock visible #}
+                  <tr class="border-b border-gray-100 last:border-0{% if not row.product.is_active %} opacity-60{% endif %}">
+                    <td class="px-3 py-2 text-gray-900">
+                      <span class="font-medium">{{ row.product.name }}</span>
+                      {% if row.product.code %}
+                        <span class="block text-xs text-gray-500">{{ row.product.code }}</span>
+                      {% endif %}
+                    </td>
+                    {# ``units`` renders the em dash where the domain has no number #}
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.balance|units }}</td>
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.min_level|units }}</td>
+                    <td class="px-3 py-2 whitespace-nowrap">
+                      {% if row.state == "out_of_stock" %}
+                        <span class="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ row.state_label }}</span>
+                      {% elif row.state == "low" %}
+                        <span class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ row.state_label }}</span>
+                      {% elif row.state == "normal" %}
+                        <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ row.state_label }}</span>
+                      {% else %}
+                        <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">{{ row.state_label }}</span>
+                      {% endif %}
+                      {% if not row.product.is_active %}
+                        <span class="ml-1 inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Producto inactivo</span>
+                      {% endif %}
+                    </td>
+                    <td class="px-3 py-2 whitespace-nowrap text-gray-700">
+                      {% if row.last_movement %}
+                        {{ row.last_movement|date:"d/m/Y H:i" }}
+                      {% else %}
+                        —
+                      {% endif %}
+                    </td>
+                    <td class="px-3 py-2 whitespace-nowrap">
+                      {% if can_configure %}
+                        {% comment %}
+                          The first row action (ticket 02): it opens the panel
+                          as a fragment of this very region, so one answer
+                          carries the row pair and every other open row closes
+                          with it. ``hx-select="unset"`` because the endpoint
+                          answers with the bare region - an inherited
+                          hx-select would filter it away. The URL is never
+                          pushed: a save collapses the row without a
+                          redirect, and an address bar still naming the open
+                          panel would make the next reload disagree with the
+                          screen.
+                        {% endcomment %}
+                        <a href="{% url 'inventory:configure' row.product.pk %}{{ list_query }}"
+                           hx-target="#stock-results"
+                           hx-select="unset"
+                           hx-swap="outerHTML"
+                           hx-push-url="false"
+                           class="text-sm font-medium text-blue-600 hover:text-blue-800">
+                          Configurar
+                        </a>
+                      {% endif %}
+                    </td>
+                  </tr>
+                  {% if row.is_open %}
+                    <tr id="stock-detail-{{ row.product.pk }}"
+                        class="border-b border-gray-100 bg-gray-50">
+                      <td colspan="6" class="px-3 py-4">
+                        {% if row.state != "uncontrolled" %}
+                          {# The balance the panel was opened with: a snapshot, #}
+                          {# labelled as such, never a figure that refreshes.   #}
+                          <p class="text-sm text-gray-600">
+                            Existencia actual:
+                            <span class="font-semibold text-gray-900">{{ row.balance|units }}</span>
+                          </p>
+                          <form method="post"
+                                action="{% url 'inventory:configure' row.product.pk %}{{ list_query }}"
+                                hx-post="{% url 'inventory:configure' row.product.pk %}{{ list_query }}"
+                                hx-target="#stock-results"
+                                hx-select="unset"
+                                hx-swap="outerHTML"
+                                class="mt-3 space-y-3">
+                            {% csrf_token %}
+                            <div>
+                              <label for="id_min_level" class="block text-sm font-medium text-gray-700">Mínimo</label>
+                              {{ open_form.min_level }}
+                              <p class="mt-1 text-xs text-gray-500">{{ open_form.min_level.help_text }}</p>
+                              {% for error in open_form.min_level.errors %}
+                                <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+                              {% endfor %}
+                            </div>
+                            {% for error in open_form.non_field_errors %}
+                              <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+                            {% endfor %}
+                            <div class="flex gap-2">
+                              <button type="submit"
+                                      class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+                                Guardar
+                              </button>
+                              <a href="{{ search_url }}{{ list_query }}"
+                                 {# Cancelar goes back to the list, which      #}
+                                 {# answers with the whole page - so this one  #}
+                                 {# selects the region out of it, unlike the   #}
+                                 {# panel's own fragment endpoints above.      #}
+                                 hx-target="#stock-results"
+                                 hx-select="#stock-results"
+                                 hx-swap="outerHTML"
+                                 hx-push-url="false"
+                                 class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                                Cancelar
+                              </a>
+                            </div>
+                          </form>
+                        {% else %}
+                          {% comment %}
+                            A minimum is configuration stored on the balance
+                            row: without control there is no field to show,
+                            and no row is ever created just to hold one.
+                          {% endcomment %}
+                          <p class="text-sm text-gray-600">Active el control para definir un mínimo.</p>
+                          {% if open_form %}
+                            {# Only a rejected post hands a bound form here: a #}
+                            {# plain GET opens the row with no form at all.    #}
+                            {% for error in open_form.non_field_errors %}
+                              <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+                            {% endfor %}
+                          {% endif %}
+                        {% endif %}
+                      </td>
+                    </tr>
+                  {% endif %}
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          {% if page_obj.paginator.num_pages > 1 %}
+            <nav aria-label="Paginación" class="flex items-center justify-between">
+              {% if previous_url %}
+                <a href="{{ previous_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Anterior
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+              {% endif %}
+
+              <div class="flex items-center gap-1">
+                {% for link in page_links %}
+                  {% if link.is_ellipsis %}
+                    <span class="px-2 text-gray-400">...</span>
+                  {% elif link.is_current %}
+                    <span aria-current="page"
+                          class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+                  {% else %}
+                    <a href="{{ link.href }}"
+                       class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+                  {% endif %}
+                {% endfor %}
+              </div>
+
+              {% if next_url %}
+                <a href="{{ next_url }}"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Siguiente
+                </a>
+              {% else %}
+                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+              {% endif %}
+            </nav>
+          {% endif %}
+        {% else %}
+          {% comment %}
+            The filter or the search matched nothing. There is no way for an
+            unfiltered, searched-free page to be empty without the catalog
+            being empty, and that case never reaches this branch, so this
+            reply never mislabels a fresh install.
+          {% endcomment %}
+          <div id="stock-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+            <p class="text-gray-600">No hay productos que coincidan con el filtro.</p>
+            <a href="{{ search_url }}"
+               class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Limpiar filtro
+            </a>
+          </div>
+        {% endif %}
+      </section>

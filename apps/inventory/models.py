@@ -181,8 +181,11 @@ class StockLevel(UUIDModel):
         product: The controlled Product (never deleted: PROTECT).
         quantity: Current balance in whole units, never negative. It must
             always equal the sum of the movement deltas.
-        min_level: Minimum stock level carried for the business. No rule
-            acts on it yet (deliberately out of scope, ADR 0016).
+        min_level: Minimum stock level configured for the business
+            (FR-034): the threshold ``stock_state`` classifies against,
+            set only while control is active and preserved by the control
+            cycle - deactivation freezes the row it lives on and a
+            reactivation reuses it (ADR 0016, amended 2026-11).
         control_generation: Number of activations of this Product's
             control; starts at 1 and increments on every reactivation.
         is_active: Whether stock control is currently active. ``False``

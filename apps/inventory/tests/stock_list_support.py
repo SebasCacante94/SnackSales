@@ -1,0 +1,141 @@
+"""Shared world and markup helpers for the Existencias screen tests.
+
+Ticket 01's list suite and ticket 02's expansion suite read the same rendered
+table, so they share the world builder and the row slicers instead of copying
+them - the duplicated ``_make_x()`` setup that AGENTS.md section 11 rejects.
+The world builder composes the sanctioned services: activation opens the
+ledger the "Último movimiento" column reads, and the minimum rides its own
+service. The module stays per-app, the same rule that keeps ``factories.py``
+per-app and keeps ``apps/audit``'s own ``list_helpers.py`` private to it.
+"""
+
+from __future__ import annotations
+
+import re
+
+from django.urls import reverse
+
+from apps.accounts.models import User
+from apps.inventory.models import StockLevel
+from apps.inventory.services import activate_stock_control, set_minimum_level
+from apps.inventory.tests.http_auth import _login
+from apps.products.models import Product
+from tests.markup import page_body
+
+#: The Existencias list URL, shared by every screen test of this app.
+URL = reverse("inventory:stocks")
+
+#: Marker prefix of the expansion row: the second ``<tr>`` of an open
+#: row pair carries the Product's id under this id, which is what tells a
+#: summary row apart from its own panel.
+DETAIL_ID_PREFIX = "stock-detail-"
+
+_CHIP_NAV_RE = re.compile(r'<nav aria-label="Filtrar por estado".*?</nav>', re.DOTALL)
+_CHIP_RE = re.compile(
+    r">\s*(Todos|Agotado|Existencia baja|Sin control)\s*\((\d+)\)\s*<"
+)
+_CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL)
+
+
+def _controlled(
+    product: Product, quantity: int, *, min_level: int = 0, actor: User
+) -> StockLevel:
+    """Open control on ``product`` through the service, then set its minimum.
+
+    The activation rides the sanctioned service (it also opens the ledger
+    the "Último movimiento" column reads) and the minimum rides
+    ``set_minimum_level``, the one write path for it - so this composes a
+    workflow rather than duplicating a factory, which is the line AGENTS.md
+    section 11 draws.
+
+    Args:
+        product: The Product to put under control.
+        quantity: The physical count that opens the generation.
+        min_level: The threshold to configure; ``0`` (the stored default)
+            writes nothing at all.
+        actor: The Administrator operating the control.
+
+    Returns:
+        The persisted, active ``StockLevel`` carrying both values.
+    """
+    level = activate_stock_control(product, count=quantity, actor=actor)
+    if min_level:
+        return set_minimum_level(product, min_level=min_level, actor=actor).level
+    return level
+
+
+def _html(user: User, params: dict[str, str] | None = None) -> str:
+    """Return the full rendered Existencias page for ``user`` with ``params``."""
+    return _login(user).get(URL, params).content.decode()
+
+
+def _screen(markup: str) -> str:
+    """Return the results region of ``markup``, whichever shape it arrived in.
+
+    The list answers a browser with the whole shell page while the expansion
+    endpoint answers HTMX with the bare region itself, and every assertion
+    below is about that region either way - so this picks the ``<main>``
+    slice out of a page and takes a fragment as it is.
+    """
+    if 'id="main-content"' in markup:
+        return page_body(markup)
+    return markup
+
+
+def _tbody(html: str) -> str:
+    """Return the ``<tbody>`` slice of the rendered results table."""
+    body = _screen(html)
+    start = body.index("<tbody>")
+    end = body.index("</tbody>")
+    return body[start:end]
+
+
+def _row_for(html: str, name: str) -> str:
+    """Return the single *summary* table row whose Producto cell holds ``name``.
+
+    An open expansion is a second row carrying the same Product's id, so it
+    is excluded here and located with :func:`_detail_for` instead - one
+    product then never resolves to two rows.
+    """
+    rows = [
+        row
+        for row in _tbody(html).split("<tr")
+        if name in row and DETAIL_ID_PREFIX not in row
+    ]
+    assert len(rows) == 1, f"expected exactly one row for {name!r}, got {len(rows)}"
+    return rows[0]
+
+
+def _cells(row: str) -> list[str]:
+    """Return the inner HTML of each cell of one summary row, in column order."""
+    cells = [cell.strip() for cell in _CELL_RE.findall(row)]
+    assert len(cells) == 6, f"expected 6 columns, got {len(cells)}"
+    return cells
+
+
+def _detail_for(html: str, product: Product) -> str:
+    """Return the expansion row of ``product``, or ``""`` when it is closed.
+
+    Args:
+        html: A full rendered Existencias page.
+        product: The Product whose panel is being looked for.
+
+    Returns:
+        The complete ``<tr>...</tr>`` of the panel, empty when the row is
+        collapsed.
+    """
+    body = _screen(html)
+    marker = f'id="{DETAIL_ID_PREFIX}{product.pk}"'
+    found = body.find(marker)
+    if found == -1:
+        return ""
+    start = body.rfind("<tr", 0, found)
+    end = body.index("</tr>", found) + len("</tr>")
+    return body[start:end]
+
+
+def _chip_counts(html: str) -> dict[str, int]:
+    """Return the four chip counters of the results region, in render order."""
+    nav = _CHIP_NAV_RE.search(_screen(html))
+    assert nav is not None, "the results region must render the state chips"
+    return {label: int(count) for label, count in _CHIP_RE.findall(nav.group(0))}

@@ -1,6 +1,7 @@
 """HTTP-seam helpers for the inventory admin tests.
 
-The read-only "Existencias" screen (ticket 01) is exercised over the HTTP
+The Existencias screen (ticket 01) and its row expansions (ticket 02) are
+exercised over the HTTP
 seam with a non-superuser Administrator holding an exact set of catalog
 codenames and an authenticated test client. These builders are shared by
 every inventory view test module, so a single definition here prevents the

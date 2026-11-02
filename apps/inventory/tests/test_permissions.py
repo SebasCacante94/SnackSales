@@ -4,10 +4,11 @@ Manual stock writes are Administrator-only through the ``inventory.*``
 catalog codenames (ADR 0016, BR-033), enforced **in the service layer**:
 every case here invokes the service directly with otherwise valid
 arguments - no presentation exists to hide behind - and the denial must
-happen before any row is written. The control lifecycle requires
-``inventory.configure``; entries (both origins), losses, corrections,
-counts (individual and batch) and sale returns require
-``inventory.adjust``; the consistency check requires ``inventory.view``
+happen before any row is written. The control lifecycle and the
+per-product minimum require ``inventory.configure``; entries (both
+origins), losses, corrections, counts (individual and batch) and sale
+returns require ``inventory.adjust``; the consistency check requires
+``inventory.view``
 and its repair requires ``inventory.adjust``. Catalog seeding itself is
 a separate suite (``apps/accounts/tests/test_permission_catalog_seeding.py``);
 this module only proves effective authorization at the service seam.
@@ -49,6 +50,7 @@ from apps.inventory.services import (
     register_entry,
     register_loss,
     repair_stock_balance,
+    set_minimum_level,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -144,6 +146,41 @@ class TestUsuarioGeneralIsDeniedManualInventory:
         vendor = cast(User, VendorFactory(is_active=False))
         with pytest.raises(InventoryPermissionDeniedError):
             activate_stock_control(ProductFactory(), count=10, actor=vendor)
+
+    def test_set_minimum_when_actor_is_usuario_general_should_deny(self) -> None:
+        """Configuring a threshold is ``inventory.configure``, refused here."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError) as excinfo:
+            set_minimum_level(product, min_level=5, actor=cast(User, VendorFactory()))
+        assert excinfo.value.codename == INVENTORY_CONFIGURE_CODENAME
+        assert StockLevel.objects.get(product=product).min_level == 0
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
+        ).exists()
+
+    def test_set_minimum_when_actor_is_none_should_deny(self) -> None:
+        """Configuring a threshold is a human act: no actor, no operation."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        with pytest.raises(InventoryPermissionDeniedError):
+            set_minimum_level(product, min_level=5, actor=None)
+        assert StockLevel.objects.get(product=product).min_level == 0
+
+    def test_set_minimum_when_actor_is_inactive_should_deny(self) -> None:
+        """A deactivated account keeps no inventory permission either."""
+        product = ProductFactory()
+        activate_stock_control(
+            product, count=10, actor=cast(User, AdministratorFactory())
+        )
+        inactive = cast(User, VendorFactory(is_active=False))
+        with pytest.raises(InventoryPermissionDeniedError):
+            set_minimum_level(product, min_level=5, actor=inactive)
+        assert StockLevel.objects.get(product=product).min_level == 0
 
     def test_register_entry_when_actor_is_usuario_general_should_deny(self) -> None:
         """An arrival is a manual write: the Vendor is refused in the service."""
@@ -436,6 +473,17 @@ class TestAdministratorCanOperateStockControl:
             product, count=10, actor=cast(User, AdminFactory())
         )
         assert level.is_active is True
+
+    def test_set_minimum_when_actor_is_administrator_should_proceed(self) -> None:
+        """A non-superuser Administrator holds inventory.configure by rule."""
+        product = ProductFactory()
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(product, count=10, actor=administrator)
+
+        result = set_minimum_level(product, min_level=5, actor=administrator)
+
+        assert result.changed is True
+        assert result.level.min_level == 5
 
 
 @pytest.mark.django_db

@@ -168,8 +168,13 @@ class TestAuditLogActionsCatalog:
             "STOCK_LOSS_REGISTERED",
             "STOCK_ADJUSTMENT_REGISTERED",
             "STOCK_INTEGRITY_CHECKED",
+            "STOCK_MINIMUM_LEVEL_CHANGED",
         }
         assert {action.value for action in AuditLog.Action} == canonical
+        # The documented count (docs/spec-mvp.md: 30 actions - 23 base + 6
+        # stock + the minimum change) is pinned next to the set so a catalog
+        # that drops one action and adds another still fails here.
+        assert len(AuditLog.Action) == 30
 
 
 @pytest.mark.django_db

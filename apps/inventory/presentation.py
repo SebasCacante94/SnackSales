@@ -7,6 +7,11 @@ no number - but they must be *derived* from the domain's classification
 rather than recomputed by the template, which is exactly the move the
 audit list makes in ``apps/audit/presentation.py``.
 
+A row also knows whether it is the one rendered as a pair (the open
+expansion), because that is a fact about *which* row the screen is showing
+rather than about the Product - the panel's own markup lives in the
+template, next to the row it belongs to.
+
 Nothing here decides anything: the state comes from the ``stock_state``
 annotation (``apps/inventory/services.py`` is the authority), and a row
 only translates it into what a screen can render.
@@ -18,6 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
+from uuid import UUID
 
 from apps.inventory.services import StockState
 from apps.products.models import Product
@@ -39,6 +45,9 @@ class StockRow:
             ``balance``.
         last_movement: The ledger's latest movement timestamp, or None
             when the product has no movements at all.
+        is_open: Whether the screen renders this row as the pair (summary
+            plus expansion) instead of collapsed. At most one row of a page
+            carries it: the expansion endpoint names the row it opens.
     """
 
     product: Product
@@ -47,9 +56,12 @@ class StockRow:
     balance: int | None
     min_level: int | None
     last_movement: datetime | None
+    is_open: bool = False
 
 
-def build_stock_rows(products: Iterable[Product]) -> list[StockRow]:
+def build_stock_rows(
+    products: Iterable[Product], *, open_product_id: UUID | None = None
+) -> list[StockRow]:
     """Return one display row per annotated Product.
 
     The queryset must carry the ``stock_state`` and ``last_movement``
@@ -61,6 +73,9 @@ def build_stock_rows(products: Iterable[Product]) -> list[StockRow]:
 
     Args:
         products: The annotated Products, in the order they were read.
+        open_product_id: The Product whose row is rendered as a pair. A
+            value that matches no row simply opens nothing, so a stale or
+            crafted identifier can never invent an expansion.
 
     Returns:
         The display rows, in that same order.
@@ -89,6 +104,7 @@ def build_stock_rows(products: Iterable[Product]) -> list[StockRow]:
                 balance=balance,
                 min_level=min_level,
                 last_movement=annotated.last_movement,
+                is_open=product.pk == open_product_id,
             )
         )
     return rows

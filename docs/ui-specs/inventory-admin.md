@@ -186,6 +186,11 @@ Page title: **Existencias**.
 - Uncontrolled rows offer only **Activar control** and **Historial**; the
   movements of a frozen generation remain readable. Counting, entry, loss,
   correction, minimum and integrity require active control and are not offered.
+  *(Dated amendment 2026-11, ticket 02 of `.scratch/inventory-admin-ui`:
+  **Configurar** is offered on them too and answers with the activate-first
+  note and no field - the ticket requires the row itself to say so - while the
+  operations stay unoffered and the endpoint still refuses with
+  `StockControlInactiveError`, never creating a balance row.)*
 - Commercially inactive rows keep every physical action the permissions allow
   (entry, loss, correction, count, deactivation). Their inactivity is
   commercial, not physical, and it never hides their stock.
@@ -578,21 +583,27 @@ Interfaces never assume a role, only effective permissions.
 
 ## Domain dependencies
 
-**Blocking (approved, not implemented).** These must land before or with the
-screens; the screens never emulate them.
+**Blocking (approved).** These must land before or with the
+screens; the screens never emulate them. Status per item: 1-2 shipped with
+ticket 02 of `.scratch/inventory-admin-ui`, 3 with ticket 01, the rest with
+the remaining tickets.
 
 1. **Minimum per product (PRD FR-043 / BR-034, dated amendment 2026-11).**
-   `StockLevel.min_level` exists today but no rule reads it. Needs:
-   - `set_minimum_level(product, *, min_level: int, actor: User | None = None) -> StockLevel`
+   **Shipped with ticket 02 of `.scratch/inventory-admin-ui`.**
+   `StockLevel.min_level` existed but no rule read it. It needs:
+   - `set_minimum_level(product, *, min_level: int, actor: User | None = None) -> MinimumLevelResult`
      gated by `inventory.configure`, whole `>= 0`, `select_for_update` on the
      row, refusing with `StockControlInactiveError` when there is no active
      control (a `StockLevel` row is never created just to hold a minimum), and
-     an idempotent no-op when the value does not change.
+     an idempotent no-op when the value does not change - reported as
+     `MinimumLevelResult.changed`, decided under that lock, so a caller never
+     re-derives the no-op outside the transaction that owns it.
    - `InvalidMinimumLevelError` in `apps/inventory/exceptions.py` for invalid
      values (not `InvalidStockCountError`, which would speak of a count).
    - Deactivation keeps the value; reactivation reuses the frozen row and
      therefore the value.
 2. **Minimum audit action (approved 2026-11).**
+   **Shipped with ticket 02 (the catalog's 30th action).**
    `STOCK_MINIMUM_LEVEL_CHANGED` = `"Mínimo de existencias cambiado"`, with
    `entity_type="products.product"`, `entity_id=product.id`,
    `field="stock_min_level"` (new module constant `STOCK_MINIMUM_FIELD`), and the
@@ -601,10 +612,12 @@ screens; the screens never emulate them.
    becomes 30 actions), one `AlterField` migration on `action` (no-op at the
    database), the catalog-drift test (`apps/audit/tests/test_models.py`), the
    audit spec list in `docs/spec-mvp.md` and PRD section 15, and the stale
-   "23 real actions" docstring in `apps/audit/forms.py` (29 today, 30 after).
+   "23 real actions" docstring in `apps/audit/forms.py` (corrected to the
+   catalog's 30 with ticket 02; 23 had already been stale at 29).
    `PRODUCT_UPDATED` and `STOCK_ADJUSTMENT_REGISTERED` are deliberately not
    reused.
-3. **Centralized stock-state predicate.** `StockState` (`uncontrolled`,
+3. **Centralized stock-state predicate.** **Shipped with ticket 01.**
+   `StockState` (`uncontrolled`,
    `out_of_stock`, `low`, `normal`), the pure `stock_state(...)` predicate with
    an explicit control flag, and the `with_stock_state(queryset)` ORM annotation
    with a parity test.

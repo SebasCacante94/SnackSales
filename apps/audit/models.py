@@ -198,6 +198,10 @@ class AuditLog(UUIDModel):
             "STOCK_INTEGRITY_CHECKED",
             "Comprobación de integridad ejecutada",
         )
+        STOCK_MINIMUM_LEVEL_CHANGED = (
+            "STOCK_MINIMUM_LEVEL_CHANGED",
+            "Mínimo de existencias cambiado",
+        )
 
     user: models.ForeignKey[User | None] = models.ForeignKey(
         "accounts.User",

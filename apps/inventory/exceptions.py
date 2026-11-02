@@ -360,6 +360,32 @@ class InvalidStockCountError(SnackSalesError):
         )
 
 
+class InvalidMinimumLevelError(SnackSalesError):
+    """Raised when a minimum is not a whole, non-negative number of units.
+
+    The minimum is configuration the business chooses, not a balance the
+    shelf holds (FR-034 / BR-034): a negative one would classify no stock
+    at all, and a fractional one would have to be rounded or truncated,
+    which must never happen silently. It is deliberately its own error
+    instead of ``InvalidStockCountError`` - a count answers "what is
+    there", a minimum answers "how low is too low", and a screen refused
+    on one of them must not be told about the other. ``bool`` is rejected
+    even though it is an ``int`` subclass, matching the sale-quantity rule.
+    """
+
+    def __init__(self, min_level: object) -> None:
+        """Initialize with the offending minimum for error context.
+
+        Args:
+            min_level: The rejected value, rendered into the message.
+        """
+        self.min_level = min_level
+        super().__init__(
+            "El mínimo de existencias debe ser un número entero mayor o igual "
+            f"a cero. Se recibió: {min_level}."
+        )
+
+
 class StockControlInactiveError(SnackSalesError):
     """Raised when a manual operation targets a Product not under control.
 
