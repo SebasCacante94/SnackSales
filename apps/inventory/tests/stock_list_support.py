@@ -12,14 +12,17 @@ per-app and keeps ``apps/audit``'s own ``list_helpers.py`` private to it.
 from __future__ import annotations
 
 import re
+from typing import cast
 
 from django.urls import reverse
 
 from apps.accounts.models import User
+from apps.accounts.tests.factories import AdministratorFactory
 from apps.inventory.models import StockLevel
 from apps.inventory.services import activate_stock_control, set_minimum_level
 from apps.inventory.tests.http_auth import _login
 from apps.products.models import Product
+from apps.products.tests.factories import ProductFactory
 from tests.markup import page_body
 
 #: The Existencias list URL, shared by every screen test of this app.
@@ -62,6 +65,24 @@ def _controlled(
     if min_level:
         return set_minimum_level(product, min_level=min_level, actor=actor).level
     return level
+
+
+def _controlled_product(
+    name: str = "Papas Clásicas", *, quantity: int = 10, min_level: int = 0
+) -> tuple[User, Product]:
+    """Return an Administrator and one Product under active control.
+
+    The Administrator is what opens the control through the sanctioned
+    service; the Product is what every assertion about the expansion is
+    about. Kept here rather than in each test module because it composes
+    two factories and a service - not a domain object a ``factories.py``
+    could own (the inventory app ships no factory for its models on
+    purpose, per ticket 02's comment).
+    """
+    administrator = cast(User, AdministratorFactory())
+    product = cast(Product, ProductFactory(name=name))
+    _controlled(product, quantity, min_level=min_level, actor=administrator)
+    return administrator, product
 
 
 def _html(user: User, params: dict[str, str] | None = None) -> str:

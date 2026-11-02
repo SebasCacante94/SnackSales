@@ -1,0 +1,36 @@
+{% comment %}
+  One row expansion, whichever operation it is. The panel registry in
+  apps/inventory/views.py supplies the endpoint, the form, the submit label
+  and the activate-first note, so this partial never knows an operation by
+  name and a later panel reuses it without a new template branch.
+
+  A controlled row renders every field the form declares in order, with the
+  server's inline errors; an uncontrolled row offers no field and keeps only
+  the non-field refusal a rejected post may carry (for example the frozen
+  control error, which must stay visible even though the form is gone).
+{% endcomment %}
+{% if row.state != "uncontrolled" and open_form %}
+  <form method="post"
+        action="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
+        hx-post="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
+        hx-target="#stock-results"
+        hx-select="unset"
+        hx-swap="outerHTML"
+        class="mt-3 space-y-3">
+    {% csrf_token %}
+    {% for field in open_form %}
+      {% include "inventory/panels/_field.html" with field=field %}
+    {% endfor %}
+    {% for error in open_form.non_field_errors %}
+      <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+    {% endfor %}
+    {% include "inventory/panels/_actions.html" with submit_label=panel_config.submit_label %}
+  </form>
+{% else %}
+  <p class="text-sm text-gray-600">{{ panel_config.empty_note }}</p>
+  {% if open_form %}
+    {% for error in open_form.non_field_errors %}
+      <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+    {% endfor %}
+  {% endif %}
+{% endif %}

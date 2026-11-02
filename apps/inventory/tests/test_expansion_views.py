@@ -41,6 +41,7 @@ from apps.inventory.tests.stock_list_support import (
     _cells,
     _chip_counts,
     _controlled,
+    _controlled_product,
     _detail_for,
     _html,
     _row_for,
@@ -118,23 +119,6 @@ def _minimum_audit_rows(product: Product) -> Any:
     return AuditLog.objects.filter(
         action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED, entity_id=product.pk
     )
-
-
-def _controlled_product(
-    name: str = "Papas Clásicas", *, quantity: int = 10, min_level: int = 0
-) -> tuple[User, Product]:
-    """Return an Administrator and one Product under active control.
-
-    The Administrator is what opens the control through the sanctioned
-    service; the Product is what every assertion below is about. Kept as
-    one module-level builder rather than copied into each class because it
-    composes two factories - not a domain object a ``factory.py`` could
-    own (the inventory app ships no factory for its models on purpose).
-    """
-    administrator = cast(User, AdministratorFactory())
-    product = cast(Product, ProductFactory(name=name))
-    _controlled(product, quantity, min_level=min_level, actor=administrator)
-    return administrator, product
 
 
 class TestConfigureEndpointPermissions:

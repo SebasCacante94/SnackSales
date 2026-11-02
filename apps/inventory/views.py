@@ -10,27 +10,36 @@ a minimum, which belongs to the ``inventory`` services (ADR 0016).
 The second is the first row expansion, ``inventory:configure`` (ticket 02): a
 GET opens one row as a pair, and a POST saves the minimum through
 ``set_minimum_level`` - collapsed with the counters refreshed on success,
-still open with the message attached to the field on a rejection. Every
-render goes through ``_render_stocks``, so the list, the panel and the save's
-answer can never disagree about what is on screen; the filters, the search
-and the page ride the query string through all three. An HTMX interaction is
-answered with the bare results fragment (``_stock_results.html``) and a plain
-browser request with the same region inside the shell page - one region
-either way, which is what closes any other open row and refreshes the header
-counters in the same answer.
+still open with the message attached to the field on a rejection. The three
+physical operations arrive with ticket 03 as their own endpoints
+(``inventory:entry``, ``inventory:loss``, ``inventory:correction``): each
+opens the same row pair with the balance at the moment of opening, calls the
+shipped service that owns the rule (``register_entry`` with its ``general``
+origin, ``register_loss``, ``register_correction``), and answers with the row
+collapsed or with the service's sentence inline. Every render goes through
+``_render_stocks``, so the list, the panel and the save's answer can never
+disagree about what is on screen; the filters, the search and the page ride
+the query string through all of them. An HTMX interaction is answered with the
+bare results fragment (``_stock_results.html``) and a plain browser request
+with the same region inside the shell page - one region either way, which is
+what closes any other open row and refreshes the header counters in the same
+answer.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.paginator import Paginator
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.db.models.functions import Lower
+from django.forms import Form
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -41,15 +50,28 @@ from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import has_permission, require_catalog_permission
 from apps.inventory.exceptions import (
     InvalidMinimumLevelError,
+    InvalidStockDeltaError,
+    InvalidStockQuantityError,
+    StockBalanceWouldGoNegativeError,
     StockControlInactiveError,
 )
-from apps.inventory.forms import MinimumLevelForm
-from apps.inventory.models import StockMovement
-from apps.inventory.presentation import build_stock_rows
+from apps.inventory.forms import (
+    MinimumLevelForm,
+    StockCorrectionForm,
+    StockEntryForm,
+    StockLossForm,
+)
+from apps.inventory.models import EntryOrigin, StockLevel, StockMovement
+from apps.inventory.presentation import build_stock_rows, format_units
 from apps.inventory.services import (
+    INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
     StockState,
+    register_correction,
+    register_entry,
+    register_loss,
     set_minimum_level,
+    stock_state,
     with_stock_state,
 )
 from apps.products.models import Product
@@ -57,14 +79,192 @@ from apps.products.models import Product
 INVENTORY_STOCKS_PERMISSION = "inventory.view"
 STOCK_LIST_PAGE_SIZE = 25
 
+#: The panel kinds a row can open. ``configure`` is ticket 02's minimum; the
+#: other three are ticket 03's physical operations. The registry below is the
+#: one place that knows what each panel is made of, so adding a later operation
+#: (Conteo, Activar control) means one entry instead of a new dict in every
+#: helper and a new template branch.
+PANEL_CONFIGURE = "configure"
+PANEL_ENTRY = "entry"
+PANEL_LOSS = "loss"
+PANEL_CORRECTION = "correction"
+
+
+@dataclass(frozen=True, slots=True)
+class StockPanel:
+    """Everything the screen needs to render and save one row expansion.
+
+    Attributes:
+        kind: The panel identifier carried by the results context.
+        url_name: The namespaced endpoint the panel's form posts to.
+        permission: The catalog codename required to open and save it.
+        form_class: The form that gives the fields their shape.
+        field_name: The field a domain rejection is attached to.
+        apply: The shipped service call this panel makes, adapted to the
+            form's cleaned data. It is the only place the panel kind selects
+            a service, so the registry - not a view if-cascade - owns it.
+        row_label: The visible label of the row trigger.
+        notice_code: The code of the success sentence this panel announces.
+        zero_delta_code: The alternative code for a zero correction, whose
+            movement is real evidence and must not be called a no-op.
+        initial_field: A form field initialized from the row's stored value;
+            Configurar alone starts from the current minimum.
+        submit_label: The visible label of the panel's submit button.
+        empty_note: What an uncontrolled row says instead of a field.
+    """
+
+    kind: str
+    url_name: str
+    permission: str
+    form_class: type[Form]
+    field_name: str
+    apply: Callable[[Product, Form, User], StockMovement] | None
+    row_label: str
+    notice_code: str
+    zero_delta_code: str
+    initial_field: str
+    submit_label: str
+    empty_note: str
+
+
+def _record_entry(product: Product, form: Form, actor: User) -> StockMovement:
+    """Record a plain arrival through ``register_entry`` with its general origin."""
+    return register_entry(
+        product,
+        quantity=form.cleaned_data["quantity"],
+        origin=EntryOrigin.GENERAL,
+        actor=actor,
+        note=form.cleaned_data["note"],
+    )
+
+
+def _record_loss(product: Product, form: Form, actor: User) -> StockMovement:
+    """Record a loss through ``register_loss`` with the negative sign it dictates."""
+    return register_loss(
+        product,
+        quantity=form.cleaned_data["quantity"],
+        actor=actor,
+        note=form.cleaned_data["note"],
+    )
+
+
+def _record_correction(product: Product, form: Form, actor: User) -> StockMovement:
+    """Record a signed correction through ``register_correction``."""
+    return register_correction(
+        product,
+        delta=form.cleaned_data["delta"],
+        actor=actor,
+        note=form.cleaned_data["note"],
+    )
+
+
+#: The four panels a row can open. Each is a thin presentation over a shipped
+#: service; the registry never carries a rule, only the pieces a panel is made
+#: of.
+STOCK_PANELS: dict[str, StockPanel] = {
+    PANEL_CONFIGURE: StockPanel(
+        kind=PANEL_CONFIGURE,
+        url_name="inventory:configure",
+        permission=INVENTORY_CONFIGURE_CODENAME,
+        form_class=MinimumLevelForm,
+        field_name="min_level",
+        apply=None,
+        row_label="Configurar",
+        notice_code="",
+        zero_delta_code="",
+        initial_field="min_level",
+        submit_label="Guardar",
+        empty_note="Active el control para definir un mínimo.",
+    ),
+    PANEL_ENTRY: StockPanel(
+        kind=PANEL_ENTRY,
+        url_name="inventory:entry",
+        permission=INVENTORY_ADJUST_CODENAME,
+        form_class=StockEntryForm,
+        field_name="quantity",
+        apply=_record_entry,
+        row_label="Entrada",
+        notice_code="entry_registered",
+        zero_delta_code="",
+        initial_field="",
+        submit_label="Registrar entrada",
+        empty_note="Sin control activo: actívelo primero.",
+    ),
+    PANEL_LOSS: StockPanel(
+        kind=PANEL_LOSS,
+        url_name="inventory:loss",
+        permission=INVENTORY_ADJUST_CODENAME,
+        form_class=StockLossForm,
+        field_name="quantity",
+        apply=_record_loss,
+        row_label="Merma",
+        notice_code="loss_registered",
+        zero_delta_code="",
+        initial_field="",
+        submit_label="Registrar merma",
+        empty_note="Sin control activo: actívelo primero.",
+    ),
+    PANEL_CORRECTION: StockPanel(
+        kind=PANEL_CORRECTION,
+        url_name="inventory:correction",
+        permission=INVENTORY_ADJUST_CODENAME,
+        form_class=StockCorrectionForm,
+        field_name="delta",
+        apply=_record_correction,
+        row_label="Corrección",
+        notice_code="correction_registered",
+        zero_delta_code="correction_zero",
+        initial_field="",
+        submit_label="Registrar corrección",
+        empty_note="Sin control activo: actívelo primero.",
+    ),
+}
+
+#: The three panels that write a physical movement, in the row's action order.
+ROW_ADJUSTMENT_PANELS: tuple[StockPanel, ...] = (
+    STOCK_PANELS[PANEL_ENTRY],
+    STOCK_PANELS[PANEL_LOSS],
+    STOCK_PANELS[PANEL_CORRECTION],
+)
+
 #: One-shot operation messages a save carries over its redirect-after-post.
-#: A *code* travels in the URL and the view renders the sentence, so a
-#: hand-edited query string can only ever select one of these two - it can
-#: never inject text into the announced status region.
+#: The sentence never travels in the URL: a signed token carries the code and
+#: the two facts an adjustment message names (the resulting balance and the
+#: classified state), so a hand-edited query string cannot claim an operation
+#: that never happened. ``_STOCK_NOTICES`` is therefore the only source of
+#: text, and the only values interpolated are a validated integer and a
+#: vocabulary label.
 _STOCK_NOTICES: dict[str, str] = {
     "minimum_saved": "Mínimo guardado.",
     "minimum_unchanged": "El mínimo no cambió.",
+    "entry_registered": ("Entrada registrada. Existencia: {balance}. Estado: {state}."),
+    "loss_registered": "Merma registrada. Existencia: {balance}. Estado: {state}.",
+    "correction_registered": (
+        "Corrección registrada. Existencia: {balance}. Estado: {state}."
+    ),
+    "correction_zero": (
+        "Corrección registrada: sin diferencia. Existencia: {balance}. Estado: {state}."
+    ),
 }
+
+#: Domain separation and lifetime of a notice token. The token is only a
+#: transport for the redirect-after-post; it expires so an old URL cannot
+#: announce an operation minutes later, and it is signed so only this view
+#: can mint one.
+_NOTICE_SALT = "inventory.stock-notice"
+_NOTICE_MAX_AGE_SECONDS = 300
+
+#: The notice codes whose sentence carries the resulting balance and state.
+#: Declared explicitly rather than inferred from the template's braces, so the
+#: payload contract is readable and a renamed format cannot silently change it.
+_STOCK_FACT_NOTICES: frozenset[str] = frozenset(
+    (
+        "entry_registered",
+        "loss_registered",
+        "correction_registered",
+        "correction_zero",
+    )
+)
 
 #: The four chip filters, in render order. ``Todos`` is the absence of a filter
 #: and shares the degradation path with any other unrecognized ``?state=``
@@ -84,16 +284,20 @@ _STOCK_STATES: frozenset[str] = frozenset(("unknown", *StockState.values))
 
 
 def _query_string(
-    *, state: str, q: str, page: int | None = None, notice: str | None = None
+    *,
+    state: str,
+    q: str,
+    page: int | None = None,
+    notice: str | None = None,
 ) -> str:
     """Build a query string for the list URL, dropping empty/default values.
 
     Encoded with ``urlencode`` like every sibling list: a search text carrying
     a space, an ampersand or a non-ASCII character must survive into the chip
     and page links instead of silently truncating them. ``notice`` is the
-    one-shot message of a redirect-after-post: it is read once by the list and
-    never re-emitted into a link, so it cannot outlive the operation that
-    produced it.
+    signed one-shot token of a redirect-after-post: it is read once by the
+    list and never re-emitted into a link, so it cannot outlive the operation
+    that produced it.
     """
     params: list[tuple[str, str]] = []
     if state and state != "unknown":
@@ -117,19 +321,101 @@ def _is_htmx(request: HttpRequest) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
+def _notice_for(code: str, *, balance: int, state: StockState) -> str:
+    """Compose the announced sentence of a successful stock operation.
+
+    The balance and the state label are the facts the service just produced;
+    this helper only formats them with the same unit convention the table
+    uses. It is shared by the fragment answer (which has the values in hand)
+    and the redirect-after-post path (which reads them back from the
+    validated query string), so the two shapes cannot word the same success
+    differently.
+    """
+    return _STOCK_NOTICES[code].format(balance=format_units(balance), state=state.label)
+
+
+def _notice_token(
+    code: str,
+    *,
+    user_id: UUID,
+    balance: int | None = None,
+    state: StockState | None = None,
+) -> str:
+    """Sign the facts of a successful operation for the redirect-after-post.
+
+    The list is a different request, so the message has to survive one
+    round-trip. It travels as a signed payload bound to the acting user rather
+    than as free query parameters: only this module can mint a valid token,
+    and forwarding the URL to someone else cannot show them a message for an
+    operation they did not perform.
+    """
+    payload: dict[str, Any] = {"code": code, "user": str(user_id)}
+    if balance is not None and state is not None:
+        payload["balance"] = balance
+        payload["state"] = state.value
+    return signing.dumps(payload, salt=_NOTICE_SALT, compress=True)
+
+
 def _notice_text(request: HttpRequest) -> str:
     """The operation message this request carries, or ``""`` for none.
 
-    The list reads it after the redirect-after-post of a save. An unknown
-    code renders nothing, so a hand-edited query string is inert.
+    The list reads it after the redirect-after-post of a save. A missing,
+    expired, tampered or unknown token renders nothing, so a hand-edited
+    query string is inert. A message with placeholders is composed only from
+    a non-negative integer balance and a known ``StockState`` value carried
+    inside the signed payload, and only for the user who performed it.
     """
-    return _STOCK_NOTICES.get(request.GET.get("notice", ""), "")
+    token = request.GET.get("notice", "")
+    if not token:
+        return ""
+    try:
+        payload = signing.loads(
+            token, salt=_NOTICE_SALT, max_age=_NOTICE_MAX_AGE_SECONDS
+        )
+    except signing.BadSignature:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("user") != str(getattr(request.user, "pk", "")):
+        return ""
+    code = payload.get("code")
+    if not isinstance(code, str):
+        return ""
+    template = _STOCK_NOTICES.get(code)
+    if template is None:
+        return ""
+    if code not in _STOCK_FACT_NOTICES:
+        return template
+    balance = payload.get("balance")
+    state_value = payload.get("state")
+    if type(balance) is not int or balance < 0:
+        return ""
+    if not isinstance(state_value, str):
+        return ""
+    try:
+        state = StockState(state_value)
+    except ValueError:
+        return ""
+    return _notice_for(code, balance=balance, state=state)
 
 
-def _redirect_url(state: StockListState, *, notice: str) -> str:
-    """The list URL a save redirects to, carrying its one-shot message code."""
+def _redirect_url(
+    state: StockListState,
+    *,
+    notice: str,
+    user_id: UUID,
+    notice_balance: int | None = None,
+    notice_state: StockState | None = None,
+) -> str:
+    """The list URL a save redirects to, carrying its signed one-shot message."""
+    token = _notice_token(
+        notice, user_id=user_id, balance=notice_balance, state=notice_state
+    )
     return reverse("inventory:stocks") + _query_string(
-        state=state.state, q=state.q, page=state.page, notice=notice
+        state=state.state,
+        q=state.q,
+        page=state.page,
+        notice=token,
     )
 
 
@@ -310,19 +596,21 @@ def _render_stocks(
     *,
     notice: str = "",
     open_product_id: UUID | None = None,
-    open_form: MinimumLevelForm | None = None,
+    open_panel: str | None = None,
+    open_form: Form | None = None,
     status: int = 200,
     fragment: bool = False,
 ) -> HttpResponse:
     """Render the Existencias results - the one place their context is built.
 
-    The list itself, the expansion's GET and every answer to the expansion's
+    The list itself, every expansion's GET and every answer to an expansion's
     POST come through here, so the row pair, the chip counters, the announced
     status region and the search/page state are never composed twice. What
-    changes between them is only which row is open, what is announced, and
-    which of the two shapes the reply takes: the whole page for a browser,
-    or the bare ``_stock_results.html`` fragment for an HTMX interaction,
-    which is exactly what the client swaps into ``#stock-results``.
+    changes between them is only which row and panel are open, what is
+    announced, and which of the two shapes the reply takes: the whole page for
+    a browser, or the bare ``_stock_results.html`` fragment for an HTMX
+    interaction, which is exactly what the client swaps into
+    ``#stock-results``.
 
     Args:
         request: The request whose user and list state are being rendered.
@@ -332,9 +620,12 @@ def _render_stocks(
             own complaint here instead, so no rejection is ever swallowed.
         open_product_id: The Product whose row is rendered as a pair. None
             collapses every row - the state a successful save answers with.
+        open_panel: The panel kind to render for the open row (one of
+            ``PANEL_CONFIGURE`` and the adjustment panels). None means no
+            panel, which is the collapsed list.
         open_form: A bound form handed over by a rejected save. When None and
-            the open row is controlled, an unbound form is built from the
-            stored minimum; an uncontrolled open row renders no form at all.
+            the open row is controlled, an unbound form is built for the
+            panel kind; an uncontrolled open row renders no form at all.
         status: The HTTP status of the reply: a rejected plain post is 400,
             everything else 200.
         fragment: Answer with the bare results region (an HTMX interaction)
@@ -347,24 +638,32 @@ def _render_stocks(
     # Hiding the trigger is never the control: the same effective permission
     # decides whether a panel may render, and the endpoint re-checks it.
     can_configure = has_permission(user, INVENTORY_CONFIGURE_CODENAME)
+    can_adjust = has_permission(user, INVENTORY_ADJUST_CODENAME)
+    panel = STOCK_PANELS.get(open_panel or "")
+    can_open = panel is not None and has_permission(user, panel.permission)
     counts = _state_counts(state.q)
     queryset = _stock_queryset(state.q, state.state)
     paginator: Paginator[Product] = Paginator(queryset, STOCK_LIST_PAGE_SIZE)
     page_obj = paginator.get_page(state.page)
     rows = build_stock_rows(
         page_obj.object_list,
-        open_product_id=open_product_id if can_configure else None,
+        open_product_id=open_product_id if can_open else None,
     )
     open_row = next((row for row in rows if row.is_open), None)
     # The view and the template branch on the same fact - the classified state
     # - so an open controlled row always gets its form and an uncontrolled one
-    # never does.
+    # never does. The panel registry supplies the form class and, when it
+    # declares one, the stored field the form starts from.
     if (
         open_form is None
         and open_row is not None
         and open_row.state is not StockState.UNCONTROLLED
+        and panel is not None
     ):
-        open_form = MinimumLevelForm(initial={"min_level": open_row.min_level})
+        initial = (
+            {panel.initial_field: open_row.min_level} if panel.initial_field else None
+        )
+        open_form = panel.form_class(initial=initial)
     notice_tone = "success"
     if open_row is None and open_form is not None and open_form.errors:
         # The row left this page while its form was open - a filter, a
@@ -384,6 +683,9 @@ def _render_stocks(
         # cancelling all come back to the very same filtered page.
         "list_query": _query_string(state=state.state, q=state.q, page=page_obj.number),
         "can_configure": can_configure,
+        "can_adjust": can_adjust,
+        "adjustment_panels": ROW_ADJUSTMENT_PANELS,
+        "panel_config": panel if open_row is not None else None,
         "open_form": open_form,
         "notice": notice,
         "notice_tone": notice_tone,
@@ -419,9 +721,11 @@ def stocks(request: HttpRequest) -> HttpResponse:
     active search or chip filter an empty page can only mean the catalog is
     empty ("Todavía no hay productos registrados."), while the same emptiness
     under a filter is a filter that matched nothing and points back to the
-    full list. The ``Acciones`` column holds the one row action whose
-    operation exists (Configurar, ticket 02) and nothing else: a control is
-    rendered only for the viewers whose permission can complete it.
+    full list. The ``Acciones`` column holds the row actions whose operation
+    exists (Entrada, Merma and Corrección under ``inventory.adjust``; Configurar
+    under ``inventory.configure``) and nothing else: a control is rendered only
+    for the viewers whose permission can complete it, and the physical
+    operations only on a row whose control is active.
     """
     state = StockListState.from_request(request)
     return _render_stocks(request, state, notice=_notice_text(request))
@@ -440,13 +744,12 @@ def _save_minimum(request: HttpRequest, product: Product) -> HttpResponse:
     """
     state = StockListState.from_request(request)
     htmx = _is_htmx(request)
+    user = cast(User, request.user)
     form = MinimumLevelForm(request.POST)
     if form.is_valid():
         submitted = form.cleaned_data["min_level"]
         try:
-            result = set_minimum_level(
-                product, min_level=submitted, actor=cast(User, request.user)
-            )
+            result = set_minimum_level(product, min_level=submitted, actor=user)
         except InvalidMinimumLevelError as exc:
             form.add_error("min_level", str(exc))
         except StockControlInactiveError as exc:
@@ -457,7 +760,7 @@ def _save_minimum(request: HttpRequest, product: Product) -> HttpResponse:
                 return _render_stocks(
                     request, state, notice=_STOCK_NOTICES[code], fragment=True
                 )
-            return redirect(_redirect_url(state, notice=code))
+            return redirect(_redirect_url(state, notice=code, user_id=user.pk))
     # A rejection keeps the row open with the complaint on its field. A plain
     # browser post answers 400 (AGENTS.md section 9); the fragment path
     # answers 200 so HTMX swaps the region that carries the message.
@@ -465,6 +768,7 @@ def _save_minimum(request: HttpRequest, product: Product) -> HttpResponse:
         request,
         state,
         open_product_id=product.pk,
+        open_panel=PANEL_CONFIGURE,
         open_form=form,
         status=200 if htmx else 400,
         fragment=htmx,
@@ -494,5 +798,164 @@ def configure(request: HttpRequest, product_id: UUID) -> HttpResponse:
         return _save_minimum(request, product)
     state = StockListState.from_request(request)
     return _render_stocks(
-        request, state, open_product_id=product.pk, fragment=_is_htmx(request)
+        request,
+        state,
+        open_product_id=product.pk,
+        open_panel=PANEL_CONFIGURE,
+        fragment=_is_htmx(request),
+    )
+
+
+def _adjustment_outcome(
+    panel: StockPanel, product: Product, movement: StockMovement
+) -> tuple[str, int, StockState]:
+    """Return the notice code, resulting balance and state of a saved movement.
+
+    The balance is the movement's own ``balance_after`` (what this operation
+    produced, not a later concurrent read), while the state is classified by
+    the one ``stock_state`` predicate from the balance row's current minimum
+    and control flag. A zero correction gets its own sentence: the movement
+    was really written, so calling it a no-op would be false.
+    """
+    level = StockLevel.objects.get(product=product)
+    state = stock_state(
+        movement.balance_after,
+        level.min_level,
+        is_control_active=level.is_active,
+    )
+    code = (
+        panel.zero_delta_code
+        if panel.zero_delta_code and movement.delta == 0
+        else panel.notice_code
+    )
+    return code, movement.balance_after, state
+
+
+def _save_adjustment(
+    request: HttpRequest, product: Product, panel: StockPanel
+) -> HttpResponse:
+    """Apply one Entrada, Merma or Corrección and answer the results region.
+
+    The same two-shape contract as the minimum's save: a valid submission
+    collapses the row with the service's new balance, state and last movement
+    announced, while a rejection keeps the row open with the service's own
+    sentence attached to the field it belongs to. The state and balance in the
+    message are the operation's result, never a value the template derives.
+    """
+    state = StockListState.from_request(request)
+    htmx = _is_htmx(request)
+    user = cast(User, request.user)
+    form = panel.form_class(request.POST)
+    if form.is_valid():
+        # Only the three physical operations reach this function; Configurar
+        # keeps its own save (``_save_minimum``), whose result is not a
+        # movement.
+        assert panel.apply is not None
+        try:
+            movement = panel.apply(product, form, user)
+        except (
+            InvalidStockQuantityError,
+            InvalidStockDeltaError,
+            StockBalanceWouldGoNegativeError,
+        ) as exc:
+            form.add_error(panel.field_name, str(exc))
+        except StockControlInactiveError as exc:
+            form.add_error(None, str(exc))
+        else:
+            code, balance, resulting_state = _adjustment_outcome(
+                panel, product, movement
+            )
+            if htmx:
+                return _render_stocks(
+                    request,
+                    state,
+                    notice=_notice_for(code, balance=balance, state=resulting_state),
+                    fragment=True,
+                )
+            return redirect(
+                _redirect_url(
+                    state,
+                    notice=code,
+                    user_id=user.pk,
+                    notice_balance=balance,
+                    notice_state=resulting_state,
+                )
+            )
+    # A rejection keeps the row open with the complaint on its field. A plain
+    # browser post answers 400 (AGENTS.md section 9); the fragment path
+    # answers 200 so HTMX swaps the region that carries the message.
+    return _render_stocks(
+        request,
+        state,
+        open_product_id=product.pk,
+        open_panel=panel.kind,
+        open_form=form,
+        status=200 if htmx else 400,
+        fragment=htmx,
+    )
+
+
+def _open_adjustment(
+    request: HttpRequest, product: Product, panel: StockPanel
+) -> HttpResponse:
+    """Open (GET) or save (POST) one adjustment panel on one Product."""
+    if request.method == "POST":
+        return _save_adjustment(request, product, panel)
+    state = StockListState.from_request(request)
+    return _render_stocks(
+        request,
+        state,
+        open_product_id=product.pk,
+        open_panel=panel.kind,
+        fragment=_is_htmx(request),
+    )
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def entry(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Open or save the Entrada panel of one Product (FR-039).
+
+    An entry is a plain arrival (``origin="general"``) and accepts an
+    optional note; the sale-linked origin has no screen in v1. Both the
+    trigger and this endpoint require ``inventory.adjust`` - hiding a control
+    is never the authorization.
+    """
+    return _open_adjustment(
+        request, get_object_or_404(Product, pk=product_id), STOCK_PANELS[PANEL_ENTRY]
+    )
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def loss(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Open or save the Merma panel of one Product (FR-039).
+
+    The service dictates the negative sign of the movement; the form only
+    asks how many units physically left.
+    """
+    return _open_adjustment(
+        request, get_object_or_404(Product, pk=product_id), STOCK_PANELS[PANEL_LOSS]
+    )
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def correction(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Open or save the Corrección panel of one Product (FR-039).
+
+    The delta keeps its physical sign, and zero is a legal, stored movement:
+    confirming that the balance already matched is evidence, so the answer
+    reports it as a confirmed zero difference rather than a no-op.
+    """
+    return _open_adjustment(
+        request,
+        get_object_or_404(Product, pk=product_id),
+        STOCK_PANELS[PANEL_CORRECTION],
     )

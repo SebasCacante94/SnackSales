@@ -1,0 +1,20 @@
+{% comment %}
+  The two ways out of a row expansion. Cancelar goes back to the list, which
+  answers with the whole page, so this link selects the region out of it
+  (unlike the panel's own fragment endpoints, which answer with the bare
+  region and therefore carry hx-select="unset").
+{% endcomment %}
+<div class="flex gap-2">
+  <button type="submit"
+          class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+    {{ submit_label }}
+  </button>
+  <a href="{{ search_url }}{{ list_query }}"
+     hx-target="#stock-results"
+     hx-select="#stock-results"
+     hx-swap="outerHTML"
+     hx-push-url="false"
+     class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+    Cancelar
+  </a>
+</div>

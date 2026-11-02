@@ -220,6 +220,16 @@ Page title: **Existencias**.
   and no write happened. On a form error: the message is attached to the field.
 - Forms are HTMX posts; a non-HTMX submission falls back to a normal POST plus
   PRG redirect, so the screen works without the fragment path.
+- *(Dated amendment 2026-11, ticket 03 of `.scratch/inventory-admin-ui`: the
+  Entrada, Merma and Corrección panels are implemented as
+  `inventory:entry`, `inventory:loss` and `inventory:correction`. Each opens
+  the same row pair, records through the shipped service
+  (`register_entry(origin="general")`, `register_loss`,
+  `register_correction`), collapses with the new balance, state and last
+  movement, and announces the resulting balance and state. A zero correction
+  is stored and reported as a confirmed zero difference, never as a no-op.
+  The three actions are offered only on a row with active control and only to
+  a viewer holding `inventory.adjust`; the endpoint re-checks both.)*
 
 ## Conteo individual (`inventory.count`)
 
@@ -425,7 +435,9 @@ Three surfaces, one rule, no polling.
    dismissed on navigation or by the user. It is server-rendered markup, not a
    client-side toast library, and there is no such thing as a spontaneous alert:
    without polling there is no moment in which "another product ran out" could
-   be raised.
+   be raised. When the operation ends in a redirect-after-post, the message
+   survives the round-trip in a signed, five-minute token bound to the acting
+   user; a crafted, tampered, expired or forwarded URL announces nothing.
 
 **Accepted staleness, documented on purpose:** the shell navigates with
 `hx-select="#main-content"`, so the sidebar is not re-rendered in-shell. The
@@ -556,6 +568,13 @@ the inventory app; no query repository is created.
 | Verificar integridad | `inventory.view` (service contract) |
 | Vendor availability in the sale flow | no inventory permission (rides the sale flow) |
 
+*(Dated amendment 2026-11, tickets 02-03 of `.scratch/inventory-admin-ui`: the
+row-expansion endpoints require `inventory.view` **as well as** their operation
+codename, because they re-render the Existencias results region they live in -
+an adjust-only viewer would otherwise read the list's balances through an
+operation URL. The seeded Administrator holds both; the extra gate is
+defence-in-depth, not a second catalog vocabulary.)*
+
 Gating uses `require_catalog_permission` / `require_any_catalog_permission`
 after `login_required`; no `permission_required` with auto-permission codenames,
 no group-name checks, no new codename. The admin catalog is Administrator-only
@@ -631,8 +650,12 @@ the remaining tickets.
    template tag in `apps/inventory/templatetags/` (the first template tag in the
    project that reads the database; `money` and `trend` only format).
 7. **The screens themselves**: URLconf, views, forms, templates and fragments in
-   `apps/inventory` (which today has no `views.py`, `urls.py`, `admin.py` or
-   templates). This is a new surface, not an Admin-to-shell migration.
+   `apps/inventory`. **Shipped so far:** Existencias (`inventory:stocks`), the
+   Configurar minimum expansion (`inventory:configure`) and the Entrada, Merma
+   and Corrección expansions (`inventory:entry`, `inventory:loss`,
+   `inventory:correction`). Movimientos, Conteo, Conteo masivo, Activar control,
+   Desactivar control, Historial and the integrity verdict are still pending.
+   This is a new surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
 authorized):** activation with an initial count and deactivation; entries with a

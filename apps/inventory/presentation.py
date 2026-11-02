@@ -29,6 +29,29 @@ from apps.inventory.services import StockState
 from apps.products.models import Product
 
 
+def format_units(value: int | None) -> str:
+    """Render a whole-unit quantity as ``1.250``, or ``—`` when absent.
+
+    Shared by the ``units`` template filter and by the server-composed
+    operation messages (the status region names the resulting balance in the
+    same convention the table renders), so the screen has one definition of
+    how a number looks.
+
+    Args:
+        value: An integer unit count, or ``None`` when the domain has no
+            value to display (an uncontrolled product's balance and
+            minimum).
+
+    Returns:
+        The quantity grouped with a dot thousands separator and no decimals
+        (``"1.250"``), or ``"—"`` when ``value`` is ``None`` - an absent
+        balance must never be rendered as a zero.
+    """
+    if value is None:
+        return "\u2014"
+    return f"{value:,}".replace(",", ".")
+
+
 @dataclass(frozen=True, slots=True)
 class StockRow:
     """One product line of the Existencias list.
