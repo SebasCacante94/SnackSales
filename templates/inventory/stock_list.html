@@ -18,19 +18,20 @@
   performs.
 
   The Configurar expansion (ticket 02) - which also carries the control
-  lifecycle's deactivation behind the shared dialog (ticket 06) - and the
-  Entrada, Merma and Corrección expansions (ticket 03) reuse that very region,
-  which lives in its own partial: every row trigger and panel form names
-  #stock-results, and an HTMX request to an expansion endpoint answers with the
-  bare partial while a plain browser request gets it inside this page. Either
-  way one answer carries the row pair, the recomputed chip, the header
-  counters and the announced status together - and because the whole region is
-  re-rendered from the server, exactly one row is ever open. A trigger never
-  pushes its URL: a save collapses the row without a redirect, and an address
-  bar still naming the open panel would make the next reload disagree with what
-  is on screen. An uncontrolled row offers Activar control (a page) beside
-  Configurar; a controlled one reaches deactivation inside the expansion,
-  never from the row itself.
+  lifecycle's deactivation behind the shared dialog (ticket 06) and the
+  per-product integrity diagnosis with its audited repair (ticket 07) - reuses
+  that very region, as do the Entrada, Merma and Corrección expansions
+  (ticket 03). The results region lives in its own partial: every row trigger
+  and panel form names #stock-results, and an HTMX request to an expansion
+  endpoint answers with the bare partial while a plain browser request gets it
+  inside this page. Either way one answer carries the row pair, the recomputed
+  chip, the header counters and the announced status together - and because the
+  whole region is re-rendered from the server, exactly one row is ever open. A
+  trigger never pushes its URL: a save collapses the row without a redirect,
+  and an address bar still naming the open panel would make the next reload
+  disagree with what is on screen. An uncontrolled row offers Activar control
+  (a page) beside Configurar; a controlled one reaches deactivation and the
+  integrity diagnosis inside the expansion, never from the row itself.
 {% endcomment %}
 
 {% block title %}Existencias - SnackSales{% endblock %}

@@ -49,7 +49,6 @@ from typing import Any, cast
 
 import pytest
 from django.db import IntegrityError, connection, connections, transaction
-from django.db.models import Max
 from django.test.utils import CaptureQueriesContext
 
 from apps.accounts.models import User
@@ -109,6 +108,12 @@ from apps.inventory.services import (
     stock_state,
     with_stock_state,
 )
+from apps.inventory.tests.ledger_support import (
+    _seed_balance_divergence,
+    _seed_chain_corruption,
+    _seed_movement_without_a_level,
+    _seed_orphan_beyond_generation,
+)
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
@@ -131,105 +136,6 @@ def _ledger_sum(product: Product) -> int:
     return sum(
         StockMovement.objects.filter(product=product).values_list("delta", flat=True)
     )
-
-
-def _last_seq(product: Product) -> int:
-    """Return the product's highest recorded movement sequence (0 when empty)."""
-    return (
-        StockMovement.objects.filter(product=product).aggregate(last=Max("seq"))["last"]
-        or 0
-    )
-
-
-def _append_movement(
-    product: Product, *, delta: int, balance_after: int, control_generation: int
-) -> None:
-    """Append one movement directly, bypassing every service (test-only seeding).
-
-    The single mechanics under the three inconsistency seeds below: no
-    service produces the ledger states the consistency door has to
-    classify, because those are precisely the states the services can
-    never write. The ``CORRECTION`` kind and the next per-product
-    ``seq`` are incidental to what is being seeded - the defect lives in
-    the delta, the resulting balance or the generation.
-
-    Args:
-        product: The Product whose ledger is being seeded.
-        delta: The movement's signed delta (the physical change).
-        balance_after: The stored resulting balance (the chain field).
-        control_generation: The generation the movement claims.
-    """
-    StockMovement.objects.create(
-        product=product,
-        kind=StockMovement.Kind.CORRECTION,
-        delta=delta,
-        balance_after=balance_after,
-        seq=_last_seq(product) + 1,
-        control_generation=control_generation,
-    )
-
-
-def _seed_balance_divergence(product: Product, *, tampered_balance: int) -> None:
-    """Tamper the cached balance directly - the only way a divergence exists.
-
-    Every service writer moves the balance and the ledger together inside
-    one transaction, so a wrong balance can only come from writing the
-    column behind the services' back - exactly the tampering the check
-    exists to detect. There is no guard on ``StockLevel.update`` because
-    the ledger, not the balance, is the source of truth.
-    """
-    assert (
-        StockLevel.objects.filter(product=product).update(quantity=tampered_balance)
-        == 1
-    )
-
-
-def _seed_chain_corruption(product: Product, *, broken_balance_after: int) -> None:
-    """Append a movement whose stored resulting balance ignores its predecessor.
-
-    The seeding respects the append-only guard (it appends, it never
-    edits) while breaking the one invariant the chain is verified on:
-    ``balance_after`` no longer equals predecessor plus delta. The delta
-    is zero so the *sum* still matches the balance - the break is only in
-    the stored chain, which is what classifies it as corruption rather
-    than a divergence.
-    """
-    level = StockLevel.objects.get(product=product)
-    _append_movement(
-        product,
-        delta=0,
-        balance_after=broken_balance_after,
-        control_generation=level.control_generation,
-    )
-
-
-def _seed_orphan_beyond_generation(product: Product) -> None:
-    """Append a movement past the balance's control generation.
-
-    A movement whose generation cannot be reconciled with the balance row
-    is an orphan: no balance carries it and the generation in force does
-    not explain it. The chain stays coherent and the sum stays unchanged,
-    so the generation is the *only* defect - no service would ever write
-    this row, which is precisely why its presence is an incident.
-    """
-    level = StockLevel.objects.get(product=product)
-    _append_movement(
-        product,
-        delta=0,
-        balance_after=level.quantity,
-        control_generation=level.control_generation + 1,
-    )
-
-
-def _seed_movement_without_a_level(product: Product) -> None:
-    """Append a movement for a Product that has no balance row at all.
-
-    The second orphan flavour: the movement exists but nothing to
-    reconcile it against does. It is seeded directly because no service
-    writes movements for an uncontrolled Product - the absence of the
-    balance row is what makes the row unreconcilable.
-    """
-    _append_movement(product, delta=5, balance_after=5, control_generation=1)
 
 
 def _explode_audit_log(**_: object) -> AuditLog:

@@ -54,6 +54,19 @@ the shared confirmation dialog posts to from inside the Configurar expansion.
 Both surfaces require ``inventory.configure`` on top of ``inventory.view``,
 the service decides whether anything was frozen or opened, and an
 already-active Product renders the explanatory state instead of an error.
+
+The sixth is integrity (ticket 07). ``inventory:integrity`` runs the shipped
+consistency check for one Product and answers the Configurar expansion with
+exactly one named verdict - coherent, balance divergence, chain corruption or
+orphaned movements - next to the stored balance and the ledger sum. It is a
+diagnosis, so it requires only ``inventory.view``: it writes neither the
+balance nor the ledger, only the verdict's own audit row. ``inventory:repair``
+is the one endpoint that recomputes a divergent balance from the ledger; it
+requires ``inventory.adjust``, is offered only for a divergence, and is
+reached through the shared confirmation dialog because rewriting a balance is
+deliberate. Neither incident verdict offers an action: the repair endpoint
+refuses both with ``StockLedgerCorruptError``, and the screen says the Product
+needs technical review rather than pretending the system can self-heal.
 """
 
 from __future__ import annotations
@@ -86,6 +99,7 @@ from apps.inventory.exceptions import (
     StockBalanceWouldGoNegativeError,
     StockControlAlreadyActiveError,
     StockControlInactiveError,
+    StockLedgerCorruptError,
 )
 from apps.inventory.forms import (
     MinimumLevelForm,
@@ -111,9 +125,11 @@ from apps.inventory.services import (
     INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
     BatchCountResult,
+    ConsistencyCheckResult,
     CountResult,
     StockState,
     activate_stock_control,
+    check_stock_consistency,
     deactivate_stock_control,
     is_control_active,
     register_batch_counts,
@@ -121,6 +137,7 @@ from apps.inventory.services import (
     register_count,
     register_entry,
     register_loss,
+    repair_stock_balance,
     set_minimum_level,
     stock_state,
     with_stock_state,
@@ -167,6 +184,10 @@ class StockPanel:
             actions. Configurar alone does: Desactivar control lives there
             behind the shared confirmation dialog (ticket 06), while the
             physical-operation panels never offer a lifecycle change.
+        has_integrity_actions: Whether the panel carries the per-product
+            integrity diagnosis (ticket 07). Configurar alone does: the
+            verdict renders next to its minimum, and a divergence may offer
+            its repair trigger to an ``inventory.adjust`` holder there.
     """
 
     kind: str
@@ -182,6 +203,7 @@ class StockPanel:
     submit_label: str
     empty_note: str
     has_control_actions: bool = False
+    has_integrity_actions: bool = False
 
 
 def _record_entry(product: Product, form: Form, actor: User) -> StockMovement:
@@ -233,6 +255,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         submit_label="Guardar",
         empty_note="Active el control para definir un mínimo.",
         has_control_actions=True,
+        has_integrity_actions=True,
     ),
     PANEL_ENTRY: StockPanel(
         kind=PANEL_ENTRY,
@@ -308,6 +331,9 @@ _STOCK_NOTICES: dict[str, str] = {
     "correction_zero": (
         "Corrección registrada: sin diferencia. Existencia: {balance}. Estado: {state}."
     ),
+    "balance_repaired": (
+        "Saldo conciliado con el libro. Existencia: {balance}. Estado: {state}."
+    ),
 }
 
 #: Domain separation and lifetime of a notice token. The token is only a
@@ -327,6 +353,7 @@ _STOCK_FACT_NOTICES: frozenset[str] = frozenset(
         "loss_registered",
         "correction_registered",
         "correction_zero",
+        "balance_repaired",
     )
 )
 
@@ -396,6 +423,22 @@ def _notice_for(code: str, *, balance: int, state: StockState) -> str:
     differently.
     """
     return _STOCK_NOTICES[code].format(balance=format_units(balance), state=state.label)
+
+
+def _integrity_notice(result: ConsistencyCheckResult) -> str:
+    """Compose the one-line verdict announced when its row left the page.
+
+    Verification answers the row it diagnoses, exactly like a rejected save
+    answers its expansion. When a filter or a page move means that row is no
+    longer rendered, the verdict is announced instead of dropped - the
+    diagnosis is never silently lost, even though the inline numbers and any
+    repair trigger cannot travel in a notice.
+    """
+    return (
+        f"Integridad: {result.verdict.label}. "
+        f"Saldo guardado: {format_units(result.stored_balance)}. "
+        f"Suma del libro: {format_units(result.ledger_sum)}."
+    )
 
 
 def _notice_token(
@@ -662,6 +705,8 @@ def _render_stocks(
     open_product_id: UUID | None = None,
     open_panel: str | None = None,
     open_form: Form | None = None,
+    integrity_result: ConsistencyCheckResult | None = None,
+    integrity_error: str = "",
     status: int = 200,
     fragment: bool = False,
 ) -> HttpResponse:
@@ -688,8 +733,17 @@ def _render_stocks(
             ``PANEL_CONFIGURE`` and the adjustment panels). None means no
             panel, which is the collapsed list.
         open_form: A bound form handed over by a rejected save. When None and
-            the open row is controlled, an unbound form is built for the
-            panel kind; an uncontrolled open row renders no form at all.
+            the open row is controlled and its panel is operable by this
+            viewer, an unbound form is built for the panel kind; an
+            uncontrolled open row renders no form at all.
+        integrity_result: The verdict of a verification just performed. It
+            renders inside the Configurar expansion of its Product, which is
+            opened even for a viewer who holds only ``inventory.view`` - the
+            diagnosis is theirs to read, while the minimum form and the
+            control actions remain gated on the panel's own codename.
+        integrity_error: The service's refusal of a verification or a
+            repair (a never-controlled Product, an incident repair), rendered
+            inline in the same expansion.
         status: The HTTP status of the reply: a rejected plain post is 400,
             everything else 200.
         fragment: Answer with the bare results region (an HTMX interaction)
@@ -704,7 +758,11 @@ def _render_stocks(
     can_configure = has_permission(user, INVENTORY_CONFIGURE_CODENAME)
     can_adjust = has_permission(user, INVENTORY_ADJUST_CODENAME)
     panel = STOCK_PANELS.get(open_panel or "")
-    can_open = panel is not None and has_permission(user, panel.permission)
+    can_operate_panel = panel is not None and has_permission(user, panel.permission)
+    integrity_shown = integrity_result is not None or bool(integrity_error)
+    can_open = can_operate_panel or (
+        integrity_shown and panel is not None and panel.kind == PANEL_CONFIGURE
+    )
     counts = _state_counts(state.q)
     queryset = _stock_queryset(state.q, state.state)
     paginator: Paginator[Product] = Paginator(queryset, STOCK_LIST_PAGE_SIZE)
@@ -723,6 +781,7 @@ def _render_stocks(
         and open_row is not None
         and open_row.state is not StockState.UNCONTROLLED
         and panel is not None
+        and can_operate_panel
     ):
         initial = (
             {panel.initial_field: open_row.min_level} if panel.initial_field else None
@@ -736,6 +795,15 @@ def _render_stocks(
         # just because the row that produced it moved (AGENTS.md section 9).
         notice = str(next(iter(open_form.errors.values()))[0])
         notice_tone = "error"
+    if open_row is None and integrity_shown:
+        # The same discipline for the diagnosis (ticket 07): a verdict or a
+        # repair refusal whose row is no longer on this page is announced,
+        # never silently dropped.
+        if integrity_error:
+            notice = integrity_error
+            notice_tone = "error"
+        elif integrity_result is not None:
+            notice = _integrity_notice(integrity_result)
     context: dict[str, Any] = {
         "rows": rows,
         "chips": _chips(state, counts),
@@ -748,9 +816,12 @@ def _render_stocks(
         "list_query": _query_string(state=state.state, q=state.q, page=page_obj.number),
         "can_configure": can_configure,
         "can_adjust": can_adjust,
+        "can_operate_panel": can_operate_panel,
         "adjustment_panels": ROW_ADJUSTMENT_PANELS,
         "panel_config": panel if open_row is not None else None,
         "open_form": open_form,
+        "integrity_result": integrity_result,
+        "integrity_error": integrity_error,
         "notice": notice,
         "notice_tone": notice_tone,
         "page_obj": page_obj,
@@ -1642,3 +1713,120 @@ def batch_count(request: HttpRequest) -> HttpResponse:
         # classified in the Resultado column, never a batch-wide failure.
         return _render_batch_count(request, state, form=form, status=400)
     return _render_batch_count(request, state)
+
+
+# ---------------------------------------------------------------------------
+# Integridad: verificación y reparación (ticket 07)
+# ---------------------------------------------------------------------------
+
+
+def _render_integrity(
+    request: HttpRequest,
+    product: Product,
+    state: StockListState,
+    *,
+    result: ConsistencyCheckResult | None = None,
+    error: str = "",
+) -> HttpResponse:
+    """Render one integrity verdict (or refusal) inside the Configurar expansion.
+
+    The verdict is not a page of its own: it belongs to the row it diagnoses,
+    so it re-renders the results region with that row open and every other
+    row collapsed. The expansion is opened even for a viewer holding only
+    ``inventory.view`` - verification is a diagnosis - while the template
+    keeps the minimum form and the control actions behind their own codename.
+    An HTMX request gets the bare region, a plain browser request the whole
+    page with the same region in it; a refusal answers 400 only on the plain
+    path, where the status describes the submission without hiding the
+    sentence the service produced.
+    """
+    htmx = _is_htmx(request)
+    return _render_stocks(
+        request,
+        state,
+        open_product_id=product.pk,
+        open_panel=PANEL_CONFIGURE,
+        integrity_result=result,
+        integrity_error=error,
+        status=200 if htmx or not error else 400,
+        fragment=htmx,
+    )
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_http_methods(["POST"])
+def integrity(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Classify one Product's balance against its ledger, inline (ticket 07).
+
+    The shipped ``check_stock_consistency`` is the authority on the four
+    verdicts: coherent, balance divergence, chain corruption and orphaned
+    movements. It writes its ``STOCK_INTEGRITY_CHECKED`` row in the same
+    transaction as the diagnosis and changes neither the balance nor the
+    ledger - writing a verdict is not an adjustment. The endpoint requires
+    only ``inventory.view`` because reading the verdict is a catalogued
+    capability, not a write; the row that opens it is gated by the panel's own
+    codename (``inventory.configure``), so a view-only holder reaches the
+    diagnosis by URL and reads exactly the same answer. No bulk or global
+    check exists: one Product per request, one verdict per Product.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state = StockListState.from_request(request)
+    user = cast(User, request.user)
+    try:
+        result = check_stock_consistency(product, actor=user)
+    except StockControlInactiveError as exc:
+        return _render_integrity(request, product, state, error=str(exc))
+    return _render_integrity(request, product, state, result=result)
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["POST"])
+def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Recompute one divergent balance from its ledger, explicitly (ticket 07).
+
+    The shipped ``repair_stock_balance`` is the only path that may rewrite a
+    balance without appending a movement, and it re-judges the ledger itself:
+    a chain corruption or orphaned movements refuses with
+    ``StockLedgerCorruptError`` and leaves balance, ledger and audit trail
+    untouched. The screen therefore offers this trigger only for a divergence
+    and only to an ``inventory.adjust`` holder, behind the shared confirmation
+    dialog; the endpoint enforces the same permission rather than trusting the
+    trigger's absence. A successful repair answers the collapsed row - which
+    re-reads the stored balance and classifies its state - with the resulting
+    balance announced; a plain browser post takes the redirect-after-post path
+    with the same signed notice.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state = StockListState.from_request(request)
+    user = cast(User, request.user)
+    htmx = _is_htmx(request)
+    try:
+        level = repair_stock_balance(product, actor=user)
+    except (StockLedgerCorruptError, StockControlInactiveError) as exc:
+        return _render_integrity(request, product, state, error=str(exc))
+    resulting_state = stock_state(
+        level.quantity,
+        level.min_level,
+        is_control_active=level.is_active,
+    )
+    if htmx:
+        return _render_stocks(
+            request,
+            state,
+            notice=_notice_for(
+                "balance_repaired", balance=level.quantity, state=resulting_state
+            ),
+            fragment=True,
+        )
+    return redirect(
+        _redirect_url(
+            state,
+            notice="balance_repaired",
+            user_id=user.pk,
+            notice_balance=level.quantity,
+            notice_state=resulting_state,
+        )
+    )

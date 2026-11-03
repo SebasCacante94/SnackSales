@@ -412,6 +412,36 @@ Page title: **Existencias**.
   that the ledger does not add up with itself, states that it is not repaired
   automatically, and offers no action. The repair endpoint refuses them with
   `StockLedgerCorruptError`.
+- *(Dated amendment 2026-11, ticket 07 of `.scratch/inventory-admin-ui`: the
+  shipped surfaces are `inventory:integrity`
+  (`/inventario/<product>/integridad/`, `POST` only, requires
+  `inventory.view` alone) and `inventory:repair`
+  (`/inventario/<product>/reparar/`, `POST` only, requires `inventory.view`
+  plus `inventory.adjust`). Verification re-renders the Configurar expansion
+  with exactly one verdict and its two numbers. The section renders the
+  diagnosis for a controlled row and the activate-first note for an
+  uncontrolled one; for a viewer holding only `inventory.view` the minimum
+  form and the control actions stay absent, because those are other
+  codenames' operations. The trigger itself lives inside the
+  `inventory.configure`-gated expansion established by ticket 02, so a
+  viewer without that codename reaches the same verdict by posting to the
+  endpoint; the endpoint's own gate remains `inventory.view` alone. The
+  verdict's `STOCK_INTEGRITY_CHECKED` row is
+  written by the service in the same transaction as the diagnosis, and the
+  check touches neither the balance nor the ledger. **Reparar saldo** is a
+  `type="button"` trigger inside the same section, carrying the shared
+  `data-confirm-*` contract (`tone="danger"`, target `#stock-results`); it is
+  rendered only for `balance_divergence` and only for `inventory.adjust`.
+  A successful repair answers the collapsed row, whose balance now equals the
+  ledger sum and whose state is reclassified, with the resulting balance
+  announced through the same signed notice as the other operations; a plain
+  browser post takes the redirect-after-post path. Both incident verdicts
+  render the microcopy "El libro no cuadra consigo mismo. No se repara
+  automáticamente; requiere revisión técnica." and offer no action; a crafted
+  repair POST on an incident answers with the `StockLedgerCorruptError`
+  sentence inline, leaves balance, ledger and audit trail untouched, and the
+  endpoint denies a viewer without `inventory.adjust` with `403` regardless of
+  what the row renders.)*
 
 ## Movimientos (`inventory.movements`)
 

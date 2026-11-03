@@ -1,0 +1,99 @@
+{% load units %}
+{% comment %}
+  The integrity diagnosis of one Product, inside the Configurar expansion
+  (ticket 07).
+
+  "Verificar integridad" is a diagnosis, so it requires only
+  ``inventory.view`` and posts to its own endpoint: the answer re-renders this
+  same expansion with exactly one verdict and the two numbers it was judged
+  on. The check writes neither the balance nor the ledger - only its verdict
+  audit row - so the section never claims to have adjusted anything.
+
+  "Reparar saldo" is rendered only for a balance divergence and only for a
+  viewer holding ``inventory.adjust``: rewriting a balance is deliberate, so
+  it goes through the shared confirmation dialog (rendered once by the
+  Application Shell) exactly like deactivation. A corrupted chain or orphaned
+  movements is an incident: the screen explains it, offers no action, and the
+  repair endpoint refuses it with the domain's corrupt-ledger error rather
+  than picking a number nobody can trust.
+
+  The template compares the verdict only to decide which fixed copy and tone
+  to render; the verdict itself is the service's classification.
+{% endcomment %}
+<div class="mt-4 border-t border-gray-200 pt-3">
+  <p class="text-sm font-medium text-gray-700">Integridad</p>
+  {% if row.state != "uncontrolled" %}
+    <p class="mt-1 text-sm text-gray-600">
+      Compara la existencia guardada con la suma del libro de movimientos. Es un
+      diagnóstico: no cambia el saldo ni el historial.
+    </p>
+    <form method="post"
+          action="{% url 'inventory:integrity' row.product.pk %}{{ list_query }}"
+          hx-post="{% url 'inventory:integrity' row.product.pk %}{{ list_query }}"
+          hx-target="#stock-results"
+          hx-select="unset"
+          hx-swap="outerHTML"
+          class="mt-3">
+      {% csrf_token %}
+      <button type="submit"
+              class="rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+        Verificar integridad
+      </button>
+    </form>
+  {% else %}
+    <p class="mt-1 text-sm text-gray-600">
+      Active el control para verificar la integridad.
+    </p>
+  {% endif %}
+  {% if integrity_error %}
+    <p class="mt-3 text-sm text-red-600" role="alert">{{ integrity_error }}</p>
+  {% endif %}
+  {% if integrity_result %}
+    <div class="mt-3 rounded border border-gray-200 bg-white p-3" role="status">
+      <p class="text-sm text-gray-700">
+        Veredicto:
+        {% if integrity_result.verdict == "consistent" %}
+          <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ integrity_result.verdict.label }}</span>
+        {% elif integrity_result.verdict == "balance_divergence" %}
+          <span class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ integrity_result.verdict.label }}</span>
+        {% else %}
+          <span class="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ integrity_result.verdict.label }}</span>
+        {% endif %}
+      </p>
+      <p class="mt-1 text-sm text-gray-700">
+        Saldo guardado: <span class="font-medium text-gray-900">{{ integrity_result.stored_balance|units }}</span>
+        &middot;
+        Suma del libro: <span class="font-medium text-gray-900">{{ integrity_result.ledger_sum|units }}</span>
+      </p>
+      {% if integrity_result.verdict == "consistent" %}
+        <p class="mt-2 text-sm text-green-700">
+          El saldo coincide con el libro de movimientos.
+        </p>
+      {% elif integrity_result.verdict == "balance_divergence" %}
+        <p class="mt-2 text-sm text-amber-800">
+          El saldo guardado no coincide con la suma del libro. La reparación
+          recalcula la existencia desde los movimientos.
+        </p>
+        {% if can_adjust %}
+          <button type="button"
+                  data-confirm-open
+                  data-confirm-title="Reparar saldo"
+                  data-confirm-entity="{{ row.product.name }}"
+                  data-confirm-body="Recalcula la existencia guardada a partir de la suma del libro de movimientos. La operación queda auditada y no modifica el historial."
+                  data-confirm-label="Reparar saldo"
+                  data-confirm-tone="danger"
+                  data-confirm-icon="danger"
+                  data-confirm-url="{% url 'inventory:repair' row.product.pk %}{{ list_query }}"
+                  data-confirm-target="#stock-results"
+                  class="mt-3 rounded border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">
+            Reparar saldo
+          </button>
+        {% endif %}
+      {% else %}
+        <p class="mt-2 text-sm text-red-700">
+          El libro no cuadra consigo mismo. No se repara automáticamente; requiere revisión técnica.
+        </p>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
