@@ -1,7 +1,8 @@
 """Shared world and markup helpers for the Existencias screen tests.
 
-Ticket 01's list suite and ticket 02's expansion suite read the same rendered
-table, so they share the world builder and the row slicers instead of copying
+Ticket 01's list suite, tickets 02-03's expansion suites and ticket 04's
+count suite read the same rendered table and the same ledger, so they share
+the world builder, the row slicers and the movement readers instead of copying
 them - the duplicated ``_make_x()`` setup that AGENTS.md section 11 rejects.
 The world builder composes the sanctioned services: activation opens the
 ledger the "Último movimiento" column reads, and the minimum rides its own
@@ -14,11 +15,12 @@ from __future__ import annotations
 import re
 from typing import cast
 
+from django.db.models import QuerySet
 from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdministratorFactory
-from apps.inventory.models import StockLevel
+from apps.inventory.models import StockLevel, StockMovement
 from apps.inventory.services import activate_stock_control, set_minimum_level
 from apps.inventory.tests.http_auth import _login
 from apps.products.models import Product
@@ -160,3 +162,18 @@ def _chip_counts(html: str) -> dict[str, int]:
     nav = _CHIP_NAV_RE.search(_screen(html))
     assert nav is not None, "the results region must render the state chips"
     return {label: int(count) for label, count in _CHIP_RE.findall(nav.group(0))}
+
+
+def _movements(product: Product) -> QuerySet[StockMovement]:
+    """The Product's ledger, in the order the domain assigned it."""
+    return StockMovement.objects.filter(product=product).order_by("seq")
+
+
+def _last_movement(product: Product) -> StockMovement:
+    """The most recent movement of ``product``."""
+    return cast(StockMovement, _movements(product).last())
+
+
+def _sum_of_deltas(product: Product) -> int:
+    """The ledger's total, which the stored balance must always equal."""
+    return sum(movement.delta for movement in _movements(product))

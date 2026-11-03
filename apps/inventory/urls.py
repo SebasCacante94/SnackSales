@@ -2,11 +2,13 @@
 
 The Existencias list (ticket 01) and its row expansions: the minimum's
 Configurar endpoint (ticket 02) plus Entrada, Merma and Corrección (ticket
-03). URL names are English and paths Spanish, as in the sibling modules; each
-expansion keeps the list state in its own query string, so opening, saving and
-cancelling all return to the same filtered page. The remaining operation
-routes and screens (Movimientos, Conteo masivo) deliberately do not exist yet
-- a URL is added with the operation that justifies it, never before.
+03), and the individual count page (ticket 04). URL names are English and
+paths Spanish, as in the sibling modules; each expansion keeps the list state
+in its own query string, so opening, saving and cancelling all return to the
+same filtered page, and the count page carries it so its return link lands on
+the same filtered list. The remaining operation routes and screens
+(Movimientos, Conteo masivo) deliberately do not exist yet - a URL is added
+with the operation that justifies it, never before.
 """
 
 from django.urls import path
@@ -36,5 +38,10 @@ urlpatterns = [
         "inventario/<uuid:product_id>/correccion/",
         views.correction,
         name="correction",
+    ),
+    path(
+        "inventario/<uuid:product_id>/conteo/",
+        views.count,
+        name="count",
     ),
 ]

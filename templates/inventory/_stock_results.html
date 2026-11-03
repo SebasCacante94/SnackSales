@@ -120,6 +120,16 @@
                           {% url panel.url_name row.product.pk as panel_url %}
                           {% include "inventory/panels/_row_action.html" with panel_url=panel_url label=panel.row_label %}
                         {% endfor %}
+                        {% comment %}
+                          Conteo is a page, not a fragment: it rewrites the
+                          balance and gets its own reading space (ticket 04).
+                          The link carries the list state so the page's
+                          return lands on the same filtered list.
+                        {% endcomment %}
+                        <a href="{% url 'inventory:count' row.product.pk %}{{ list_query }}"
+                           class="mr-3 text-sm font-medium text-blue-600 hover:text-blue-800">
+                          Conteo
+                        </a>
                       {% endif %}
                       {% if can_configure %}
                         {% url 'inventory:configure' row.product.pk as configure_url %}

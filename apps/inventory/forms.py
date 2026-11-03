@@ -3,12 +3,13 @@
 Presentation only: a form describes the shape of what a screen accepts and
 hands the value to the service that owns the rule. No business decision is
 made here - the minimum is a threshold the domain validates, the quantity of
-an entry or a loss is a physical move the domain judges, and a form's job ends
-at "this is not a whole number". That is why no field declares a ``min_value``
-or a finite range: ``> 0``, ``>= 0`` and the available balance are business
-rules owned by ``register_entry``, ``register_loss``, ``register_correction``
-and ``set_minimum_level``, and the screen must show their sentence rather than
-a generic shape complaint.
+an entry or a loss is a physical move the domain judges, a count is the
+physical truth the counting service registers, and a form's job ends at "this
+is not a whole number". That is why no field declares a ``min_value`` or a
+finite range: ``> 0``, ``>= 0`` and the available balance are business rules
+owned by ``register_entry``, ``register_loss``, ``register_correction``,
+``register_count`` and ``set_minimum_level``, and the screen must show their
+sentence rather than a generic shape complaint.
 """
 
 from __future__ import annotations
@@ -87,6 +88,44 @@ class StockLossForm(forms.Form):
         widget=forms.Textarea(
             attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Motivo de la merma"}
         ),
+    )
+
+
+class StockCountForm(forms.Form):
+    """The absolute physical count of one Product, with its operation key.
+
+    The count is authoritative at registration: the field declares no
+    ``min_value`` and the form carries no expected-quantity companion, because
+    "the shelf has N units" is a physical truth the domain judges (FR-036) and
+    a balance that moved while the Administrator was typing must not block it.
+    Wholeness is the field's shape; ``>= 0`` belongs to ``register_count`` and
+    comes back as its own sentence attached to this field.
+
+    ``operation_id`` is the draft's operation key, a transport for the
+    counting service's ``(operation_id, product)`` idempotency. It is
+    required and minted by the page render, so the form is idempotent even
+    without JavaScript: a double submission of the same rendered page replays
+    the key. The client-side draft adopts that key rather than minting a
+    second one; only a discarded draft starts a new operation.
+    """
+
+    count = forms.IntegerField(
+        label="Conteo",
+        help_text=(
+            "Unidades contadas físicamente. Debe ser un número entero mayor "
+            "o igual a cero."
+        ),
+        widget=forms.NumberInput(
+            attrs={
+                "class": _FIELD_CLASS,
+                "inputmode": "numeric",
+                "x-ref": "count",
+                "x-on:input.debounce.300ms": "persist()",
+            }
+        ),
+    )
+    operation_id = forms.UUIDField(
+        widget=forms.HiddenInput(attrs={"x-ref": "operationId"}),
     )
 
 

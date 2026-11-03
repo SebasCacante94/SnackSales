@@ -7,6 +7,11 @@ no number - but they must be *derived* from the domain's classification
 rather than recomputed by the template, which is exactly the move the
 audit list makes in ``apps/audit/presentation.py``.
 
+The whole-unit formatter lives here too, shared by the template filters and
+the server-composed operation messages, and its signed companion renders the
+individual count's difference; the list and the count page therefore agree on
+``1.250`` and on the sign of a physical change.
+
 A row also knows whether it is the one rendered as a pair (the open
 expansion), because that is a fact about *which* row the screen is showing
 rather than about the Product - the panel's own markup lives in the
@@ -50,6 +55,27 @@ def format_units(value: int | None) -> str:
     if value is None:
         return "\u2014"
     return f"{value:,}".replace(",", ".")
+
+
+def format_signed_units(value: int) -> str:
+    """Render a signed whole-unit difference as ``+1.250``, ``-2`` or ``0``.
+
+    A count result names the physical difference it applied, and its sign is
+    the direction of the change (ADR 0016), so the sign must survive the
+    rendering. The digits keep the same grouping and unit convention as every
+    other stock figure; only a positive value gains an explicit ``+``, because
+    ``-`` and ``0`` already read correctly.
+
+    Args:
+        value: The signed difference in whole units.
+
+    Returns:
+        The difference with its sign and dot grouping (``"+1.250"``,
+        ``"-2"``, ``"0"``).
+    """
+    if value > 0:
+        return f"+{format_units(value)}"
+    return format_units(value)
 
 
 @dataclass(frozen=True, slots=True)

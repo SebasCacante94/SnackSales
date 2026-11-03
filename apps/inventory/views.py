@@ -24,6 +24,18 @@ bare results fragment (``_stock_results.html``) and a plain browser request
 with the same region inside the shell page - one region either way, which is
 what closes any other open row and refreshes the header counters in the same
 answer.
+
+The third is the individual count page, ``inventory:count`` (ticket 04). It is
+deliberately not a row expansion: recounting rewrites the balance and deserves
+its own page. The page reads the balance the server holds when it opens, saves
+the absolute counted quantity through ``register_count`` (never an expected
+quantity: the physical truth just observed is authoritative), and reports the
+result against the balance the server actually had - the previous balance, the
+new one and the signed difference. The operation key of its per-user,
+per-product draft travels with the form, so a retry is an ``already_applied``
+rather than a second movement, and a conflict is only ever the documented
+BR-032 meaning. Every accepted submission ends in a redirect-after-post whose
+result facts travel in a signed, user-bound and product-bound token.
 """
 
 from __future__ import annotations
@@ -32,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlencode
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.contrib.auth.decorators import login_required
 from django.core import signing
@@ -50,6 +62,7 @@ from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import has_permission, require_catalog_permission
 from apps.inventory.exceptions import (
     InvalidMinimumLevelError,
+    InvalidStockCountError,
     InvalidStockDeltaError,
     InvalidStockQuantityError,
     StockBalanceWouldGoNegativeError,
@@ -58,16 +71,25 @@ from apps.inventory.exceptions import (
 from apps.inventory.forms import (
     MinimumLevelForm,
     StockCorrectionForm,
+    StockCountForm,
     StockEntryForm,
     StockLossForm,
 )
-from apps.inventory.models import EntryOrigin, StockLevel, StockMovement
+from apps.inventory.models import (
+    CountOutcome,
+    EntryOrigin,
+    StockLevel,
+    StockMovement,
+)
 from apps.inventory.presentation import build_stock_rows, format_units
 from apps.inventory.services import (
     INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
+    CountResult,
     StockState,
+    is_control_active,
     register_correction,
+    register_count,
     register_entry,
     register_loss,
     set_minimum_level,
@@ -81,9 +103,10 @@ STOCK_LIST_PAGE_SIZE = 25
 
 #: The panel kinds a row can open. ``configure`` is ticket 02's minimum; the
 #: other three are ticket 03's physical operations. The registry below is the
-#: one place that knows what each panel is made of, so adding a later operation
-#: (Conteo, Activar control) means one entry instead of a new dict in every
-#: helper and a new template branch.
+#: one place that knows what each panel is made of, so adding a later
+#: in-row operation (Activar control) means one entry instead of a new dict in
+#: every helper and a new template branch. Conteo (ticket 04) is a page, not a
+#: panel, and deliberately does not live here.
 PANEL_CONFIGURE = "configure"
 PANEL_ENTRY = "entry"
 PANEL_LOSS = "loss"
@@ -722,10 +745,11 @@ def stocks(request: HttpRequest) -> HttpResponse:
     empty ("Todavía no hay productos registrados."), while the same emptiness
     under a filter is a filter that matched nothing and points back to the
     full list. The ``Acciones`` column holds the row actions whose operation
-    exists (Entrada, Merma and Corrección under ``inventory.adjust``; Configurar
-    under ``inventory.configure``) and nothing else: a control is rendered only
-    for the viewers whose permission can complete it, and the physical
-    operations only on a row whose control is active.
+    exists (Entrada, Merma, Corrección and the Conteo page link under
+    ``inventory.adjust``; Configurar under ``inventory.configure``) and nothing
+    else: a control is rendered only for the viewers whose permission can
+    complete it, and the physical operations only on a row whose control is
+    active.
     """
     state = StockListState.from_request(request)
     return _render_stocks(request, state, notice=_notice_text(request))
@@ -958,4 +982,331 @@ def correction(request: HttpRequest, product_id: UUID) -> HttpResponse:
         request,
         get_object_or_404(Product, pk=product_id),
         STOCK_PANELS[PANEL_CORRECTION],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conteo individual (ticket 04)
+# ---------------------------------------------------------------------------
+
+#: Prefix of the per-user, per-count draft key in ``sessionStorage``. The
+#: screen composes the whole key so the user and scope isolation is decided
+#: here, in one place, rather than by every script that touches the draft.
+COUNT_DRAFT_PREFIX = "inventory.count.draft"
+
+#: Salt and lifetime of the signed count-result transport. A distinct salt
+#: from the list's stock notices, so neither token can ever stand in for the
+#: other even if one is pasted into the other surface's URL.
+_COUNT_RESULT_SALT = "inventory.count-result"
+_COUNT_RESULT_MAX_AGE_SECONDS = 300
+
+#: The outcomes a redirect may carry as a definitive answer. ``error`` is not
+#: among them: the individual service raises for a refusal and the page
+#: renders it in place, so only these three ever travel.
+_COUNT_RESULT_OUTCOMES: frozenset[str] = frozenset(
+    (
+        CountOutcome.APPLIED.value,
+        CountOutcome.ALREADY_APPLIED.value,
+        CountOutcome.CONFLICT.value,
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CountPageResult:
+    """A classified count outcome, as the page renders it.
+
+    Attributes:
+        outcome: The BR-032 category this count came back as (``applied``,
+            ``already_applied`` or ``conflict``).
+        count: The submitted physical count, in whole units.
+        previous: The balance the server held before the count was applied,
+            or None for a conflict, which wrote nothing.
+        difference: The signed change the count applied, or None for a
+            conflict.
+        message: The service's own conflict explanation; empty on the two
+            applied outcomes.
+        operation_id: The operation key this submission carried. A conflict
+            page keeps it in its hidden field so a retry is still the same
+            operation, and a definitive page uses it to clear only the draft
+            that operation actually resolved.
+    """
+
+    outcome: CountOutcome
+    count: int
+    previous: int | None = None
+    difference: int | None = None
+    message: str = ""
+    operation_id: str = ""
+
+    @property
+    def is_definitive(self) -> bool:
+        """Whether this outcome resolves the submitted count row.
+
+        ``applied`` and ``already_applied`` are the definitive answers; a
+        ``conflict`` is unresolved and keeps the draft and its key.
+        """
+        return self.outcome in (
+            CountOutcome.APPLIED,
+            CountOutcome.ALREADY_APPLIED,
+        )
+
+
+def _count_draft_key(user: User, product: Product) -> str:
+    """The sessionStorage key of one user's draft for one Product's count."""
+    return f"{COUNT_DRAFT_PREFIX}.{user.pk}.individual:{product.pk}"
+
+
+def _count_page_result(
+    result: CountResult, *, operation_id: UUID | None
+) -> CountPageResult:
+    """Translate the service's classified result into the page's facts.
+
+    The previous balance is the ledger row's own arithmetic
+    (``balance_after - delta``): the count sets the balance to the counted
+    quantity, so this recovers what the server really held before the row was
+    written, even when the page that was open displayed an older number. It is
+    derivation from the stored movement, never a second read that could race
+    the write.
+    """
+    key = str(operation_id) if operation_id is not None else ""
+    if result.outcome == CountOutcome.CONFLICT:
+        return CountPageResult(
+            outcome=result.outcome,
+            count=result.count,
+            message=result.message,
+            operation_id=key,
+        )
+    movement = result.movement
+    assert movement is not None, "an applied count always carries its movement"
+    return CountPageResult(
+        outcome=result.outcome,
+        count=result.count,
+        previous=movement.balance_after - movement.delta,
+        difference=movement.delta,
+        operation_id=key,
+    )
+
+
+def _count_result_token(
+    result: CountPageResult, *, user_id: UUID, product: Product
+) -> str:
+    """Sign a definitive count result for the redirect-after-post.
+
+    The result page is a different request, so the facts have to survive one
+    round-trip. They travel in a signed payload bound to the acting user and
+    to the Product: only this module can mint one, and a forwarded URL cannot
+    show one user a result for another user's count or for another Product.
+    """
+    payload: dict[str, Any] = {
+        "outcome": result.outcome.value,
+        "count": result.count,
+        "user": str(user_id),
+        "product": str(product.pk),
+        "operation_id": result.operation_id,
+    }
+    if result.outcome == CountOutcome.CONFLICT:
+        payload["message"] = result.message
+    else:
+        payload["previous"] = result.previous
+        payload["difference"] = result.difference
+    return signing.dumps(payload, salt=_COUNT_RESULT_SALT, compress=True)
+
+
+def _count_result_from_request(
+    request: HttpRequest, product: Product
+) -> CountPageResult | None:
+    """The definitive count result this request carries, or None.
+
+    A missing, expired, tampered or unknown token renders no result; so does
+    one minted for another user or another Product. The payload's arithmetic
+    is checked too (``previous + difference == count``), so even a token this
+    module once minted cannot describe an impossible balance.
+    """
+    token = request.GET.get("notice", "")
+    if not token:
+        return None
+    try:
+        payload = signing.loads(
+            token, salt=_COUNT_RESULT_SALT, max_age=_COUNT_RESULT_MAX_AGE_SECONDS
+        )
+    except signing.BadSignature:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("user") != str(getattr(request.user, "pk", "")):
+        return None
+    if payload.get("product") != str(product.pk):
+        return None
+    raw_outcome = payload.get("outcome")
+    if not isinstance(raw_outcome, str) or raw_outcome not in _COUNT_RESULT_OUTCOMES:
+        return None
+    outcome = CountOutcome(raw_outcome)
+    count = payload.get("count")
+    if type(count) is not int or count < 0:
+        return None
+    operation_id = payload.get("operation_id")
+    if not isinstance(operation_id, str):
+        return None
+    if outcome == CountOutcome.CONFLICT:
+        message = payload.get("message")
+        if not isinstance(message, str):
+            return None
+        return CountPageResult(
+            outcome=outcome,
+            count=count,
+            message=message,
+            operation_id=operation_id,
+        )
+    previous = payload.get("previous")
+    difference = payload.get("difference")
+    if type(previous) is not int or previous < 0:
+        return None
+    if type(difference) is not int or previous + difference != count:
+        return None
+    return CountPageResult(
+        outcome=outcome,
+        count=count,
+        previous=previous,
+        difference=difference,
+        operation_id=operation_id,
+    )
+
+
+def _count_redirect_url(
+    product: Product,
+    state: StockListState,
+    result: CountPageResult,
+    *,
+    user_id: UUID,
+) -> str:
+    """The count page a save redirects to, carrying its signed one-shot result."""
+    token = _count_result_token(result, user_id=user_id, product=product)
+    return reverse("inventory:count", args=[product.pk]) + _query_string(
+        state=state.state, q=state.q, page=state.page, notice=token
+    )
+
+
+def _render_count(
+    request: HttpRequest,
+    product: Product,
+    state: StockListState,
+    *,
+    form: StockCountForm | None = None,
+    result: CountPageResult | None = None,
+    status: int = 200,
+) -> HttpResponse:
+    """Render the count page - the one place its context is built.
+
+    ``form`` is None for a fresh opening and a bound form after a refusal;
+    ``result`` is the definitive outcome a redirect carried. A conflict page
+    re-opens the form with the submitted count and the operation key so the
+    Administrator can inspect what was sent, and a definitive result page
+    offers no form at all - the row is resolved. An uncontrolled Product
+    never gets a field: no movement may be written without active control, and
+    the page says so instead.
+    """
+    user = cast(User, request.user)
+    # The control decision is the service's read seam (one definition for
+    # every surface), not a second comparison of the flag here.
+    is_controlled = is_control_active(product)
+    level = (
+        StockLevel.objects.filter(product=product).first() if is_controlled else None
+    )
+    system_balance: int | None = level.quantity if level is not None else None
+    conflict = result is not None and result.outcome == CountOutcome.CONFLICT
+    if result is not None and conflict:
+        form = StockCountForm(
+            initial={"count": result.count, "operation_id": result.operation_id}
+        )
+    elif result is None and form is None and is_controlled:
+        # Every rendered form carries a key, so even a JavaScript-free
+        # double submission replays the same operation instead of appending a
+        # second movement. The draft, when JavaScript runs, adopts this key.
+        form = StockCountForm(initial={"operation_id": uuid4()})
+    show_form = is_controlled and (result is None or not result.is_definitive)
+    context: dict[str, Any] = {
+        **_shell_context(request),
+        "page_title": "Conteo",
+        "product": product,
+        "system_balance": system_balance,
+        "is_controlled": is_controlled,
+        "form": form,
+        "show_form": show_form,
+        "count_result": result,
+        # A POST answer or a carried result is not a restored draft: the
+        # "sin enviar" notice belongs to a page opened fresh from storage.
+        "count_submitted": request.method == "POST" or result is not None,
+        "draft_key": _count_draft_key(user, product),
+        "list_query": _query_string(state=state.state, q=state.q, page=state.page),
+        "return_url": reverse("inventory:stocks")
+        + _query_string(state=state.state, q=state.q, page=state.page),
+    }
+    return render(request, "inventory/count.html", context, status=status)
+
+
+def _save_count(
+    request: HttpRequest, product: Product, state: StockListState
+) -> HttpResponse:
+    """Apply one count through the service and answer page or redirect.
+
+    The service is the authority: it validates the count, refuses a frozen
+    balance, classifies a replay as ``already_applied`` and a changed-content
+    reuse of the same key as a ``conflict``. This function only translates
+    that outcome into the two shapes a page can take: a redirect to the
+    result, or the page still open with the refusal inline. Every accepted
+    outcome redirects, so the result survives a refresh at a stable URL.
+    """
+    user = cast(User, request.user)
+    form = StockCountForm(request.POST)
+    if form.is_valid():
+        count_value = form.cleaned_data["count"]
+        operation_id = form.cleaned_data["operation_id"]
+        try:
+            result = register_count(
+                product,
+                count=count_value,
+                actor=user,
+                operation_id=operation_id,
+            )
+        except InvalidStockCountError as exc:
+            form.add_error("count", str(exc))
+        except StockControlInactiveError as exc:
+            form.add_error(None, str(exc))
+        else:
+            page_result = _count_page_result(result, operation_id=operation_id)
+            return redirect(
+                _count_redirect_url(product, state, page_result, user_id=user.pk)
+            )
+    # A refusal renders the page in place; 400 tells the truth about the
+    # submission (AGENTS.md section 9) without losing the form the user fixes.
+    return _render_count(request, product, state, form=form, status=400)
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def count(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Open (GET) or save (POST) the individual count of one Product (FR-036).
+
+    The page reads the system balance when it opens and never carries an
+    expected quantity: the count is authoritative at registration, so a
+    balance that moved while the Administrator was typing cannot block a
+    physical truth just observed. The operation key of the per-user draft
+    rides the POST, which is what makes a retry idempotent. Payload and save
+    require ``inventory.adjust``, and - like the row-expansion endpoints - the
+    page also requires ``inventory.view`` because it reads the Product's
+    balance and sends the viewer back to the Existencias list; hiding the row
+    action is never the authorization.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state = StockListState.from_request(request)
+    if request.method == "POST":
+        return _save_count(request, product, state)
+    return _render_count(
+        request,
+        product,
+        state,
+        result=_count_result_from_request(request, product),
     )

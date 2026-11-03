@@ -17,7 +17,7 @@ that these three forms cannot desynchronize it.
 from __future__ import annotations
 
 import re
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlencode
 
 import pytest
@@ -38,7 +38,10 @@ from apps.inventory.tests.stock_list_support import (
     _controlled_product,
     _detail_for,
     _html,
+    _last_movement,
+    _movements,
     _row_for,
+    _sum_of_deltas,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -101,21 +104,6 @@ def _submit(
     """POST one adjustment through the endpoint, as the panel's form does."""
     headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
     return _login(user).post(_panel_url(operation, product, params), data, **headers)
-
-
-def _movements(product: Product) -> Any:
-    """The Product's ledger, in the order the domain assigned it."""
-    return StockMovement.objects.filter(product=product).order_by("seq")
-
-
-def _last_movement(product: Product) -> StockMovement:
-    """The most recent movement of ``product``."""
-    return cast(StockMovement, _movements(product).last())
-
-
-def _sum_of_deltas(product: Product) -> int:
-    """The ledger's total, which the stored balance must always equal."""
-    return sum(movement.delta for movement in _movements(product))
 
 
 class TestAdjustmentPermissions:

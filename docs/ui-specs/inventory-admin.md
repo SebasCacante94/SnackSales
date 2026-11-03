@@ -249,6 +249,24 @@ Page title: **Existencias**.
   never used to represent a concurrent balance change.
 - The count is submitted with an operation key (see "Count draft"), so a retry
   is idempotent instead of a second movement.
+- *(Dated amendment 2026-11, ticket 04 of `.scratch/inventory-admin-ui`: the
+  page is `inventory:count` (`/inventario/<product>/conteo/`) and requires
+  `inventory.adjust`, and - like the row-expansion endpoints - `inventory.view`
+  as well: it reads the Product's balance and its exits return to Existencias,
+  so an adjust-only account would only find 403s. The seeded Administrator
+  holds both. Every accepted submission redirects to the
+  page with a signed token bound to the acting user and the Product, carrying
+  the previous balance, the counted quantity and the signed difference; a
+  conflict page keeps the submitted count and the operation key. The draft
+  lives in `sessionStorage` under
+  `inventory.count.draft.<userId>.individual:<productId>`, stores only
+  `{quantities, operationId, savedAt}` - never the system balance - mints the
+  key once per rendered form (the draft adopts it, so even a JavaScript-free
+  submission is idempotent), reuses it on restore and retry, and is cleared
+  only by an `applied`/`already_applied` answer for that same key or the
+  explicit discard; a connection error or an uncertain response keeps both
+  the draft and its key. The "sin enviar" notice belongs to a page opened
+  fresh from storage, never to the answer to a submission.)*
 
 ## Conteo masivo (`inventory.batch_count`)
 
@@ -651,24 +669,24 @@ the remaining tickets.
    project that reads the database; `money` and `trend` only format).
 7. **The screens themselves**: URLconf, views, forms, templates and fragments in
    `apps/inventory`. **Shipped so far:** Existencias (`inventory:stocks`), the
-   Configurar minimum expansion (`inventory:configure`) and the Entrada, Merma
+   Configurar minimum expansion (`inventory:configure`), the Entrada, Merma
    and Corrección expansions (`inventory:entry`, `inventory:loss`,
-   `inventory:correction`). Movimientos, Conteo, Conteo masivo, Activar control,
-   Desactivar control, Historial and the integrity verdict are still pending.
-   This is a new surface, not an Admin-to-shell migration.
+   `inventory:correction`) and the individual count page (`inventory:count`)
+   with its per-user draft contract. Movimientos, Conteo masivo, Activar
+   control, Desactivar control, Historial and the integrity verdict are still
+   pending. This is a new surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
 authorized):** activation with an initial count and deactivation; entries with a
-mandatory origin; losses; signed corrections; individual and batch counting with
-the four BR-032 categories and per-product idempotency; the movement ledger with
+mandatory origin; losses; signed corrections; batch counting with the four
+BR-032 categories and per-product idempotency; the movement ledger with
 `balance_after`, `seq`, `actor`, `note` and the optional `sale` reference; the
-consistency check and the explicit repair with its incident refusal; the **six
-inventory audit actions already shipped** (`STOCK_CONTROL_ACTIVATED`,
+consistency check and the explicit repair with its incident refusal; the **seven
+inventory-specific actions shipped** (`STOCK_CONTROL_ACTIVATED`,
 `STOCK_CONTROL_DEACTIVATED`, `STOCK_ENTRY_REGISTERED`, `STOCK_LOSS_REGISTERED`,
-`STOCK_ADJUSTMENT_REGISTERED`, `STOCK_INTEGRITY_CHECKED`);
-`STOCK_MINIMUM_LEVEL_CHANGED` would be the **seventh inventory-specific action**
-and is still pending implementation (blocking item 2 above); the eight movement
-kinds with their Spanish labels.
+`STOCK_ADJUSTMENT_REGISTERED`, `STOCK_INTEGRITY_CHECKED`,
+`STOCK_MINIMUM_LEVEL_CHANGED`); the eight movement kinds with their Spanish
+labels.
 
 **Explicitly not buildable from this spec:** the return screens (both doors), any
 form that creates `sale_return` or a sale-linked `receipt`.

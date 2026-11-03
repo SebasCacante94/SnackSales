@@ -1,0 +1,294 @@
+{% extends "base.html" %}
+{% load units %}
+
+{% comment %}
+  Conteo individual (ticket 04): the administrator's page for recounting one
+  Product. It is a page rather than a row expansion because the count rewrites
+  the balance and deserves the reading space (docs/ui-specs/inventory-admin.md).
+
+  Two facts drive the whole screen. The system balance is read by the server
+  when the page opens and is never claimed to be live; there is no
+  expected-quantity field, because a balance that moved while the
+  Administrator was typing must not block a physical truth just observed. The
+  result a save produces is the *definitive* outcome carried by the redirect:
+  previous balance, counted quantity and signed difference, or the service's
+  own conflict message - never a second reading of the balance.
+
+  The draft lives in sessionStorage, scoped per user and per Product by the
+  key the view composes. It keeps the typed quantity and the operation key
+  only; the system balance is re-read from the server on every render and is
+  never persisted. A restored draft announces itself before the form on a
+  fresh page (never on the answer to a submission), and the explicit discard
+  control removes it without sending anything. The operation key is minted
+  once per rendered form, adopted by the draft and reused on every retry, so
+  the service's (operation_id, product) uniqueness turns a re-send into an
+  already-applied answer instead of a second movement - including a
+  JavaScript-free double submission, which submits the server-minted key.
+
+  The form opts out of the shell's hx-boost: this is a page-level POST and its
+  400 refusal must render in place, which an HTMX swap would not do.
+{% endcomment %}
+
+{% block title %}Conteo - SnackSales{% endblock %}
+
+{% block content %}
+  {# The config carries only server-controlled UUIDs, a fixed enum value and
+     a boolean literal, so no user text ever reaches this JS literal. #}
+  <div class="max-w-2xl mx-auto space-y-4"
+       x-data="countDraft({
+         storageKey: '{{ draft_key }}',
+         productId: '{{ product.pk }}',
+         outcome: '{{ count_result.outcome|default:'' }}',
+         operationId: '{{ count_result.operation_id|default:'' }}',
+         submitted: {{ count_submitted|yesno:"true,false" }}
+       })">
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Conteo</h2>
+      <p class="text-sm text-gray-500">
+        Registra la cantidad contada físicamente para este producto.
+      </p>
+    </div>
+
+    <div class="space-y-2 rounded-lg border border-gray-200 bg-white p-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <p class="text-base font-medium text-gray-900">{{ product.name }}</p>
+        {% if product.code %}
+          <span class="text-sm text-gray-500">{{ product.code }}</span>
+        {% endif %}
+        {% if not product.is_active %}
+          <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">
+            Producto inactivo
+          </span>
+        {% endif %}
+      </div>
+      <p class="text-sm text-gray-700">
+        Existencia del sistema:
+        <span class="font-semibold text-gray-900">{{ system_balance|units }}</span>
+      </p>
+      <p class="text-xs text-gray-500">Leída por el servidor al abrir esta página.</p>
+    </div>
+
+    {% if count_result %}
+      <section id="count-result"
+               data-count-outcome="{{ count_result.outcome }}"
+               role="status"
+               class="rounded border px-4 py-3 text-sm{% if count_result.outcome == 'conflict' %} border-amber-200 bg-amber-50 text-amber-900{% else %} border-green-200 bg-green-50 text-green-800{% endif %}">
+        {% if count_result.outcome == "conflict" %}
+          <p class="font-medium">El conteo no se aplicó.</p>
+          <p class="mt-1">{{ count_result.message }}</p>
+          <p class="mt-1">Conteo enviado: {{ count_result.count|units }}.</p>
+        {% elif count_result.outcome == "already_applied" %}
+          {% comment %}
+            A replay reports the original row as already recorded, never as
+            this attempt's previous balance: the header's system existence is
+            the only current figure on the page.
+          {% endcomment %}
+          <p>Conteo ya aplicado: {{ count_result.count|units }}. El movimiento ya estaba registrado; la existencia actual no se modificó.</p>
+        {% else %}
+          <p>Conteo aplicado: {{ count_result.count|units }}. Existencia anterior en el servidor: {{ count_result.previous|units }}. {% if count_result.difference == 0 %}Sin diferencia.{% else %}Diferencia: {{ count_result.difference|signed_units }}.{% endif %}</p>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    {% if not is_controlled and not show_form %}
+      <div class="rounded border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+        <p class="font-medium">Sin control activo: actívelo primero.</p>
+        <p class="mt-1">
+          El conteo requiere el control de existencias activo; sin él no se
+          registra ningún movimiento.
+        </p>
+      </div>
+    {% endif %}
+
+    {% if not show_form and form %}
+      {% for error in form.non_field_errors %}
+        <p class="text-sm text-red-600">{{ error }}</p>
+      {% endfor %}
+      {% for error in form.count.errors %}
+        <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+      {% endfor %}
+      {% for error in form.operation_id.errors %}
+        <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+      {% endfor %}
+    {% endif %}
+
+    <p x-show="restored"
+       x-cloak
+       role="status"
+       class="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+      Se recuperó un conteo sin enviar.
+    </p>
+
+    <div x-show="hasDraft || outcome === 'conflict'"
+         x-cloak
+         class="flex flex-wrap items-center justify-between gap-3 rounded border border-gray-200 bg-white px-4 py-3">
+      <p class="text-sm text-gray-600">Borrador de este conteo guardado en el navegador.</p>
+      <button type="button"
+              x-on:click="discardDraft()"
+              class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Descartar borrador
+      </button>
+    </div>
+
+    {% if show_form %}
+      <form method="post"
+            action="{% url 'inventory:count' product.pk %}{{ list_query }}"
+            hx-boost="false"
+            x-on:submit="persist()"
+            class="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
+        {% csrf_token %}
+        {{ form.operation_id }}
+        {% for error in form.operation_id.errors %}
+          <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+        {% endfor %}
+        <div>
+          <label for="{{ form.count.id_for_label }}" class="block text-sm font-medium text-gray-700">
+            {{ form.count.label }}
+          </label>
+          {{ form.count }}
+          {% if form.count.help_text %}
+            <p class="mt-1 text-xs text-gray-500">{{ form.count.help_text }}</p>
+          {% endif %}
+          {% for error in form.count.errors %}
+            <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+          {% endfor %}
+        </div>
+        {% for error in form.non_field_errors %}
+          <p class="text-sm text-red-600">{{ error }}</p>
+        {% endfor %}
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            Guardar conteo
+          </button>
+          <a href="{{ return_url }}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+    {% endif %}
+
+    <div>
+      <a href="{{ return_url }}"
+         class="text-sm font-medium text-blue-600 hover:text-blue-800">
+        Volver a Existencias
+      </a>
+    </div>
+  </div>
+
+  {% comment %}
+    The draft component ships with the markup, following the cart's script
+    pattern: the shell navigates with hx-select="#main-content", so a script
+    declared in the page head would never run when the Administrator reaches
+    the count from a sidebar link, and HTMX does evaluate script tags in
+    swapped content. Values are written straight to the DOM before a submit,
+    so the serialized form can never lag behind a batched Alpine update.
+  {% endcomment %}
+  <script>
+    // The per-user, per-Product count draft. It stores the typed quantity and
+    // the operation key only - never the server's current figure, which is
+    // re-read on every render so a stale number can never look current. The
+    // key is minted once per draft and reused on restore and on every retry;
+    // a definitive applied or already-applied answer clears the draft, while
+    // a conflict keeps it and its key for the human to resolve (BR-032). A
+    // failed or uncertain response simply leaves the draft in place, which
+    // is what makes the retry idempotent.
+    function countDraft(config) {
+      return {
+        storageKey: config.storageKey,
+        productId: config.productId,
+        outcome: config.outcome || "",
+        operationId: config.operationId || "",
+        submitted: !!config.submitted,
+        restored: false,
+        hasDraft: false,
+        init: function () {
+          // A definitive answer resolves the only submitted row. Clear the
+          // draft only when it is the one this operation resolved: reopening
+          // an older result URL later must not wipe a newer unsent count.
+          if (this.outcome === "applied" || this.outcome === "already_applied") {
+            var resolved = this.readDraft();
+            if (!resolved || resolved.operationId === this.operationId) {
+              window.sessionStorage.removeItem(this.storageKey);
+            }
+            return;
+          }
+          if (!this.operationId && this.$refs.operationId) {
+            this.operationId = this.$refs.operationId.value;
+          }
+          var draft = this.readDraft();
+          if (draft) {
+            // A POST answer or a carried result is not a restored draft: its
+            // bound key and value are what was just submitted, and "sin
+            // enviar" belongs to a page opened fresh from storage. A fresh
+            // page adopts the draft's key, so a retry stays the same operation.
+            if (!this.submitted) {
+              this.operationId = draft.operationId;
+              var stored = draft.quantities ? draft.quantities[this.productId] : null;
+              if (typeof stored === "number" && this.$refs.count) {
+                this.$refs.count.value = String(stored);
+              }
+              this.restored = true;
+            }
+            this.hasDraft = true;
+          }
+          this.writeOperationId();
+        },
+        readDraft: function () {
+          try {
+            var raw = window.sessionStorage.getItem(this.storageKey);
+            if (!raw) return null;
+            var draft = JSON.parse(raw);
+            if (!draft || typeof draft.operationId !== "string") return null;
+            return draft;
+          } catch (error) {
+            return null;
+          }
+        },
+        newOperationId: function () {
+          if (window.crypto && window.crypto.randomUUID) {
+            return window.crypto.randomUUID();
+          }
+          return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (character) {
+            var random = (Math.random() * 16) | 0;
+            var value = character === "x" ? random : (random & 0x3) | 0x8;
+            return value.toString(16);
+          });
+        },
+        writeOperationId: function () {
+          if (this.$refs.operationId) {
+            this.$refs.operationId.value = this.operationId;
+          }
+        },
+        persist: function () {
+          var raw = this.$refs.count.value.trim();
+          if (!/^\d+$/.test(raw)) return;
+          var typed = parseInt(raw, 10);
+          if (!this.operationId) this.operationId = this.newOperationId();
+          var quantities = {};
+          quantities[this.productId] = typed;
+          var draft = {
+            quantities: quantities,
+            operationId: this.operationId,
+            savedAt: new Date().toISOString()
+          };
+          window.sessionStorage.setItem(this.storageKey, JSON.stringify(draft));
+          this.hasDraft = true;
+          this.writeOperationId();
+        },
+        discardDraft: function () {
+          window.sessionStorage.removeItem(this.storageKey);
+          this.operationId = "";
+          this.restored = false;
+          this.hasDraft = false;
+          this.writeOperationId();
+          if (this.$refs.count) {
+            this.$refs.count.value = "";
+            this.$refs.count.focus();
+          }
+        }
+      };
+    }
+  </script>
+{% endblock %}
