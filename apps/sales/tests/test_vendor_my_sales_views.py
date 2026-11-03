@@ -25,6 +25,8 @@ from apps.accounts.tests.factories import (
 )
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.models import StockLevel, StockMovement
+from apps.inventory.services import activate_stock_control
 from apps.pricing.models import PriceList
 from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
@@ -111,6 +113,62 @@ def _cancelled(vendor: User, sale: Sale) -> Sale:
     )
     sale.refresh_from_db()
     return sale
+
+
+def _sale_with_controlled_stock(
+    *,
+    stock: int = 5,
+    quantity: int = 2,
+) -> tuple[Sale, Product]:
+    """Register a Sale of a controlled Product, leaving a known balance.
+
+    The activation rides the sanctioned inventory service, and the Sale is
+    registered through the service too, so the remaining balance is the
+    ``stock - quantity`` the domain itself deducted - the world the modify
+    POST is about to exceed.
+    """
+    client_obj = ClientFactory(price_list=_default_pricelist())
+    product = cast(Product, ProductFactory(name="Papas Limón"))
+    add_pricelist_item(client_obj.price_list, product, 1500)
+    activate_stock_control(
+        product,
+        count=stock,
+        actor=cast(User, AdministratorFactory()),
+    )
+    sale = _registered_sale(
+        _vendor_with_create_and_view_permission(),
+        client_obj,
+        product,
+        quantity=quantity,
+    )
+    return sale, product
+
+
+def _assert_shortfall_rejected_without_writing(
+    response: HttpResponse,
+    sale: Sale,
+    product: Product,
+) -> None:
+    """The domain's shortfall is rendered and neither Sale nor stock moved.
+
+    The submitted ``10`` is the modification the Vendor tried to save; it has
+    to survive the rejection so the form is not silently reset. The stored
+    Sale keeps its registered content and version, and the controlled balance
+    keeps the deduction registration made - no partial write reached either.
+    """
+    content = _content(response)
+    assert "Papas Limón" in content
+    assert "faltante 5" in content
+    assert 'value="10"' in content
+    sale.refresh_from_db()
+    assert sale.status == Sale.Status.ACTIVE
+    assert sale.version == 1
+    assert sale.total == 3000
+    assert sale.items.get(product=product).quantity == 2
+    assert StockLevel.objects.get(product=product).quantity == 3
+    assert not StockMovement.objects.filter(
+        product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+    ).exists()
 
 
 def _content(response: HttpResponse) -> str:
@@ -774,6 +832,37 @@ class TestVendorModifyPost:
         sale.refresh_from_db()
         assert sale.status == Sale.Status.ACTIVE
         assert sale.items.get(product=product).quantity == 2
+
+    def test_post_rejects_modification_exceeding_stock_without_writing(
+        self,
+    ) -> None:
+        """A shortfall re-renders the edit and leaves Sale and stock intact."""
+        sale, product = _sale_with_controlled_stock()
+        item = sale.items.get(product=product)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
+        )
+
+        assert response.status_code == 400
+        _assert_shortfall_rejected_without_writing(response, sale, product)
+
+    def test_post_rejects_modification_exceeding_stock_on_htmx(
+        self,
+    ) -> None:
+        """The boosted form gets 200 so HTMX swaps the shortfall into view."""
+        sale, product = _sale_with_controlled_stock()
+        item = sale.items.get(product=product)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            _modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        _assert_shortfall_rejected_without_writing(response, sale, product)
 
     def test_post_rejects_product_already_in_sale_as_new_line(self) -> None:
         """A crafted POST with a product already on the sale as a new item.

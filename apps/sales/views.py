@@ -2142,7 +2142,11 @@ class VendorModifySaleView(View):
     The form also carries the ``Sale.version`` the screen read. If the sale
     changed underneath (another tab, another person), ``modify_sale`` rejects
     the save instead of overwriting it, and the Vendor is sent to the detail
-    page to reload.
+    page to reload. A modification that exceeds a controlled Product's
+    balance is rejected whole by ``modify_sale`` (``InsufficientStockError``);
+    the view only re-renders the submitted form with the domain's message, so
+    the Sale, its version, its audit trail and the ledger keep their previous
+    state.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -2196,6 +2200,7 @@ class VendorModifySaleView(View):
         except (
             InactiveProductForSaleError,
             ProductAlreadyInSaleError,
+            InsufficientStockError,
             QuantityAboveMaximumError,
         ) as exc:
             messages.error(request, str(exc))
@@ -2225,6 +2230,10 @@ class VendorModifySaleView(View):
         exclude: set[uuid.UUID] | None = (
             {entry["product_pk"] for entry in added} if added else None
         )
+        # A plain browser submission answers 400; the boosted form (HTMX) gets
+        # the same page with 200, because HTMX does not swap a 4xx by default
+        # and the Vendor would otherwise see the error nowhere. The rule and
+        # the transaction have already been decided by ``modify_sale``.
         return render(
             request,
             "sales/modify.html",
@@ -2236,7 +2245,7 @@ class VendorModifySaleView(View):
                 search="",
                 request=request,
             ),
-            status=400,
+            status=200 if _is_htmx(request) else 400,
         )
 
     def _context(
