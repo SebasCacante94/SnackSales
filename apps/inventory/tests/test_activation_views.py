@@ -179,6 +179,8 @@ class TestControlPermissions:
 
         assert "Activar control" in actions
         assert f"/inventario/{product.pk}/activar/" in actions
+        assert "Historial" in actions
+        assert "Configurar" not in actions
 
     def test_the_activation_action_should_navigate_to_a_page(self) -> None:
         """Activar control is a page, never a row-expansion fragment."""
@@ -607,6 +609,7 @@ class TestActivating:
 
         assert "Entrada" in actions
         assert "Conteo" in actions
+        assert "Configurar" in actions
         assert "Activar control" not in actions
 
     def test_the_notice_should_be_absent_from_a_direct_list_visit(self) -> None:
@@ -763,7 +766,8 @@ class TestDeactivating:
         actions = _cells(_row_for(html, "Papas Clásicas"))[5]
 
         assert "Activar control" in actions
-        assert "Configurar" in actions
+        assert "Historial" in actions
+        assert "Configurar" not in actions
         assert "Entrada" not in actions
         assert "Conteo" not in actions
 
@@ -860,5 +864,6 @@ class TestReactivatingAfterDeactivation:
         actions = _cells(_row_for(_html(administrator), "Yogur Natural"))[5]
 
         assert "Activar control" not in actions
+        assert "Configurar" in actions
         assert "Conteo" in actions
         assert StockLevel.objects.get(product=product).is_active is True

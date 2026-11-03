@@ -143,19 +143,22 @@
                       {% if can_configure %}
                         {% comment %}
                           The control lifecycle (ticket 06): an uncontrolled
-                          Product opens its activation page - a page, because
-                          it explains the new generation before asking for the
-                          count - while a controlled one reaches deactivation
-                          inside Configurar, behind the shared dialog.
+                          Product offers only its activation page - a page,
+                          because it explains the new generation before asking
+                          for the count - and no Configurar, which belongs to
+                          an active control. A controlled one reaches
+                          deactivation inside Configurar, behind the shared
+                          dialog.
                         {% endcomment %}
                         {% if row.state == "uncontrolled" %}
                           <a href="{% url 'inventory:activate' row.product.pk %}{{ list_query }}"
                              class="mr-3 text-sm font-medium text-blue-600 hover:text-blue-800">
                             Activar control
                           </a>
+                        {% else %}
+                          {% url 'inventory:configure' row.product.pk as configure_url %}
+                          {% include "inventory/panels/_row_action.html" with panel_url=configure_url label="Configurar" %}
                         {% endif %}
-                        {% url 'inventory:configure' row.product.pk as configure_url %}
-                        {% include "inventory/panels/_row_action.html" with panel_url=configure_url label="Configurar" %}
                       {% endif %}
                     </td>
                   </tr>

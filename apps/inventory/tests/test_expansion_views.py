@@ -132,11 +132,26 @@ class TestConfigureEndpointPermissions:
         assert "Configurar" not in body
 
     def test_configure_holder_should_be_offered_the_row_action(self) -> None:
-        ProductFactory(name="Papas Clásicas")
+        _, product = _controlled_product()
 
-        row = _row_for(_html(_admin_with(VIEW, CONFIGURE)), "Papas Clásicas")
+        actions = _cells(_row_for(_html(_admin_with(VIEW, CONFIGURE)), product.name))[5]
 
-        assert "Configurar" in _cells(row)[5]
+        assert "Configurar" in actions
+        assert "Historial" in actions
+        assert "Activar control" not in actions
+
+    def test_configure_holder_should_not_be_offered_it_on_an_uncontrolled_row(
+        self,
+    ) -> None:
+        ProductFactory(name="Yogur Natural")
+
+        actions = _cells(
+            _row_for(_html(_admin_with(VIEW, CONFIGURE)), "Yogur Natural")
+        )[5]
+
+        assert "Activar control" in actions
+        assert "Historial" in actions
+        assert "Configurar" not in actions
 
     def test_panel_without_configure_should_be_forbidden(self) -> None:
         _, product = _controlled_product()
@@ -332,9 +347,10 @@ class TestOpeningTheExpansion:
         assert _detail_for(html, first) == ""
         assert html.count('id="stock-detail-') == 1
 
-    def test_opening_an_uncontrolled_row_should_show_the_activate_first_note(
+    def test_directly_opening_an_uncontrolled_panel_should_show_the_activate_note(
         self,
     ) -> None:
+        """The endpoint stays harmless even though the row no longer links it."""
         administrator = cast(User, AdministratorFactory())
         product = ProductFactory(name="Yogur Natural")
 
@@ -470,6 +486,20 @@ class TestSavingTheMinimum:
         detail = _detail_for(response.content.decode(), product)
 
         assert response.status_code == 200
+        assert "no tiene el control de existencias activo" in detail
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert _minimum_audit_rows(product).count() == 0
+
+    def test_non_htmx_saving_without_active_control_should_refuse_with_400(
+        self,
+    ) -> None:
+        administrator = cast(User, AdministratorFactory())
+        product = ProductFactory(name="Yogur Natural")
+
+        response = _save_minimum(administrator, product, min_level="5", htmx=False)
+        detail = _detail_for(response.content.decode(), product)
+
+        assert response.status_code == 400
         assert "no tiene el control de existencias activo" in detail
         assert not StockLevel.objects.filter(product=product).exists()
         assert _minimum_audit_rows(product).count() == 0

@@ -193,11 +193,9 @@ Page title: **Existencias**.
 - Uncontrolled rows offer only **Activar control** and **Historial**; the
   movements of a frozen generation remain readable. Counting, entry, loss,
   correction, minimum and integrity require active control and are not offered.
-  *(Dated amendment 2026-11, ticket 02 of `.scratch/inventory-admin-ui`:
-  **Configurar** is offered on them too and answers with the activate-first
-  note and no field - the ticket requires the row itself to say so - while the
-  operations stay unoffered and the endpoint still refuses with
-  `StockControlInactiveError`, never creating a balance row.)*
+  A crafted request to the Configurar expansion of an uncontrolled Product
+  shows the activate-first explanation and no field, and its POST is refused
+  with `StockControlInactiveError`, never creating a balance row.
 - Commercially inactive rows keep every physical action the permissions allow
   (entry, loss, correction, count, deactivation). Their inactivity is
   commercial, not physical, and it never hides their stock.
@@ -394,8 +392,10 @@ Page title: **Existencias**.
   dependencies"), gated by `inventory.configure`.
 - A save that does not change the value writes nothing and emits no audit row;
   the screen says "El mínimo no cambió" instead of pretending to have saved.
-- Uncontrolled rows show "Active el control para definir un mínimo" and no
-  field: a minimum is never stored without a `StockLevel` row.
+- A crafted request to the Configurar expansion of an uncontrolled Product
+  shows "Active el control para definir un mínimo" and no field; the row itself
+  does not offer Configurar, and a minimum is never stored without a
+  `StockLevel` row.
 - Deactivating control keeps the minimum; a reactivation brings it back with the
   frozen balance's row.
 
