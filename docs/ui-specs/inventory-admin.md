@@ -560,7 +560,12 @@ Three surfaces, one rule, no polling.
    viewers holding `inventory.view`** (a Vendor pays no query and sees no
    inventory navigation), and only on **full page loads**. `0` renders no badge;
    the count is exposed to assistive technology with an accessible label ("N
-   productos requieren atención").
+   productos requieren atención"). **Shipped with ticket 09 of
+   `.scratch/inventory-admin-ui`:** `apps.inventory.services.alert_count`
+   (one aggregate over `with_stock_state`) feeds the shell's
+   `inventory_alert_badge` template tag; the count is part of the Inventario
+   link's accessible name, and a viewer whose navigation has no Inventario
+   entry - and every HTMX navigation - pays no stock query.
 2. **Dashboard section** (see `docs/ui-specs/dashboard-admin.md`): **Agotados**,
    **Existencia baja** and the note **"N productos con control activo"**, with
    each counter linking to Existencias already filtered. All three share the
@@ -672,7 +677,7 @@ Ceilings to pin in tests when the screens are implemented:
 - **Sale flow availability**: one extra read for the whole product set on the
   listing render, one for the cart summary render; never per product.
 - **Badge**: at most one count per full page load, and none for a viewer without
-  `inventory.view`.
+  `inventory.view` or on an in-shell HTMX navigation (shipped with ticket 09).
 - **Dashboard**: the inventory section adds one grouped query; the section
   budget moves from 7 to 8 and the full GET from 12 to 13 (target documented in
   `docs/ui-specs/dashboard-admin.md`; measured at implementation, never lowered
@@ -785,9 +790,10 @@ the remaining tickets.
 5. **Dashboard section.** An inventory aggregation gated by `inventory.view`
    inside `dashboard_sections(user, period)`, plus the budget test moving 7 to 8
    (full GET 12 to 13).
-6. **Badge read.** An `inventory` read returning the alert count, consumed by a
-   template tag in `apps/inventory/templatetags/` (the first template tag in the
-   project that reads the database; `money` and `trend` only format).
+6. **Badge read.** **Shipped with ticket 09.** An `inventory` read returning the
+   alert count, consumed by a template tag in `apps/inventory/templatetags/`
+   (the first template tag in the project that reads the database; `money` and
+   `trend` only format).
 7. **The screens themselves**: URLconf, views, forms, templates and fragments in
    `apps/inventory`. **Shipped so far:** Existencias (`inventory:stocks`), the
    Configurar minimum expansion (`inventory:configure`), the Entrada, Merma
@@ -798,8 +804,9 @@ the remaining tickets.
    lifecycle (`inventory:activate` and `inventory:deactivate`), the
    per-product integrity verdict (`inventory:integrity`) with its audited
    repair (`inventory:repair`), and the read-only ledger
-   (`inventory:movements` and `inventory:history`). The sidebar badge, the
-   dashboard section and Vendor availability are still pending. This is a new
+   (`inventory:movements` and `inventory:history`). The sidebar alert badge
+   shipped with ticket 09; the dashboard section and Vendor availability are
+   still pending. This is a new
    surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are

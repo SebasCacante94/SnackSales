@@ -1,5 +1,12 @@
 {# ── Heroicon SVG macro-like blocks ──────────────────────────────── #}
 {# Each icon is inlined directly. The name-to-block mapping uses if/elif #}
+{% load inventory_alerts units %}
+
+{# The badge is resolved once per full page load and renders only on the     #}
+{# Inventario entry. The tag itself answers nothing for an HTMX navigation   #}
+{# (the shell never re-renders the sidebar in-shell), for a viewer whose     #}
+{# navigation has no Inventario entry, and for a count of zero.              #}
+{% inventory_alert_badge as inventory_alerts %}
 
 {# ── Mobile drawer overlay ──────────────────────────────────────── #}
 <div
@@ -57,10 +64,10 @@
            class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
            title="{{ item.label }}"
-           aria-label="{{ item.label }}"
+           aria-label="{% if inventory_alerts and item.url_name == inventory_alerts.url_name %}{{ item.label }}, {{ inventory_alerts.label }}{% else %}{{ item.label }}{% endif %}"
            @click="mobileDrawerOpen = false"
         >
-          <span class="shrink-0">
+          <span class="relative shrink-0">
             {% if item.icon == "home" %}
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="m2.25 12 8.954-8.955a1.126 1.126 0 0 1 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25"/></svg>
             {% elif item.icon == "plus" %}
@@ -81,6 +88,15 @@
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/></svg>
             {% else %}
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5"><circle cx="12" cy="12" r="4"/></svg>
+            {% endif %}
+            {% if inventory_alerts and item.url_name == inventory_alerts.url_name %}
+              {# The number is already part of the link's accessible name    #}
+              {# above, so the visual pill is hidden from assistive technology #}
+              {# to keep the count from being announced twice.                #}
+              {# It rides the icon's corner because the collapsed sidebar     #}
+              {# (72px) has no room for a right-aligned pill next to it.      #}
+              <span class="pointer-events-none absolute -right-2 -top-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white"
+                    aria-hidden="true">{{ inventory_alerts.count|units }}</span>
             {% endif %}
           </span>
           <span x-show="!collapsed || windowWidth < 1024">{{ item.label }}</span>

@@ -18,7 +18,7 @@ Three figures are pinned, each for a different reason:
   and over an inflated scenario costs exactly the same number of queries, on
   the sections and on the whole page. That is what detects a per-record read
   (N+1), which a single-row measurement can never see.
-- The **whole GET** stays at most 12 queries, the figure this screen was
+- The **whole GET** stays at most 13 queries, the figure this screen was
   measured at on the reference scenario recorded in :data:`FULL_GET_BUDGET`.
 
 The reference scenario every measurement in this module uses - built by
@@ -53,30 +53,42 @@ pytestmark = pytest.mark.django_db
 REFERENCE_PERIOD_QUERY = "?periodo=7dias"
 
 #: The service budget of the metrics sections (dashboard extension, tickets 02
-#: and 06): the six aggregations together may not exceed it. Counted again
-#: here over HTTP because the service seam cannot see a query issued while
-#: rendering those sections.
+#: and 06): the six aggregations together may not exceed it. The sidebar's
+#: inventory alert badge (inventory-admin ticket 09) also names
+#: ``products_product``, so the filter below counts its one statement too - the
+#: ceiling covers the six aggregations plus that badge today, and the inventory
+#: dashboard section (ticket 10) is the aggregation the dated 2026-11 amendment
+#: reserves the next slot for. Counted again here over HTTP because the service
+#: seam cannot see a query issued while rendering those sections.
 METRICS_SECTION_BUDGET = 7
 
 #: The whole-GET objective proposed by the spec, measured - never the other way
 #: around - on the reference scenario of this module. The screen measured
-#: exactly **12**: two queries of authentication (session and account), one
-#: role gate, three for the effective permissions, and six for the sections.
-#: The permissions and the role are read once and handed to the shell, the
-#: module grid and the section composition point; before that hand-over the
-#: same GET measured **19** (the permission read repeated three times and the
-#: role gate twice), which is why the figure is recorded next to its scenario
-#: instead of standing alone as a bare number.
-FULL_GET_BUDGET = 12
+#: exactly **13** after inventory-admin ticket 09: two queries of
+#: authentication (session and account), one role gate, three for the effective
+#: permissions, six for the sections, and one for the sidebar's inventory alert
+#: badge (``inventory.services.alert_count``, the shell's first template-tag
+#: read). Before that badge the same GET measured **12**; before the
+#: dashboard's own single-read optimization it measured **19** (the permission
+#: read repeated three times and the role gate twice), which is why the figure
+#: is recorded next to its scenario instead of standing alone as a bare number.
+#:
+#: The inventory dashboard section (inventory-admin ticket 10) is the remaining
+#: piece of the dated 2026-11 amendment, and the published full-GET objective
+#: is 13. Keeping it there means that section reuses the badge's read (or an
+#: explicit budget revision is recorded); this test is the ceiling that makes
+#: the trade-off visible instead of silent.
+FULL_GET_BUDGET = 13
 
 #: The tables the six aggregations read. A captured statement counts as a
-#: metrics-section query when it names one of them: the session, the account
-#: read, the role gate and the permission reads never touch a business table,
-#: so the filter separates the screen's data cost from the shell's fixed
-#: overhead without parsing SQL. It is a filter, not a parser: an aggregation
-#: that one day reads a table outside this tuple would stop being counted
-#: here, which is why the whole-GET ceiling of :data:`FULL_GET_BUDGET` also
-#: exists - and why adding an aggregation means extending this tuple.
+#: section query when it names one of them: the session, the account read, the
+#: role gate and the permission reads never touch a business table, so the
+#: filter separates the screen's data cost from the shell's fixed overhead
+#: without parsing SQL. It is a filter, not a parser: an aggregation that one
+#: day reads a table outside this tuple would stop being counted here, which is
+#: why the whole-GET ceiling of :data:`FULL_GET_BUDGET` also exists - and why
+#: adding an aggregation means extending this tuple. The sidebar's inventory
+#: badge is captured by ``products_product`` for the same reason.
 SECTION_TABLES = ("sales_sale", "customers_client", "products_product")
 
 

@@ -267,6 +267,11 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
   **once** and hand both to the sidebar, the module grid and the section
   composition point - the budget was met by removing redundancy, never by
   lowering the objective (US 57).
+  **Dated note 2026-11 (inventory-admin ticket 09):** the sidebar inventory
+  alert badge adds its one count to every full load, so the GET now measures
+  **13 without the inventory section**. The 13-query ceiling is therefore
+  already spent; ticket 10's section reuses the badge's read or its addition
+  is recorded as a new measured budget rather than slipping past the ceiling.
 - Any unexpected error **propagates** to standard error handling: with a
   single render there is no partial-failure state, and the screen never
   presents partial data as complete (US 59).

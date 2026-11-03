@@ -20,6 +20,10 @@ its own row shape from the same annotated Product (existence, controllability
 and the submitted result), so both list surfaces share one classification
 and one unit convention.
 
+The sidebar badge's shape lives here too: it is the count ``alert_count``
+computed plus the sentence assistive technology receives, so the shell never
+composes the pluralization the screen is responsible for.
+
 Nothing here decides anything: the state comes from the ``stock_state``
 annotation (``apps/inventory/services.py`` is the authority), and a row
 only translates it into what a screen can render.
@@ -86,6 +90,53 @@ def format_signed_units(value: int) -> str:
     if value > 0:
         return f"+{format_units(value)}"
     return format_units(value)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryAlertBadge:
+    """The sidebar badge announcing Products that need attention.
+
+    Attributes:
+        count: How many Products are out of stock or low, already restricted
+            by ``alert_count`` to active control and a commercially active
+            Product.
+        label: The Spanish sentence assistive technology receives instead of
+            the bare number, so the alert is not conveyed by color or
+            position alone ("3 productos requieren atención").
+        url_name: The sidebar entry the badge belongs to. The shell compares
+            it with each ``NavItem.url_name``, so the route literal lives in
+            one place for the badge instead of being repeated in the template.
+    """
+
+    count: int
+    label: str
+    url_name: str
+
+
+def build_alert_badge(count: int, *, url_name: str) -> InventoryAlertBadge | None:
+    """Return the badge for ``count`` Products, or None when there is none.
+
+    A count of zero is deliberately quiet: no badge markup is rendered at all,
+    so a clean stock state says nothing rather than announcing "0". The
+    visible number keeps the same whole-unit grouping as every other stock
+    figure (``1.250``), and the accessible label spells out the singular when
+    exactly one Product needs attention.
+
+    Args:
+        count: The alert population size, as returned by ``alert_count``.
+        url_name: The sidebar entry the badge belongs to.
+
+    Returns:
+        The render-ready badge, or None when nothing needs attention.
+    """
+    if count <= 0:
+        return None
+    noun, verb = ("producto", "requiere") if count == 1 else ("productos", "requieren")
+    return InventoryAlertBadge(
+        count=count,
+        label=f"{format_units(count)} {noun} {verb} atención",
+        url_name=url_name,
+    )
 
 
 @dataclass(frozen=True, slots=True)

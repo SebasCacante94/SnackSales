@@ -121,6 +121,13 @@ movement writers, which is also what lets it survive the control cycle:
 deactivation freezes that row and a reactivation reuses it, so the
 threshold set before a pause is the one the new generation starts with.
 
+The sidebar badge's read, ``alert_count``, is not a second classification:
+it narrows ``with_stock_state`` to the two states that need attention
+(``out_of_stock`` and ``low``) over commercially active Products, so the
+badge applies the same state rule the Existencias chips and the dashboard
+section speak, with the commercially-active narrowing the alert scope
+requires.
+
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
 by ascending Product -> ReceiptSequence, ADR 0016); the per-product
@@ -138,6 +145,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any, cast
 
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models import (
@@ -365,6 +373,49 @@ def with_stock_state(queryset: QuerySet[Product]) -> QuerySet[Product]:
             output_field=IntegerField(),
         )
     )
+
+
+#: The two states the alert surfaces denounce (FR-045): a Product under
+#: active control, commercially active, with no units on the shelf or at or
+#: below its minimum. Declared once so the sidebar badge and the dashboard
+#: section cannot draw their alert counters from different state sets.
+ALERT_STOCK_STATES: tuple[StockState, ...] = (
+    StockState.OUT_OF_STOCK,
+    StockState.LOW,
+)
+
+
+def alert_count() -> int:
+    """Count the Products that require attention, for the shell's badge (FR-045).
+
+    The population is the one the alert surfaces share: a Product whose
+    control is active, that is commercially active, and whose state is
+    ``out_of_stock`` or ``low``. Both exclusions are structural rather than a
+    second comparison here - the annotation classifies a Product without
+    active control as ``uncontrolled`` (never ``out_of_stock``) and the
+    queryset narrows to ``Product.is_active=True`` - so a commercially
+    inactive Product with a critical balance keeps its state in Existencias
+    but never makes the badge light up.
+
+    Read-only and deliberately ungated, like ``is_control_active``: the only
+    production caller is the shell's sidebar tag, which reaches it only after
+    ``sidebar_groups_for`` resolved the viewer's ``inventory.view`` and
+    rendered the Inventario entry. The count is a non-sensitive aggregate -
+    it names no Product - and the route behind that entry stays server-gated
+    with ``inventory.view``, so hiding the number was never the only control.
+    A new caller owns that authorization decision itself; this read does not
+    guess it from an actor. It costs one aggregate statement and writes
+    nothing.
+
+    Returns:
+        The number of Products requiring attention, zero included.
+    """
+    # Same django-stubs blind spot as the list: the classification is an
+    # annotation, not an attribute of Product's declared fields.
+    classified = cast(
+        QuerySet[Any], with_stock_state(Product.objects.filter(is_active=True))
+    )
+    return classified.filter(stock_state__in=ALERT_STOCK_STATES).count()
 
 
 def _require_inventory_permission(actor: User | None, codename: str) -> None:
