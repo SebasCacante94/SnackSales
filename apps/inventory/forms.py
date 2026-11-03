@@ -14,10 +14,28 @@ sentence rather than a generic shape complaint.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
 from django import forms
+
+if TYPE_CHECKING:
+    from apps.products.models import Product
 
 _FIELD_CLASS = "w-32 rounded border border-gray-300 px-3 py-2 text-sm"
 _NOTE_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
+
+#: Prefix of the per-Product form field of the batch count. One field per
+#: Product is both what the screen renders and what makes a repeated product
+#: impossible to produce from the interface; the service still classifies a
+#: crafted duplicate as a conflict for that Product.
+BATCH_COUNT_FIELD_PREFIX = "count_"
+
+
+def batch_count_field_name(product_id: UUID) -> str:
+    """Return the POST field name that carries one Product's submitted count."""
+    return f"{BATCH_COUNT_FIELD_PREFIX}{product_id}"
 
 
 class MinimumLevelForm(forms.Form):
@@ -154,3 +172,109 @@ class StockCorrectionForm(forms.Form):
             attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Qué se encontró"}
         ),
     )
+
+
+class StockBatchCountForm(forms.Form):
+    """One shelf walk: the count of every Product, under one operation key.
+
+    The batch page renders one field per Product, which is what makes a
+    repeated product impossible *from the interface*. The service still owns
+    the duplicate rule: a crafted POST that repeats one product's field is
+    collected here in submission order and handed to ``register_batch_counts``
+    as the two independent rows it is, so the service classifies both as a
+    conflict for that Product. ``operation_id`` is the one key shared by the
+    whole walk, minted by the page render and carried by the draft, so a retry
+    is idempotent row by row.
+
+    Wholeness is the field's shape only. A negative count is a whole number
+    and reaches the service, which classifies it as an ``error`` row with its
+    own sentence; ``>= 0`` is the domain's rule (FR-036), never the form's.
+    An empty field is an untouched Product: it is not submitted at all.
+    """
+
+    operation_id = forms.UUIDField(
+        widget=forms.HiddenInput(attrs={"x-ref": "operationId"}),
+    )
+
+    def __init__(self, *args: Any, products: Iterable[Product], **kwargs: Any) -> None:
+        """Build one count field per Product, in the order given.
+
+        Args:
+            *args: The positional arguments Django forms accept (data, files).
+            products: The Products the page lists, in render order. The same
+                iterable decides the field names and the order the submitted
+                rows are handed to the service.
+            **kwargs: The keyword arguments Django forms accept.
+        """
+        self.products: tuple[Product, ...] = tuple(products)
+        #: The non-empty submitted pairs, in product order and then in
+        #: submission order for a repeated product. Populated by ``clean``.
+        self.counts: list[tuple[Product, int]] = []
+        super().__init__(*args, **kwargs)
+        for product in self.products:
+            self.fields[batch_count_field_name(product.pk)] = forms.IntegerField(
+                required=False,
+                widget=forms.NumberInput(
+                    attrs={
+                        "class": _FIELD_CLASS,
+                        "inputmode": "numeric",
+                        "aria-label": f"Conteo de {product.name}",
+                        "data-batch-count": str(product.pk),
+                        "x-on:input.debounce.300ms": "persist()",
+                    }
+                ),
+            )
+
+    def disable(self, product_id: UUID) -> None:
+        """Render one Product's count field disabled, without ignoring a POST.
+
+        The HTML ``disabled`` attribute only stops the browser from sending
+        the field; the server still reads a crafted value and hands it to the
+        service, which classifies the frozen-control refusal as that row's
+        ``error``. Disabling is presentation, never authorization.
+        """
+        field = self.fields.get(batch_count_field_name(product_id))
+        if field is not None:
+            field.widget.attrs["disabled"] = "disabled"
+
+    def clean(self) -> dict[str, Any]:
+        """Collect every submitted count, duplicates included.
+
+        A single value is validated by its own Django field. When a crafted
+        POST repeats a Product's field, the last value is what the field
+        itself sees, so each repetition is parsed here to keep the full set
+        and to refuse a malformed value that would otherwise hide behind a
+        valid one. The collected pairs are what the view hands to
+        ``register_batch_counts``.
+        """
+        cleaned = super().clean() or {}
+        counts: list[tuple[Product, int]] = []
+        parser = forms.IntegerField()
+        for product in self.products:
+            name = batch_count_field_name(product.pk)
+            values = (
+                self.data.getlist(name)
+                if hasattr(self.data, "getlist")
+                else [self.data.get(name)]
+            )
+            if len(values) <= 1:
+                value = cleaned.get(name)
+                if value is not None:
+                    counts.append((product, value))
+                continue
+            for raw in values:
+                if raw is None or not str(raw).strip():
+                    continue
+                try:
+                    counts.append((product, parser.clean(raw)))
+                except forms.ValidationError as error:
+                    self.add_error(name, error)
+        self.counts = counts
+        # An empty walk has no domain operation to classify, so it is refused
+        # as a form-level shape error instead of reaching the service. A walk
+        # that already has a field error keeps that complaint alone: telling
+        # the Administrator both "that value is not a whole number" and
+        # "write at least one count" would describe one mistake twice.
+        if not counts and not any(self.errors.get(name) for name in self.fields):
+            raise forms.ValidationError("Escribe al menos un conteo para registrar.")
+        return cleaned

@@ -288,6 +288,27 @@ Page title: **Existencias**.
 - A product repeated in one batch is refused for that product (every one of its
   rows is `conflict`); the screen prevents that by construction (one field per
   product).
+- *(Dated amendment 2026-11, ticket 05 of `.scratch/inventory-admin-ui`: the
+  page is `inventory:batch_count` (`/inventario/conteo-masivo/`) and requires
+  `inventory.adjust` and - like the individual count - `inventory.view` as
+  well: it reads every Product's balance and both of its exits return to
+  Existencias. One normal POST (opting out of the shell's `hx-boost`) carries
+  one operation key and renders the per-row classification in the full page;
+  a form-shape error answers 400 and applies nothing, while a per-Product
+  domain refusal is a 200 row classified `error`. The draft lives in
+  `sessionStorage` under `inventory.count.draft.<userId>.batch`, stores only
+  `{quantities, operationId, savedAt}`, adopts the server-minted key on a
+  fresh page, and prunes applied/already-applied rows from the response's
+  `data-batch-outcome` marks - keeping conflict and error rows and clearing
+  only when no submitted quantity remains, at which point (and whenever the
+  form is emptied) a fresh key is minted so the next typed count is a new
+  operation. The Alpine config carries only the server-built storage key and
+  a boolean; the operation key is read from the hidden input's DOM value, so
+  a malformed submission can never break out of the JavaScript literal. An
+  uncontrolled row renders its field disabled with the activate-first note; a
+  crafted POST still reaches the service and becomes that row's `error`. The
+  Existencias header offers the link only with `inventory.adjust`, carrying
+  the list state back.)*
 
 ## Activar control (`inventory.activate`)
 
@@ -671,10 +692,11 @@ the remaining tickets.
    `apps/inventory`. **Shipped so far:** Existencias (`inventory:stocks`), the
    Configurar minimum expansion (`inventory:configure`), the Entrada, Merma
    and Corrección expansions (`inventory:entry`, `inventory:loss`,
-   `inventory:correction`) and the individual count page (`inventory:count`)
-   with its per-user draft contract. Movimientos, Conteo masivo, Activar
-   control, Desactivar control, Historial and the integrity verdict are still
-   pending. This is a new surface, not an Admin-to-shell migration.
+   `inventory:correction`), the individual count page (`inventory:count`)
+   with its per-user draft contract, and the Conteo masivo shelf walk
+   (`inventory:batch_count`) with its per-user batch draft. Movimientos,
+   Activar control, Desactivar control, Historial and the integrity verdict
+   are still pending. This is a new surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
 authorized):** activation with an initial count and deactivation; entries with a

@@ -36,6 +36,16 @@ per-product draft travels with the form, so a retry is an ``already_applied``
 rather than a second movement, and a conflict is only ever the documented
 BR-032 meaning. Every accepted submission ends in a redirect-after-post whose
 result facts travel in a signed, user-bound and product-bound token.
+
+The fourth is Conteo masivo, ``inventory:batch_count`` (ticket 05): the whole
+catalog as one shelf walk, one count field per Product, one operation key per
+submission and one transaction per submitted Product through
+``register_batch_counts``. Every row is classified as applied,
+already-applied, conflict or error, so a refusal never discards the rows that
+applied. Uncontrolled Products are listed but disabled and are never
+activated by counting; a crafted POST still reaches the service, which
+classifies the refusal as that row's error. Its draft keeps the typed
+quantities and the operation key across a reload.
 """
 
 from __future__ import annotations
@@ -70,6 +80,7 @@ from apps.inventory.exceptions import (
 )
 from apps.inventory.forms import (
     MinimumLevelForm,
+    StockBatchCountForm,
     StockCorrectionForm,
     StockCountForm,
     StockEntryForm,
@@ -81,13 +92,19 @@ from apps.inventory.models import (
     StockLevel,
     StockMovement,
 )
-from apps.inventory.presentation import build_stock_rows, format_units
+from apps.inventory.presentation import (
+    build_batch_count_rows,
+    build_stock_rows,
+    format_units,
+)
 from apps.inventory.services import (
     INVENTORY_ADJUST_CODENAME,
     INVENTORY_CONFIGURE_CODENAME,
+    BatchCountResult,
     CountResult,
     StockState,
     is_control_active,
+    register_batch_counts,
     register_correction,
     register_count,
     register_entry,
@@ -1310,3 +1327,139 @@ def count(request: HttpRequest, product_id: UUID) -> HttpResponse:
         state,
         result=_count_result_from_request(request, product),
     )
+
+
+# ---------------------------------------------------------------------------
+# Conteo masivo (ticket 05)
+# ---------------------------------------------------------------------------
+
+
+def _batch_count_draft_key(user: User) -> str:
+    """The sessionStorage key of one user's batch-count draft.
+
+    The same ``inventory.count.draft.<userId>.<scope>`` scheme as the
+    individual count, with ``batch`` as the whole-walk scope. Scoping by user
+    means two Administrators counting the same shelf never share a draft.
+    """
+    return f"{COUNT_DRAFT_PREFIX}.{user.pk}.batch"
+
+
+def _batch_count_queryset() -> QuerySet[Product]:
+    """The whole catalog, classified and ordered for the shelf walk.
+
+    One query: the state annotation joins each Product's balance row and the
+    ``select_related`` carries that row, so the page reads every existence
+    without a query per row. Ordering is alphabetical by name with the
+    primary key as tiebreak, which is the stable order a physical walk needs;
+    the screen offers no filters because it must list every Product.
+    """
+    return (
+        with_stock_state(Product.objects.all())
+        .select_related("stock_level")
+        .order_by(Lower("name"), "pk")
+    )
+
+
+def _render_batch_count(
+    request: HttpRequest,
+    state: StockListState,
+    *,
+    form: StockBatchCountForm | None = None,
+    batch: BatchCountResult | None = None,
+    status: int = 200,
+) -> HttpResponse:
+    """Render the Conteo masivo page - the one place its context is built.
+
+    A plain GET mints the operation key its form carries, so even a
+    JavaScript-free double submission replays the same operation. A POST
+    answer keeps the bound form (the typed values and the key that were just
+    sent) and hands the service's per-row answers to the presentation layer.
+    The rows always come from one classified read of the catalog; the
+    template never compares a quantity against a minimum nor decides whether
+    a row is countable.
+    """
+    products = list(_batch_count_queryset())
+    if form is None:
+        form = StockBatchCountForm(products=products, initial={"operation_id": uuid4()})
+    results = {row.product.pk: row for row in batch.rows} if batch else None
+    rows = build_batch_count_rows(products, form=form, results=results)
+    # The summary counts the rows this screen actually renders: a crafted
+    # duplicate collapses into its Product's one field, while the service
+    # still classified every submitted row as a conflict. Counting the raw
+    # rows here would make the summary disagree with the table below it.
+    batch_counts = (
+        {
+            "applied": sum(
+                1
+                for result in results.values()
+                if result.outcome == CountOutcome.APPLIED
+            ),
+            "already_applied": sum(
+                1
+                for result in results.values()
+                if result.outcome == CountOutcome.ALREADY_APPLIED
+            ),
+            "conflicts": sum(
+                1
+                for result in results.values()
+                if result.outcome == CountOutcome.CONFLICT
+            ),
+            "errors": sum(
+                1 for result in results.values() if result.outcome == CountOutcome.ERROR
+            ),
+        }
+        if results is not None
+        else None
+    )
+    user = cast(User, request.user)
+    list_query = _query_string(state=state.state, q=state.q, page=state.page)
+    context: dict[str, Any] = {
+        **_shell_context(request),
+        "page_title": "Conteo masivo",
+        "rows": rows,
+        "form": form,
+        "batch_counts": batch_counts,
+        "batch_submitted": request.method == "POST",
+        "draft_key": _batch_count_draft_key(user),
+        "return_url": reverse("inventory:stocks") + list_query,
+        "form_action": reverse("inventory:batch_count") + list_query,
+    }
+    return render(request, "inventory/batch_count.html", context, status=status)
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def batch_count(request: HttpRequest) -> HttpResponse:
+    """The Conteo masivo page: one shelf walk over every Product (FR-039).
+
+    Every Product is listed, but only a Product with active control accepts
+    a count: an uncontrolled row renders disabled with the activate-first
+    explanation, and a crafted POST still reaches ``register_batch_counts``,
+    which refuses it as that row's ``error`` instead of creating a balance or
+    opening a generation. One submission carries one operation key; each
+    submitted Product runs in its own transaction and comes back classified
+    as ``applied``, ``already_applied``, ``conflict`` or ``error``, so one
+    refusal never discards the rows that applied. Only the fields with a
+    typed quantity are submitted, so an untouched Product keeps its balance
+    unchanged. The page also requires ``inventory.view`` because it reads
+    every balance and both of its exits return to Existencias.
+    """
+    state = StockListState.from_request(request)
+    if request.method == "POST":
+        products = list(_batch_count_queryset())
+        form = StockBatchCountForm(request.POST, products=products)
+        if form.is_valid():
+            batch = register_batch_counts(
+                form.counts,
+                actor=cast(User, request.user),
+                operation_id=form.cleaned_data["operation_id"],
+            )
+            return _render_batch_count(request, state, form=form, batch=batch)
+        # A shape error or an empty submission applied nothing: 400 tells the
+        # truth, and the page keeps the typed values (and the draft's key) for
+        # the Administrator to fix. Per-product refusals are a 200 answer
+        # classified in the Resultado column, never a batch-wide failure.
+        return _render_batch_count(request, state, form=form, status=400)
+    return _render_batch_count(request, state)

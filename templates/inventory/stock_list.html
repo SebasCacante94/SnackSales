@@ -34,11 +34,25 @@
 {% block content %}
   <div class="max-w-6xl mx-auto space-y-4">
     {# Header #}
-    <div>
-      <h2 class="text-xl font-semibold text-gray-900">Existencias</h2>
-      <p class="text-sm text-gray-500">
-        Existencia física de cada producto, con su estado y su último movimiento.
-      </p>
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-xl font-semibold text-gray-900">Existencias</h2>
+        <p class="text-sm text-gray-500">
+          Existencia física de cada producto, con su estado y su último movimiento.
+        </p>
+      </div>
+      {% if can_adjust %}
+        {% comment %}
+          The shelf walk is a page, not a row action: it lists every Product
+          and is the one place where several counts share an operation key.
+          Its trigger is offered only to a viewer who can complete it; the
+          page and its POST re-check both permissions.
+        {% endcomment %}
+        <a href="{% url 'inventory:batch_count' %}{{ list_query }}"
+           class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          Conteo masivo
+        </a>
+      {% endif %}
     </div>
 
     {% if rows or has_active_filter %}

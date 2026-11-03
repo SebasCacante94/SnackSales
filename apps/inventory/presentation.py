@@ -15,7 +15,10 @@ individual count's difference; the list and the count page therefore agree on
 A row also knows whether it is the one rendered as a pair (the open
 expansion), because that is a fact about *which* row the screen is showing
 rather than about the Product - the panel's own markup lives in the
-template, next to the row it belongs to.
+template, next to the row it belongs to. The Conteo masivo shelf walk builds
+its own row shape from the same annotated Product (existence, controllability
+and the submitted result), so both list surfaces share one classification
+and one unit convention.
 
 Nothing here decides anything: the state comes from the ``stock_state``
 annotation (``apps/inventory/services.py`` is the authority), and a row
@@ -24,13 +27,17 @@ only translates it into what a screen can render.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
-from apps.inventory.services import StockState
+from django.forms.boundfield import BoundField
+
+from apps.inventory.forms import StockBatchCountForm, batch_count_field_name
+from apps.inventory.models import CountOutcome
+from apps.inventory.services import CountResult, StockState
 from apps.products.models import Product
 
 
@@ -154,6 +161,141 @@ def build_stock_rows(
                 min_level=min_level,
                 last_movement=annotated.last_movement,
                 is_open=product.pk == open_product_id,
+            )
+        )
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class BatchRowResult:
+    """One submitted count, as the shelf walk's Resultado column renders it.
+
+    Attributes:
+        outcome: The BR-032 category the row came back as.
+        label: The Spanish category label, taken from ``CountOutcome`` itself
+            so a screen never re-translates the vocabulary.
+        message: The category's sentence. Applied rows name the counted
+            quantity and the resulting balance; already-applied rows say the
+            movement was already recorded; conflict and error rows carry the
+            service's own explanation verbatim.
+    """
+
+    outcome: CountOutcome
+    label: str
+    message: str
+
+    @property
+    def is_resolved(self) -> bool:
+        """Whether this row's operation is done and must leave the draft.
+
+        ``applied`` and ``already_applied`` are definitive; a ``conflict`` or
+        an ``error`` is unresolved and keeps its typed quantity and the batch
+        key for a retry.
+        """
+        return self.outcome in (CountOutcome.APPLIED, CountOutcome.ALREADY_APPLIED)
+
+
+@dataclass(frozen=True, slots=True)
+class BatchCountRow:
+    """One product line of the Conteo masivo page.
+
+    Attributes:
+        product: The Product this row describes.
+        balance: The system existence to display, or None when the product
+            is uncontrolled - an unknown stock is never rendered as zero.
+        is_controlled: Whether the row accepts a count. Derived from the one
+            classification, never from a second read of the control flag.
+        field: The bound count field for this Product. It is disabled by the
+            builder for an uncontrolled row and for a resolved outcome.
+        result: The submitted row's classification, or None on a plain GET
+            and for Products that were not part of the submission.
+    """
+
+    product: Product
+    balance: int | None
+    is_controlled: bool
+    field: BoundField
+    result: BatchRowResult | None = None
+
+
+def _batch_row_result(result: CountResult) -> BatchRowResult:
+    """Translate one classified count into the Resultado column's sentence.
+
+    The resulting balance of an applied row is the movement's own
+    ``balance_after`` - what this count left behind - never a later read that
+    could race the write. An already-applied row reports the original
+    movement as recorded; a conflict and an error carry the service's
+    sentence unchanged, because BR-032's meaning and every refusal are the
+    domain's to word.
+    """
+    if result.outcome == CountOutcome.APPLIED:
+        movement = result.movement
+        balance = movement.balance_after if movement is not None else None
+        message = (
+            f"Conteo: {format_units(result.count)}. "
+            f"Existencia resultante: {format_units(balance)}."
+        )
+    elif result.outcome == CountOutcome.ALREADY_APPLIED:
+        message = (
+            f"Conteo: {format_units(result.count)}. "
+            "El movimiento ya estaba registrado; no se agregó otro."
+        )
+    else:
+        message = result.message
+    return BatchRowResult(
+        outcome=result.outcome,
+        label=result.outcome.label,
+        message=message,
+    )
+
+
+def build_batch_count_rows(
+    products: Iterable[Product],
+    *,
+    form: StockBatchCountForm,
+    results: Mapping[UUID, CountResult] | None = None,
+) -> list[BatchCountRow]:
+    """Return one shelf-walk row per annotated Product.
+
+    The queryset must carry the ``stock_state`` annotation and select the
+    balance row, the same contract the Existencias list uses, so the page
+    classifies and reads every Product without a query per row. An
+    uncontrolled Product and an already resolved outcome render their field
+    disabled: counting never activates control, and an applied row is not
+    offered again, while a conflict or an error keeps its field editable.
+
+    Args:
+        products: The annotated Products, in render order.
+        form: The batch form whose per-Product fields the rows bind to.
+        results: The service's classifications keyed by Product, or None on
+            a plain GET. A duplicated Product keeps the last classification
+            for display; the service has already refused every one of its
+            rows, and the screen never invents a second field for it.
+
+    Returns:
+        The display rows, in that same order.
+    """
+    classified = results or {}
+    rows: list[BatchCountRow] = []
+    for product in products:
+        # Same django-stubs blind spot as the list: the annotation is part of
+        # the builder's queryset contract, not an attribute of the model.
+        annotated = cast(Any, product)
+        state = StockState(annotated.stock_state)
+        is_controlled = state is not StockState.UNCONTROLLED
+        if not is_controlled:
+            form.disable(product.pk)
+        result = classified.get(product.pk)
+        row_result = _batch_row_result(result) if result is not None else None
+        if row_result is not None and row_result.is_resolved:
+            form.disable(product.pk)
+        rows.append(
+            BatchCountRow(
+                product=product,
+                balance=product.stock_level.quantity if is_controlled else None,
+                is_controlled=is_controlled,
+                field=form[batch_count_field_name(product.pk)],
+                result=row_result,
             )
         )
     return rows
