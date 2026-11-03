@@ -188,7 +188,7 @@ window or status set):
   instantaneous, period-independent, `0` when the catalog is empty (US 28-29).
 - Each card carries its own permission, so either half can stand alone.
 
-### Inventory counts (dated amendment 2026-11; specified, pending product-owner review, not implemented)
+### Inventory counts (dated amendment 2026-11; shipped with inventory-admin ticket 10)
 
 - **Agotados** and **Existencia baja** counters plus the note "N productos con
   control activo": Products with control active **and** `Product.is_active=True`
@@ -249,29 +249,31 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
 
 ## Performance and failure behaviour
 
-- **Query budget, measured** (dashboard-extension ticket 07,
+- **Query budget, measured** (dashboard-extension ticket 07;
   `apps/accounts/tests/test_dashboard_query_budget.py`): the metrics sections
-  cost at most **8 queries** (7 before the dated 2026-11 inventory section) and
-  do not grow with row volume; the **full GET**
-  costs at most **13 queries** (12 measured in 2026-10, before the inventory
-  section), pinned as the ceiling on the reference
+  cost at most **8 queries** and do not grow with row volume; the **full GET**
+  costs at most **13 queries**, pinned as the ceiling on the reference
   scenario. The reference scenario is an active non-superuser
   `Administrador` holding the full group baseline, `GET /panel/?periodo=7dias`
   (the most expensive period, because it draws the trend), over a database
   that already holds Sales, Clients and Products (12 Sales across the window,
   4 Clients, 4 Products, 3 vendors): 2 authentication reads (session +
-  account), 1 role gate, 3 effective-permission reads, and the section
-  aggregations (6 measured in 2026-10; the inventory section adds one grouped
-  query). The first measurement was **19** queries; the gap was closed
+  account), 1 role gate, 3 effective-permission reads, the six sales/catalog
+  aggregations, and the inventory section's one grouped query. The first
+  measurement was **19** queries; the gap was closed
   by having the view read the role decision and the effective permissions
   **once** and hand both to the sidebar, the module grid and the section
   composition point - the budget was met by removing redundancy, never by
   lowering the objective (US 57).
-  **Dated note 2026-11 (inventory-admin ticket 09):** the sidebar inventory
-  alert badge adds its one count to every full load, so the GET now measures
-  **13 without the inventory section**. The 13-query ceiling is therefore
-  already spent; ticket 10's section reuses the badge's read or its addition
-  is recorded as a new measured budget rather than slipping past the ceiling.
+  **Dated notes 2026-11:** the sidebar inventory alert badge (ticket 09) added
+  its one count to every full load, taking the GET to **13**. Ticket 10 then
+  added the inventory section as one grouped query and handed that query's
+  two alert counters to the badge, so the dashboard still measures **13** and
+  does not pay a second inventory read; the section ceiling is 8 while the
+  reference page spends 7 (six aggregations plus the shared inventory query).
+  `SECTION_TABLES` includes `inventory_stocklevel`, and the suite pins both
+  the one-inventory-statement cost for a holder and the absence of any
+  inventory statement for a viewer without `inventory.view`.
 - Any unexpected error **propagates** to standard error handling: with a
   single render there is no partial-failure state, and the screen never
   presents partial data as complete (US 59).

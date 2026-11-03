@@ -1062,7 +1062,15 @@ class DashboardView(LoginRequiredMixin, View):
             )
             context["period"] = period
             context["period_choices"] = PERIOD_CHOICES
-            context["sections"] = dashboard_sections(user, period, effective=effective)
+            sections = dashboard_sections(user, period, effective=effective)
+            context["sections"] = sections
+            # The sidebar badge reuses the section's two alert counters when
+            # this page computed them, so the shell does not pay a second
+            # inventory read on the full GET. Handing the number over is safe
+            # because the section exists only for an ``inventory.view``
+            # holder, exactly like the navigation entry the badge lives on.
+            if sections.inventory is not None:
+                context["inventory_alert_count"] = sections.inventory.alert_count
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         # The Vendor workspace is the home; no sidebar item represents it.

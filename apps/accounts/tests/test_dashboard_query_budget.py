@@ -11,9 +11,10 @@ the Vendors' sale registration on the shared workers.
 
 Three figures are pinned, each for a different reason:
 
-- The **metrics sections** (the six aggregations) stay inside their service
-  budget of 7 even when counted over HTTP, not only at the service seam: a
-  template can add a query the service never made.
+- The **metrics sections** (the six sales/catalog aggregations plus the
+  inventory section) stay inside their service ceiling of 8 even when counted
+  over HTTP, not only at the service seam: a template can add a query the
+  service never made.
 - The **whole render does not grow with the rows**: the same GET over a small
   and over an inflated scenario costs exactly the same number of queries, on
   the sections and on the whole page. That is what detects a per-record read
@@ -43,6 +44,7 @@ from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
 from apps.sales.tests.factories import SaleFactory, SaleItemFactory
 from tests.dates import local_instant
+from tests.permissions import revoke_permission
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -52,44 +54,54 @@ pytestmark = pytest.mark.django_db
 #: budget covers the cheaper ones by construction.
 REFERENCE_PERIOD_QUERY = "?periodo=7dias"
 
-#: The service budget of the metrics sections (dashboard extension, tickets 02
-#: and 06): the six aggregations together may not exceed it. The sidebar's
-#: inventory alert badge (inventory-admin ticket 09) also names
-#: ``products_product``, so the filter below counts its one statement too - the
-#: ceiling covers the six aggregations plus that badge today, and the inventory
-#: dashboard section (ticket 10) is the aggregation the dated 2026-11 amendment
-#: reserves the next slot for. Counted again here over HTTP because the service
-#: seam cannot see a query issued while rendering those sections.
-METRICS_SECTION_BUDGET = 7
+#: The service ceiling of the dashboard sections (dashboard extension,
+#: inventory-admin tickets 09-10): the six sales/catalog aggregations plus the
+#: inventory section may not exceed it. The dated 2026-11 amendment reserved
+#: the eighth slot for the inventory section, while ticket 09's badge already
+#: occupied the seventh as its own count. Ticket 10 makes the Dashboard section
+#: produce the same two alert counters in its one grouped statement and hands
+#: them to the shell, so the reference page spends seven statements (six
+#: aggregations plus the grouped inventory query) and stays inside this
+#: ceiling. Counted again over HTTP because the service seam cannot see a
+#: query issued while rendering those sections.
+METRICS_SECTION_BUDGET = 8
 
 #: The whole-GET objective proposed by the spec, measured - never the other way
 #: around - on the reference scenario of this module. The screen measured
-#: exactly **13** after inventory-admin ticket 09: two queries of
-#: authentication (session and account), one role gate, three for the effective
-#: permissions, six for the sections, and one for the sidebar's inventory alert
-#: badge (``inventory.services.alert_count``, the shell's first template-tag
-#: read). Before that badge the same GET measured **12**; before the
-#: dashboard's own single-read optimization it measured **19** (the permission
-#: read repeated three times and the role gate twice), which is why the figure
-#: is recorded next to its scenario instead of standing alone as a bare number.
-#:
-#: The inventory dashboard section (inventory-admin ticket 10) is the remaining
-#: piece of the dated 2026-11 amendment, and the published full-GET objective
-#: is 13. Keeping it there means that section reuses the badge's read (or an
-#: explicit budget revision is recorded); this test is the ceiling that makes
-#: the trade-off visible instead of silent.
+#: **12** in 2026-10 (2 authentication reads, 1 role gate, 3 effective-permission
+#: reads and 6 sales/catalog aggregations); inventory-admin ticket 09 added the
+#: sidebar badge's own count and took it to **13**. Ticket 10 keeps that figure
+#: by replacing that badge count with the inventory section's one grouped
+#: statement, which supplies the section's three figures and hands its two alert
+#: counters to the shell, so the page pays one inventory read rather than two:
+#: 2 authentication + 1 role gate + 3 effective-permission + 6 aggregations +
+#: 1 inventory section = 13. Before the dashboard's own single-read optimization
+#: the same GET measured **19** (the permission read repeated three times and
+#: the role gate twice), which is why the figure is recorded next to its
+#: scenario instead of standing alone as a bare number.
 FULL_GET_BUDGET = 13
 
-#: The tables the six aggregations read. A captured statement counts as a
+#: The tables the section aggregations read. A captured statement counts as a
 #: section query when it names one of them: the session, the account read, the
 #: role gate and the permission reads never touch a business table, so the
 #: filter separates the screen's data cost from the shell's fixed overhead
 #: without parsing SQL. It is a filter, not a parser: an aggregation that one
 #: day reads a table outside this tuple would stop being counted here, which is
 #: why the whole-GET ceiling of :data:`FULL_GET_BUDGET` also exists - and why
-#: adding an aggregation means extending this tuple. The sidebar's inventory
-#: badge is captured by ``products_product`` for the same reason.
-SECTION_TABLES = ("sales_sale", "customers_client", "products_product")
+#: adding an aggregation means extending this tuple. The inventory section
+#: joins ``inventory_stocklevel``; its statement also names ``products_product``
+#: like the catalog count and is still counted once.
+SECTION_TABLES = (
+    "sales_sale",
+    "customers_client",
+    "products_product",
+    "inventory_stocklevel",
+)
+
+#: The table only the inventory aggregation joins. Separated from
+#: :data:`SECTION_TABLES` so the module can assert the Dashboard spends one
+#: inventory read, not two (the section and the badge share it).
+INVENTORY_TABLE = "inventory_stocklevel"
 
 
 def _dashboard_statements(user: User) -> list[str]:
@@ -118,6 +130,11 @@ def _dashboard_statements(user: User) -> list[str]:
 def _section_statements(statements: list[str]) -> list[str]:
     """Return the statements of the metrics sections, per :data:`SECTION_TABLES`."""
     return [sql for sql in statements if any(table in sql for table in SECTION_TABLES)]
+
+
+def _inventory_statements(statements: list[str]) -> list[str]:
+    """Return the statements that only the inventory aggregation can issue."""
+    return [sql for sql in statements if INVENTORY_TABLE in sql]
 
 
 def _scenario(*, sales: int, clients: int, products: int, vendors: int) -> None:
@@ -218,3 +235,41 @@ class TestWholeRenderBudget:
         statements = _dashboard_statements(AdministratorFactory())
 
         assert len(statements) <= FULL_GET_BUDGET
+
+
+class TestInventorySectionBudget:
+    """One inventory grouped statement, and none for a viewer who cannot see it."""
+
+    def test_inventory_query_when_holder_should_spend_one_statement(self) -> None:
+        """The section and the badge share one read on this page.
+
+        Ticket 09's badge was the shell's first template-tag read. Ticket 10's
+        section computes the same two alert counters in its grouped query and
+        hands them to the badge, so the page must not pay for both.
+        """
+        _reference_scenario()
+
+        statements = _dashboard_statements(AdministratorFactory())
+
+        assert len(_inventory_statements(statements)) == 1
+
+    def test_inventory_query_when_view_is_revoked_should_spend_none(self) -> None:
+        administrator = AdministratorFactory()
+        revoke_permission(administrator, "inventory.view")
+        _reference_scenario()
+
+        statements = _dashboard_statements(administrator)
+
+        assert _inventory_statements(statements) == []
+
+    def test_revoked_viewer_when_rows_grow_should_not_cost_more_queries(self) -> None:
+        """The non-growth proof holds without the permission too."""
+        administrator = AdministratorFactory()
+        revoke_permission(administrator, "inventory.view")
+        _scenario(sales=2, clients=1, products=1, vendors=1)
+        small = _dashboard_statements(administrator)
+
+        _scenario(sales=34, clients=7, products=7, vendors=5)
+        large = _dashboard_statements(administrator)
+
+        assert len(large) == len(small)

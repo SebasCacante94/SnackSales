@@ -27,6 +27,14 @@ kept narrow on purpose:
 - **One count, no writes.** The read is ``apps.inventory.services.alert_count``,
   a single aggregate over the same ``with_stock_state`` classification the
   Existencias list renders.
+- **A screen may hand the count over.** The Dashboard already computes the
+  two alert counters in its Existencias section (ticket 10); when its view
+  puts ``inventory_alert_count`` in the context, the tag renders that number
+  instead of counting again, so the full GET does not pay a second inventory
+  read. Any other screen, or a dashboard without the section, falls back to
+  the service's own count. The handed-over value is a render input, not an
+  authorization decision: the sidebar entry and the section are both already
+  gated by ``inventory.view``.
 """
 
 from __future__ import annotations
@@ -100,4 +108,9 @@ def inventory_alert_badge(context: Context) -> InventoryAlertBadge | None:
     sidebar_nav: tuple[SidebarGroup, ...] = context.get("sidebar_nav") or ()
     if not _inventory_entry_is_visible(sidebar_nav):
         return None
-    return build_alert_badge(alert_count(), url_name=INVENTORY_NAV_URL_NAME)
+    # The Dashboard hands its section's two counters over so this page pays no
+    # second inventory read. ``None``/missing means "count it here"; a real
+    # zero is a valid hand-over and must not trigger a query either.
+    handed_over = context.get("inventory_alert_count")
+    count = handed_over if isinstance(handed_over, int) else alert_count()
+    return build_alert_badge(count, url_name=INVENTORY_NAV_URL_NAME)

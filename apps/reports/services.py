@@ -50,6 +50,14 @@ thing the cards cannot offer: an order, and a way out of the screen. The
 vendor rows point at the Administrator's sales list, filtered by the vendor
 and by the very window on screen; the product rows point at the catalog,
 because no product filter exists and none may be invented.
+
+The inventory section leaves the sales family entirely: ``inventory_section``
+is an instantaneous read with no period, gated on ``inventory.view`` and
+resolved over the shipped ``with_stock_state`` classification so its two alert
+counters and its controlled total speak the same vocabulary as Existencias.
+The Dashboard view hands those two counters to the shell's badge, so the page
+pays one inventory grouped statement rather than one for the section and
+another for the badge.
 """
 
 from __future__ import annotations
@@ -57,14 +65,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, cast
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Q, QuerySet, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import get_effective_permissions
 from apps.customers.models import Client
+from apps.inventory.services import ALERT_STOCK_STATES, StockState, with_stock_state
 from apps.products.models import Product
 from apps.sales.models import Sale
 
@@ -137,6 +147,7 @@ class PeriodWindows:
 SALES_SECTION_PERMISSION = "sales.view_all"
 CLIENTS_SECTION_PERMISSION = "customers.view"
 PRODUCTS_SECTION_PERMISSION = "products.view"
+INVENTORY_SECTION_PERMISSION = "inventory.view"
 
 
 #: What the percentage renders when the previous window holds no figure to
@@ -280,6 +291,39 @@ class ProductsSection:
 
 
 @dataclass(frozen=True)
+class InventorySection:
+    """Stock health right now: the two alert counters and their denominator.
+
+    All three figures share one population - Products whose stock control is
+    active **and** that are commercially active - so the note's total is
+    exactly the denominator of the two alert counters and never a larger
+    catalog. A commercially inactive Product with an active control keeps its
+    state in Existencias but enters none of these figures; an uncontrolled
+    Product is ``uncontrolled`` and therefore never "agotado" (FR-044).
+
+    Attributes:
+        out_of_stock: Products in the scope whose balance is zero.
+        low: Products in the scope at or below a positive minimum.
+        total: Every controlled state in the scope (``out_of_stock``, ``low``
+            and ``normal``), so it is the population the two counters are
+            drawn from.
+    """
+
+    out_of_stock: int
+    low: int
+    total: int
+
+    @property
+    def alert_count(self) -> int:
+        """The two alert counters combined, as the sidebar badge renders them.
+
+        Defined here rather than recomputed by a caller so the Dashboard's
+        section and the shell's badge cannot drift onto different sums.
+        """
+        return self.out_of_stock + self.low
+
+
+@dataclass(frozen=True)
 class VendorRankingRow:
     """One vendor of the window, with the amount they registered.
 
@@ -378,6 +422,9 @@ class DashboardSections:
         product_ranking: The window's top products, or ``None`` without
             ``sales.view_all``. Same gate, same window and same statuses as
             ``sales``.
+        inventory: The instantaneous stock health, or ``None`` without
+            ``inventory.view``. It has no period at all: a balance is a fact
+            of the catalog, not of the selected window.
 
     ``None`` means *not permitted* - or, for ``trend`` only, *nothing to
     draw*: a single-day period has no trend by definition, and computing one
@@ -393,6 +440,7 @@ class DashboardSections:
     trend: TrendSection | None
     vendor_ranking: VendorRankingSection | None
     product_ranking: ProductRankingSection | None
+    inventory: InventorySection | None
 
 
 def resolve_period(raw: str | None) -> str:
@@ -667,6 +715,51 @@ def products_section() -> ProductsSection:
     return ProductsSection(count=Product.objects.filter(is_active=True).count())
 
 
+def inventory_section() -> InventorySection:
+    """Count stock health right now, independent of any period.
+
+    One grouped statement over the shipped :func:`with_stock_state`
+    classification - never a second comparison between a quantity and a
+    minimum - so the Dashboard counters speak the same state vocabulary as
+    Existencias, its chips and the sidebar badge. The queryset narrows to
+    ``Product.is_active=True``, which keeps a commercially inactive Product
+    out of all three figures while it stays visible in Existencias.
+
+    The result is present and zeroed for an empty catalog, never absent: the
+    absence of the section is the permission's decision, made by the
+    composition point before this function is invoked.
+
+    Returns:
+        The two alert counters plus the total they are drawn from, all as
+        whole Product counts.
+    """
+    # django-stubs validates lookup strings against Product's own fields and
+    # cannot see the annotation ``with_stock_state`` adds, so the chain is
+    # typed as the annotated queryset it becomes. ``Product.Meta.ordering``
+    # must be stripped below, or the GROUP BY would carry the ordering columns
+    # and split one state into several groups.
+    classified = cast(
+        QuerySet[Any], with_stock_state(Product.objects.filter(is_active=True))
+    )
+    grouped = classified.values("stock_state").order_by().annotate(total=Count("pk"))
+    counts = {str(row["stock_state"]): int(row["total"]) for row in grouped}
+    # The two alert counters come from the same tuple the sidebar badge uses,
+    # so a future change to the alert vocabulary cannot move one surface and
+    # leave the other behind. ``normal`` completes the controlled denominator.
+    alerts = {state: counts.get(state.value, 0) for state in ALERT_STOCK_STATES}
+    out_of_stock = alerts[StockState.OUT_OF_STOCK]
+    low = alerts[StockState.LOW]
+    normal = counts.get(StockState.NORMAL.value, 0)
+    return InventorySection(
+        out_of_stock=out_of_stock,
+        low=low,
+        # Summing the controlled states is what makes the total exactly the
+        # denominator of the two counters, never a catalog-wide count that
+        # also includes uncontrolled Products.
+        total=out_of_stock + low + normal,
+    )
+
+
 def _aggregate(row: object, alias: str) -> int:
     """Read the aggregate Django attached to a row, as a whole number.
 
@@ -844,6 +937,8 @@ def dashboard_sections(
         single day, and a single point is not a trend (see
         :func:`trend_section`). Both rankings follow the sales gate, and
         the product rows' catalog link follows ``products.view`` on its own.
+        The inventory section follows ``inventory.view`` and, unlike the
+        sales family, ignores the selected period.
     """
     if not user.is_active:
         permissions: set[str] = set()
@@ -877,6 +972,10 @@ def dashboard_sections(
     if PRODUCTS_SECTION_PERMISSION in permissions:
         products = products_section()
 
+    inventory: InventorySection | None = None
+    if INVENTORY_SECTION_PERMISSION in permissions:
+        inventory = inventory_section()
+
     return DashboardSections(
         sales=sales,
         clients=clients,
@@ -884,4 +983,5 @@ def dashboard_sections(
         trend=trend,
         vendor_ranking=vendor_ranking,
         product_ranking=product_ranking,
+        inventory=inventory,
     )

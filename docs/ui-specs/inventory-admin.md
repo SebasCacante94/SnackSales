@@ -18,6 +18,12 @@ does not grant it. Every section below states whether the behavior is already
 backed by shipped domain code or depends on an approved-but-unbuilt service (see
 "Domain dependencies").
 
+**Dated implementation note (2026-11).** Separate, explicit instructions were
+given ticket by ticket from `.scratch/inventory-admin-ui`; their shipped state is
+recorded in each issue file. This note records execution, not a decision on the
+review status above. The per-item status lives under "Domain dependencies";
+only Vendor availability remains unimplemented.
+
 The referent domain design is ADR 0016 (balance + immutable ledger, control
 generations, movement kinds). This spec never restates a domain rule as a UI
 rule: the server is the authority, and the screen only presents a verdict the
@@ -568,11 +574,18 @@ Three surfaces, one rule, no polling.
    entry - and every HTMX navigation - pays no stock query.
 2. **Dashboard section** (see `docs/ui-specs/dashboard-admin.md`): **Agotados**,
    **Existencia baja** and the note **"N productos con control activo"**, with
-   each counter linking to Existencias already filtered. All three share the
-   counter scope above: control active **and** catalog-active, so the total
-   **excludes** commercially inactive products (it is the denominator of the two
-   alert counters). A commercially inactive product with active control is never
-   counted in any of the three.
+   each counter linking to Existencias already filtered (the two alert cards
+   carry the list's `state` filter; the total links to the unfiltered list).
+   All three share the counter scope above: control active **and**
+   catalog-active, so the total **excludes** commercially inactive products
+   (it is the denominator of the two alert counters). A commercially inactive
+   product with active control is never counted in any of the three.
+   **Shipped with ticket 10 of `.scratch/inventory-admin-ui`:**
+   `apps.reports.services.inventory_section` resolves the three figures in one
+   grouped statement over `with_stock_state`, gated inside
+   `dashboard_sections(user, period)` on `inventory.view`; the two alert
+   counters are handed to the sidebar badge so the full GET does not pay a
+   second inventory read.
 3. **Operation message**: an inline `role="status"` region inside
    `#main-content`, filled by the response of the operation the user just
    performed ("Entrada registrada. Existencia: 12. Estado: Existencia baja."),
@@ -678,13 +691,19 @@ Ceilings to pin in tests when the screens are implemented:
   listing render, one for the cart summary render; never per product.
 - **Badge**: at most one count per full page load, and none for a viewer without
   `inventory.view` or on an in-shell HTMX navigation (shipped with ticket 09).
+  On the Dashboard (ticket 10) the badge consumes the two alert counters the
+  inventory section already computed, so that page pays no badge query.
 - **Dashboard**: the inventory section adds one grouped query; the section
-  budget moves from 7 to 8 and the full GET from 12 to 13 (target documented in
+  ceiling is 8 and the full GET was measured at **13** after ticket 10 because
+  the badge shares that read (target documented in
   `docs/ui-specs/dashboard-admin.md`; measured at implementation, never lowered
   silently).
 
-All read-only aggregation that exists to serve one of these screens lives with
-the inventory app; no query repository is created.
+Reads that exist to serve the inventory screens live in `apps/inventory`; the
+Dashboard section is the one exception, implemented in
+`apps.reports.services` because it is part of the dashboard's own composition
+point (`dashboard_sections`) and reusing the shipped `with_stock_state`
+classification rather than opening a second state vocabulary.
 
 ## Audit query path (no new filter module)
 
@@ -787,9 +806,11 @@ the remaining tickets.
 4. **Centralized availability read for the sale flow.** One inventory read that
    returns the balances of a set of products, consumed by `sales` for the listing
    and the cart summary. No per-product queries, no client-side state.
-5. **Dashboard section.** An inventory aggregation gated by `inventory.view`
-   inside `dashboard_sections(user, period)`, plus the budget test moving 7 to 8
-   (full GET 12 to 13).
+5. **Dashboard section.** **Shipped with ticket 10.**
+   `apps.reports.services.inventory_section` is gated by `inventory.view`
+   inside `dashboard_sections(user, period)` and resolves the three figures in
+   one grouped statement; the section ceiling is 8 and the full GET stays at
+   the measured 13 because the badge consumes the section's alert counters.
 6. **Badge read.** **Shipped with ticket 09.** An `inventory` read returning the
    alert count, consumed by a template tag in `apps/inventory/templatetags/`
    (the first template tag in the project that reads the database; `money` and
@@ -805,8 +826,8 @@ the remaining tickets.
    per-product integrity verdict (`inventory:integrity`) with its audited
    repair (`inventory:repair`), and the read-only ledger
    (`inventory:movements` and `inventory:history`). The sidebar alert badge
-   shipped with ticket 09; the dashboard section and Vendor availability are
-   still pending. This is a new
+   shipped with ticket 09 and the dashboard Existencias section with ticket 10;
+   only Vendor availability in the sale flow remains pending. This is a new
    surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
