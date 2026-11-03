@@ -128,6 +128,14 @@ badge applies the same state rule the Existencias chips and the dashboard
 section speak, with the commercially-active narrowing the alert scope
 requires.
 
+The Vendor-facing read, ``available_balances``, is the informational side
+of the sale flow: it returns the balance of the whole Product set in one
+statement, and only for Products under active control, because a Product
+without control has no known stock to show - it is absent from the map,
+never mapped to zero. It reserves nothing: a cart line may exceed the
+balance, the number may move between two reads, and the authoritative
+check remains the sale service's shortfall rejection at confirmation.
+
 Concurrency note: all movement writers take the Product's ``StockLevel``
 row lock first, per the global lock order (Client -> Sale -> StockLevel
 by ascending Product -> ReceiptSequence, ADR 0016); the per-product
@@ -416,6 +424,45 @@ def alert_count() -> int:
         QuerySet[Any], with_stock_state(Product.objects.filter(is_active=True))
     )
     return classified.filter(stock_state__in=ALERT_STOCK_STATES).count()
+
+
+def available_balances(products: Iterable[Product]) -> dict[uuid.UUID, int]:
+    """Return the balance of every Product under active control, in one read.
+
+    The centralized availability read the Vendor sale flow consumes (FR-044,
+    BR-033, S10 of the inventory UI specification): the product list renders
+    it next to each Product and the cart summary derives both of its figures
+    from it, always for the whole set at once and never per Product. Only
+    Products whose control is active are present in the map: a Product with
+    no balance row, or with control deactivated, has no *known* stock, so it
+    is absent instead of mapped to ``0`` - the same reason Existencias
+    renders "Sin control" rather than a zero.
+
+    It is information, not a reservation: nothing is held, nothing is
+    decremented, and the value is simply the balance at the instant of the
+    query. A cart may therefore exceed it, and the sale service's shortfall
+    rejection at confirmation stays the authority.
+
+    Read-only and deliberately ungated, like ``is_control_active`` and
+    ``alert_count``: the sale flow rides on the sale permissions (BR-033)
+    and the Vendor learns nothing sensitive - a unit count for a catalog
+    they may already sell. A new caller owns its own authorization decision.
+
+    Args:
+        products: The Products whose balances are being read.
+
+    Returns:
+        A map of Product id to balance in whole units, containing only the
+        Products under active control. Empty when ``products`` is empty,
+        without paying a query.
+    """
+    product_ids = [product.pk for product in products]
+    if not product_ids:
+        return {}
+    rows = StockLevel.objects.filter(
+        product_id__in=product_ids, is_active=True
+    ).values_list("product_id", "quantity")
+    return dict(rows)
 
 
 def _require_inventory_permission(actor: User | None, codename: str) -> None:

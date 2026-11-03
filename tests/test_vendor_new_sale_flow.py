@@ -31,11 +31,17 @@ import pytest
 from django.urls import reverse
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import UserFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdministratorFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.models import StockLevel
+from apps.inventory.services import activate_stock_control
 from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import add_pricelist_item, update_pricelist_item
 from apps.pricing.tests.factories import default_price_list
@@ -448,3 +454,79 @@ class TestTheJourneyRespectsItsGuards:
         assert not Receipt.objects.exists()
         explained = screen_markup(setup.http.get(reverse("sales:create")))
         assert "fue desactivado" in explained
+
+
+class TestTheJourneyWithControlledStock:
+    """Availability is shown while selling and the server still decides.
+
+    Ticket 11's contract walked end to end: the product rows and the cart
+    lines show what is physically there, a line may exceed the balance
+    without being rewritten, and the confirmation - not the number on the
+    screen - rejects the shortfall by naming the missing units.
+    """
+
+    def test_controlled_stock_when_walked_through_the_flow_should_inform_and_reject(
+        self,
+    ) -> None:
+        """Availability informs, the confirmation rejects, the sale deducts."""
+        vendor = cast(User, VendorFactory())
+        store = cast(
+            Client,
+            ClientFactory(price_list=default_price_list(), business_name="Tienda Rosa"),
+        )
+        papas = cast(Product, ProductFactory(name="Papas Limón"))
+        gaseosa = cast(Product, ProductFactory(name="Gaseosa 400ml"))
+        add_pricelist_item(store.price_list, papas, PAPAS_PRICE)
+        add_pricelist_item(store.price_list, gaseosa, GASEOSA_PRICE)
+        administrator = cast(User, AdministratorFactory())
+        activate_stock_control(papas, count=5, actor=administrator)
+        activate_stock_control(gaseosa, count=2, actor=administrator)
+        http = signed_in_as(vendor)
+
+        workspace = http.post(
+            reverse("sales:select_client", args=[store.pk]),
+            HTTP_HX_REQUEST="true",
+        ).content.decode()
+        assert "Disponible: 5" in workspace
+        assert "Disponible: 2" in workspace
+
+        # The lines take the whole balance: both read "Sin unidades
+        # adicionales", and the gaseosa line deliberately exceeds the physical
+        # existence - the quantity is never clamped.
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(papas.pk), "quantity": "5"},
+            HTTP_HX_REQUEST="true",
+        )
+        cart = http.post(
+            reverse("sales:add_item"),
+            {"product": str(gaseosa.pk), "quantity": "3", "seq": "2"},
+            HTTP_HX_REQUEST="true",
+        ).content.decode()
+        assert "Existencia: 5" in cart
+        assert "Existencia: 2" in cart
+        assert 'name="quantity" value="3"' in cart
+
+        # The confirmation is the authority: it registers nothing and names
+        # the missing units per product.
+        refused = http.post(reverse("sales:confirm"))
+        assert refused.status_code == 302
+        assert refused["Location"] == reverse("sales:create")
+        assert not Sale.objects.exists()
+        refused_screen = screen_markup(http.get(reverse("sales:create")))
+        assert "existencias insuficientes" in refused_screen
+        assert "faltante 1" in refused_screen
+
+        # Bring the line down to the balance and confirm: one Sale, whose
+        # movement ledger now holds both products at zero.
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(gaseosa.pk), "quantity": "2", "seq": "3"},
+            HTTP_HX_REQUEST="true",
+        )
+        accepted = http.post(reverse("sales:confirm"))
+        sale = Sale.objects.get()
+        assert accepted["Location"] == reverse("sales:created", args=[sale.pk])
+        assert sale.total == 5 * PAPAS_PRICE + 2 * GASEOSA_PRICE
+        assert StockLevel.objects.get(product=papas).quantity == 0
+        assert StockLevel.objects.get(product=gaseosa).quantity == 0

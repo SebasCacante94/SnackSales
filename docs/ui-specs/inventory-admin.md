@@ -1,6 +1,7 @@
 # UI Spec: Inventario (Administrador) y disponibilidad del Vendedor
 
-Status: **specified - pending product-owner review; not implemented.** This is
+Status: **specified and implemented through ticket 11 - pending product-owner
+review.** This is
 the interface and interaction specification of the Administrator inventory
 module (Existencias, Movimientos, entradas, mermas, correcciones, conteos,
 mínimo por producto, integridad y alertas) plus the Vendor-side availability
@@ -22,7 +23,7 @@ backed by shipped domain code or depends on an approved-but-unbuilt service (see
 given ticket by ticket from `.scratch/inventory-admin-ui`; their shipped state is
 recorded in each issue file. This note records execution, not a decision on the
 review status above. The per-item status lives under "Domain dependencies";
-only Vendor availability remains unimplemented.
+every surface it covers, Vendor availability included, is implemented.
 
 The referent domain design is ADR 0016 (balance + immutable ledger, control
 generations, movement kinds). This spec never restates a domain rule as a UI
@@ -651,6 +652,22 @@ the Existencias page header always shows its own freshly computed counters.
   by the sales flow, returning the balances of the whole product set in one
   read. No per-product query is introduced in the listing or the cart summary.
 
+**Shipped with ticket 11 of `.scratch/inventory-admin-ui`:**
+`apps.inventory.services.available_balances` is the one read (one statement for
+the whole set, empty set costs none) and returns only Products under active
+control, so an uncontrolled Product is absent rather than mapped to `0`.
+`apps.inventory.presentation.vendor_availability` builds a `VendorAvailability`
+that owns the two figures and their labels, including
+`max(0, balance - quantity already in the line)`. The sale flow's
+`_product_rows` and `_cart_for_display` consume the read once per rendered
+surface (never in the validation-only summary), `product_list.html` renders
+"Disponible: N" (or "Agotado" with the tap control disabled at zero),
+`cart.html` renders the two figures ("Existencia: N · Disponible para esta
+línea: M", "Sin unidades adicionales" when the line holds the whole balance,
+"Agotado" at a zero balance), and `VendorConfirmSaleView` surfaces
+`InsufficientStockError` verbatim so the rejected confirmation names each
+Product's missing units. `products:list` is unchanged.
+
 ## Count draft (sessionStorage)
 
 Purpose: survive an accidental reload mid count without inventing server state.
@@ -803,9 +820,10 @@ the remaining tickets.
    `out_of_stock`, `low`, `normal`), the pure `stock_state(...)` predicate with
    an explicit control flag, and the `with_stock_state(queryset)` ORM annotation
    with a parity test.
-4. **Centralized availability read for the sale flow.** One inventory read that
-   returns the balances of a set of products, consumed by `sales` for the listing
-   and the cart summary. No per-product queries, no client-side state.
+4. **Centralized availability read for the sale flow.** **Shipped with ticket
+   11.** `apps.inventory.services.available_balances` returns the balances of a
+   set of Products in one read, consumed by `sales` for the listing and the
+   cart summary. No per-product queries, no client-side state.
 5. **Dashboard section.** **Shipped with ticket 10.**
    `apps.reports.services.inventory_section` is gated by `inventory.view`
    inside `dashboard_sections(user, period)` and resolves the three figures in
@@ -826,8 +844,8 @@ the remaining tickets.
    per-product integrity verdict (`inventory:integrity`) with its audited
    repair (`inventory:repair`), and the read-only ledger
    (`inventory:movements` and `inventory:history`). The sidebar alert badge
-   shipped with ticket 09 and the dashboard Existencias section with ticket 10;
-   only Vendor availability in the sale flow remains pending. This is a new
+   shipped with ticket 09, the dashboard Existencias section with ticket 10,
+   and Vendor availability in the sale flow with ticket 11. This is a new
    surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
@@ -879,8 +897,9 @@ form that creates `sale_return` or a sale-linked `receipt`.
   dashboard counters linking to filtered Existencias with the total counting only
   controlled catalog-active products, operation message as the only toast, and no
   polling/refresh code.
-- **S10 - Vendor availability**: shown for controlled products only, `Agotado`
-  at zero, the cart line summary distinguishing physical balance from
+- **S10 - Vendor availability**: **shipped with ticket 11.** Shown for
+  controlled products only, `Agotado` at zero, the cart line summary
+  distinguishing physical balance from
   `max(0, existencia - cantidad en el carrito)` and refreshing on each server
   render, absence in `products:list`, one read for the whole set (no N+1), and
   the confirmation still rejecting a shortfall server-side.

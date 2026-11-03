@@ -8,22 +8,32 @@ and permission enforcement (only users with ``sales.create`` reach the
 flow). Uses the real PostgreSQL database via ``@pytest.mark.django_db``.
 """
 
+import re
 from datetime import timedelta
+from typing import cast
 
 import pytest
 from django.contrib.auth.models import Group, Permission
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import Client as HttpClient
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import ADMINISTRATOR_GROUP_NAME, DEFAULT_GROUP_NAME
-from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.accounts.tests.factories import (
+    AdminFactory,
+    AdministratorFactory,
+    UserFactory,
+    VendorFactory,
+)
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.services import activate_stock_control, register_loss
 from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
@@ -31,6 +41,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Receipt, Sale
 from apps.sales.tests.factories import SaleFactory
 from apps.sales.views import SESSION_CART_KEY
+from tests.markup import page_body, submit_button_opening_tag
 
 pytestmark = pytest.mark.django_db
 
@@ -79,6 +90,66 @@ def _sale_at(vendor: User, client_obj: Client, *, hours_ago: int) -> Sale:
     # factory-boy is untyped, so mypy types the factory call as SaleFactory
     # even though it persists and returns a Sale (same as _login_vendor's).
     return sale  # type: ignore[return-value]
+
+
+def _product_row(markup: str, product: Product) -> str:
+    """Return the catalog row of ``product``, sliced by its stable id.
+
+    The sale flow's product row carries ``id="product-<pk>"`` precisely so the
+    row can be addressed on its own; availability assertions must not read a
+    neighbouring Product's figures when a fragment lists several.
+    """
+    start = markup.index(f'id="product-{product.pk}"')
+    end = markup.index("</form>", start) + len("</form>")
+    return markup[start:end]
+
+
+def _inventory_reads(captured: CaptureQueriesContext) -> list[str]:
+    """Return the captured statements that read a stock balance.
+
+    The S10 proof is scoped to the inventory table: the cart summary already
+    resolves prices line by line (a shipped pricing concern), so a total
+    query count would measure the wrong thing.
+    """
+    return [
+        query["sql"]
+        for query in captured.captured_queries
+        if "inventory_stocklevel" in query["sql"]
+    ]
+
+
+def _vendor_selling_one_product(
+    *,
+    stock: int | None,
+    price: int = 1500,
+    product_name: str = "Papas Limón",
+) -> tuple[HttpClient, Product, Client]:
+    """Sign a Vendor in on a Client that sells one Product.
+
+    The shared setup of the availability tests: the Product is opened through
+    the shipped activation seam when ``stock`` is a number, left uncontrolled
+    when it is None, priced in the Client's list and selected through the real
+    ``sales:select_client`` POST - so the returned client holds a real cart.
+
+    Args:
+        stock: The physical count that opens stock control, or None to leave
+            the Product uncontrolled.
+        price: The unit price stored in the Client's list.
+        product_name: The Product's name, as the assertions read it.
+
+    Returns:
+        The signed-in test client, the Product and the selected Client.
+    """
+    product = ProductFactory(name=product_name)
+    if stock is not None:
+        activate_stock_control(
+            product, count=stock, actor=cast(User, AdministratorFactory())
+        )
+    client_obj = ClientFactory(price_list=_default_pricelist())
+    add_pricelist_item(client_obj.price_list, product, price)
+    http = _login_vendor()
+    http.post(reverse("sales:select_client", args=[client_obj.pk]))
+    return http, cast(Product, product), cast(Client, client_obj)
 
 
 class TestSaleCreateRequiresPermission:
@@ -617,6 +688,268 @@ class TestProductList:
         response = client.get(reverse("sales:products"))
 
         assert "Papas Retiradas" not in response.content.decode()
+
+
+class TestVendorAvailability:
+    """The informational stock figures the Vendor sees while selling (S10)."""
+
+    def test_product_row_when_controlled_should_show_its_balance(self) -> None:
+        """A controlled Product shows what is physically there, in whole units."""
+        http, product, _ = _vendor_selling_one_product(stock=1250)
+
+        content = http.get(reverse("sales:products")).content.decode()
+
+        assert "Disponible: 1.250" in _product_row(content, product)
+
+    def test_product_row_when_empty_should_show_agotado_and_disable_adding(
+        self,
+    ) -> None:
+        """Zero reads "Agotado" and the tap control is offered disabled."""
+        http, product, _ = _vendor_selling_one_product(stock=0)
+
+        content = http.get(reverse("sales:products")).content.decode()
+        row = _product_row(content, product)
+        add_button = submit_button_opening_tag(row, label="+ Agregar")
+
+        assert "Agotado" in row
+        assert "Disponible:" not in row
+        assert re.search(r"\sdisabled(?=[\s>])", add_button) is not None
+
+    def test_product_row_when_uncontrolled_should_show_no_figure_and_keep_adding(
+        self,
+    ) -> None:
+        """No control means unknown stock: no number is invented, adding stays open."""
+        http, product, _ = _vendor_selling_one_product(stock=None)
+
+        content = http.get(reverse("sales:products")).content.decode()
+        row = _product_row(content, product)
+        add_button = submit_button_opening_tag(row, label="+ Agregar")
+
+        assert "Disponible:" not in row
+        assert "Agotado" not in row
+        assert re.search(r"\sdisabled(?=[\s>])", add_button) is None
+
+    def test_cart_line_should_show_the_balance_and_the_units_still_addable(
+        self,
+    ) -> None:
+        """The line distinguishes physical existence from what this line can take."""
+        http, product, _ = _vendor_selling_one_product(stock=12)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "5"},
+        ).content.decode()
+
+        assert "Existencia: 12" in content
+        assert "Disponible para esta línea: 7" in content
+
+    def test_cart_line_when_the_balance_reaches_zero_should_read_agotado(
+        self,
+    ) -> None:
+        """A consumed balance is re-read as Agotado, never shown as a stale number."""
+        http, product, _ = _vendor_selling_one_product(stock=2)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1"},
+        )
+        register_loss(product, quantity=2, actor=cast(User, AdministratorFactory()))
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1", "seq": "2"},
+        ).content.decode()
+
+        assert "Existencia: 0" in content
+        assert "Agotado" in content
+        assert "Disponible para esta línea" not in content
+
+    def test_both_figures_should_refresh_on_every_server_render(self) -> None:
+        """Adding, retyping and removing all re-read the two numbers server-side."""
+        http, product, client_obj = _vendor_selling_one_product(stock=12)
+
+        tapped = http.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "delta": "1"}
+        ).content.decode()
+        assert "Existencia: 12" in tapped
+        assert "Disponible para esta línea: 11" in tapped
+
+        retyped = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "9", "seq": "2"},
+        ).content.decode()
+        assert "Existencia: 12" in retyped
+        assert "Disponible para esta línea: 3" in retyped
+
+        # A second line stays in the cart, so the removal proves the surviving
+        # line is re-read rather than merely disappearing with the whole cart.
+        survivor = ProductFactory(name="Gaseosa 400ml")
+        activate_stock_control(
+            survivor, count=8, actor=cast(User, AdministratorFactory())
+        )
+        add_pricelist_item(client_obj.price_list, survivor, 2000)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(survivor.pk), "quantity": "2"},
+        )
+        removed = http.post(
+            reverse("sales:remove_item", args=[product.pk]), {"seq": "3"}
+        ).content.decode()
+
+        assert "Papas Limón" not in removed
+        assert "Existencia: 8" in removed
+        assert "Disponible para esta línea: 6" in removed
+
+    def test_cart_line_holding_the_whole_balance_should_say_nothing_more_is_addable(
+        self,
+    ) -> None:
+        """At the balance the line reads "Sin unidades adicionales"."""
+        http, product, _ = _vendor_selling_one_product(stock=12)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "12"},
+        ).content.decode()
+
+        assert "Existencia: 12" in content
+        assert "Sin unidades adicionales" in content
+        assert "Disponible para esta línea" not in content
+
+    def test_cart_line_above_the_balance_should_read_zero_without_rewriting(
+        self,
+    ) -> None:
+        """A line may exceed the balance; the quantity is never clamped back."""
+        http, product, _ = _vendor_selling_one_product(stock=10)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "15"},
+        ).content.decode()
+
+        assert "Existencia: 10" in content
+        assert "Sin unidades adicionales" in content
+        assert "Disponible para esta línea" not in content
+        assert 'name="quantity" value="15"' in content
+
+    def test_cart_line_when_uncontrolled_should_show_no_figure(self) -> None:
+        """No control means no balance, so neither figure is rendered."""
+        http, product, _ = _vendor_selling_one_product(stock=None)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2"},
+        ).content.decode()
+
+        assert "Existencia:" not in content
+        assert "Disponible para esta línea" not in content
+
+    def test_availability_should_reserve_nothing_for_a_second_cart(self) -> None:
+        """The balance stays visible to another Vendor: no hold, no decrement."""
+        first, product, client_obj = _vendor_selling_one_product(stock=12)
+        first.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "quantity": "5"}
+        )
+
+        other = cast(User, VendorFactory())
+        other.user_permissions.add(*Permission.objects.filter(codename="sales.create"))
+        second = _login_as(other)
+        second.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        content = second.get(reverse("sales:products")).content.decode()
+
+        assert "Disponible: 12" in _product_row(content, product)
+
+    def test_confirm_over_the_balance_should_be_rejected_naming_the_shortfall(
+        self,
+    ) -> None:
+        """The server check stays the authority: no Sale, the missing units named."""
+        http, product, _ = _vendor_selling_one_product(stock=10)
+        http.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "quantity": "15"}
+        )
+
+        response = http.post(reverse("sales:confirm"))
+
+        assert response.status_code == 302
+        assert response["Location"] == reverse("sales:create")
+        assert Sale.objects.count() == 0
+        screen = http.get(reverse("sales:create")).content.decode()
+        assert "existencias insuficientes" in screen
+        assert "faltante 5" in screen
+
+    def test_the_listing_should_read_the_whole_set_once(self) -> None:
+        """The availability query does not grow with the number of products."""
+        http, _, client_obj = _vendor_selling_one_product(stock=5)
+
+        with CaptureQueriesContext(connection) as small:
+            assert http.get(reverse("sales:products")).status_code == 200
+        small_reads = _inventory_reads(small)
+        for index in range(4):
+            extra = ProductFactory(name=f"Papas Extra {index}")
+            add_pricelist_item(client_obj.price_list, extra, 1500)
+        with CaptureQueriesContext(connection) as large:
+            assert http.get(reverse("sales:products")).status_code == 200
+        large_reads = _inventory_reads(large)
+
+        # One whole-set read per listing render, whatever the catalog size,
+        # and none for the cart summary this fragment does not render.
+        assert len(small_reads) == 1
+        assert len(large_reads) == 1
+
+    def test_the_cart_summary_should_read_the_whole_set_once(self) -> None:
+        """The cart's two figures never cost a query per line.
+
+        The cart summary already resolves prices line by line (a shipped
+        pricing concern this ticket does not touch), so the proof is scoped to
+        the inventory read: one statement per cart render, whatever the number
+        of cart lines, and never one per Product.
+        """
+        http, first, client_obj = _vendor_selling_one_product(stock=5)
+        extras = [ProductFactory(name=f"Papas {index}") for index in range(4)]
+        for extra in extras:
+            add_pricelist_item(client_obj.price_list, extra, 1500)
+        http.post(
+            reverse("sales:add_item"), {"product": str(first.pk), "quantity": "2"}
+        )
+
+        with CaptureQueriesContext(connection) as one_line:
+            assert (
+                http.post(
+                    reverse("sales:add_item"),
+                    {"product": str(first.pk), "quantity": "3", "seq": "2"},
+                ).status_code
+                == 200
+            )
+        one_line_reads = _inventory_reads(one_line)
+        for extra in extras:
+            http.post(
+                reverse("sales:add_item"), {"product": str(extra.pk), "quantity": "1"}
+            )
+        with CaptureQueriesContext(connection) as five_lines:
+            assert (
+                http.post(
+                    reverse("sales:add_item"),
+                    {"product": str(first.pk), "quantity": "4", "seq": "3"},
+                ).status_code
+                == 200
+            )
+        five_line_reads = _inventory_reads(five_lines)
+
+        # One render per submission: the validation summary pays no inventory
+        # read, and the fragment that draws the cart pays exactly one for the
+        # whole set - the captured SQL names every carted Product once and no
+        # Product twice, whatever the number of lines.
+        assert len(one_line_reads) == 1
+        assert len(five_line_reads) == 1
+
+    def test_the_read_only_catalog_should_show_no_availability(self) -> None:
+        """``products:list`` is untouched: it names Products and nothing else."""
+        http, product, _ = _vendor_selling_one_product(stock=12)
+
+        screen = page_body(http.get(reverse("products:list")).content.decode())
+
+        assert product.name in screen
+        assert "Disponible:" not in screen
+        assert "Existencia:" not in screen
 
 
 class TestAddItemAndCart:

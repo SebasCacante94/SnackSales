@@ -14,6 +14,13 @@
     <div class="flex-1 min-w-0">
       <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
       <p class="text-sm text-gray-500">{{ row.price|money }}</p>
+      {# Informational only (S10): a controlled Product shows its balance, #}
+      {# zero reads "Agotado", and an uncontrolled one shows no number at   #}
+      {# all because the system does not know its stock. The label and the  #}
+      {# classification live in the inventory presentation layer.          #}
+      {% if row.availability %}
+      <p class="text-xs {% if row.availability.is_out_of_stock %}font-semibold text-red-600{% else %}text-gray-600{% endif %}">{{ row.availability.product_label }}</p>
+      {% endif %}
       {% if row.in_cart %}
       {# No quantity here on purpose: this list is not re-rendered by cart  #}
       {# updates, so a number would go stale - the cart line below is the  #}
@@ -27,6 +34,8 @@
     {# typed in the cart. ``queue all`` makes HTMX keep every tap of a      #}
     {# rapid burst - its default queue keeps only the last one - and the    #}
     {# row survives a cart update, so a queued tap is never dropped.        #}
+    {# At zero the control is disabled visually only: availability is       #}
+    {# information, and the confirmation remains the authority.             #}
     <form hx-post="{% url 'sales:add_item' %}"
           hx-target="#cart"
           hx-swap="innerHTML"
@@ -34,7 +43,8 @@
       {% csrf_token %}
       <input type="hidden" name="product" value="{{ row.product.pk }}">
       <input type="hidden" name="delta" value="1">
-      <button type="submit" class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700">+ Agregar</button>
+      <button type="submit"{% if row.availability.is_out_of_stock %} disabled{% endif %}
+              class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">+ Agregar</button>
     </form>
   </div>
   {% empty %}

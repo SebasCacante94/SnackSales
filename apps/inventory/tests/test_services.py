@@ -91,6 +91,7 @@ from apps.inventory.services import (
     StockState,
     activate_stock_control,
     adjust_stock_for_sale_modification,
+    available_balances,
     check_stock_consistency,
     deactivate_stock_control,
     deduct_stock_for_sale,
@@ -662,6 +663,67 @@ class TestControlActiveState:
         deactivate_stock_control(product, actor=actor)
         activate_stock_control(product, count=6, actor=actor)
         assert is_control_active(product) is True
+
+
+@pytest.mark.django_db
+class TestAvailableBalances:
+    """The informational availability read the Vendor sale flow consumes (S10).
+
+    It answers one question for a whole Product set in one statement: which
+    Products have a *known* balance, and how many units. A Product without
+    active control is absent - never mapped to zero - exactly as Existencias
+    renders "Sin control" rather than an invented number.
+    """
+
+    def test_when_products_are_controlled_should_return_their_balances(self) -> None:
+        """Each controlled Product appears with the units the ledger holds."""
+        actor = _administrator()
+        papas = ProductFactory(name="Papas Limón")
+        gaseosa = ProductFactory(name="Gaseosa 400ml")
+        activate_stock_control(papas, count=12, actor=actor)
+        activate_stock_control(gaseosa, count=3, actor=actor)
+
+        assert available_balances([papas, gaseosa]) == {papas.pk: 12, gaseosa.pk: 3}
+
+    def test_when_control_is_inactive_should_omit_the_frozen_balance(self) -> None:
+        """A frozen balance is unknown stock, not a number to display."""
+        actor = _administrator()
+        frozen = ProductFactory(name="Papas Retiradas")
+        activate_stock_control(frozen, count=7, actor=actor)
+        deactivate_stock_control(frozen, actor=actor)
+
+        assert available_balances([frozen]) == {}
+
+    def test_when_a_control_never_existed_should_omit_the_product(self) -> None:
+        """A Product nobody counted has no stock figure at all."""
+        assert available_balances([ProductFactory()]) == {}
+
+    def test_when_a_controlled_product_is_empty_should_report_zero(self) -> None:
+        """Zero stays a real balance: presence in the map is what "controlled" means."""
+        product = ProductFactory()
+        activate_stock_control(product, count=0, actor=_administrator())
+
+        assert available_balances([product]) == {product.pk: 0}
+
+    def test_when_measured_should_cost_one_statement_for_the_whole_set(self) -> None:
+        """The read is one query regardless of how many Products are asked about."""
+        actor = _administrator()
+        products = [ProductFactory() for _ in range(5)]
+        for product in products:
+            activate_stock_control(product, count=4, actor=actor)
+
+        with CaptureQueriesContext(connection) as queries:
+            balances = available_balances(products)
+
+        assert balances == {product.pk: 4 for product in products}
+        assert len(queries) == 1
+
+    def test_when_the_set_is_empty_should_not_query(self) -> None:
+        """No Products means no read, so an empty listing pays nothing."""
+        with CaptureQueriesContext(connection) as queries:
+            assert available_balances([]) == {}
+
+        assert len(queries) == 0
 
 
 @pytest.mark.django_db

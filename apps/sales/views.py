@@ -44,6 +44,9 @@ from apps.accounts.permissions import (
 )
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
+from apps.inventory.exceptions import InsufficientStockError
+from apps.inventory.presentation import VendorAvailability, vendor_availability
+from apps.inventory.services import available_balances
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
     is_product_available_for_client,
@@ -272,11 +275,36 @@ class _CartLineView(TypedDict):
     seq: int
 
 
+class _CartLineDisplayView(_CartLineView):
+    """A cart line plus the informational stock figures (S10).
+
+    ``availability`` is the balance the inventory read returned together with
+    the units still addable to *this* line, or None for a Product not under
+    active control (the screen then shows no number at all). It is never a
+    reservation and never rewrites ``quantity``.
+    """
+
+    availability: VendorAvailability | None
+
+
 class _CartSummaryView(TypedDict):
     """A display-ready summary of the in-progress sale cart."""
 
     client: Client
     lines: list[_CartLineView]
+    total: int
+    unavailable: list[Product]
+
+
+class _CartDisplaySummaryView(TypedDict):
+    """A cart summary carrying the informational stock figures.
+
+    Rendered by the surfaces that actually draw the cart; the summaries built
+    for validation (the confirmation) never pay the inventory read.
+    """
+
+    client: Client
+    lines: list[_CartLineDisplayView]
     total: int
     unavailable: list[Product]
 
@@ -548,6 +576,25 @@ def _foreign_cart_response(request: HttpRequest) -> HttpResponse:
     return redirect("sales:create")
 
 
+def _selected_client(request: HttpRequest) -> Client | None:
+    """Return the Client selected in the session cart, or None.
+
+    The one place every cart surface reads the selected Client, so the
+    "unreadable or vanished Client clears the cart" rule is written once. A
+    missing cart, a missing selection and a value that no longer resolves all
+    read as "no Client selected", and the two latter clear the cart because
+    there is nothing left to sell.
+    """
+    cart = _get_cart(request)
+    if not cart or not cart.get("client_id"):
+        return None
+    try:
+        return Client.objects.get(pk=cart["client_id"])
+    except (Client.DoesNotExist, ValueError):
+        _clear_cart(request)
+        return None
+
+
 def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     """Build a display-ready summary of the session cart.
 
@@ -559,17 +606,17 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     sequence - never a price resolution or an availability decision. The
     authoritative price is frozen by ``register_sale`` at confirmation time.
 
+    It deliberately carries no stock figures: this summary also serves the
+    confirmation, which renders nothing, and only the surfaces that draw the
+    cart pay the inventory read (see :func:`_cart_for_display`).
+
     Returns:
         A summary dict or None when there is no cart or no selected Client.
     """
-    cart = _get_cart(request)
-    if not cart or not cart.get("client_id"):
+    client = _selected_client(request)
+    if client is None:
         return None
-    try:
-        client = Client.objects.get(pk=cart["client_id"])
-    except (Client.DoesNotExist, ValueError):
-        _clear_cart(request)
-        return None
+    cart = _get_cart(request) or {}
     summary = sale_cart_summary_for(client, cart.get("items", {}))
     lines = [
         _CartLineView(
@@ -584,6 +631,36 @@ def _cart_summary(request: HttpRequest) -> _CartSummaryView | None:
     return {
         "client": client,
         "lines": lines,
+        "total": summary["total"],
+        "unavailable": summary["unavailable"],
+    }
+
+
+def _cart_for_display(summary: _CartSummaryView) -> _CartDisplaySummaryView:
+    """Attach the informational stock figures to a cart about to be rendered.
+
+    One inventory read for the whole cart (S10), never one per line: the
+    product the line shows and the units it can still take both come from
+    this snapshot, so no client-side arithmetic and no optimistic decrement
+    exist. A Product absent from the map is uncontrolled, so its line shows
+    no figure at all instead of an invented zero.
+    """
+    balances = available_balances(line["product"] for line in summary["lines"])
+    return {
+        "client": summary["client"],
+        "lines": [
+            _CartLineDisplayView(
+                product=line["product"],
+                quantity=line["quantity"],
+                unit_price=line["unit_price"],
+                subtotal=line["subtotal"],
+                seq=line["seq"],
+                availability=vendor_availability(
+                    balances.get(line["product"].pk), line["quantity"]
+                ),
+            )
+            for line in summary["lines"]
+        ],
         "total": summary["total"],
         "unavailable": summary["unavailable"],
     }
@@ -784,9 +861,11 @@ def _render_cart(
     the fragment cannot render a cart whose reference disagrees with what it
     displays. ``status`` exists for the one caller answering an invalid form,
     which has to keep the screen it already has rather than report success.
+    This is also where the informational stock figures are attached, so the
+    inventory read follows the render and a validation summary pays nothing.
     """
     context: dict[str, Any] = {
-        "summary": summary,
+        "summary": _cart_for_display(summary),
         "price_differences": _sync_price_reference(request, summary),
     }
     if form is not None:
@@ -795,11 +874,19 @@ def _render_cart(
 
 
 class _ProductRowView(TypedDict):
-    """A sellable Product with its resolved price and current cart state."""
+    """A sellable Product with its resolved price and current cart state.
+
+    ``availability`` is the informational stock figures of a Product under
+    active control (S10), or None when the system has no known stock to show.
+    The row renders its label ("Disponible: N", "Agotado" at zero) and
+    disables adding at zero; the classification lives in the presentation
+    layer, never in the template.
+    """
 
     product: Product
     price: int
     in_cart: int | None
+    availability: VendorAvailability | None
 
 
 def _product_rows(
@@ -811,16 +898,22 @@ def _product_rows(
 
     Delegates availability and price resolution to the pricing service
     (``listing_for_client``) and joins the session cart's quantities so the
-    template renders each row's state without template-side lookups.
+    template renders each row's state without template-side lookups. The
+    stock figures come from one inventory read for the whole listing (S10),
+    never one per Product: a Product absent from that map is not under
+    active control, so its row shows no availability figure.
     """
     cart = in_cart or {}
+    listing = listing_for_client(client, search=search)
+    balances = available_balances(product for product, _ in listing)
     return [
         {
             "product": product,
             "price": price,
             "in_cart": cart.get(str(product.pk)),
+            "availability": vendor_availability(balances.get(product.pk)),
         }
-        for product, price in listing_for_client(client, search=search)
+        for product, price in listing
     ]
 
 
@@ -963,7 +1056,7 @@ class VendorSaleCreateView(View):
         cart = _get_cart(request) or {}
         items = cart.get("items", {})
         return {
-            "summary": summary,
+            "summary": _cart_for_display(summary),
             "product_form": ProductSearchForm(),
             "products": _product_rows(summary["client"], items),
             "price_differences": _sync_price_reference(request, summary),
@@ -1093,7 +1186,7 @@ class VendorSelectClientView(View):
         cart = _get_cart(request) or {}
         items = cart.get("items", {})
         return {
-            "summary": summary,
+            "summary": _cart_for_display(summary),
             "product_form": ProductSearchForm(),
             "products": _product_rows(summary["client"], items),
             "price_differences": _sync_price_reference(request, summary),
@@ -1115,11 +1208,15 @@ class VendorProductListView(View):
         The list is built from the cart, so the cart's owner is verified
         first: a foreign cart is dropped and answered with the notice instead
         of another Vendor's products and prices.
+
+        Only the selected Client and the cart's quantities are read here, not
+        the whole display summary: this fragment draws no cart, so it must
+        not pay the cart's inventory read (S10).
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
-        summary = _cart_summary(request)
-        if summary is None:
+        client = _selected_client(request)
+        if client is None:
             raise Http404("No hay cliente seleccionado para la venta.")
         form = ProductSearchForm(request.GET)
         query = ""
@@ -1130,10 +1227,7 @@ class VendorProductListView(View):
         return render(
             request,
             "sales/partials/product_list.html",
-            {
-                "summary": summary,
-                "products": _product_rows(summary["client"], items, search=query),
-            },
+            {"products": _product_rows(client, items, search=query)},
         )
 
 
@@ -1401,7 +1495,13 @@ class VendorConfirmSaleView(View):
             )
             _clear_cart(request)
             return redirect("sales:create")
-        except InactiveProductForSaleError as exc:
+        except (InactiveProductForSaleError, InsufficientStockError) as exc:
+            # Both sentences are the domain's own and already explain the
+            # problem precisely: the Product that can no longer be sold, or
+            # every deficient Product with its requested, available and
+            # missing units. Availability in the catalog and the cart is
+            # informational (BR-033), so the rejection is shown verbatim -
+            # this is the authoritative check, never the number on screen.
             messages.error(request, str(exc))
             return redirect("sales:create")
         except SaleNotOwnedByVendorError:

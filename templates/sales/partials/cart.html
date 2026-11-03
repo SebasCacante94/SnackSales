@@ -1,4 +1,4 @@
-{% load money %}
+{% load money units %}
 <div class="mb-24">
   {% if form and form.errors %}
   <div class="mb-4">
@@ -41,6 +41,12 @@
         <div class="flex-1 min-w-0">
           <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
           <p class="text-sm text-gray-500">{{ line.quantity }} x {{ line.unit_price|money }}</p>
+          {# Two distinct figures, both from the last server read (S10): the  #}
+          {# physical existence and what this very line can still take. An    #}
+          {# uncontrolled Product shows neither, because no balance is known. #}
+          {% if line.availability %}
+          <p class="text-sm text-gray-600">Existencia: {{ line.availability.balance|units }} &middot; {{ line.availability.line_label }}</p>
+          {% endif %}
           <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
         </div>
         <form hx-post="{% url 'sales:remove_item' line.product.pk %}"

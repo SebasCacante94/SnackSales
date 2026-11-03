@@ -24,6 +24,15 @@ The sidebar badge's shape lives here too: it is the count ``alert_count``
 computed plus the sentence assistive technology receives, so the shell never
 composes the pluralization the screen is responsible for.
 
+The Vendor availability figures live here as well, next to the unit
+formatter they use: the sale flow's product row shows the balance the
+inventory read returned, and its cart line shows that same balance next to
+the units still addable to *that* line. The second figure is the one
+derivation this module owns for that surface - ``max(0, balance - quantity
+already in the line)`` - and the labels are composed here too, so the
+template never does arithmetic or re-translates a state, and a line already
+above the balance can never render a negative figure.
+
 Nothing here decides anything: the state comes from the ``stock_state``
 annotation (``apps/inventory/services.py`` is the authority), and a row
 only translates it into what a screen can render.
@@ -43,7 +52,7 @@ from django.urls import reverse
 from apps.accounts.models import User
 from apps.inventory.forms import StockBatchCountForm, batch_count_field_name
 from apps.inventory.models import CountOutcome, StockMovement
-from apps.inventory.services import CountResult, StockState
+from apps.inventory.services import CountResult, StockState, stock_state
 from apps.products.models import Product
 from apps.sales.access import can_view_sale
 
@@ -90,6 +99,87 @@ def format_signed_units(value: int) -> str:
     if value > 0:
         return f"+{format_units(value)}"
     return format_units(value)
+
+
+@dataclass(frozen=True, slots=True)
+class VendorAvailability:
+    """The informational stock figures a Vendor sees in the sale flow (S10).
+
+    Both figures are computed here, once, and the screen renders the labels
+    verbatim - no template compares a quantity or re-translates a state. The
+    product row shows the balance ("Disponible: N", or "Agotado" at zero);
+    the cart line shows the same balance next to what *that* line can still
+    take. Nothing is reserved: the figures are the last read, the line may
+    exceed the balance, and the confirmation remains the authority.
+
+    Attributes:
+        balance: The Product's physical balance, in whole units.
+        addable: The units this cart line can still take,
+            ``max(0, balance - quantity already in the line)``.
+    """
+
+    balance: int
+    addable: int
+
+    @property
+    def is_out_of_stock(self) -> bool:
+        """Whether the shelf is empty, which disables adding visually.
+
+        Asks the domain's single classification instead of comparing the
+        quantity to zero again. This read carries no minimum (the Vendor
+        needs only "there is"/"there is not"), so a controlled balance can
+        only classify ``out_of_stock`` or ``normal``.
+        """
+        return (
+            stock_state(self.balance, None, is_control_active=True)
+            is StockState.OUT_OF_STOCK
+        )
+
+    @property
+    def product_label(self) -> str:
+        """The product row's figure: ``Disponible: 1.250`` or ``Agotado``."""
+        if self.is_out_of_stock:
+            return "Agotado"
+        return f"Disponible: {format_units(self.balance)}"
+
+    @property
+    def line_label(self) -> str:
+        """The cart line's second figure, next to the physical existence.
+
+        A zero balance reads ``Agotado``; a line that already holds the
+        whole balance (or exceeds it) reads ``Sin unidades adicionales``
+        rather than a zero, so the Vendor sees that nothing more fits
+        without the quantity being rewritten; otherwise it names the units
+        still addable.
+        """
+        if self.is_out_of_stock:
+            return "Agotado"
+        if self.addable == 0:
+            return "Sin unidades adicionales"
+        return f"Disponible para esta línea: {format_units(self.addable)}"
+
+
+def vendor_availability(
+    balance: int | None, in_line: int = 0
+) -> VendorAvailability | None:
+    """Build the Vendor availability of one Product, or None when unknown.
+
+    Args:
+        balance: The balance from
+            :func:`apps.inventory.services.available_balances`, or None when
+            the Product is not under active control - in which case there is
+            no figure to show at all.
+        in_line: The quantity already held by the cart line, zero for a
+            product row.
+
+    Returns:
+        The render-ready availability, or None for an uncontrolled Product.
+    """
+    if balance is None:
+        return None
+    # A display derivation, never a reservation: a line at or above the
+    # balance can still take 0 units, and its quantity is never rewritten.
+    return VendorAvailability(balance=balance, addable=max(0, balance - in_line))
 
 
 @dataclass(frozen=True, slots=True)
