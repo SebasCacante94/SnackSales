@@ -24,6 +24,15 @@ from apps.sales.exporting import (
 )
 from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleItem
 
+#: The two sentences are re-exported from :mod:`core.date_range` so the
+#: existing callers and tests keep importing them from this module; the rule
+#: itself is shared with the audit and inventory screens.
+from core.date_range import (  # noqa: F401  (re-exported for existing callers)
+    FUTURE_DATE_ERROR,
+    INVERTED_RANGE_ERROR,
+    add_date_range_errors,
+)
+
 
 class ClientSearchForm(forms.Form):
     """Form for the Vendor flow's client search box.
@@ -311,19 +320,6 @@ class CancelSaleForm(forms.Form):
         return cleaned
 
 
-#: The one wording for a reversed range. Both surfaces that take a sales date
-#: repeat it verbatim in their own markup - a template cannot import a constant
-#: - and ``test_export_modal.py`` asserts the two render this same string, so
-#: the visible message and the request the server refuses can never drift apart.
-INVERTED_RANGE_ERROR = "La fecha inicial no puede ser posterior a la fecha final."
-
-#: The one wording for a date past today, shared by the same two surfaces for
-#: the same reason: a sale cannot exist in the future, so neither may the range
-#: offered to describe one. The picker's ``max`` bound is the front of this
-#: rule; ``clean`` below is what a request that ignored the bound still meets.
-FUTURE_DATE_ERROR = "La fecha no puede ser posterior a hoy."
-
-
 class SalesFilterForm(forms.Form):
     """Filter form for the Administrator's sales list.
 
@@ -401,7 +397,7 @@ class SalesFilterForm(forms.Form):
         self.fields["date_to"].widget.attrs[":min"] = "dateFrom"
 
     def clean(self) -> dict[str, Any]:
-        """Apply the two date rules every sales filter shares.
+        """Apply the shared date-range rule to the two bounds.
 
         No date may be later than today, and the range may not run backwards.
         Each complaint is attached to the field the user has to fix, which is
@@ -415,15 +411,11 @@ class SalesFilterForm(forms.Form):
         second copy to fall behind.
         """
         cleaned = super().clean() or {}
-        today = timezone.localdate()
-        date_from = cleaned.get("date_from")
-        date_to = cleaned.get("date_to")
-        if date_from and date_from > today:
-            self.add_error("date_from", FUTURE_DATE_ERROR)
-        if date_to and date_to > today:
-            self.add_error("date_to", FUTURE_DATE_ERROR)
-        if date_from and date_to and date_from > date_to:
-            self.add_error("date_from", INVERTED_RANGE_ERROR)
+        add_date_range_errors(
+            self,
+            date_from=cleaned.get("date_from"),
+            date_to=cleaned.get("date_to"),
+        )
         return cleaned
 
 

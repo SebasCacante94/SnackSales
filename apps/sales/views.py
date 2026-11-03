@@ -50,6 +50,7 @@ from apps.pricing.services import (
     listing_for_client,
 )
 from apps.products.models import Product
+from apps.sales.access import can_view_sale
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
@@ -1451,7 +1452,7 @@ def _load_sale_for_actor(
         sale = queryset.get(pk=pk)
     except Sale.DoesNotExist:
         raise Http404("No se encontró la venta.") from None
-    if sale.vendor_id != user.pk and not has_permission(user, "sales.view_all"):
+    if not can_view_sale(user, sale):
         raise Http404("No se encontró la venta.")
     return sale
 

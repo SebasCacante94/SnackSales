@@ -19,12 +19,27 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django import forms
+from django.utils import timezone
+
+from apps.inventory.models import StockMovement
+
+#: The two sentences are re-exported from :mod:`core.date_range` so the
+#: inventory tests can keep importing them from here; the rule itself is
+#: shared with the sales and audit screens.
+from core.date_range import (  # noqa: F401  (re-exported for existing callers)
+    FUTURE_DATE_ERROR,
+    INVERTED_RANGE_ERROR,
+    add_date_range_errors,
+)
 
 if TYPE_CHECKING:
     from apps.products.models import Product
 
 _FIELD_CLASS = "w-32 rounded border border-gray-300 px-3 py-2 text-sm"
 _NOTE_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
+_FILTER_INPUT_CLASS = (
+    "mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+)
 
 #: Prefix of the per-Product form field of the batch count. One field per
 #: Product is both what the screen renders and what makes a repeated product
@@ -195,6 +210,104 @@ class StockCorrectionForm(forms.Form):
             attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Qué se encontró"}
         ),
     )
+
+
+#: The movement kinds the filter may name, plus the neutral "all" option. The
+#: eight values come from the model's closed vocabulary, so the screen can
+#: never invent a ninth kind such as a cancellation.
+MOVEMENT_KIND_CHOICES: list[tuple[str, str]] = [
+    ("", "Todos"),
+    *StockMovement.Kind.choices,
+]
+
+
+class MovementFilterForm(forms.Form):
+    """Filters for Movimientos and the per-product history.
+
+    Product search, movement kind and the date range the two read-only ledger
+    surfaces share. The product search is a case-insensitive substring over
+    the Product's name and code, exactly like Existencias; the history page
+    reuses this form with the product field removed, because the page itself
+    names the one Product it reads.
+
+    The date rules are the ones the sales and audit screens already state:
+    nothing after today, and a range that does not run backwards. The pickers
+    carry the same ceiling and live floor; ``clean`` is the server-side half
+    of those rules, and a crafted request still meets it. Empty bounds mean
+    "no bound", so an open-ended range is a legitimate query - the default
+    current-month window is applied by the view, not here.
+    """
+
+    q = forms.CharField(
+        required=False,
+        label="Producto",
+        max_length=100,
+        widget=forms.TextInput(
+            attrs={
+                "class": _FILTER_INPUT_CLASS,
+                "placeholder": "Por nombre o código",
+                "autocomplete": "off",
+            }
+        ),
+    )
+    kind = forms.ChoiceField(
+        required=False,
+        label="Tipo",
+        choices=MOVEMENT_KIND_CHOICES,
+        widget=forms.Select(attrs={"class": _FILTER_INPUT_CLASS}),
+    )
+    date_from = forms.DateField(
+        required=False,
+        label="Desde",
+        widget=forms.DateInput(attrs={"type": "date", "class": _FILTER_INPUT_CLASS}),
+    )
+    date_to = forms.DateField(
+        required=False,
+        label="Hasta",
+        widget=forms.DateInput(attrs={"type": "date", "class": _FILTER_INPUT_CLASS}),
+    )
+
+    def __init__(
+        self, *args: Any, include_product_search: bool = True, **kwargs: Any
+    ) -> None:
+        """Cap both pickers at today and bind the end's floor to the start.
+
+        Args:
+            *args: The positional arguments Django forms accept (data, files).
+            include_product_search: Whether the product search field is part
+                of this form. The history page passes False because its
+                Product is fixed by the URL and a second name filter would
+                only repeat the header.
+            **kwargs: The keyword arguments Django forms accept.
+
+        The ``max`` bound is a day ceiling computed per instance, never a
+        frozen string, so it follows the business date. The ``:min`` binding
+        names the template's Alpine scope, which is where the widgets are
+        rendered - the same picker contract the sales and audit lists use.
+        """
+        super().__init__(*args, **kwargs)
+        if not include_product_search:
+            self.fields.pop("q", None)
+        today = timezone.localdate().isoformat()
+        for name in ("date_from", "date_to"):
+            self.fields[name].widget.attrs["max"] = today
+        self.fields["date_to"].widget.attrs[":min"] = "dateFrom"
+
+    def clean(self) -> dict[str, Any]:
+        """Apply the shared date-range rules to the two bounds.
+
+        Each complaint is attached to the field the user has to fix, which is
+        what keeps "the error shows next to the field" true for the inline
+        rendering. The checks are keyed on presence, not on ``required``: an
+        open-ended range is a legitimate query here.
+        """
+        cleaned = super().clean() or {}
+        add_date_range_errors(
+            self,
+            date_from=cleaned.get("date_from"),
+            date_to=cleaned.get("date_to"),
+        )
+        return cleaned
 
 
 class StockBatchCountForm(forms.Form):

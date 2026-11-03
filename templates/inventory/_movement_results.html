@@ -1,0 +1,138 @@
+{% load units %}
+
+{% comment %}
+  The results region of both read-only ledger surfaces: the movement table,
+  its numbered pagination and its two empty shapes.
+
+  It is included by movements.html and history.html, which are full shell
+  pages. An HTMX filter interaction answers with the same full page and
+  extracts this region client-side (``hx-select="#movement-results"``), so
+  there is no bare-fragment endpoint and no query is paid twice.
+
+  No row action, no editing control and no total live here: the ledger is a
+  list of facts. The Sale reference is a link only when the view already
+  decided this viewer could open that Sale; otherwise it is plain text. The
+  note is visually truncated, carries its full text in ``title`` and is
+  focusable, so hover and keyboard both reach the whole sentence.
+{% endcomment %}
+
+<section id="movement-results" aria-live="polite" class="space-y-4">
+  {% if rows %}
+    <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+      <table class="min-w-full text-sm">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+            <th scope="col" class="px-3 py-2 font-semibold">Fecha y hora</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Tipo</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Cambio</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Saldo resultante</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Referencia</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Autor</th>
+            <th scope="col" class="px-3 py-2 font-semibold">Nota</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr class="border-b border-gray-100 last:border-0">
+              <td class="px-3 py-2 whitespace-nowrap text-gray-700">
+                {{ row.movement.created_at|date:"d/m/Y H:i" }}
+              </td>
+              <td class="px-3 py-2 text-gray-900">
+                <span class="font-medium">{{ row.movement.product.name }}</span>
+                {% if row.movement.product.code %}
+                  <span class="block text-xs text-gray-500">{{ row.movement.product.code }}</span>
+                {% endif %}
+              </td>
+              <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.kind_label }}</td>
+              <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.movement.delta|signed_units }}</td>
+              <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.movement.balance_after|units }}</td>
+              <td class="px-3 py-2 whitespace-nowrap text-gray-700">
+                {% if row.sale_label %}
+                  {% if row.sale_url %}
+                    <a href="{{ row.sale_url }}" class="text-blue-600 hover:underline">{{ row.sale_label }}</a>
+                  {% else %}
+                    {{ row.sale_label }}
+                  {% endif %}
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td class="px-3 py-2 text-gray-700">
+                {% if row.author %}{{ row.author }}{% else %}—{% endif %}
+              </td>
+              <td class="px-3 py-2 text-gray-700 align-top">
+                {% if row.movement.note %}
+                  <span title="{{ row.movement.note }}"
+                        tabindex="0"
+                        class="block max-w-[18rem] truncate">{{ row.movement.note }}</span>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if page_obj.paginator.num_pages > 1 %}
+      <nav aria-label="Paginación" class="flex items-center justify-between">
+        {% if previous_url %}
+          <a href="{{ previous_url }}"
+             hx-get="{{ previous_url }}"
+             hx-target="#movement-results"
+             hx-select="#movement-results"
+             hx-swap="outerHTML"
+             hx-push-url="true"
+             class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Anterior
+          </a>
+        {% else %}
+          <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+        {% endif %}
+
+        <div class="flex items-center gap-1">
+          {% for link in page_links %}
+            {% if link.is_ellipsis %}
+              <span class="px-2 text-gray-400">...</span>
+            {% elif link.is_current %}
+              <span aria-current="page"
+                    class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
+            {% else %}
+              <a href="{{ link.href }}"
+                 hx-get="{{ link.href }}"
+                 hx-target="#movement-results"
+                 hx-select="#movement-results"
+                 hx-swap="outerHTML"
+                 hx-push-url="true"
+                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
+            {% endif %}
+          {% endfor %}
+        </div>
+
+        {% if next_url %}
+          <a href="{{ next_url }}"
+             hx-get="{{ next_url }}"
+             hx-target="#movement-results"
+             hx-select="#movement-results"
+             hx-swap="outerHTML"
+             hx-push-url="true"
+             class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Siguiente
+          </a>
+        {% else %}
+          <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+        {% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <div id="movement-empty-state" class="rounded-lg border border-dashed border-gray-300 bg-white p-12 text-center">
+      <p class="text-gray-600">{{ empty_message }}</p>
+      <a href="{{ clear_url }}"
+         class="mt-4 inline-block rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+        Limpiar filtros
+      </a>
+    </div>
+  {% endif %}
+</section>

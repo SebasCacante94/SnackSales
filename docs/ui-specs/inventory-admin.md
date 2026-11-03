@@ -489,13 +489,17 @@ Page title: **Movimientos**. Read-only: no editing, no deleting, no row actions.
   balance to sum on screen.
 
 **Sale reference and the real access contract.** The reference is rendered as a
-link to `sales:detail` only when that viewer would actually reach the Sale:
-`sales.view_all`, **or** the movement's Sale belongs to the viewer and they hold
-`sales.view_own`. `sales:detail` is gated by
+link to `sales:admin_sale_detail` only when that viewer would actually reach the
+Sale: `sales.view_all`, **or** the movement's Sale belongs to the viewer and
+they hold `sales.view_own`. `sales:admin_sale_detail` is gated by
 `require_any_catalog_permission("sales.view_own", "sales.view_all")` and
 `_load_sale_for_actor` answers a non-owner without `sales.view_all` with **404**
-(not 403), so the rule is per Sale, not per codename. In every other case the
-Sale number is plain text. A link that would 404 is never rendered.
+(not 403), so the rule is per Sale, not per codename. The Vendor-only
+`sales:detail` route is not the target: it requires `sales.view_own`, so it
+would deny an Administrator holding only `sales.view_all`. In every other case
+the Sale number is plain text. A link that would 404 is never rendered. The
+rule lives once in `apps/sales/access.py` (`can_view_sale`), which the shared
+detail load and the inventory presentation both consult.
 
 ### Movement kinds and which surface creates them
 
@@ -521,6 +525,31 @@ The Movimientos page filtered by one product and restricted to it: same columns,
 same filters minus the product selector, plus a header naming the product and
 its current balance/state when control is active. Reached from a row's
 **Historial** action; it is a page, not a panel.
+
+- *(Dated amendment 2026-11, ticket 08 of `.scratch/inventory-admin-ui`: the
+  shipped surfaces are `inventory:movements` (`/inventario/movimientos/`) and
+  `inventory:history` (`/inventario/<product>/historial/`), both read-only and
+  gated on `inventory.view`. Movimientos renders the eight real kinds with
+  their model labels (including `sale_return` and `receipt`, whose creating
+  screens stay out of v1), the signed delta, the resulting balance, the Sale
+  receipt number, the author's full name and the note; the note is visually
+  truncated with its full text in `title` on a focusable element. Filters are
+  product name/code, kind and the current-month date range with the Sales and
+  Auditoría rules and wording; the bare URL is the current month and the two
+  empty date keys mean the whole history. Ordering is `created_at DESC,
+  seq DESC, id DESC`; Historial orders by `seq DESC` alone, because one
+  Product's sequence is exact. The Sale reference links to
+  `sales:admin_sale_detail` only when the viewer holds `sales.view_all`, or
+  owns the Sale and holds `sales.view_own`; otherwise it is plain text, so no
+  link ever lands on a 404. The shared detail route is the one whose
+  `_load_sale_for_actor` gate matches that rule; the Vendor-only
+  `sales:detail` would deny an Administrator holding `sales.view_all` and is
+  therefore not the route this screen can link to. Empty values render `—`;
+  the history header shows the Product's balance and state only while its
+  control is active, and says `Sin control` otherwise. There are no totals,
+  counters, row actions or edit/delete controls. Both pages pay one count
+  plus one page with `select_related("product", "sale", "sale__receipt",
+  "actor")`, plus the fixed shell reads.)*
 
 ## Alerts
 
@@ -764,10 +793,14 @@ the remaining tickets.
    Configurar minimum expansion (`inventory:configure`), the Entrada, Merma
    and Corrección expansions (`inventory:entry`, `inventory:loss`,
    `inventory:correction`), the individual count page (`inventory:count`)
-   with its per-user draft contract, and the Conteo masivo shelf walk
-   (`inventory:batch_count`) with its per-user batch draft. Movimientos,
-   Activar control, Desactivar control, Historial and the integrity verdict
-   are still pending. This is a new surface, not an Admin-to-shell migration.
+   with its per-user draft contract, the Conteo masivo shelf walk
+   (`inventory:batch_count`) with its per-user batch draft, the control
+   lifecycle (`inventory:activate` and `inventory:deactivate`), the
+   per-product integrity verdict (`inventory:integrity`) with its audited
+   repair (`inventory:repair`), and the read-only ledger
+   (`inventory:movements` and `inventory:history`). The sidebar badge, the
+   dashboard section and Vendor availability are still pending. This is a new
+   surface, not an Admin-to-shell migration.
 
 **Already backed by shipped domain code (buildable as soon as the screens are
 authorized):** activation with an initial count and deactivation; entries with a

@@ -46,18 +46,29 @@
           Existencia física de cada producto, con su estado y su último movimiento.
         </p>
       </div>
-      {% if can_adjust %}
+      <div class="flex flex-wrap gap-2">
+        {% if can_adjust %}
+          {% comment %}
+            The shelf walk is a page, not a row action: it lists every Product
+            and is the one place where several counts share an operation key.
+            Its trigger is offered only to a viewer who can complete it; the
+            page and its POST re-check both permissions.
+          {% endcomment %}
+          <a href="{% url 'inventory:batch_count' %}{{ list_query }}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Conteo masivo
+          </a>
+        {% endif %}
         {% comment %}
-          The shelf walk is a page, not a row action: it lists every Product
-          and is the one place where several counts share an operation key.
-          Its trigger is offered only to a viewer who can complete it; the
-          page and its POST re-check both permissions.
+          The ledger itself is readable by every inventory.view holder, so this
+          link is not behind an operation codename. The row's own Historial
+          action is the per-product entrance to the same ledger.
         {% endcomment %}
-        <a href="{% url 'inventory:batch_count' %}{{ list_query }}"
+        <a href="{% url 'inventory:movements' %}"
            class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-          Conteo masivo
+          Movimientos
         </a>
-      {% endif %}
+      </div>
     </div>
 
     {% if rows or has_active_filter %}

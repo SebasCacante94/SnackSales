@@ -131,6 +131,15 @@
                           Conteo
                         </a>
                       {% endif %}
+                      {% comment %}
+                        Historial is readable by every inventory.view holder
+                        and stays available for an uncontrolled row: a frozen
+                        generation's movements are still facts (ticket 08).
+                      {% endcomment %}
+                      <a href="{% url 'inventory:history' row.product.pk %}"
+                         class="mr-3 text-sm font-medium text-blue-600 hover:text-blue-800">
+                        Historial
+                      </a>
                       {% if can_configure %}
                         {% comment %}
                           The control lifecycle (ticket 06): an uncontrolled

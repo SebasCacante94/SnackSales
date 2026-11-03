@@ -279,21 +279,40 @@ class TestRowRendering:
 
         assert cells[4] == "—"
 
-    def test_actions_column_should_exist_and_hold_no_control(self) -> None:
-        """The column offers nothing to a viewer without ``inventory.configure``.
+    def test_actions_column_should_offer_only_history_to_a_view_only_holder(
+        self,
+    ) -> None:
+        """A ``inventory.view`` holder is offered only the read-only ledger.
 
-        The column itself ships with ticket 01 and stays empty until an
-        operation exists; Configurar (ticket 02) is the first one and is
-        gated on its own codename, so ``inventory.view`` alone - the viewer
-        this test speaks for - is still offered no control at all.
+        The column itself ships with ticket 01; Configurar (ticket 02) and the
+        physical operations (ticket 03) are gated on their own codenames, so a
+        ``view``-only viewer is offered no operation. Historial (ticket 08) is
+        the exception by design: reading the ledger is what ``inventory.view``
+        grants, so it stays visible while every write control is absent.
         """
         administrator = cast(User, AdministratorFactory())
         _controlled(ProductFactory(name="Papas Clásicas"), 10, actor=administrator)
 
         html = _html(_admin_with("inventory.view"))
 
+        actions = _cells(_row_for(html, "Papas Clásicas"))[5]
         assert "Acciones" in page_body(html)
-        assert _cells(_row_for(html, "Papas Clásicas"))[5] == ""
+        assert "Historial" in actions
+        assert "Configurar" not in actions
+        assert "Conteo" not in actions
+        assert "Entrada" not in actions
+        assert "Activar control" not in actions
+
+    def test_uncontrolled_row_should_offer_history_to_a_view_only_holder(self) -> None:
+        """A frozen generation stays readable, but no write control is offered."""
+        ProductFactory(name="Yogur Natural")
+
+        html = _html(_admin_with("inventory.view"))
+
+        actions = _cells(_row_for(html, "Yogur Natural"))[5]
+        assert "Historial" in actions
+        assert "Activar control" not in actions
+        assert "Configurar" not in actions
 
     def test_screen_should_offer_no_confirmation_trigger(self) -> None:
         administrator = cast(User, AdministratorFactory())

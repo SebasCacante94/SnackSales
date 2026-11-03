@@ -2,9 +2,10 @@
 
 Presentation-layer form that validates the shape of a query, never a write:
 the two date rules the screen may not cross - a date after today, and a
-range that runs backwards - are validated here once, as properties of the
-query the form represents. The immutable ``AuditLog`` (ADR 0002) has no
-model form because no screen ever edits a row.
+range that runs backwards - are applied through the shared
+:mod:`core.date_range` rule, the same one the sales and inventory screens
+use. The immutable ``AuditLog`` (ADR 0002) has no model form because no
+screen ever edits a row.
 
 Ticket 02 added the date range; Ticket 03 adds the actor, module, action,
 values and text-search filters. The module and action selects are built from
@@ -26,17 +27,14 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.audit.models import AuditLog
 
-#: The one wording for a reversed range, shared verbatim with the sales
-#: surfaces: a user moving between screens never reads two translations of
-#: the same mistake. Attached to the field the user has to fix, so it
-#: renders inline next to the picker it describes.
-INVERTED_RANGE_ERROR = "La fecha inicial no puede ser posterior a la fecha final."
-
-#: The one wording for a date past today: an audit event cannot exist in the
-#: future, so neither may the range offered to describe one. The picker's
-#: ``max`` bound is the front of this rule; ``clean`` below is what a request
-#: that ignored the bound still meets.
-FUTURE_DATE_ERROR = "La fecha no puede ser posterior a hoy."
+#: The two sentences are re-exported from :mod:`core.date_range` so the
+#: existing callers and tests keep importing them from this module; the rule
+#: itself is shared with the sales and inventory screens.
+from core.date_range import (  # noqa: F401  (re-exported for existing callers)
+    FUTURE_DATE_ERROR,
+    INVERTED_RANGE_ERROR,
+    add_date_range_errors,
+)
 
 #: The single source of the module filter: the five administrator surfaces and
 #: the stored ``entity_type`` values that belong to each. There is no
@@ -198,7 +196,7 @@ class AuditFilterForm(forms.Form):
         self.fields["date_to"].widget.attrs[":min"] = "dateFrom"
 
     def clean(self) -> dict[str, Any]:
-        """Reject a date after today and a range that runs backwards.
+        """Apply the shared date-range rules to the two bounds.
 
         Each complaint is attached to the field the user has to fix, which is
         what keeps "the error shows next to the field" true for the inline
@@ -207,13 +205,9 @@ class AuditFilterForm(forms.Form):
         today" is how the default month itself works).
         """
         cleaned = super().clean() or {}
-        today = timezone.localdate()
-        date_from = cleaned.get("date_from")
-        date_to = cleaned.get("date_to")
-        if date_from and date_from > today:
-            self.add_error("date_from", FUTURE_DATE_ERROR)
-        if date_to and date_to > today:
-            self.add_error("date_to", FUTURE_DATE_ERROR)
-        if date_from and date_to and date_from > date_to:
-            self.add_error("date_from", INVERTED_RANGE_ERROR)
+        add_date_range_errors(
+            self,
+            date_from=cleaned.get("date_from"),
+            date_to=cleaned.get("date_to"),
+        )
         return cleaned

@@ -34,11 +34,14 @@ from typing import Any, cast
 from uuid import UUID
 
 from django.forms.boundfield import BoundField
+from django.urls import reverse
 
+from apps.accounts.models import User
 from apps.inventory.forms import StockBatchCountForm, batch_count_field_name
-from apps.inventory.models import CountOutcome
+from apps.inventory.models import CountOutcome, StockMovement
 from apps.inventory.services import CountResult, StockState
 from apps.products.models import Product
+from apps.sales.access import can_view_sale
 
 
 def format_units(value: int | None) -> str:
@@ -296,6 +299,85 @@ def build_batch_count_rows(
                 is_controlled=is_controlled,
                 field=form[batch_count_field_name(product.pk)],
                 result=row_result,
+            )
+        )
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class MovementRow:
+    """One line of the read-only movement ledger.
+
+    Attributes:
+        movement: The stored ``StockMovement``, with its Product, Sale and
+            author already selected by the list query.
+        kind_label: The movement kind's Spanish label, taken from the model's
+            closed vocabulary so the screen never re-translates or invents a
+            kind.
+        sale_label: The Sale's receipt number (the business identifier), the
+            Sale's own string when it has no receipt, or empty when the
+            movement carries no Sale reference.
+        sale_url: The Sale detail URL, or None when this viewer would not be
+            allowed to open that Sale. The view resolves the permission once
+            per page; the row never queries.
+        author: The actor's full name, falling back to the email when the
+            name is blank, or empty for a system/sale-derived row.
+    """
+
+    movement: StockMovement
+    kind_label: str
+    sale_label: str
+    sale_url: str | None
+    author: str
+
+
+def build_movement_rows(
+    movements: Iterable[StockMovement],
+    *,
+    viewer: User,
+    effective: set[str],
+) -> list[MovementRow]:
+    """Return one display row per ledger movement.
+
+    The queryset must select the Product, the Sale (with its Receipt) and the
+    author, so rendering a page never costs a query per row. The Sale
+    reference asks the shared :func:`apps.sales.access.can_view_sale` predicate
+    once per row, passing the permissions the page already read, so the link
+    rule cannot drift from the route's own ownership rule and still costs no
+    query per row. A link that would answer 404 is never rendered.
+
+    Args:
+        movements: The ledger rows, in the order they were read.
+        viewer: The acting User, for the ownership and active-account halves
+            of the Sale link rule.
+        effective: The viewer's effective catalog permissions, read once by
+            the view.
+
+    Returns:
+        The display rows, in that same order.
+    """
+    rows: list[MovementRow] = []
+    for movement in movements:
+        sale = movement.sale
+        sale_label = ""
+        sale_url: str | None = None
+        if sale is not None:
+            # ``getattr`` is how a missing reverse one-to-one is read without
+            # raising; with ``select_related("sale__receipt")`` this is the
+            # row already loaded, never a query.
+            receipt = getattr(sale, "receipt", None)
+            sale_label = receipt.number if receipt is not None else str(sale)
+            if can_view_sale(viewer, sale, effective=effective):
+                sale_url = reverse("sales:admin_sale_detail", args=[sale.pk])
+        actor = movement.actor
+        author = "" if actor is None else actor.get_full_name().strip() or actor.email
+        rows.append(
+            MovementRow(
+                movement=movement,
+                kind_label=movement.get_kind_display(),
+                sale_label=sale_label,
+                sale_url=sale_url,
+                author=author,
             )
         )
     return rows

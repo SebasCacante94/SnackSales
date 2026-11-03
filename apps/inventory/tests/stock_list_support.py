@@ -130,10 +130,18 @@ def _row_for(html: str, name: str) -> str:
     return rows[0]
 
 
-def _cells(row: str) -> list[str]:
-    """Return the inner HTML of each cell of one summary row, in column order."""
+def _cells(row: str, expected: int = 6) -> list[str]:
+    """Return the inner HTML of each cell of one summary row, in column order.
+
+    Args:
+        row: One ``<tr>`` slice.
+        expected: The column count the caller's table must render. The
+            Existencias list has six; the movement ledger reuses this helper
+            with eight, so the assertion stays table-specific without a
+            second parser.
+    """
     cells = [cell.strip() for cell in _CELL_RE.findall(row)]
-    assert len(cells) == 6, f"expected 6 columns, got {len(cells)}"
+    assert len(cells) == expected, f"expected {expected} columns, got {len(cells)}"
     return cells
 
 

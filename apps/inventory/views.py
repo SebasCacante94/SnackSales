@@ -67,30 +67,44 @@ reached through the shared confirmation dialog because rewriting a balance is
 deliberate. Neither incident verdict offers an action: the repair endpoint
 refuses both with ``StockLedgerCorruptError``, and the screen says the Product
 needs technical review rather than pretending the system can self-heal.
+
+The seventh is the read-only ledger (ticket 08): ``inventory:movements`` is
+the whole ``StockMovement`` list with its eight real kinds, the shared
+product/kind/date filters and the deterministic newest-first order, and
+``inventory:history`` is the same page restricted to one Product and ordered
+by that Product's own ``seq``. Neither writes anything; a Sale reference is a
+link only when the shared sale-access predicate says the viewer could open
+that Sale, so no link ever lands on a 404.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from django.contrib.auth.decorators import login_required
 from django.core import signing
-from django.core.paginator import Paginator
+from django.core.paginator import Page, Paginator
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.db.models.functions import Lower
 from django.forms import Form
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
-from apps.accounts.permissions import has_permission, require_catalog_permission
+from apps.accounts.permissions import (
+    get_effective_permissions,
+    has_permission,
+    require_catalog_permission,
+)
 from apps.inventory.exceptions import (
     InvalidMinimumLevelError,
     InvalidStockCountError,
@@ -103,6 +117,7 @@ from apps.inventory.exceptions import (
 )
 from apps.inventory.forms import (
     MinimumLevelForm,
+    MovementFilterForm,
     StockActivationForm,
     StockBatchCountForm,
     StockCorrectionForm,
@@ -118,6 +133,7 @@ from apps.inventory.models import (
 )
 from apps.inventory.presentation import (
     build_batch_count_rows,
+    build_movement_rows,
     build_stock_rows,
     format_units,
 )
@@ -146,6 +162,12 @@ from apps.products.models import Product
 
 INVENTORY_STOCKS_PERMISSION = "inventory.view"
 STOCK_LIST_PAGE_SIZE = 25
+
+#: Rows per page of the movement ledger and the per-product history. The
+#: same fixed size as the other administrator lists, with no page-size
+#: selector: one size keeps the query-string state small and the screen
+#: predictable.
+MOVEMENT_LIST_PAGE_SIZE = 25
 
 #: The panel kinds a row can open. ``configure`` is ticket 02's minimum; the
 #: other three are ticket 03's physical operations. The registry below is the
@@ -687,13 +709,22 @@ def _page_links(
     return links
 
 
-def _shell_context(request: HttpRequest) -> dict[str, Any]:
-    """The shared Application Shell context (ADR 0006)."""
+def _shell_context(
+    request: HttpRequest,
+    *,
+    page_title: str = "Existencias",
+) -> dict[str, Any]:
+    """The shared Application Shell context (ADR 0006).
+
+    The sidebar always highlights the module's one entry (``Inventario``),
+    even on its secondary pages: the shell matches ``data-nav-name`` exactly,
+    so a page that named its own URL would leave no item highlighted.
+    """
     user = cast(User, request.user)
     return {
         "sidebar_nav": sidebar_groups_for(user),
         "active_nav": "inventory:stocks",
-        "page_title": "Existencias",
+        "page_title": page_title,
     }
 
 
@@ -1830,3 +1861,385 @@ def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
             notice_state=resulting_state,
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# Movimientos and per-product history (ticket 08)
+# ---------------------------------------------------------------------------
+
+#: The accepted ``kind`` values in the query string: the model's closed enum,
+#: nothing invented. An unknown value degrades to "no kind filter", so a
+#: crafted link never 400s and the screen never invents a ninth kind.
+_MOVEMENT_KIND_VALUES: frozenset[str] = frozenset(StockMovement.Kind.values)
+
+
+def _movement_default_range() -> tuple[dt.date, dt.date]:
+    """Return the current calendar month as ``(first day, today)``.
+
+    Both bounds come from ``timezone.localdate()``, so "today" is the business
+    day in America/Bogota, never the host's - the same default the audit list
+    applies. The upper bound is today because a movement cannot exist in the
+    future anyway.
+    """
+    today = timezone.localdate()
+    return today.replace(day=1), today
+
+
+def _parse_movement_date(raw: str) -> dt.date | None:
+    """Parse an ISO date, or return None for an empty/invalid value."""
+    if not raw:
+        return None
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _movement_day_start(day: dt.date) -> dt.datetime:
+    """Return the timezone-aware first instant of ``day``.
+
+    The same bound the audit list uses, computed against the active business
+    time zone. A daytime movement outside the range is neither dropped nor
+    brought in by a timezone-boundary mixup, and the stored instant is only
+    compared, never rewritten.
+    """
+    return dt.datetime.combine(day, dt.time.min, tzinfo=timezone.get_current_timezone())
+
+
+def _movement_day_end(day: dt.date) -> dt.datetime:
+    """Return the excluded instant just past ``day``."""
+    return _movement_day_start(day + dt.timedelta(days=1))
+
+
+@dataclass(frozen=True, slots=True)
+class MovementListState:
+    """The query-string state of a movement ledger request.
+
+    Attributes:
+        q: The Product search, or "" for all Products. Always empty on the
+            per-product history, whose Product is fixed by the URL.
+        kind: A real movement kind, or "" for "Todos". An unrecognized value
+            is dropped rather than echoed back into the list's links.
+        date_from: Inclusive lower bound, or None for "no bound".
+        date_to: Upper bound, or None for "no bound"; filtered as the
+            exclusive edge just past that day, rendered inclusive.
+        dates_in_url: Whether the user supplied ``date_from``/``date_to``
+            explicitly. False means "bare URL, use the default month"; True
+            with both dates empty means "whole history".
+        page: The requested page as a string; "1" when omitted.
+    """
+
+    q: str = ""
+    kind: str = ""
+    date_from: dt.date | None = None
+    date_to: dt.date | None = None
+    dates_in_url: bool = False
+    page: str = "1"
+
+    @classmethod
+    def from_request(
+        cls, request: HttpRequest, *, include_product_search: bool = True
+    ) -> MovementListState:
+        """Build the state from a GET query dict.
+
+        The *presence* of the date keys - not their value - decides the
+        meaning of the URL: ``?date_from=&date_to=`` means "clear the range"
+        (whole history), while a bare URL keeps the current-month default.
+        ``page`` is carried only when it is a plain integer, so a crafted
+        ``?page=abc`` degrades to page 1.
+        """
+        get = request.GET
+        dates_in_url = "date_from" in get or "date_to" in get
+        if dates_in_url:
+            date_from = _parse_movement_date(get.get("date_from", ""))
+            date_to = _parse_movement_date(get.get("date_to", ""))
+        else:
+            date_from, date_to = _movement_default_range()
+        raw_kind = get.get("kind", "")
+        page = get.get("page", "1")
+        return cls(
+            q=get.get("q", "").strip() if include_product_search else "",
+            kind=raw_kind if raw_kind in _MOVEMENT_KIND_VALUES else "",
+            date_from=date_from,
+            date_to=date_to,
+            dates_in_url=dates_in_url,
+            page=page if page.isdigit() else "1",
+        )
+
+    def query(self, **overrides: Any) -> str:
+        """Render this state as a query string, substituting ``overrides``.
+
+        ``page`` is dropped when it is the default, so a fresh filter request
+        never pins a page. When the date keys were explicitly supplied they
+        are echoed even empty - that presence is the signal separating "clear
+        the range" from "no dates given". Every other dimension is echoed only
+        when it is non-default, so an empty state renders the bare URL, which
+        the view reads as the current-month default.
+        """
+        data = asdict(self)
+        data.update(overrides)
+        pairs: list[tuple[str, str]] = []
+        q = cast(str, data.get("q") or "")
+        if q:
+            pairs.append(("q", q))
+        kind = cast(str, data.get("kind") or "")
+        if kind:
+            pairs.append(("kind", kind))
+        if data.get("dates_in_url"):
+            date_from = data.get("date_from")
+            date_to = data.get("date_to")
+            pairs.append(("date_from", date_from.isoformat() if date_from else ""))
+            pairs.append(("date_to", date_to.isoformat() if date_to else ""))
+        if data.get("page") != "1":
+            pairs.append(("page", cast(str, data["page"])))
+        return urlencode(pairs)
+
+    def url(self, base: str, **overrides: Any) -> str:
+        """Render this state as an absolute URL rooted at ``base``."""
+        query = self.query(**overrides)
+        return f"{base}?{query}" if query else base
+
+
+def _movement_page_links(
+    paginator: Paginator[StockMovement],
+    current_page: int,
+    state: MovementListState,
+    base: str,
+) -> list[dict[str, Any]]:
+    """The template-ready page links, each preserving every active filter."""
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            number = int(item)
+            links.append(
+                {
+                    "number": number,
+                    "href": state.url(base, page=str(number)),
+                    "is_current": number == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
+
+
+def _filtered_movements(
+    cleaned: dict[str, Any],
+    *,
+    product: Product | None = None,
+    order: tuple[str, ...] = ("-created_at", "-seq", "-id"),
+) -> QuerySet[StockMovement]:
+    """Apply the validated filters and the deterministic ledger order.
+
+    One query fetches a page with its Product, Sale (and that Sale's Receipt)
+    and author selected, so rendering never costs a query per row. The
+    cross-product order is timestamp descending, the per-product ledger
+    sequence descending as the within-product tiebreak, and the unique
+    identifier descending as the total-order guarantee: no two rows can tie,
+    so pagination can never repeat or skip a movement. The per-product history
+    passes ``order=("-seq",)`` because there the sequence is exact by
+    construction.
+    """
+    query = StockMovement.objects.select_related(
+        "product", "sale", "sale__receipt", "actor"
+    )
+    if product is not None:
+        query = query.filter(product=product)
+    search = (cleaned.get("q") or "").strip()
+    if search:
+        query = query.filter(
+            Q(product__name__icontains=search) | Q(product__code__icontains=search)
+        )
+    if cleaned.get("kind"):
+        query = query.filter(kind=cleaned["kind"])
+    if cleaned.get("date_from"):
+        query = query.filter(created_at__gte=_movement_day_start(cleaned["date_from"]))
+    if cleaned.get("date_to"):
+        query = query.filter(created_at__lt=_movement_day_end(cleaned["date_to"]))
+    return query.order_by(*order)
+
+
+def _movement_context(
+    request: HttpRequest,
+    *,
+    state: MovementListState,
+    form: MovementFilterForm,
+    page_obj: Page[StockMovement],
+    paginator: Paginator[StockMovement],
+    base_url: str,
+    page_title: str,
+    empty_message: str,
+) -> dict[str, Any]:
+    """The shared context of the two read-only ledger surfaces.
+
+    Both pages render the same columns, filters and pagination, so their
+    context is composed once. The Sale-link permission set is read once here,
+    never per row; the rows themselves only translate the ledger and the
+    already-made decision.
+    """
+    user = cast(User, request.user)
+    effective = get_effective_permissions(user)
+    rows = build_movement_rows(page_obj.object_list, viewer=user, effective=effective)
+    return {
+        **_shell_context(request, page_title=page_title),
+        "form": form,
+        "has_product_filter": "q" in form.fields,
+        "filter_action_url": base_url,
+        "clear_filters_url": base_url,
+        "clear_range_url": state.url(
+            base_url, date_from=None, date_to=None, dates_in_url=True, page="1"
+        ),
+        "rows": rows,
+        "empty_message": empty_message,
+        "clear_url": base_url,
+        "page_obj": page_obj,
+        "page_links": _movement_page_links(paginator, page_obj.number, state, base_url),
+        "previous_url": (
+            state.url(base_url, page=str(page_obj.previous_page_number()))
+            if page_obj.has_previous()
+            else ""
+        ),
+        "next_url": (
+            state.url(base_url, page=str(page_obj.next_page_number()))
+            if page_obj.has_next()
+            else ""
+        ),
+    }
+
+
+def _render_movement_page(
+    request: HttpRequest, template: str, context: dict[str, Any], *, form: Form
+) -> HttpResponse:
+    """Render a ledger page, retargeting an HTMX filter rejection.
+
+    The filter form swaps only ``#movement-results``, but a rejected date
+    renders its complaint next to the picker, outside that region. Retargeting
+    the swap at the whole ``#main-content`` keeps the errors visible instead
+    of swapping in stale results - the same contract the audit list uses.
+    """
+    response = render(request, template, context)
+    if _is_htmx(request) and form.errors:
+        response["HX-Retarget"] = "#main-content"
+        response["HX-Reselect"] = "#main-content"
+    return response
+
+
+def _movement_state_and_form(
+    request: HttpRequest, *, include_product_search: bool = True
+) -> tuple[MovementListState, MovementFilterForm]:
+    """Parse the ledger state and bind its form with the default month.
+
+    Both ledger surfaces share this opening step: a bare URL has no date keys,
+    so the view applies the current-month default and binds the form with
+    those dates (the pickers show the window the query used). Explicit date
+    keys - including the two empty ones that mean "whole history" - are left
+    exactly as submitted, and the form's own ``clean`` is what the invalid
+    ones meet.
+    """
+    state = MovementListState.from_request(
+        request, include_product_search=include_product_search
+    )
+    data = request.GET.copy()
+    if not state.dates_in_url:
+        assert state.date_from is not None, "default range always has a lower bound"
+        assert state.date_to is not None, "default range always has an upper bound"
+        data["date_from"] = state.date_from.isoformat()
+        data["date_to"] = state.date_to.isoformat()
+    form = MovementFilterForm(data, include_product_search=include_product_search)
+    form.is_valid()
+    return state, form
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_http_methods(["GET", "HEAD"])
+def movements(request: HttpRequest) -> HttpResponse:
+    """The read-only movement ledger: every kind, filterable and paged.
+
+    The eight real kinds render their model labels, including both return
+    kinds even though no screen creates them in v1. There are no totals and
+    no counters: the ledger is a list of facts, not a second balance. The
+    default window is the current month; the bare URL and the two empty date
+    keys mean what they mean on the audit screen. An unrecognized ``kind`` is
+    dropped from the query and the invalid option renders the form's own
+    complaint beside the select, so a crafted link is told what is wrong
+    instead of silently pretending it named a kind.
+    """
+    state, form = _movement_state_and_form(request)
+    paginator: Paginator[StockMovement] = Paginator(
+        _filtered_movements(form.cleaned_data), MOVEMENT_LIST_PAGE_SIZE
+    )
+    page_obj = paginator.get_page(state.page)
+    base = reverse("inventory:movements")
+    context = _movement_context(
+        request,
+        state=state,
+        form=form,
+        page_obj=page_obj,
+        paginator=paginator,
+        base_url=base,
+        page_title="Movimientos",
+        empty_message="No hay movimientos que coincidan con los filtros.",
+    )
+    return _render_movement_page(
+        request, "inventory/movements.html", context, form=form
+    )
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_http_methods(["GET", "HEAD"])
+def history(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """The per-product ledger, ordered by the ledger's own ``seq`` descending.
+
+    This is the Movimientos page restricted to one Product: same columns, same
+    filters minus the product selector, plus a header naming the Product and,
+    when its control is active, its balance and state. The sequence is exact
+    within one Product, so it alone orders the chain exactly as the domain
+    recorded it - no timestamp tiebreak is needed there.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state, form = _movement_state_and_form(request, include_product_search=False)
+    paginator: Paginator[StockMovement] = Paginator(
+        _filtered_movements(form.cleaned_data, product=product, order=("-seq",)),
+        MOVEMENT_LIST_PAGE_SIZE,
+    )
+    page_obj = paginator.get_page(state.page)
+    base = reverse("inventory:history", args=[product.pk])
+    context = _movement_context(
+        request,
+        state=state,
+        form=form,
+        page_obj=page_obj,
+        paginator=paginator,
+        base_url=base,
+        page_title="Historial de existencias",
+        empty_message="Este producto no tiene movimientos.",
+    )
+    is_controlled = is_control_active(product)
+    level = (
+        StockLevel.objects.filter(product=product).first() if is_controlled else None
+    )
+    if level is not None:
+        balance: int | None = level.quantity
+        state_label = stock_state(
+            level.quantity, level.min_level, is_control_active=True
+        ).label
+    else:
+        balance = None
+        state_label = StockState.UNCONTROLLED.label
+    context.update(
+        {
+            "product": product,
+            "is_controlled": is_controlled,
+            "balance": balance,
+            "state_label": state_label,
+            "return_url": reverse("inventory:stocks"),
+        }
+    )
+    return _render_movement_page(request, "inventory/history.html", context, form=form)
