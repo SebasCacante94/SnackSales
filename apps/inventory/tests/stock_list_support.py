@@ -1,9 +1,10 @@
 """Shared world and markup helpers for the Existencias screen tests.
 
-Ticket 01's list suite, tickets 02-03's expansion suites and ticket 04's
-count suite read the same rendered table and the same ledger, so they share
-the world builder, the row slicers and the movement readers instead of copying
-them - the duplicated ``_make_x()`` setup that AGENTS.md section 11 rejects.
+Ticket 01's list suite, tickets 02-03's expansion suites, ticket 04's count
+suite, ticket 05's shelf walk and ticket 06's control lifecycle read the same
+rendered table and the same ledger, so they share the world builder, the row
+slicers and the movement readers instead of copying them - the duplicated
+``_make_x()`` setup that AGENTS.md section 11 rejects.
 The world builder composes the sanctioned services: activation opens the
 ledger the "Último movimiento" column reads, and the minimum rides its own
 service. The module stays per-app, the same rule that keeps ``factories.py``

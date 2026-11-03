@@ -1,0 +1,30 @@
+{% comment %}
+  The control lifecycle inside the Configurar expansion (ticket 06).
+
+  Desactivar control is the one destructive action of this screen, so it never
+  fires on a click: the shared confirmation dialog (templates/components/
+  status_modal.html, rendered once by the Application Shell) collects the
+  trigger's data-* contract and posts to the endpoint. The consequence text
+  names every fact the operation changes - the balance freezes, sale
+  deductions stop, the ledger and the minimum are kept, and reactivation needs
+  a new physical count - without repeating the Product name, which the dialog
+  already shows as the entity.
+
+  The trigger is a plain type="button": it must never submit the minimum form,
+  and the dialog itself is what performs the request.
+{% endcomment %}
+<div class="mt-4 border-t border-gray-200 pt-3">
+  <p class="text-sm font-medium text-gray-700">Control de existencias</p>
+  <button type="button"
+          data-confirm-open
+          data-confirm-title="Desactivar control de existencias"
+          data-confirm-entity="{{ row.product.name }}"
+          data-confirm-body="Congela el saldo en su valor actual y detiene los descuentos por venta. Conserva el historial de movimientos y el mínimo; para reanudar el control harás un nuevo conteo físico."
+          data-confirm-label="Desactivar control"
+          data-confirm-tone="danger"
+          data-confirm-url="{% url 'inventory:deactivate' row.product.pk %}{{ list_query }}"
+          data-confirm-target="#stock-results"
+          class="mt-3 rounded border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">
+    Desactivar control
+  </button>
+</div>

@@ -8,8 +8,8 @@ physical truth the counting service registers, and a form's job ends at "this
 is not a whole number". That is why no field declares a ``min_value`` or a
 finite range: ``> 0``, ``>= 0`` and the available balance are business rules
 owned by ``register_entry``, ``register_loss``, ``register_correction``,
-``register_count`` and ``set_minimum_level``, and the screen must show their
-sentence rather than a generic shape complaint.
+``register_count``, ``set_minimum_level`` and ``activate_stock_control``, and
+the screen must show their sentence rather than a generic shape complaint.
 """
 
 from __future__ import annotations
@@ -56,6 +56,29 @@ class MinimumLevelForm(forms.Form):
             "se marca como existencia baja. Un mínimo de 0 desactiva el aviso."
         ),
         widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
+    )
+
+
+class StockActivationForm(forms.Form):
+    """The physical count that opens a control generation (ticket 06).
+
+    Shape only. The field insists on a whole number (that much is shape);
+    ``>= 0`` is a business rule (FR-036) that belongs to
+    ``activate_stock_control``, so a negative submission reaches the service
+    and comes back with its own sentence attached to this field. The count is
+    the physical truth the new generation starts from - on a reactivation the
+    service bridges the frozen balance through the ``initial`` movement - and
+    the form deliberately carries no expected balance: the page reads the
+    frozen balance to explain the bridge, never to guard a submission.
+    """
+
+    count = forms.IntegerField(
+        label="Conteo inicial",
+        help_text=(
+            "Unidades contadas físicamente. Debe ser un número entero mayor "
+            "o igual a cero."
+        ),
+        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS, "inputmode": "numeric"}),
     )
 
 

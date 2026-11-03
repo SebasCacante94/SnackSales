@@ -46,6 +46,14 @@ applied. Uncontrolled Products are listed but disabled and are never
 activated by counting; a crafted POST still reaches the service, which
 classifies the refusal as that row's error. Its draft keeps the typed
 quantities and the operation key across a reload.
+
+The fifth is the control lifecycle (ticket 06): ``inventory:activate`` is its
+own page, opening a control generation from a physical count and explaining
+what a reactivation bridges, while ``inventory:deactivate`` is the endpoint
+the shared confirmation dialog posts to from inside the Configurar expansion.
+Both surfaces require ``inventory.configure`` on top of ``inventory.view``,
+the service decides whether anything was frozen or opened, and an
+already-active Product renders the explanatory state instead of an error.
 """
 
 from __future__ import annotations
@@ -76,10 +84,12 @@ from apps.inventory.exceptions import (
     InvalidStockDeltaError,
     InvalidStockQuantityError,
     StockBalanceWouldGoNegativeError,
+    StockControlAlreadyActiveError,
     StockControlInactiveError,
 )
 from apps.inventory.forms import (
     MinimumLevelForm,
+    StockActivationForm,
     StockBatchCountForm,
     StockCorrectionForm,
     StockCountForm,
@@ -103,6 +113,8 @@ from apps.inventory.services import (
     BatchCountResult,
     CountResult,
     StockState,
+    activate_stock_control,
+    deactivate_stock_control,
     is_control_active,
     register_batch_counts,
     register_correction,
@@ -151,6 +163,10 @@ class StockPanel:
             Configurar alone starts from the current minimum.
         submit_label: The visible label of the panel's submit button.
         empty_note: What an uncontrolled row says instead of a field.
+        has_control_actions: Whether the panel carries the control lifecycle
+            actions. Configurar alone does: Desactivar control lives there
+            behind the shared confirmation dialog (ticket 06), while the
+            physical-operation panels never offer a lifecycle change.
     """
 
     kind: str
@@ -165,6 +181,7 @@ class StockPanel:
     initial_field: str
     submit_label: str
     empty_note: str
+    has_control_actions: bool = False
 
 
 def _record_entry(product: Product, form: Form, actor: User) -> StockMovement:
@@ -215,6 +232,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         initial_field="min_level",
         submit_label="Guardar",
         empty_note="Active el control para definir un mínimo.",
+        has_control_actions=True,
     ),
     PANEL_ENTRY: StockPanel(
         kind=PANEL_ENTRY,
@@ -277,6 +295,11 @@ ROW_ADJUSTMENT_PANELS: tuple[StockPanel, ...] = (
 _STOCK_NOTICES: dict[str, str] = {
     "minimum_saved": "Mínimo guardado.",
     "minimum_unchanged": "El mínimo no cambió.",
+    "control_activated": "Control activado. Existencia: {balance}. Estado: {state}.",
+    "control_deactivated": (
+        "Control desactivado. La existencia quedó congelada y las ventas ya no "
+        "la descuentan."
+    ),
     "entry_registered": ("Entrada registrada. Existencia: {balance}. Estado: {state}."),
     "loss_registered": "Merma registrada. Existencia: {balance}. Estado: {state}.",
     "correction_registered": (
@@ -299,6 +322,7 @@ _NOTICE_MAX_AGE_SECONDS = 300
 #: payload contract is readable and a renamed format cannot silently change it.
 _STOCK_FACT_NOTICES: frozenset[str] = frozenset(
     (
+        "control_activated",
         "entry_registered",
         "loss_registered",
         "correction_registered",
@@ -845,6 +869,161 @@ def configure(request: HttpRequest, product_id: UUID) -> HttpResponse:
         open_panel=PANEL_CONFIGURE,
         fragment=_is_htmx(request),
     )
+
+
+# ---------------------------------------------------------------------------
+# Control lifecycle: Activar control and Desactivar control (ticket 06)
+# ---------------------------------------------------------------------------
+
+
+def _render_activation(
+    request: HttpRequest,
+    product: Product,
+    state: StockListState,
+    *,
+    form: StockActivationForm | None = None,
+    status: int = 200,
+) -> HttpResponse:
+    """Render the Activar control page - the one place its context is built.
+
+    The page explains the new generation *before* the field: the count typed
+    there is the physical truth the balance starts from, and a reactivation
+    bridges the frozen balance through the ``initial`` movement while the
+    previous history stays untouched. The frozen balance and the preserved
+    minimum are read here, once, and only for a Product whose control is
+    currently inactive - an already-active Product renders the explanatory
+    state and no form rather than a page whose field could only be refused.
+
+    The control decision is the shipped read seam (``is_control_active``), so
+    the page never re-derives it from the balance row's flag.
+    """
+    is_controlled = is_control_active(product)
+    level = StockLevel.objects.filter(product=product).first()
+    frozen_balance: int | None = None
+    kept_minimum: int | None = None
+    if not is_controlled and level is not None:
+        # A frozen row is a previous generation: its balance is bridged and
+        # its configuration is kept, which is exactly what the page states.
+        # The minimum is shown even when it is 0: it is configuration the
+        # business may have chosen, not an absent value to hide.
+        frozen_balance = level.quantity
+        kept_minimum = level.min_level
+    if form is None and not is_controlled:
+        form = StockActivationForm()
+    list_query = _query_string(state=state.state, q=state.q, page=state.page)
+    context: dict[str, Any] = {
+        **_shell_context(request),
+        "page_title": "Activar control",
+        "product": product,
+        "is_controlled": is_controlled,
+        "frozen_balance": frozen_balance,
+        "kept_minimum": kept_minimum,
+        "form": form,
+        "list_query": list_query,
+        "return_url": reverse("inventory:stocks") + list_query,
+    }
+    return render(request, "inventory/activate.html", context, status=status)
+
+
+def _save_activation(
+    request: HttpRequest, product: Product, state: StockListState
+) -> HttpResponse:
+    """Open a control generation and answer redirect or page.
+
+    The service is the authority: it validates the count, locks the balance
+    row, bridges the frozen balance through the ``initial`` movement and
+    emits its audit row in the same transaction. This function only
+    translates the outcome into the two shapes the page can take: a redirect
+    to Existencias carrying the resulting balance and state, or the page still
+    open with the refusal attached to the field it belongs to. A Product that
+    became active while the page was open (a lost race or a stale tab) answers
+    with the already-active explanation, never with a form complaint or an
+    error page: the control state is consulted before the submitted values.
+    """
+    user = cast(User, request.user)
+    # The control state is judged before the form: a stale page whose Product
+    # was activated meanwhile (a lost race) has no generation left to open, so
+    # even a malformed duplicate submission answers with the explanatory state
+    # - never with a 400 for a field the page no longer offers.
+    if is_control_active(product):
+        return _render_activation(request, product, state)
+    form = StockActivationForm(request.POST)
+    if form.is_valid():
+        try:
+            level = activate_stock_control(
+                product, count=form.cleaned_data["count"], actor=user
+            )
+        except InvalidStockCountError as exc:
+            form.add_error("count", str(exc))
+        except StockControlAlreadyActiveError:
+            # The page was stale: another activation (or a second submit)
+            # landed first. The state is explained, never surfaced as a 500.
+            return _render_activation(request, product, state)
+        else:
+            resulting_state = stock_state(
+                level.quantity, level.min_level, is_control_active=level.is_active
+            )
+            return redirect(
+                _redirect_url(
+                    state,
+                    notice="control_activated",
+                    user_id=user.pk,
+                    notice_balance=level.quantity,
+                    notice_state=resulting_state,
+                )
+            )
+    # A refusal renders the page in place; 400 tells the truth about the
+    # submission (AGENTS.md section 9) without losing the form the user fixes.
+    return _render_activation(request, product, state, form=form, status=400)
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_CONFIGURE_CODENAME)
+@require_http_methods(["GET", "HEAD", "POST"])
+def activate(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Open (GET) or submit (POST) the Activar control page of one Product.
+
+    The page is reached from an uncontrolled row and requires
+    ``inventory.configure`` - and, like the sibling inventory screens,
+    ``inventory.view`` as well, because it reads the Product's frozen balance
+    and its exit returns to Existencias. Opening it for a Product whose
+    control is already active renders the explanation with no form; a POST
+    that races another activation resolves to that same explanation.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state = StockListState.from_request(request)
+    if request.method == "POST":
+        return _save_activation(request, product, state)
+    return _render_activation(request, product, state)
+
+
+@login_required
+@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
+@require_catalog_permission(INVENTORY_CONFIGURE_CODENAME)
+@require_http_methods(["POST"])
+def deactivate(request: HttpRequest, product_id: UUID) -> HttpResponse:
+    """Freeze one Product's stock control (POST only).
+
+    The operation lives inside the Configurar expansion, behind the shared
+    confirmation dialog, and this endpoint is what that dialog posts to. The
+    shipped service is the authority: it locks the balance row, freezes the
+    balance without deleting the row, its history or its minimum, and emits
+    ``STOCK_CONTROL_DEACTIVATED`` in the same transaction - and a repeated
+    submit is an idempotent no-op that writes no second audit row. The answer
+    is the results region collapsed (an HTMX interaction swaps it in place),
+    or the redirect-after-post path a plain browser post takes.
+    """
+    product = get_object_or_404(Product, pk=product_id)
+    state = StockListState.from_request(request)
+    user = cast(User, request.user)
+    deactivate_stock_control(product, actor=user)
+    notice = "control_deactivated"
+    if _is_htmx(request):
+        return _render_stocks(
+            request, state, notice=_STOCK_NOTICES[notice], fragment=True
+        )
+    return redirect(_redirect_url(state, notice=notice, user_id=user.pk))
 
 
 def _adjustment_outcome(

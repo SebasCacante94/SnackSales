@@ -2,12 +2,14 @@
 
 The Existencias list (ticket 01) and its row expansions: the minimum's
 Configurar endpoint (ticket 02) plus Entrada, Merma and Corrección (ticket
-03), the individual count page (ticket 04) and the Conteo masivo shelf walk
-(ticket 05). URL names are English and paths Spanish, as in the sibling
-modules; each expansion keeps the list state in its own query string, so
-opening, saving and cancelling all return to the same filtered page, and the
-count page carries it so its return link lands on the same filtered list. The
-remaining operation routes and screens (Movimientos, activation, integrity)
+03), the individual count page (ticket 04), the Conteo masivo shelf walk
+(ticket 05) and the control lifecycle (ticket 06: the Activar control page and
+the Desactivar control endpoint the shared confirmation dialog posts to). URL
+names are English and paths Spanish, as in the sibling modules; each expansion
+keeps the list state in its own query string, so opening, saving and
+cancelling all return to the same filtered page, and the count and activation
+pages carry it so their return links land on the same filtered list. The
+remaining operation routes and screens (Movimientos, history, integrity)
 deliberately do not exist yet - a URL is added with the operation that
 justifies it, never before.
 """
@@ -49,5 +51,15 @@ urlpatterns = [
         "inventario/<uuid:product_id>/conteo/",
         views.count,
         name="count",
+    ),
+    path(
+        "inventario/<uuid:product_id>/activar/",
+        views.activate,
+        name="activate",
+    ),
+    path(
+        "inventario/<uuid:product_id>/desactivar/",
+        views.deactivate,
+        name="deactivate",
     ),
 ]

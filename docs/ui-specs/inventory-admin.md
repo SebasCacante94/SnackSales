@@ -325,6 +325,29 @@ Page title: **Existencias**.
 - If control is already active (including a lost race), the page states "El
   control ya está activo" and offers no form; `StockControlAlreadyActiveError`
   maps to that state, never to a 500.
+- *(Dated amendment 2026-11, ticket 06 of `.scratch/inventory-admin-ui`: the
+  page is `inventory:activate` (`/inventario/<product>/activar/`) and requires
+  `inventory.configure`, and - like the row-expansion endpoints and the count
+  pages - `inventory.view` as well, because it reads the frozen balance and its
+  exit returns to Existencias. The link is offered only on an uncontrolled row
+  of the Existencias actions column, carries the active list state, and is a
+  normal page navigation (never a fragment). The form opts out of the shell's
+  `hx-boost`; a refused count answers `400` with the service's sentence inline,
+  and an accepted activation redirects to Existencias with a signed one-shot
+  notice carrying the resulting balance and state. On reactivation the page
+  shows the frozen balance next to the field ("Existencia congelada: N"), the
+  configured minimum that is kept (including a configured `0`, which is
+  configuration rather than an absent value), and the fact that the `initial`
+  movement bridges the frozen balance while the previous history stays
+  untouched; the arithmetic belongs to `activate_stock_control`. An
+  already-active Product - a fresh page, a stale tab whose race was lost, or a
+  second submit - renders "El control ya está activo" with no form, answers
+  `200` (the control state is consulted before the submitted values, so even
+  an invalid stale body is explained rather than refused), and writes no
+  movement and no audit row. Activation itself remains the shipped service's
+  act: one `initial` movement of `count - frozen balance`, a balance equal to
+  the count, and `STOCK_CONTROL_ACTIVATED` with the actor in the same
+  transaction.)*
 
 ## Desactivar control
 
@@ -335,6 +358,24 @@ Page title: **Existencias**.
   will require a new physical count.
 - The dialog is the only confirmation; the service is idempotent and writes no
   audit row when there was nothing to freeze, so a double submit is harmless.
+- *(Dated amendment 2026-11, ticket 06 of `.scratch/inventory-admin-ui`: the
+  endpoint is `inventory:deactivate` (`/inventario/<product>/desactivar/`),
+  `POST` only, and requires `inventory.configure` plus `inventory.view`. The
+  shared dialog posts to it in its HTMX mode from inside the Configurar
+  expansion of a controlled row; an HTMX answer is the results region with the
+  row collapsed and the operation announced, while a plain browser post takes
+  the redirect-after-post path with the same signed notice. The service
+  freezes the balance without deleting the row, its movements or its minimum,
+  and a repeated submit is the same idempotent no-op - no second
+  `STOCK_CONTROL_DEACTIVATED` row and no movement - reusing the operation's
+  sentence rather than deriving "did this call freeze anything" from a read
+  taken outside the service's row lock. The trigger is not
+  rendered on an uncontrolled row (there is nothing to freeze), and the
+  physical-operation panels never carry it - it belongs to Configurar alone.
+  After the operation the Existencias row renders `Sin control`, an empty
+  balance, the actions appropriate to the new state (`Activar control`
+  offered, entry/loss/correction/count hidden) and the last movement the
+  frozen generation left.)*
 
 ## Configurar mínimo
 

@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% load units %}
+
+{% comment %}
+  Activar control (ticket 06): the page that opens a control generation from a
+  physical count. It is a page rather than a row expansion because it explains
+  the new generation *before* asking for the number, and because the count is
+  the truth the balance starts from rather than a row-sized adjustment.
+
+  Two states drive the screen. An uncontrolled Product - never activated, or
+  deactivated and frozen - gets the explanation and the field: on a
+  reactivation the frozen balance is shown next to the field and the page
+  states that the initial movement bridges it, while the previous history and
+  the configured minimum stay untouched. A Product whose control is already
+  active (including one that won a race while this page was open, or a second
+  submit) gets the explanatory state and no form at all: there is no
+  generation to open from here.
+
+  The smoke test of the page's copy is the ticket's own checklist: new
+  generation, the count as physical truth, the bridging initial movement and
+  the preservation of history. The arithmetic itself belongs to
+  ``activate_stock_control``; the page never computes a balance.
+
+  The form opts out of the shell's hx-boost: this is a page-level POST whose
+  400 refusal must render in place, exactly as the individual count does.
+{% endcomment %}
+
+{% block title %}Activar control - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-2xl mx-auto space-y-4">
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Activar control</h2>
+      <p class="text-sm text-gray-500">
+        Abre una nueva generación de control de existencias a partir de un conteo físico.
+      </p>
+    </div>
+
+    <div class="space-y-2 rounded-lg border border-gray-200 bg-white p-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <p class="text-base font-medium text-gray-900">{{ product.name }}</p>
+        {% if product.code %}
+          <span class="text-sm text-gray-500">{{ product.code }}</span>
+        {% endif %}
+        {% if not product.is_active %}
+          <span class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">
+            Producto inactivo
+          </span>
+        {% endif %}
+      </div>
+      {% if not is_controlled %}
+        <p class="text-sm text-gray-700">
+          Estado actual:
+          <span class="font-semibold text-gray-900">Sin control</span>
+        </p>
+      {% endif %}
+    </div>
+
+    {% if is_controlled %}
+      <div class="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+        <p class="font-medium">El control ya está activo</p>
+        <p class="mt-1">
+          Este producto ya tiene una generación de control en curso, así que no
+          hay una nueva que abrir desde aquí.
+        </p>
+        <p class="mt-1">
+          Para ajustar la existencia registra un conteo: el control sigue
+          activo y su historial no se modifica.
+        </p>
+      </div>
+      <div>
+        <a href="{{ return_url }}"
+           class="text-sm font-medium text-blue-600 hover:text-blue-800">
+          Volver a Existencias
+        </a>
+      </div>
+    {% else %}
+      <section class="space-y-2 rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-700">
+        <h3 class="text-base font-medium text-gray-900">Una nueva generación de control</h3>
+        <p>
+          El control de existencias empieza a contar desde ahora. El conteo que
+          escribas es la verdad física desde la que arranca el saldo, no un
+          valor estimado.
+        </p>
+        {% if frozen_balance is not None %}
+          <p>
+            Al reactivar, el movimiento inicial será la diferencia entre tu
+            conteo y la existencia congelada, de modo que el saldo quede
+            exactamente igual al conteo. El historial de movimientos anterior
+            se conserva intacto.
+          </p>
+          {% if kept_minimum is not None %}
+            <p>
+              El mínimo configurado (<span class="font-semibold text-gray-900">{{ kept_minimum|units }}</span>)
+              se conserva.
+            </p>
+          {% endif %}
+        {% else %}
+          <p>
+            El movimiento inicial será el conteo: no hay una existencia
+            anterior que conservar.
+          </p>
+        {% endif %}
+      </section>
+
+      <form method="post"
+            action="{% url 'inventory:activate' product.pk %}{{ list_query }}"
+            hx-boost="false"
+            class="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
+        {% csrf_token %}
+        {% if frozen_balance is not None %}
+          {% comment %}
+            The frozen balance sits next to the field on purpose: it is the
+            number the initial movement bridges, and the page never claims it
+            is the current stock.
+          {% endcomment %}
+          <p class="text-sm text-gray-700">
+            Existencia congelada:
+            <span class="font-semibold text-gray-900">{{ frozen_balance|units }}</span>
+          </p>
+        {% endif %}
+        {% include "inventory/panels/_field.html" with field=form.count %}
+        {% for error in form.non_field_errors %}
+          <p class="text-sm text-red-600">{{ error }}</p>
+        {% endfor %}
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            Activar control
+          </button>
+          <a href="{{ return_url }}"
+             class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+
+      <div>
+        <a href="{{ return_url }}"
+           class="text-sm font-medium text-blue-600 hover:text-blue-800">
+          Volver a Existencias
+        </a>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

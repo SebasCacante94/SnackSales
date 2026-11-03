@@ -34,3 +34,12 @@
     {% endfor %}
   {% endif %}
 {% endif %}
+{% comment %}
+  The control lifecycle actions belong to Configurar alone (ticket 06). They
+  sit outside the form so opening the shared dialog never looks like a submit
+  of the minimum, and they are never rendered for an uncontrolled row: there
+  is nothing to freeze, and Activar control is offered from the collapsed row.
+{% endcomment %}
+{% if panel_config.has_control_actions and row.state != "uncontrolled" %}
+  {% include "inventory/panels/_control_actions.html" %}
+{% endif %}
