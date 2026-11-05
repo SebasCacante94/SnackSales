@@ -20,8 +20,7 @@
 
     <form id="modify-form" method="post" action="{% url 'sales:modify' sale.pk %}" class="mb-4">
       {% csrf_token %}
-      {# The version this screen read; the service rejects the save if the
-         sale changed underneath. Hidden, never edited. #}
+      {# The version this screen read; modify_sale rejects a stale save. #}
       {{ version_field }}
       {% if form.non_field_errors %}
       <div class="mb-4">
@@ -34,15 +33,13 @@
       <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
         <div class="px-4 py-3">
           <h3 class="text-sm font-semibold text-gray-700">Productos de la venta</h3>
-          <p class="text-xs text-gray-500">El precio unitario queda congelado; solo cambia la cantidad. Puedes quitar líneas, pero la venta debe conservar al menos un producto.</p>
+          <p class="text-xs text-gray-500">El precio unitario de las líneas existentes queda congelado; solo cambia la cantidad. Las líneas nuevas se valoran con el precio vigente del cliente y se reconfirman si cambia antes de guardar. Puedes quitar líneas, pero la venta debe conservar al menos un producto.</p>
         </div>
         {% for row in existing_rows %}
         <div class="js-sale-line flex items-center gap-3 px-4 py-3{% if row.is_removed %} bg-red-50{% endif %}"
              data-price="{{ row.item.unit_price }}"
              {% if row.is_removed %}data-removed="1"{% endif %}>
-          {# The checkbox, not a DOM removal, is the removal intent: the
-              server has to read it, and the line stays visible so the Vendor
-              can undo the choice before saving. #}
+          {# The checkbox is the removal intent: the server reads it and the line stays visible so it can be undone. #}
           {{ row.remove_field }}
           <div class="flex-1 min-w-0 peer-checked:line-through peer-checked:text-gray-400">
             <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
@@ -71,10 +68,48 @@
           <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
                  min="1" max="999" form="modify-form" data-line-qty
                  class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">
+          {# The shown price is a comparison reference, never the amount to charge: modify_sale resolves it (BR-026). #}
+          <input type="hidden" name="new_price_{{ row.product.pk }}" value="{{ row.reference }}" form="modify-form">
           <button type="button" onclick="removeModifyLine(this)"
                   class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>
         </div>
         {% endfor %}
+
+        {# The difference block: text, previous -> current, updated total, one explicit acceptance (BR-026). #}
+        {% if price_differences %}
+        <div role="status" aria-live="polite" class="px-4 py-3 bg-amber-50 border-t border-amber-300">
+          <h3 class="text-sm font-semibold text-amber-800">Algunos precios cambiaron</h3>
+          <p class="text-sm text-amber-700 mt-1">
+            Estos productos nuevos ya no cuestan lo que viste al agregarlos:
+          </p>
+          <ul class="mt-3 space-y-2">
+            {% for difference in price_differences %}
+            <li class="flex items-center justify-between gap-3">
+              <span class="text-sm font-medium text-gray-900 truncate">{{ difference.quantity }} x {{ difference.product.name }}</span>
+              <span class="text-sm whitespace-nowrap">
+                {% if difference.previous %}
+                <span class="text-gray-500 line-through">{{ difference.previous|money }}</span>
+                {% else %}
+                <span class="text-gray-500">Precio anterior no disponible</span>
+                {% endif %}
+                <span class="text-gray-400">&rarr;</span>
+                <span class="font-semibold text-amber-800">{{ difference.current|money }}</span>
+              </span>
+              {# The prices this render showed, so an acceptance can tell "still these" from "moved again" (BR-026). #}
+              <input type="hidden" name="presented_price_{{ difference.product.pk }}" value="{{ difference.current }}" form="modify-form">
+            </li>
+            {% endfor %}
+          </ul>
+          <div class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-amber-200">
+            <span class="text-sm font-semibold text-amber-800">Total actualizado</span>
+            <span class="text-lg font-bold text-gray-900">{{ target_total|money }}</span>
+          </div>
+          <button type="submit" name="accept_prices" value="1"
+                  class="w-full mt-3 bg-amber-600 text-white px-6 py-3 rounded-lg text-base font-semibold active:bg-amber-700">
+            Guardar con estos precios
+          </button>
+        </div>
+        {% endif %}
       </div>
     </form>
 
@@ -91,7 +126,7 @@
              class="w-full px-4 py-3 text-base border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
     </form>
     <div id="available-products">
-      {% include "sales/partials/modify_products.html" %}
+      {% include "sales/partials/modify_products.html" with products=available_products %}
     </div>
 
     <div id="added-lines"></div>
@@ -101,10 +136,12 @@
       <div class="max-w-md mx-auto flex items-center justify-between gap-4">
         <div>
           <span class="block text-xs uppercase text-gray-500">Total</span>
-          <span class="block text-2xl font-bold text-gray-900" id="modify-total">{{ sale.total|money }}</span>
+          <span class="block text-2xl font-bold text-gray-900" id="modify-total">{{ target_total|money }}</span>
         </div>
+        {# While a difference is pending the server refuses this save; disabling it avoids a dead tap. #}
         <button type="submit" form="modify-form"
-                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700">
+                {% if price_differences %}disabled{% endif %}
+                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
           Guardar cambios
         </button>
       </div>
@@ -188,6 +225,7 @@
         '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
           ' form="modify-form" data-line-qty' +
           ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
+        '<input type="hidden" name="new_price_' + pk + '" value="' + price + '" form="modify-form">' +
         '<button type="button" onclick="removeModifyLine(this)"' +
           ' class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>';
       container.appendChild(div);

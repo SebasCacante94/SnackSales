@@ -437,7 +437,13 @@ class TestAdminModifyAnotherVendorSale:
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
+            modify_payload(
+                sale,
+                **{
+                    f"new_qty_{new_product.pk}": "3",
+                    f"new_price_{new_product.pk}": "2000",
+                },
+            ),
         )
 
         assert response.status_code == 302
@@ -836,7 +842,13 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
+            modify_payload(
+                sale,
+                **{
+                    f"new_qty_{new_product.pk}": "3",
+                    f"new_price_{new_product.pk}": "2000",
+                },
+            ),
         )
 
         assert response.status_code == 302

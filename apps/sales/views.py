@@ -77,6 +77,7 @@ from apps.sales.exporting import (
     export_rows,
 )
 from apps.sales.forms import (
+    AddedSaleLine,
     CancelSaleForm,
     ClientSearchForm,
     ModifySaleForm,
@@ -1718,52 +1719,90 @@ def _addable_products(
     return addable_products_for_sale(sale, search=search, exclude=exclude)
 
 
+def _added_products_for(added: list[AddedSaleLine]) -> dict[uuid.UUID, Product]:
+    """Return the persisted Products behind the submitted new lines.
+
+    One read for the whole submission, shared by the rows the screen
+    re-renders, the target the service applies and the price comparison that
+    may block the save. A submitted product id that no longer resolves is
+    simply absent: there is nothing to show or price.
+    """
+    if not added:
+        return {}
+    return {
+        product.pk: product
+        for product in Product.objects.filter(
+            pk__in=[entry["product_pk"] for entry in added]
+        )
+    }
+
+
+class _AddedProductRowView(TypedDict):
+    """A server-rendered new line on the modify page.
+
+    ``price`` is the current resolved price the line will use; ``reference``
+    is the amount the Vendor was shown for it, rendered as empty when the
+    submission carried none so the pending acceptance cannot be lost.
+    """
+
+    product: Product
+    quantity: int
+    price: int
+    reference: str
+
+
 def _added_product_rows(
     sale: Sale,
-    added: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    added: list[AddedSaleLine],
+    products: dict[uuid.UUID, Product] | None = None,
+) -> list[_AddedProductRowView]:
     """Resolve submitted ``new_qty_<pk>`` additions into display rows.
 
-    Turns the form's ``added_products`` shape (list of ``{"product_pk":
-    uuid.UUID, "quantity": int}``) into rows carrying the persisted Product
-    instance and its current price for the Sale's Client, so the modify page
-    can re-render the Vendor's selections (with running total intact) after
-    a failed submission; the added lines are otherwise client-side only.
-    The price decision - current price or "no longer priced" - comes from
-    ``current_price_for`` (the service), never from a view re-running
-    ``resolve_price``.
+    Turns the form's ``added_products`` shape into rows carrying the
+    persisted Product instance, the current price for the Sale's Client (the
+    price the line will actually use) and the accepted reference the
+    submission carried. The price decision - current price or "no longer
+    priced" - comes from ``current_price_for`` (the service), never from a
+    view re-running ``resolve_price``.
+
+    A line submitted without a reference keeps an empty one here: the price
+    this render shows must not be stamped as if the Vendor had already agreed
+    to it, because that would let the next plain save skip the explicit
+    acceptance.
 
     Args:
         sale: The Sale being modified (its Client prices the additions).
         added: The validated added-product entries from ``ModifySaleForm``.
+        products: Optional prefetched products, so a request that already
+            resolved them does not read them twice.
 
     Returns:
-        A list of ``{"product", "quantity", "price"}`` rows for the products
-        that still exist (price 0 if it can no longer be resolved).
+        A list of rows for the products that still exist (price 0 if it can
+        no longer be resolved).
     """
-    if not added:
-        return []
-    products = {
-        str(p.pk): p
-        for p in Product.objects.filter(pk__in=[entry["product_pk"] for entry in added])
-    }
-    rows: list[dict[str, Any]] = []
+    by_id = products if products is not None else _added_products_for(added)
+    rows: list[_AddedProductRowView] = []
     for entry in added:
-        product = products.get(str(entry["product_pk"]))
+        product = by_id.get(entry["product_pk"])
         if product is None:
             continue
         price = current_price_for(sale.client, product)
+        reference = entry["price"]
         rows.append(
-            {
-                "product": product,
-                "quantity": entry["quantity"],
-                "price": price or 0,
-            }
+            _AddedProductRowView(
+                product=product,
+                quantity=entry["quantity"],
+                price=price or 0,
+                reference="" if reference is None else str(reference),
+            )
         )
     return rows
 
 
-def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
+def _target_items(
+    form: ModifySaleForm,
+    products: dict[uuid.UUID, Product],
+) -> list[SaleItemUpdate]:
     """Build the service-level target lines from a validated modify form.
 
     Every existing SaleItem the submission did not remove contributes a line
@@ -1775,6 +1814,7 @@ def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
 
     Args:
         form: The validated ``ModifySaleForm`` for this Sale.
+        products: The persisted Products behind the added lines.
 
     Returns:
         The ``SaleItemUpdate`` list for ``modify_sale``.
@@ -1789,16 +1829,168 @@ def _target_items(form: ModifySaleForm) -> list[SaleItemUpdate]:
             }
         )
     added = form.cleaned_data["added_products"]
-    products = {
-        p.pk: p
-        for p in Product.objects.filter(pk__in=[entry["product_pk"] for entry in added])
-    }
     for entry in added:
         product = products.get(entry["product_pk"])
         if product is None:
             continue
         items.append({"item": None, "product": product, "quantity": entry["quantity"]})
     return items
+
+
+class _NewLinePriceDifferenceView(TypedDict):
+    """One new line whose shown price no longer matches the current one.
+
+    ``previous`` is the price the Vendor last saw - the accepted reference,
+    or the price a previous difference block presented, or ``None`` when the
+    submission carried no usable reference. ``current`` is what the domain
+    resolves now. Both are whole COP integers: the block presents
+    already-resolved amounts, never a browser-supplied one.
+    """
+
+    product: Product
+    quantity: int
+    previous: int | None
+    current: int
+
+
+def _new_line_price_differences(
+    sale: Sale,
+    form: ModifySaleForm,
+) -> list[_NewLinePriceDifferenceView]:
+    """Return the new lines whose shown price no longer matches the current one.
+
+    Only *added* lines participate (BR-026): an existing line keeps its frozen
+    ``unit_price`` and is never repriced, so there is nothing to reconfirm
+    about it. The comparison is against the price ``addable_products_for_sale``
+    resolves - the service's own current-price map - never against an amount
+    taken from the submission; the submitted reference only decides whether
+    the Vendor must be asked. A missing or unusable reference reads as "the
+    shown price is unknown", so it is reconfirmed instead of saving at the
+    current price.
+
+    The eligibility rule is the service's too: a target it is about to reject
+    for a structural reason (inactive Client or Product, a Product already on
+    the Sale, an unresolvable price) is not turned into a price prompt. The
+    guards run before the comparison, so the screen shows the correction/
+    new-unit rejection instead of asking the Vendor to accept a price for an
+    edit that cannot be saved anyway.
+
+    Args:
+        sale: The Sale being modified.
+        form: The validated modification form.
+
+    Returns:
+        One entry per affected line, empty when nothing must be reconfirmed.
+    """
+    added = form.cleaned_data["added_products"]
+    if not added:
+        return []
+    addable = {
+        product.pk: (product, price)
+        for product, price in addable_products_for_sale(sale)
+    }
+    presented = form.presented_prices
+    differences: list[_NewLinePriceDifferenceView] = []
+    for entry in added:
+        resolved = addable.get(entry["product_pk"])
+        if resolved is None:
+            return []
+        product, current = resolved
+        accepted = entry["price"]
+        if accepted == current:
+            # The amount the Vendor saw is still the current one: nothing to
+            # reconfirm, whether or not a stale presented snapshot exists.
+            continue
+        # The last amount on screen wins over the add-time reference, so a
+        # second change reads "the price I just saw -> the new one" instead
+        # of repeating the original price as if the first block never ran.
+        # A snapshot equal to the current price is not a "previous": it is a
+        # render that already showed this very amount without accepting it.
+        previous = accepted
+        presented_price = presented.get(str(product.pk))
+        if (
+            presented_price is not None
+            and presented_price != current
+            and presented_price != accepted
+        ):
+            previous = presented_price
+        differences.append(
+            _NewLinePriceDifferenceView(
+                product=product,
+                quantity=entry["quantity"],
+                previous=previous,
+                current=current,
+            )
+        )
+    return differences
+
+
+def _modification_presented_prices_still_hold(
+    form: ModifySaleForm,
+    differences: list[_NewLinePriceDifferenceView],
+) -> bool:
+    """Return whether an acceptance still matches the prices on screen.
+
+    The acceptance consents to the amounts the difference block showed, not
+    to whatever the price happens to be when the accept lands. Comparing the
+    snapshot written by that render against the freshly resolved prices is
+    what makes a second change re-present the difference instead of saving an
+    amount nobody agreed to. A submission that presented nothing fails the
+    check: there is no consent on file to honour.
+    """
+    presented = form.presented_prices
+    return bool(differences) and all(
+        presented.get(str(difference["product"].pk)) == difference["current"]
+        for difference in differences
+    )
+
+
+def _adopt_presented_prices(
+    form: ModifySaleForm,
+    differences: list[_NewLinePriceDifferenceView],
+) -> None:
+    """Record the accepted prices as the added lines' new reference.
+
+    Called only after an acceptance has been validated. The form is what the
+    rejected-submission render rebuilds its hidden references from, so
+    adopting here is what spares the Vendor accepting the very same prices a
+    second time when the save fails for an unrelated reason (a stock
+    shortfall, for instance) - the mirror of the cart's acceptance ordering.
+    """
+    accepted = {
+        difference["product"].pk: difference["current"] for difference in differences
+    }
+    for entry in form.cleaned_data["added_products"]:
+        price = accepted.get(entry["product_pk"])
+        if price is not None:
+            entry["price"] = price
+
+
+def _target_total_for(
+    form: ModifySaleForm,
+    added_rows: list[_AddedProductRowView],
+) -> int:
+    """Return the total the submitted target state would produce.
+
+    Existing lines contribute their frozen ``unit_price`` times the submitted
+    quantity (or their current quantity while the form is unbound) and
+    removed lines contribute nothing; added lines contribute the current
+    price the screen resolved. This is a display projection of the same
+    target ``modify_sale`` will apply, built from frozen or service-resolved
+    amounts - never from a price taken out of the request.
+    """
+    cleaned = getattr(form, "cleaned_data", None) or {}
+    total = 0
+    for item in form.existing_items:
+        if form.is_removed(item):
+            continue
+        quantity = cleaned.get(f"item_qty_{item.pk}")
+        if not isinstance(quantity, int):
+            quantity = item.quantity
+        total += item.unit_price * quantity
+    for row in added_rows:
+        total += row["price"] * row["quantity"]
+    return total
 
 
 @dataclass(frozen=True, slots=True)
@@ -2258,7 +2450,17 @@ class VendorModifySaleView(View):
         )
 
     def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Apply the submitted target state via ``modify_sale``."""
+        """Apply the submitted target state via ``modify_sale``.
+
+        A valid submission is first checked against the prices the Vendor was
+        shown for its new lines (BR-026). When one of them moved, nothing is
+        written: the page re-renders with previous -> new and the updated
+        total, and only the explicit ``accept_prices`` action saves with the
+        current prices - in the same step, through the same ``modify_sale``
+        call. The acceptance is validated against the prices that render put
+        on screen, so a further change re-presents the difference. Existing
+        lines never participate: they keep their frozen ``unit_price``.
+        """
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
             messages.error(
@@ -2269,11 +2471,23 @@ class VendorModifySaleView(View):
         form = ModifySaleForm(sale, request.POST)
         if not form.is_valid():
             return self._render_invalid(request, sale, form)
+        added = form.cleaned_data["added_products"]
+        products = _added_products_for(added)
+        differences = _new_line_price_differences(sale, form)
+        if differences and (
+            not form.cleaned_data.get("accept_prices")
+            or not _modification_presented_prices_still_hold(form, differences)
+        ):
+            return self._render_invalid(
+                request, sale, form, products, price_differences=differences
+            )
+        if differences:
+            _adopt_presented_prices(form, differences)
         try:
             modified = modify_sale(
                 sale=sale,
                 actor=cast(User, request.user),
-                items=_target_items(form),
+                items=_target_items(form, products),
                 expected_version=form.cleaned_data["version"],
             )
         except SaleOperationNotPermittedError:
@@ -2294,18 +2508,18 @@ class VendorModifySaleView(View):
             QuantityAboveMaximumError,
         ) as exc:
             messages.error(request, str(exc))
-            return self._render_invalid(request, sale, form)
+            return self._render_invalid(request, sale, form, products)
         except UnresolvablePriceForIncreaseError as exc:
             # The message already names the line, the reason and the
             # corrections that remain, so it is shown verbatim.
             messages.error(request, str(exc))
-            return self._render_invalid(request, sale, form)
+            return self._render_invalid(request, sale, form, products)
         except UnresolvablePriceError as exc:
             messages.error(
                 request,
                 f"{exc} Revisa los precios antes de modificar la venta.",
             )
-            return self._render_invalid(request, sale, form)
+            return self._render_invalid(request, sale, form, products)
         messages.success(request, "La venta fue modificada.")
         return redirect("sales:detail", pk=modified.pk)
 
@@ -2314,31 +2528,54 @@ class VendorModifySaleView(View):
         request: HttpRequest,
         sale: Sale,
         form: ModifySaleForm,
+        products: dict[uuid.UUID, Product] | None = None,
+        *,
+        price_differences: list[_NewLinePriceDifferenceView] | None = None,
     ) -> HttpResponse:
         """Re-render the modify page, preserving the submitted additions.
 
         After a failed submission the page is re-rendered with form errors
         (inline) and the client-side ``new_qty_<pk>`` lines reconstructed
-        server-side, so the Vendor does not lose their edits.
+        server-side, so the Vendor does not lose their edits. The submitted
+        target survives in full - quantities, removals and every other new
+        product - because the same bound form is rendered again.
+
+        A pending price difference is presented here too, never silently
+        dropped: the caller that blocked the save passes the differences it
+        just computed, and a render reached from a service rejection asks the
+        same domain question itself. That keeps one rule for every rejected
+        render - nothing is saved at a price the Vendor has not seen and
+        accepted - while the prices the render displays are stamped into
+        ``presented_price_<pk>`` fields so the acceptance can be checked
+        against exactly what is on screen.
+
+        A plain browser submission answers 400; the boosted form (HTMX) gets
+        the same page with 200, because HTMX does not swap a 4xx by default
+        and the Vendor would otherwise see the error nowhere.
         """
         added = form.cleaned_data["added_products"]
         exclude: set[uuid.UUID] | None = (
             {entry["product_pk"] for entry in added} if added else None
         )
-        # A plain browser submission answers 400; the boosted form (HTMX) gets
-        # the same page with 200, because HTMX does not swap a 4xx by default
-        # and the Vendor would otherwise see the error nowhere. The rule and
-        # the transaction have already been decided by ``modify_sale``.
+        resolved_products = (
+            products if products is not None else _added_products_for(added)
+        )
+        differences = (
+            price_differences
+            if price_differences is not None
+            else _new_line_price_differences(sale, form)
+        )
         return render(
             request,
             "sales/modify.html",
             self._context(
                 sale,
                 form,
-                _added_product_rows(sale, added),
+                _added_product_rows(sale, added, resolved_products),
                 _addable_products(sale, exclude=exclude),
                 search="",
                 request=request,
+                price_differences=differences,
             ),
             status=200 if _is_htmx(request) else 400,
         )
@@ -2347,11 +2584,12 @@ class VendorModifySaleView(View):
         self,
         sale: Sale,
         form: ModifySaleForm,
-        added_rows: list[dict[str, Any]],
+        added_rows: list[_AddedProductRowView],
         available_products: list[tuple[Product, int]],
         *,
         search: str,
         request: HttpRequest | None = None,
+        price_differences: list[_NewLinePriceDifferenceView] | None = None,
     ) -> dict[str, Any]:
         """Build the shared context for the modify page renders.
 
@@ -2361,6 +2599,9 @@ class VendorModifySaleView(View):
         blocked line's quantity widget gets the current quantity as its
         ``max`` (browser guidance only; the service remains the authority)
         and the sentence that names the reason and the allowed corrections.
+        ``target_total`` is the display projection of the submitted state, so
+        the running total the Vendor sees matches the lines above it - the
+        same number the difference block states when a price moved.
         """
         editability = modification_editability(sale)
         blocks = {state.item.pk: state.increase_block for state in editability.lines}
@@ -2400,6 +2641,8 @@ class VendorModifySaleView(View):
                 if editability.client_is_active
                 else _inactive_client_modification_message(can_remove=can_remove)
             ),
+            "price_differences": price_differences or [],
+            "target_total": _target_total_for(form, added_rows),
         }
         if request is not None:
             ctx.update(_shell_context(request, "sales:my_sales", "Modificar venta"))

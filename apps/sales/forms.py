@@ -11,7 +11,7 @@ Domain behaviour (price resolution, sale lifecycle) stays in ``services.py``.
 from __future__ import annotations
 
 import uuid
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypedDict
 
 from django import forms
 from django.utils import timezone
@@ -32,6 +32,56 @@ from core.date_range import (  # noqa: F401  (re-exported for existing callers)
     INVERTED_RANGE_ERROR,
     add_date_range_errors,
 )
+
+#: Form field prefixes of the modification screen's price reconfirmation
+#: (BR-026). ``new_price_<product_pk>`` carries the price the Vendor was shown
+#: when the line was added - the accepted reference the service call compares
+#: against what the domain resolves. ``presented_price_<product_pk>`` is
+#: written only by the server when it renders a difference block, so an
+#: explicit acceptance can tell "still the prices on screen" from "the price
+#: moved again". Neither value is ever used as the price to charge:
+#: ``modify_sale`` resolves every new line itself.
+NEW_LINE_PRICE_FIELD_PREFIX = "new_price_"
+PRESENTED_PRICE_FIELD_PREFIX = "presented_price_"
+
+
+class AddedSaleLine(TypedDict):
+    """One new line harvested from a modification submission.
+
+    ``price`` is the amount the Vendor was shown when the line was added, or
+    ``None`` when the submission carried no usable reference. It is compared
+    against the domain's current price - never charged - so a missing value
+    means "the price shown is unknown", which asks for the explicit
+    acceptance instead of assuming the current price was seen.
+    """
+
+    product_pk: uuid.UUID
+    quantity: int
+    price: int | None
+
+
+def _positive_int(raw: object) -> int | None:
+    """Return ``raw`` as a positive integer, or None when it is not one.
+
+    Submitted reference prices are session-free form state, so they are read
+    defensively: anything that is not a whole positive ASCII number is
+    treated as "no usable reference" instead of reaching a comparison with a
+    nonsense amount. ``isdigit`` alone is not enough because it accepts
+    Unicode digits such as ``"²"`` that ``int`` then refuses; the ASCII guard
+    keeps the contract of this function from raising.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text.isascii() or not text.isdigit():
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        # Python refuses a string beyond its int-conversion digit limit; a
+        # crafted reference must read as unusable, never as a 500.
+        return None
+    return value if value > 0 else None
 
 
 class ClientSearchForm(forms.Form):
@@ -155,12 +205,24 @@ class ModifySaleForm(forms.Form):
     read. It is echoed back verbatim so ``modify_sale`` can reject a
     submission made against a state that has since changed, instead of
     silently overwriting the other edit.
+
+    A new line also carries ``new_price_<product_pk>``: the price the Vendor
+    was shown when the line was added (BR-026). It is a *reference*, never a
+    price to charge - ``modify_sale`` resolves the current price itself. The
+    view compares the two before saving and, on a difference, re-renders the
+    page with ``presented_price_<product_pk>`` fields carrying the prices it
+    just displayed; ``accept_prices`` is the one explicit action that saves
+    with them. A missing or unusable reference is read as "the shown price is
+    unknown" and asks for that same explicit acceptance, never as permission
+    to save at whatever the current price happens to be.
     """
 
     version = forms.IntegerField(
         min_value=1,
         widget=forms.HiddenInput,
     )
+
+    accept_prices = forms.BooleanField(required=False)
 
     def __init__(self, sale: Sale, *args: Any, **kwargs: Any) -> None:
         """Declare one quantity field and one remove checkbox per SaleItem."""
@@ -222,11 +284,34 @@ class ModifySaleForm(forms.Form):
         removed_pks = {item.pk for item in self.removed_items}
         return [item for item in self.existing_items if item.pk not in removed_pks]
 
+    @property
+    def presented_prices(self) -> dict[str, int]:
+        """Return the prices the rendered difference block put on screen.
+
+        Written only by the server's difference render, keyed by product id as
+        text (the shape the added-line entries use). Read defensively for the
+        same reason as the accepted reference: a malformed value must read as
+        "this price was not presented", never be compared as an amount.
+        """
+        prices: dict[str, int] = {}
+        for key, raw in self.data.items():
+            if not key.startswith(PRESENTED_PRICE_FIELD_PREFIX):
+                continue
+            product_str = key.removeprefix(PRESENTED_PRICE_FIELD_PREFIX)
+            try:
+                uuid.UUID(product_str)
+            except ValueError:
+                continue
+            price = _positive_int(raw)
+            if price is not None:
+                prices[product_str] = price
+        return prices
+
     def clean(self) -> dict[str, Any]:
         """Validate quantities, harvest added lines, and reject an empty target."""
         cleaned = super().clean() or {}
 
-        added: list[dict[str, Any]] = []
+        added: list[AddedSaleLine] = []
         for key, raw in self.data.items():
             if not key.startswith("new_qty_"):
                 continue
@@ -261,7 +346,15 @@ class ModifySaleForm(forms.Form):
                     f"{MAX_ITEM_QUANTITY} unidades.",
                 )
                 continue
-            added.append({"product_pk": product_pk, "quantity": quantity})
+            added.append(
+                {
+                    "product_pk": product_pk,
+                    "quantity": quantity,
+                    "price": _positive_int(
+                        self.data.get(f"{NEW_LINE_PRICE_FIELD_PREFIX}{product_str}")
+                    ),
+                }
+            )
 
         cleaned["added_products"] = added
         if (
