@@ -3,9 +3,9 @@
 Routes for the Administrator's sales query views (list with filters, sale
 detail, and receipt display), the Vendor's mobile sale-registration flow
 (create, starting a new sale from the receipt, client search/selection,
-product list, cart, confirm, and the post-confirmation receipt), and the
-Vendor's own-sales management ("Mis ventas" list, detail, modify,
-addable-product fragment, and cancel).
+product list, cart, confirm, the post-confirmation receipt, and the
+confirmation recovery screen), and the Vendor's own-sales management
+("Mis ventas" list, detail, modify, addable-product fragment, and cancel).
 """
 
 from django.urls import path
@@ -85,6 +85,11 @@ urlpatterns = [
         "registrar/<uuid:pk>/creada/",
         views.VendorSaleCreatedView.as_view(),
         name="created",
+    ),
+    path(
+        "registrar/recuperar/<uuid:pk>/",
+        views.ConfirmationRecoveryView.as_view(),
+        name="resolve_confirmation",
     ),
     # Vendor's own sales management
     path(

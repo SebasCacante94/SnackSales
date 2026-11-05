@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -82,7 +83,9 @@ from apps.sales.access import SaleAction, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     ConfirmationAttemptFailedError,
+    ConfirmationAttemptNotConfirmedError,
     ConfirmationAttemptNotOwnedError,
+    ConfirmationAttemptNotPresentedError,
     ConfirmationAttemptRequiredError,
     EmptySaleItemsError,
     InactiveClientError,
@@ -1088,6 +1091,134 @@ def begin_confirmation_attempt(
             raise
         _require_attempt_owner(existing, actor)
         return existing
+
+
+def blocking_confirmation_attempt(actor: User) -> SaleConfirmationAttempt | None:
+    """Return the oldest attempt that currently forbids another Sale.
+
+    A ``pending`` attempt is an unresolved confirmation: the original request
+    may still be running or may have left a Sale nobody has seen, so starting
+    or confirming another Sale must wait (ADR 0017). A ``confirmed`` attempt
+    keeps blocking until its result is acknowledged: the Vendor must see the
+    receipt before the next sale starts. A ``failed`` attempt blocks nothing -
+    it is the recorded answer that no Sale was registered. A confirmed
+    attempt whose acknowledgment was already written is historical and does
+    not block either.
+
+    The lookup is actor-scoped, so another User's unresolved confirmation is
+    invisible here. Oldest first so resolving one at a time is deterministic.
+
+    Args:
+        actor: The User whose blocking attempt is being looked for.
+
+    Returns:
+        The oldest blocking attempt, or None when the actor may start a Sale.
+    """
+    return (
+        SaleConfirmationAttempt.objects.filter(
+            Q(status=SaleConfirmationAttempt.Status.PENDING)
+            | Q(
+                status=SaleConfirmationAttempt.Status.CONFIRMED,
+                acknowledged_at__isnull=True,
+            ),
+            actor=actor,
+        )
+        .order_by("created_at", "pk")
+        .first()
+    )
+
+
+def present_confirmation_attempt(
+    attempt: SaleConfirmationAttempt,
+) -> SaleConfirmationAttempt:
+    """Record that the server rendered this attempt's result, once.
+
+    ``presented_at`` means "the server put the result on screen for its
+    actor", never "the User read it" (ADR 0017). It is written by the first
+    render of a terminal result - confirmed or failed - and never moves
+    afterwards, so a reload cannot be mistaken for a new presentation. A
+    pending attempt has no result yet and is left untouched; the database
+    itself refuses a presentation timestamp on a pending row.
+
+    The conditional UPDATE is what makes concurrent renders idempotent: only
+    the first sets the value, the loser re-reads the winner's instant instead
+    of overwriting it.
+
+    Args:
+        attempt: The attempt whose result is being rendered.
+
+    Returns:
+        The same attempt, refreshed with the stored ``presented_at`` when one
+        exists.
+    """
+    if (
+        attempt.status == SaleConfirmationAttempt.Status.PENDING
+        or attempt.presented_at is not None
+    ):
+        return attempt
+    now = timezone.now()
+    updated = SaleConfirmationAttempt.objects.filter(
+        pk=attempt.pk,
+        presented_at__isnull=True,
+        status__in=[
+            SaleConfirmationAttempt.Status.CONFIRMED,
+            SaleConfirmationAttempt.Status.FAILED,
+        ],
+    ).update(presented_at=now)
+    if updated:
+        attempt.presented_at = now
+    else:
+        attempt.refresh_from_db(fields=["status", "presented_at"])
+    return attempt
+
+
+def acknowledge_confirmation_attempt(
+    *, attempt: SaleConfirmationAttempt, actor: User
+) -> SaleConfirmationAttempt:
+    """Acknowledge a presented, confirmed result and unblock new Sales.
+
+    The acknowledgment is the explicit authenticated POST the recovery screen
+    requires after the receipt was rendered. It only applies to a confirmed
+    attempt: a pending one has no result yet, and a failed one needs no
+    acknowledgment because it already stopped blocking. The presentation
+    timestamp is a precondition, not a formality - acknowledging a result the
+    server never put on screen would let the Vendor skip the only evidence
+    that the receipt was available to them.
+
+    The row is locked so a repeated POST cannot write two different
+    acknowledgment instants; an already-acknowledged attempt is returned
+    unchanged, which keeps the POST idempotent.
+
+    Args:
+        attempt: The attempt being acknowledged.
+        actor: The User acknowledging it; must be its actor.
+
+    Returns:
+        The acknowledged attempt.
+
+    Raises:
+        ConfirmationAttemptNotOwnedError: If the row no longer belongs to
+            ``actor`` (or vanished), so no other User can acknowledge it.
+        ConfirmationAttemptNotConfirmedError: If the attempt has no confirmed
+            Sale to acknowledge.
+        ConfirmationAttemptNotPresentedError: If the result was never
+            rendered, so the Vendor cannot have seen it.
+    """
+    with transaction.atomic():
+        try:
+            locked = SaleConfirmationAttempt.objects.select_for_update().get(
+                pk=attempt.pk, actor=actor
+            )
+        except SaleConfirmationAttempt.DoesNotExist:
+            raise ConfirmationAttemptNotOwnedError() from None
+        if locked.status != SaleConfirmationAttempt.Status.CONFIRMED:
+            raise ConfirmationAttemptNotConfirmedError()
+        if locked.presented_at is None:
+            raise ConfirmationAttemptNotPresentedError()
+        if locked.acknowledged_at is None:
+            locked.acknowledged_at = timezone.now()
+            locked.save(update_fields=["acknowledged_at"])
+    return locked
 
 
 def fail_confirmation_attempt(

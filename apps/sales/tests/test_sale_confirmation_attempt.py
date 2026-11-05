@@ -63,6 +63,7 @@ from apps.sales.services import (
     register_sale,
 )
 from apps.sales.tests.armed_cart import arm_sale_cart
+from apps.sales.tests.attempts import expire_confirmation_attempt
 from apps.sales.tests.factories import (
     SaleConfirmationAttemptFactory,
     SaleFactory,
@@ -82,21 +83,6 @@ def _priced_scenario() -> tuple[User, Client, Product]:
     product = cast(Product, ProductFactory())
     add_pricelist_item(client.price_list, product, 1500)
     return vendor, client, product
-
-
-def _expire_attempt(attempt: SaleConfirmationAttempt) -> None:
-    """Move the attempt's static claim window into the past.
-
-    ``created_at`` and ``claimed_at`` move together so the timestamp-order
-    constraint stays valid; only the lease has elapsed, which is exactly the
-    state recovery is allowed to take over.
-    """
-    past = timezone.now() - timedelta(minutes=10)
-    SaleConfirmationAttempt.objects.filter(pk=attempt.pk).update(
-        created_at=past,
-        claimed_at=past,
-        lease_expires_at=past + CONFIRMATION_ATTEMPT_LEASE,
-    )
 
 
 def _just_before(instant: datetime) -> datetime:
@@ -328,7 +314,7 @@ class TestAttemptLifecycle:
         """After the lease, no visible Sale means the attempt failed."""
         vendor = cast(User, VendorFactory())
         attempt = begin_confirmation_attempt(actor=vendor, idempotency_key=A_KEY)
-        _expire_attempt(attempt)
+        expire_confirmation_attempt(attempt)
 
         recovery = recover_confirmation_attempt(actor=vendor, idempotency_key=A_KEY)
 
@@ -458,7 +444,7 @@ class TestRegisterSaleAttemptIntegration:
         """Recovery failed it after the lease; the late call creates nothing."""
         vendor, client, product = _priced_scenario()
         attempt = begin_confirmation_attempt(actor=vendor, idempotency_key=A_KEY)
-        _expire_attempt(attempt)
+        expire_confirmation_attempt(attempt)
         recovery = recover_confirmation_attempt(actor=vendor, idempotency_key=A_KEY)
         assert recovery is not None
         assert recovery.outcome == "failed"
@@ -835,7 +821,7 @@ class TestAttemptLockAcrossConnections:
         SaleConfirmationAttempt.objects.all().delete()
         vendor = cast(User, VendorFactory())
         attempt = begin_confirmation_attempt(actor=vendor, idempotency_key=A_KEY)
-        _expire_attempt(attempt)
+        expire_confirmation_attempt(attempt)
 
         locked = threading.Event()
         release = threading.Event()

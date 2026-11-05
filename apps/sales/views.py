@@ -59,7 +59,9 @@ from apps.sales.access import can_view_sale, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     ConfirmationAttemptFailedError,
+    ConfirmationAttemptNotConfirmedError,
     ConfirmationAttemptNotOwnedError,
+    ConfirmationAttemptNotPresentedError,
     ConfirmationAttemptRequiredError,
     EmptySaleItemsError,
     InactiveClientError,
@@ -89,19 +91,24 @@ from apps.sales.forms import (
     SalesExportForm,
     SalesFilterForm,
 )
-from apps.sales.models import MAX_ITEM_QUANTITY, Sale
+from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleConfirmationAttempt
 from apps.sales.services import (
     SALE_ENTITY_TYPE,
+    AttemptRecoveryOutcome,
     IncreaseBlockReason,
     SaleItemInput,
     SaleItemUpdate,
+    acknowledge_confirmation_attempt,
     addable_products_for_sale,
     begin_confirmation_attempt,
+    blocking_confirmation_attempt,
     cancel_sale,
     current_price_for,
     fail_confirmation_attempt,
     modification_editability,
     modify_sale,
+    present_confirmation_attempt,
+    recover_confirmation_attempt,
     register_sale,
     require_active_client,
     sale_cart_summary_for,
@@ -140,6 +147,19 @@ SALES_CANCEL_SHARED_PERMISSION: list[ViewDecorator] = [
 SALES_CREATE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("sales.create"),
+]
+
+#: The recovery screen resolves an attempt and, when it produced one, shows
+#: its Sale. It is reachable with any of the capabilities the flow itself
+#: relies on: registering (``sales.create``), seeing one's own Sales
+#: (``sales.view_own``) or seeing every Sale (``sales.view_all``). The
+#: attempt remains actor-scoped and the confirmed Sale is still loaded
+#: through ``_load_sale_for_actor``, so this gate broadens nothing: it only
+#: avoids trapping an actor whose create permission was revoked while an
+#: unresolved attempt still exists.
+SALES_RECOVERY_PERMISSION: list[ViewDecorator] = [
+    login_required(login_url="accounts:login"),
+    require_any_catalog_permission("sales.create", "sales.view_own", "sales.view_all"),
 ]
 
 SESSION_CART_KEY = "sale_cart"
@@ -225,6 +245,22 @@ CONFIRMATION_ATTEMPT_REJECTED_MESSAGE = (
 #: selected Client. There is no Sale to recover here - the cart was never
 #: confirmable - so the answer points at the missing step instead.
 CART_WITHOUT_CLIENT_MESSAGE = "Selecciona un cliente para registrar la venta."
+
+#: What the Vendor is told when a confirmation left a result nobody has
+#: resolved yet (a pending attempt, or a confirmed one not acknowledged).
+#: Starting or confirming another sale is blocked until it is resolved; the
+#: recovery screen is where that happens.
+CONFIRMATION_BLOCK_MESSAGE = (
+    "Tienes una confirmación de venta sin resolver. Revisa su resultado antes "
+    "de iniciar otra venta."
+)
+
+#: What the Vendor is told after acknowledging a presented receipt. The
+#: acknowledgment is what unblocks the next sale, so the sentence states the
+#: consequence instead of only confirming the click.
+CONFIRMATION_ACKNOWLEDGED_MESSAGE = (
+    "Comprobante reconocido. Ya puedes iniciar una nueva venta."
+)
 
 #: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
 #: the endpoint does not return a Vendor's whole history on every GET.
@@ -329,6 +365,47 @@ def _is_htmx(request: HttpRequest) -> bool:
     is both mypy-clean and the middleware's own source of truth.
     """
     return request.headers.get("HX-Request") == "true"
+
+
+def _confirmation_result_url(attempt: SaleConfirmationAttempt) -> str:
+    """Return the recovery screen URL for one attempt."""
+    return reverse("sales:resolve_confirmation", args=[attempt.pk])
+
+
+def _confirmation_block_response(
+    request: HttpRequest, attempt: SaleConfirmationAttempt
+) -> HttpResponse:
+    """Refuse a sale-flow interaction while an attempt remains unresolved.
+
+    The block belongs to the attempt, not to the route: an unresolved
+    confirmation means no new Sale may start or be confirmed (ADR 0017), so
+    every cart-writing surface answers with the same destination. An HTMX
+    request gets ``HX-Redirect`` because a 302 would be followed as an AJAX
+    GET and its full page swapped into a fragment target; a plain form gets a
+    normal redirect. Both routes queue the explanation so the recovery screen
+    can state why the Vendor was sent there.
+    """
+    messages.info(request, CONFIRMATION_BLOCK_MESSAGE)
+    url = _confirmation_result_url(attempt)
+    if _is_htmx(request):
+        response = HttpResponse("")
+        response["HX-Redirect"] = url
+        return response
+    return redirect(url)
+
+
+def _blocked_by_confirmation(request: HttpRequest) -> HttpResponse | None:
+    """Return the block response when an unresolved attempt exists, else None.
+
+    Every sale-flow entry point that may start or confirm a Sale asks this
+    one question before touching the cart. Keeping the question here means
+    the surfaces cannot drift on which attempts block, and a caller that gets
+    a response simply returns it.
+    """
+    blocked = blocking_confirmation_attempt(cast(User, request.user))
+    if blocked is None:
+        return None
+    return _confirmation_block_response(request, blocked)
 
 
 class _CartLineView(TypedDict):
@@ -1152,6 +1229,9 @@ class VendorSaleCreateView(View):
         """
         if _drop_foreign_cart(request):
             messages.error(request, FOREIGN_CART_MESSAGE)
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
         summary = _cart_summary(request)
         ctx = self._context(request, summary)
         ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
@@ -1271,6 +1351,9 @@ class VendorSelectClientView(View):
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
         client = get_object_or_404(Client, pk=pk)
         try:
             require_active_client(client)
@@ -1382,6 +1465,9 @@ class VendorAddItemView(View):
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -1444,6 +1530,9 @@ class VendorRemoveItemView(View):
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
@@ -1475,6 +1564,9 @@ class VendorChangeClientView(View):
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
         _clear_cart(request)
         if _is_htmx(request):
             return render(
@@ -1556,8 +1648,26 @@ class VendorConfirmSaleView(View):
             if recovered is not None:
                 messages.info(request, RECOVERED_SALE_MESSAGE)
                 return redirect("sales:created", pk=recovered.pk)
+            # A fresh session has no marker to read, but the server still
+            # knows its actor's unresolved attempt: without this branch the
+            # Vendor of a lost confirmation would be told nothing was in
+            # progress and could start a duplicate (ticket 07).
+            blocked = _blocked_by_confirmation(request)
+            if blocked is not None:
+                return blocked
             messages.error(request, NO_SALE_IN_PROGRESS_MESSAGE)
             return redirect("sales:create")
+        pending_attempt = blocking_confirmation_attempt(cast(User, request.user))
+        if pending_attempt is not None and pending_attempt.idempotency_key != cart.get(
+            "idempotency_key"
+        ):
+            # Another confirmation is unresolved. The cart at hand may belong
+            # to this very attempt only when it carries the same key; a
+            # different key is a second sale, which must wait for the first
+            # result. The same key is the retry path ticket 06 owns, so it is
+            # allowed through to ``register_sale`` and resolved under the
+            # attempt lock.
+            return _confirmation_block_response(request, pending_attempt)
         summary = _cart_summary(request)
         if summary is None:
             # A cart without a selected Client never held a registerable
@@ -1743,11 +1853,27 @@ class VendorSaleCreatedView(View):
         modification or cancellation must not show a receipt that pretends
         none happened. A fresh registration simply has no such rows, so the
         block stays absent.
+
+        This is also a presentation of the confirmation result (ADR 0017):
+        the attempt behind the Sale, when there is one, gets its first
+        ``presented_at`` here, before the acknowledgment the receipt's
+        "Nueva venta" action writes.
         """
-        sale = _load_sale_for_actor(request, pk, related=("receipt",))
+        sale = _load_sale_for_actor(
+            request, pk, related=("receipt", "confirmation_attempt")
+        )
+        actor = cast(User, request.user)
+        attempt = getattr(sale, "confirmation_attempt", None)
+        if attempt is not None and attempt.actor_id == actor.pk:
+            attempt = present_confirmation_attempt(attempt)
+        elif attempt is not None:
+            # Another actor reaching this Sale through ``view_all`` did not
+            # confirm it, so their render is not the owner's presentation.
+            attempt = None
         ctx = {
             "sale": sale,
             "transitions": _sale_transitions(sale),
+            "attempt": attempt,
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
         return render(request, "sales/created.html", ctx)
@@ -1770,20 +1896,33 @@ class VendorStartNewSaleView(View):
 
     ``register_sale`` and its idempotency contract are untouched; this is
     session presentation state only, no model, no migration.
+
+    Since ticket 07 this is also one of the two explicit acknowledgments of a
+    presented confirmation: the Vendor pressing "Nueva venta" on the receipt
+    is declaring the result seen, so a confirmed-unacknowledged attempt is
+    acknowledged here before anything is discarded. A pending attempt (or a
+    confirmed one whose receipt was never rendered) is not acknowledged; the
+    Vendor is sent to the recovery screen instead, because the result is not
+    available yet and starting the next sale is exactly what must wait.
     """
 
     def post(self, request: HttpRequest) -> HttpResponse:
         """Retire the reference, discard the cart, return to the first step.
 
-        The reference goes first and unconditionally: "Nueva venta" is the
-        Vendor's own declaration about their own previous registration, and
-        it does not depend on what sits in the cart slot. The cart is a
-        different matter - it is shared session state, so it is dropped under
-        the same ownership rule every cart-modifying endpoint follows
-        (US 61-63): a cart that is not this User's is invalidated and
-        explained instead of vanishing silently. Both writes land in this one
-        response's session save, so the slot the Vendor returns to is empty
-        whichever branch produced the answer.
+        The unresolved confirmation is handled first, before either session
+        fact is touched: acknowledging the result is what unblocks the next
+        sale, so a pending attempt - or one whose receipt has not been
+        presented - must not be silently discarded. Only a confirmed,
+        presented attempt is acknowledged here, and only then do the
+        reference and the cart go.
+
+        Then the reference goes, and the cart is a different matter - it is
+        shared session state, so it is dropped under the same ownership rule
+        every cart-modifying endpoint follows (US 61-63): a cart that is not
+        this User's is invalidated and explained instead of vanishing
+        silently. Both writes land in this one response's session save, so
+        the slot the Vendor returns to is empty whichever branch produced the
+        answer.
 
         The foreign-cart explanation is queued as a message on the redirect
         rather than handed back through ``_foreign_cart_response``'s partial,
@@ -1796,12 +1935,138 @@ class VendorStartNewSaleView(View):
         ``#main-content`` and the queued notice renders at its top, exactly
         as the create screen's own GET delivers the same notice.
         """
+        actor = cast(User, request.user)
+        blocked = blocking_confirmation_attempt(actor)
+        if blocked is not None:
+            if blocked.status == SaleConfirmationAttempt.Status.CONFIRMED:
+                try:
+                    acknowledge_confirmation_attempt(attempt=blocked, actor=actor)
+                except (
+                    ConfirmationAttemptNotPresentedError,
+                    ConfirmationAttemptNotConfirmedError,
+                    ConfirmationAttemptNotOwnedError,
+                ):
+                    # The receipt has not been presented yet, or the row moved
+                    # underneath this request (a concurrent resolution): the
+                    # recovery screen is where either answer becomes visible.
+                    return _confirmation_block_response(request, blocked)
+            else:
+                # A pending attempt has no result to acknowledge yet.
+                return _confirmation_block_response(request, blocked)
+            remaining = blocking_confirmation_attempt(actor)
+            if remaining is not None:
+                return _confirmation_block_response(request, remaining)
+            messages.success(request, CONFIRMATION_ACKNOWLEDGED_MESSAGE)
         _forget_last_confirmed_sale(request)
         if _drop_foreign_cart(request):
             messages.error(request, FOREIGN_CART_MESSAGE)
             return redirect("sales:create")
         _clear_cart(request)
         return redirect("sales:create")
+
+
+@method_decorator(SALES_RECOVERY_PERMISSION, name="dispatch")
+class ConfirmationRecoveryView(View):
+    """Show and resolve one uncertain sale confirmation (ADR 0017, ticket 07).
+
+    The server finds the attempt by actor, never through the previous session
+    or a key in ``localStorage``: after a logout - or from another device - a
+    Vendor whose confirmation outcome is unknown still lands here and learns
+    whether the Sale was registered. The lookup is actor-scoped, so another
+    User's attempt is a 404, and the confirmed Sale is loaded through the
+    same ownership rule as every other sale screen (BR-007).
+
+    A GET resolves what happened: a pending attempt whose original request
+    still holds the row (or is inside its lease) is reported as in progress,
+    an attempt past its lease with no visible Sale is failed, and a visible
+    Sale is confirmed. A terminal result is presented exactly once -
+    ``presented_at`` means the server rendered it, not that the User read it.
+
+    A POST is the explicit acknowledgment: only a confirmed, already
+    presented attempt can be acknowledged, and only that acknowledgment
+    unblocks the next Sale. A pending attempt has nothing to acknowledge, and
+    a failed one needs none. A refused POST writes nothing and redirects back
+    here with a message, so the following GET is what presents the receipt
+    and the Vendor can then acknowledge it explicitly.
+
+    No polling and no WebSockets: checking again is the explicit "Verificar
+    de nuevo" GET the screen offers while the original request is still in
+    progress.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Resolve and render the attempt's current result."""
+        actor = cast(User, request.user)
+        attempt = get_object_or_404(SaleConfirmationAttempt, pk=pk, actor=actor)
+        recovery = recover_confirmation_attempt(
+            actor=actor, idempotency_key=attempt.idempotency_key
+        )
+        if recovery is None:
+            raise Http404("No se encontró la confirmación.")
+        return self._render(request, recovery.attempt, recovery.outcome)
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Acknowledge a presented, confirmed result and unblock new sales."""
+        actor = cast(User, request.user)
+        attempt = get_object_or_404(SaleConfirmationAttempt, pk=pk, actor=actor)
+        try:
+            acknowledge_confirmation_attempt(attempt=attempt, actor=actor)
+        except (
+            ConfirmationAttemptNotPresentedError,
+            ConfirmationAttemptNotConfirmedError,
+        ) as exc:
+            # The POST itself changes nothing: a message explains the refusal
+            # and the following GET presents the receipt (or the pending/
+            # failed state), so a later explicit POST can be the
+            # acknowledgment. Presenting here would make the rejected request
+            # the event that satisfies its own precondition.
+            messages.error(request, str(exc))
+            return redirect("sales:resolve_confirmation", pk=attempt.pk)
+        _forget_last_confirmed_sale(request)
+        if _drop_foreign_cart(request):
+            messages.error(request, FOREIGN_CART_MESSAGE)
+        else:
+            _clear_cart(request)
+        remaining = blocking_confirmation_attempt(actor)
+        if remaining is not None:
+            return redirect("sales:resolve_confirmation", pk=remaining.pk)
+        messages.success(request, CONFIRMATION_ACKNOWLEDGED_MESSAGE)
+        return redirect("sales:create")
+
+    def _render(
+        self,
+        request: HttpRequest,
+        attempt: SaleConfirmationAttempt,
+        outcome: AttemptRecoveryOutcome,
+    ) -> HttpResponse:
+        """Render the result screen for one attempt.
+
+        A confirmed Sale is loaded through the shared ownership guard and
+        rendered with the definitive receipt representation - including the
+        modified/cancelled indication ticket 04 added. Terminal results are
+        presented here, so a first render is what makes the later
+        acknowledgment valid; repeating the render never moves
+        ``presented_at``.
+        """
+        sale: Sale | None = None
+        transitions: dict[str, SaleTransition | None] | None = None
+        if outcome == "confirmed":
+            assert attempt.sale_id is not None
+            sale = _load_sale_for_actor(request, attempt.sale_id, related=("receipt",))
+            transitions = _sale_transitions(sale)
+            attempt = present_confirmation_attempt(attempt)
+        elif outcome == "failed":
+            attempt = present_confirmation_attempt(attempt)
+        ctx: dict[str, Any] = {
+            "attempt": attempt,
+            "outcome": outcome,
+            "sale": sale,
+            "transitions": transitions,
+        }
+        ctx.update(
+            _shell_context(request, "sales:create", "Resultado de la confirmación")
+        )
+        return render(request, "sales/confirmation_result.html", ctx)
 
 
 def _addable_products(

@@ -293,3 +293,32 @@ class ConfirmationAttemptFailedError(SnackSalesError):
             "El intento de confirmación ya fue declarado fallido y no se "
             "registró ninguna venta."
         )
+
+
+class ConfirmationAttemptNotPresentedError(SnackSalesError):
+    """Raised when an attempt is acknowledged before its result was shown.
+
+    The acknowledgment unblocks new Sales, and the only evidence that the
+    Vendor could have seen the receipt is that the server rendered it
+    (``presented_at``). Accepting a POST without that precondition would let a
+    caller skip the presentation entirely (ADR 0017). The message is
+    user-facing so it is written in Spanish.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__("Debes ver el comprobante antes de reconocerlo.")
+
+
+class ConfirmationAttemptNotConfirmedError(SnackSalesError):
+    """Raised when an attempt with no confirmed Sale is acknowledged.
+
+    Only a ``confirmed`` attempt produced a receipt to recognize; a
+    ``pending`` one has no result yet and a ``failed`` one already stopped
+    blocking without an acknowledgment. The message is user-facing so it is
+    written in Spanish.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__("Solo puedes reconocer una venta registrada.")

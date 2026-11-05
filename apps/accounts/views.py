@@ -93,6 +93,7 @@ from apps.reports.services import (
     dashboard_sections,
     resolve_period,
 )
+from apps.sales.services import blocking_confirmation_attempt
 
 SECTION_TITLES = {
     "sales": "Ventas",
@@ -1074,6 +1075,14 @@ class DashboardView(LoginRequiredMixin, View):
             context["page_title"] = "Panel de administración"
             return render(request, "reports/dashboard.html", context)
         # The Vendor workspace is the home; no sidebar item represents it.
+        # Before it renders, the server looks for the actor's unresolved
+        # confirmation attempts without consulting the previous session or
+        # localStorage (ADR 0017): a pending result or a confirmed receipt the
+        # Vendor has not acknowledged blocks the next sale, so the hub sends
+        # them to the recovery screen that presents and resolves it.
+        blocked = blocking_confirmation_attempt(user)
+        if blocked is not None:
+            return redirect("sales:resolve_confirmation", pk=blocked.pk)
         context["active_nav"] = ""
         context["operational_nav"] = nav_items_for(
             user, OPERATIONAL_NAV, effective=effective

@@ -41,7 +41,11 @@ from apps.customers.tests.factories import ClientFactory
 from apps.pricing.models import PriceListItem
 from apps.pricing.services import update_pricelist_item
 from apps.pricing.tests.factories import default_price_list
-from apps.sales.models import Receipt, Sale
+from apps.sales.models import Receipt, Sale, SaleConfirmationAttempt
+from apps.sales.services import (
+    acknowledge_confirmation_attempt,
+    present_confirmation_attempt,
+)
 from apps.sales.tests.armed_cart import (
     DEFAULT_UNIT_PRICE,
     ArmedSaleCart,
@@ -208,10 +212,19 @@ class TestRecoveryMarkerLifecycle:
 
         A confirmation that finds no cart after a new sale started would
         otherwise resurrect the previous receipt as if it were the answer to
-        the current attempt (US 56).
+        the current attempt (US 56). Ticket 07 requires the confirmed result
+        to be acknowledged before the next cart may exist, so the
+        acknowledgment is written first - outside ``new_sale``, which would
+        retire the reference by itself and hide the code path this test
+        pins: the cart's birth is what forgets the marker.
         """
         setup = arm_sale_cart()
         setup.confirm()
+        sale = Sale.objects.get()
+        attempt = SaleConfirmationAttempt.objects.get()
+        present_confirmation_attempt(attempt)
+        acknowledge_confirmation_attempt(attempt=attempt, actor=setup.user)
+        assert setup.session[LAST_CONFIRMED_SALE_KEY] == str(sale.pk)
         other_client = ClientFactory(
             price_list=default_price_list(), business_name="Tienda El Recodo"
         )

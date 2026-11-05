@@ -357,19 +357,26 @@ class TestTheActionAlsoDiscardsTheCart:
         """A cart left in progress goes too, with its lines and its key.
 
         The receipt can stay open while the next sale has already begun -
-        another tab, or a Client picked before this screen was closed - so
-        what the action returns has to be the empty first step: that
+        another tab, or a Client picked after this receipt was acknowledged -
+        so what the action returns has to be the empty first step: that
         attempt's client, lines and idempotency key must not outlive it
         (US 68), or the "new" sale would start from the old one's state.
+
+        The acknowledgment comes first because ticket 07 blocks a new sale
+        while the confirmed result is unrecognized; the cart is then started
+        on legitimately resolved state, which is what makes this a test of
+        the endpoint's cart half rather than of the new block.
         """
         setup = arm_sale_cart()
         setup.confirm()
+        sale = Sale.objects.get()
+        setup.http.get(reverse("sales:created", args=[sale.pk]))
+        setup.http.post(reverse("sales:new_sale"))
         # The next sale has begun since the receipt was rendered: its cart
         # comes into existence through the very POST that picks the Client.
         setup.http.post(reverse("sales:select_client", args=[setup.client_obj.pk]))
         assert SESSION_CART_KEY in setup.session
-        # Which is also where ticket 07's reference is dropped, so the two
-        # facts this endpoint clears are never both pending at once.
+        # Which is also where ticket 07's reference is dropped.
         assert LAST_CONFIRMED_SALE_KEY not in setup.session
         body = _created_body(setup)
 
@@ -393,8 +400,13 @@ class TestTheActionAlsoDiscardsTheCart:
         owner = cast(User, VendorFactory())
         setup = arm_sale_cart(user=owner)
         setup.confirm()
-        # Same state as the test above - a cart born after the receipt was
-        # rendered - now handed to a different User by a disturbed session.
+        sale = Sale.objects.get()
+        # The result must be acknowledged before the next cart may exist
+        # (ticket 07); from there this is the same state as the test above - a
+        # cart born after the receipt was rendered - now handed to a different
+        # User by a disturbed session.
+        setup.http.get(reverse("sales:created", args=[sale.pk]))
+        setup.http.post(reverse("sales:new_sale"))
         setup.http.post(reverse("sales:select_client", args=[setup.client_obj.pk]))
         theirs = with_foreign_cart(cast(User, VendorFactory()), setup)
 

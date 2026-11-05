@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block title %}Resultado de la confirmación - SnackSales{% endblock %}
+
+{% block content %}
+  <div class="max-w-lg mx-auto pb-10">
+    {% if outcome == "in_progress" %}
+    {% comment %}
+    A pending attempt is not a failure: the original request may still be
+    running. The screen says in progress and offers one explicit verification
+    instead of polling, so no answer is invented while the row lock is held.
+    {% endcomment %}
+    <div class="bg-white rounded-lg shadow p-6">
+      <p class="inline-block bg-amber-100 text-amber-800 text-xs font-medium px-3 py-1 rounded-full">Confirmación en curso</p>
+      <h2 class="text-xl font-bold mt-3">Tu venta todavía se está confirmando</h2>
+      <p class="mt-2 text-sm text-gray-600">
+        La confirmación de tu venta sigue en curso. No inicies otra venta:
+        cuando termine, verifica de nuevo para ver el resultado.
+      </p>
+    </div>
+    <a href="{% url 'sales:resolve_confirmation' attempt.pk %}"
+       class="mt-4 block w-full text-center bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
+      Verificar de nuevo
+    </a>
+
+    {% elif outcome == "failed" %}
+    {% comment %}
+    A failed attempt is a definitive answer, not an uncertain one: no Sale was
+    registered and the key is retired. It does not block the next sale, so the
+    screen points at the first step of a new one.
+    {% endcomment %}
+    <div class="bg-white rounded-lg shadow p-6">
+      <p class="inline-block bg-red-100 text-red-800 text-xs font-medium px-3 py-1 rounded-full">Venta no registrada</p>
+      <h2 class="text-xl font-bold mt-3">La venta no se registró</h2>
+      <p class="mt-2 text-sm text-gray-600">
+        No se creó ninguna venta con esta confirmación. Puedes iniciar una
+        nueva venta.
+      </p>
+    </div>
+    <a href="{% url 'sales:create' %}"
+       class="mt-4 block w-full text-center bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
+      Iniciar una nueva venta
+    </a>
+
+    {% elif outcome == "confirmed" %}
+    {% comment %}
+    The definitive receipt representation: the same partial the created page
+    and the standalone receipt use, so a modified Sale says so and a later
+    cancellation is the primary state with the modification kept as history.
+    {% endcomment %}
+    <div class="print-area bg-white rounded-lg shadow p-6">
+      {% include "sales/partials/receipt_body.html" with show_bad=True %}
+    </div>
+    {% if attempt.acknowledged_at %}
+    <a href="{% url 'sales:create' %}"
+       class="mt-4 block w-full text-center bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
+      Iniciar una nueva venta
+    </a>
+    {% else %}
+    <form method="post" action="{% url 'sales:resolve_confirmation' attempt.pk %}" class="mt-4">
+      {% csrf_token %}
+      <button type="submit"
+              class="w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
+        Reconocer y continuar
+      </button>
+    </form>
+    <p class="mt-2 text-center text-xs text-gray-500">
+      Al reconocer este comprobante podr&aacute;s iniciar una nueva venta.
+    </p>
+    {% endif %}
+    {% endif %}
+  </div>
+{% endblock %}
