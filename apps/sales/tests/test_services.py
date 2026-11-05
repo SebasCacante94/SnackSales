@@ -676,6 +676,10 @@ class TestRegisterSaleIdempotencyConcurrency:
         """A double-tapped confirmation does not duplicate the sale."""
         Sale.objects.all().delete()
         ReceiptSequence.objects.all().delete()
+        # ``transaction=True`` flushes the DB after each such test, so the
+        # migration-seeded Groups can be gone before this one runs. ``register_sale``
+        # now enforces ``sales.create``, so the Vendor's grant must be re-seeded.
+        sync_permission_catalog()
         default = _ensure_default_pricelist()
         vendor = VendorFactory()
         client = ClientFactory(price_list=default)
@@ -749,6 +753,9 @@ class TestReceiptNumberConcurrency:
         """Racing registrations consume every number exactly once."""
         Sale.objects.all().delete()
         ReceiptSequence.objects.all().delete()
+        # Same order-dependent flush as the idempotency race above: re-seed the
+        # Groups so the Vendor really holds ``sales.create`` inside the threads.
+        sync_permission_catalog()
         default = _ensure_default_pricelist()
         vendor = VendorFactory()
         clients = [ClientFactory(price_list=default) for _ in range(4)]

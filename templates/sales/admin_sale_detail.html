@@ -108,28 +108,34 @@
     </div>
 
     {% if sale.status != 'cancelled' %}
-    <div class="flex gap-2 mb-6">
-      <a href="{% url 'sales:modify' sale.pk %}"
-         class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm">Modificar</a>
-      {% if can_cancel %}
-      {# Same dedicated screen and same shared dialog as the Vendor detail
-         page: an Administrator cancels through the identical flow. #}
-      <a href="{% url 'sales:cancel' sale.pk %}"
-         data-confirm-open
-         data-confirm-title="Anular venta"
-         data-confirm-entity="Venta {{ sale.receipt.number }}"
-         data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
-         data-confirm-label="Continuar"
-         data-confirm-cancel="Volver"
-         data-confirm-url="{% url 'sales:cancel' sale.pk %}"
-         data-confirm-method="GET"
-         data-confirm-mode="form"
-         data-confirm-tone="danger"
-         data-confirm-icon="danger"
-         data-confirm-initial-focus="cancel"
-         class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 text-sm">Anular</a>
+      {% if can_update or can_cancel %}
+      <div class="flex gap-2 mb-6">
+        {% if can_update %}
+        <a href="{% url 'sales:modify' sale.pk %}"
+           class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm">Modificar</a>
+        {% endif %}
+        {% if can_cancel %}
+        {% comment %}
+        Same dedicated screen and same shared dialog as the Vendor detail
+        page: an Administrator cancels through the identical flow.
+        {% endcomment %}
+        <a href="{% url 'sales:cancel' sale.pk %}"
+           data-confirm-open
+           data-confirm-title="Anular venta"
+           data-confirm-entity="Venta {{ sale.receipt.number }}"
+           data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
+           data-confirm-label="Continuar"
+           data-confirm-cancel="Volver"
+           data-confirm-url="{% url 'sales:cancel' sale.pk %}"
+           data-confirm-method="GET"
+           data-confirm-mode="form"
+           data-confirm-tone="danger"
+           data-confirm-icon="danger"
+           data-confirm-initial-focus="cancel"
+           class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 text-sm">Anular</a>
+        {% endif %}
+      </div>
       {% endif %}
-    </div>
     {% endif %}
   </div>
 {% endblock %}

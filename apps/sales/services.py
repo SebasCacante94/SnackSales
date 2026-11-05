@@ -67,6 +67,7 @@ from apps.pricing.services import (
     resolve_price_or_none,
 )
 from apps.products.models import Product
+from apps.sales.access import SaleAction, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
@@ -279,21 +280,22 @@ def current_price_for(client: Client, product: Product) -> int | None:
     return resolve_price_or_none(client, product)
 
 
-def _require_sale_authorization(sale: Sale, actor: User, action: str) -> None:
+def _require_sale_authorization(sale: Sale, actor: User, action: SaleAction) -> None:
     """Raise unless ``actor`` may modify/cancel ``sale``.
 
-    A Vendor may only modify or cancel Sales they registered (BR-007); an
-    actor holding the corresponding ``sales.*_all`` catalog codename (an
-    Administrator) may act on any Sale (FR-021). The rule is enforced here,
-    in the service, so a Vendor is denied at the service call - not merely
+    The decision itself lives in ``apps.sales.access.sale_action_decision`` so
+    the same answer drives the detail screens' visibility and this service
+    gate; this function only translates it into the domain exceptions. A
+    Vendor may only modify or cancel Sales they registered (BR-007); an actor
+    holding the corresponding ``sales.*_all`` catalog codename (an
+    Administrator) may act on any Sale (FR-021). The rule is enforced here, in
+    the service, so a Vendor is denied at the service call - not merely
     because the UI happened to omit the action.
 
     Args:
         sale: The Sale being targeted.
         actor: The acting User.
-        action: The operation's short verb - ``"update"`` or ``"cancel"`` -
-            selecting the ``sales.<action>_own`` / ``sales.<action>_all``
-            codenames.
+        action: The operation's short verb - ``"update"`` or ``"cancel"``.
 
     Raises:
         SaleOperationNotPermittedError: If ``actor`` effectively holds
@@ -301,15 +303,15 @@ def _require_sale_authorization(sale: Sale, actor: User, action: str) -> None:
         SaleNotOwnedByVendorError: If ``actor`` holds only the ``*_own``
             codename and is not the registering Vendor.
     """
-    if has_permission(actor, f"sales.{action}_all"):
+    scope = sale_action_decision(actor, sale, action)
+    if scope in ("all", "own"):
         return
-    if not has_permission(actor, f"sales.{action}_own"):
-        raise SaleOperationNotPermittedError(f"sales.{action}_own")
-    if sale.vendor_id != actor.pk:
+    if scope == "not_owner":
         raise SaleNotOwnedByVendorError(
             str(sale.pk),
             actor.get_full_name() or actor.email,
         )
+    raise SaleOperationNotPermittedError(f"sales.{action}_own")
 
 
 def _validate_quantities(
@@ -447,6 +449,9 @@ def register_sale(
         or the previously created Sale when ``idempotency_key`` was replayed.
 
     Raises:
+        SaleOperationNotPermittedError: If ``actor`` does not effectively
+            hold ``sales.create``. The confirmation view maps this denial to
+            HTTP 403 instead of letting it become a server error.
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any item quantity is not a positive int.
         QuantityAboveMaximumError: If any quantity exceeds the per-line cap.
@@ -465,6 +470,8 @@ def register_sale(
             or deadlock); retryable (ADR 0016).
         IntegrityError: If a product appears more than once in ``items``.
     """
+    if not has_permission(actor, "sales.create"):
+        raise SaleOperationNotPermittedError("sales.create")
     _validate_quantities(items)
 
     if idempotency_key is not None:

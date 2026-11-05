@@ -31,12 +31,10 @@ from apps.accounts.permissions import (
     DEFAULT_GROUP_NAME,
 )
 from apps.accounts.tests.factories import UserFactory
-from apps.customers.tests.factories import ClientFactory
-from apps.pricing.models import PriceList
-from apps.pricing.services import add_pricelist_item
-from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
-from apps.sales.services import modify_sale, register_sale
+from apps.sales.services import modify_sale
+from apps.sales.tests.factories import ReceiptFactory, SaleFactory
+from apps.sales.tests.sale_setup import registered_sale_for
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -44,11 +42,6 @@ pytestmark = pytest.mark.django_db
 VENDOR_EMAIL = "vendor-owner@example.com"
 OTHER_VENDOR_EMAIL = "vendor-other@example.com"
 ADMIN_EMAIL = "admin-owner@example.com"
-
-
-def _default_pricelist() -> PriceList:
-    """Return the default PriceList seeded by the bootstrap migration."""
-    return PriceList.objects.get(is_active=True, is_default=True)
 
 
 def _catalog_user(
@@ -87,24 +80,23 @@ def _administrator() -> User:
     )
 
 
-def _sale_for(actor: User) -> Sale:
-    """Register a Sale owned by ``actor`` and return it."""
-    client_obj = ClientFactory(
-        price_list=_default_pricelist(),
-        business_name="Tienda Don Jorge",
-    )
-    product = ProductFactory(name="Papas Limón")
-    add_pricelist_item(client_obj.price_list, product, 1500)
-    return register_sale(
-        actor=actor,
-        client=client_obj,
-        items=[{"product": product, "quantity": 2}],
-    )
+def _factory_sale_for(actor: User) -> Sale:
+    """Return a persisted Sale owned by ``actor`` and its Receipt.
+
+    Some ownership tests need a Sale whose vendor is an account that cannot
+    register one through ``register_sale``: an Administrator does not hold
+    ``sales.create`` (it is Vendor-only). The model factory produces that row
+    directly, which is what these read-only assertions need; the service path
+    is covered by ``registered_sale_for`` elsewhere.
+    """
+    sale = cast(Sale, SaleFactory(vendor=actor))
+    ReceiptFactory(sale=sale)
+    return sale
 
 
 def _sale_of_other_vendor() -> Sale:
     """Return a Sale registered by a Vendor that is not the actor."""
-    return _sale_for(_vendor(OTHER_VENDOR_EMAIL))
+    return registered_sale_for(_vendor(OTHER_VENDOR_EMAIL))
 
 
 def _status(http: HttpClient, url_name: str, sale: Sale) -> int:
@@ -118,7 +110,7 @@ class TestAdminSaleReceiptOwnership:
     def test_administrator_reads_own_sale_receipt(self) -> None:
         """FR-021: an Administrator reads any receipt."""
         admin = _administrator()
-        sale = _sale_for(admin)
+        sale = _factory_sale_for(admin)
 
         assert _status(signed_in_as(admin), "sales:admin_sale_receipt", sale) == 200
 
@@ -132,7 +124,7 @@ class TestAdminSaleReceiptOwnership:
     def test_vendor_reads_own_sale_receipt(self) -> None:
         """The Vendor still shows their customer the receipt they issued."""
         vendor = _vendor()
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         assert _status(signed_in_as(vendor), "sales:admin_sale_receipt", sale) == 200
 
@@ -167,7 +159,7 @@ class TestAdminSaleDetailOwnership:
     def test_administrator_reads_own_sale_detail(self) -> None:
         """FR-021: an Administrator reads any Sale detail."""
         admin = _administrator()
-        sale = _sale_for(admin)
+        sale = _factory_sale_for(admin)
 
         assert _status(signed_in_as(admin), "sales:admin_sale_detail", sale) == 200
 
@@ -181,7 +173,7 @@ class TestAdminSaleDetailOwnership:
     def test_vendor_reads_own_sale_detail(self) -> None:
         """A Vendor keeps access to their own Sale through this route."""
         vendor = _vendor()
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         assert _status(signed_in_as(vendor), "sales:admin_sale_detail", sale) == 200
 
@@ -211,7 +203,7 @@ class TestVendorSaleCreatedOwnership:
     def test_vendor_reads_own_created_sale(self) -> None:
         """The post-confirmation screen keeps working for its own Vendor."""
         vendor = _vendor()
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         assert _status(signed_in_as(vendor), "sales:created", sale) == 200
 
@@ -223,7 +215,7 @@ class TestVendorSaleCreatedOwnership:
         cannot be reached here: the Vendor selling flow is Vendor-only.
         """
         admin = _administrator()
-        sale = _sale_for(admin)
+        sale = _factory_sale_for(admin)
 
         assert _status(signed_in_as(admin), "sales:created", sale) == 403
 
@@ -249,10 +241,10 @@ class TestModifyProductListGate:
         """A Vendor holding ``sales.update_own`` gets the product list."""
         vendor = _catalog_user(
             "vendor-update@example.com",
-            ("sales.view_own", "sales.update_own"),
+            ("sales.create", "sales.view_own", "sales.update_own"),
             group=None,
         )
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
@@ -263,15 +255,19 @@ class TestModifyProductListGate:
         assert response.status_code == 200
 
     def test_denies_a_vendor_without_sales_update(self) -> None:
-        """``sales.view_own`` alone does not open the modification fragment.
+        """``sales.view_own`` plus ``sales.create`` does not open the fragment.
 
-        Built without any group so ``sales.update_own`` is genuinely absent - the
-        ``Usuario general`` base set includes it, which would mask the gate.
+        Built without any group so ``sales.update_own`` is genuinely absent -
+        the ``Usuario general`` base set includes it, which would mask the gate.
+        ``sales.create`` is present because the Sale has to be registered by
+        this same owner first; it must not stand in for the update scope.
         """
         vendor = _catalog_user(
-            "vendor-view-only@example.com", ("sales.view_own",), group=None
+            "vendor-view-only@example.com",
+            ("sales.create", "sales.view_own"),
+            group=None,
         )
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
@@ -292,7 +288,7 @@ class TestModifyProductListGate:
             ("sales.view_own", "sales.create"),
             group=None,
         )
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
 
         response = signed_in_as(vendor).get(
             reverse("sales:modify_products", args=[sale.pk]),
@@ -335,7 +331,7 @@ class TestModifyProductListGate:
     def test_full_modification_still_respects_ownership(self) -> None:
         """The parent operation is unchanged by the fragment's new gate."""
         owner = _vendor(OTHER_VENDOR_EMAIL)
-        sale = _sale_for(owner)
+        sale = registered_sale_for(owner)
         item = sale.items.get()
         actor = _catalog_user(
             "vendor-update-stranger@example.com",
@@ -356,13 +352,17 @@ class TestModifyProductListGate:
         assert sale.status == Sale.Status.ACTIVE
 
     def test_modification_of_own_sale_succeeds_with_sales_update(self) -> None:
-        """The owner holding only ``sales.update_own`` can still modify."""
+        """The owner holding ``sales.update_own`` can still modify.
+
+        ``sales.create`` is also granted because this account registers its own
+        Sale in setup; the assertion is about the update scope.
+        """
         vendor = _catalog_user(
             "vendor-update-own@example.com",
-            ("sales.view_own", "sales.update_own"),
+            ("sales.create", "sales.view_own", "sales.update_own"),
             group=None,
         )
-        sale = _sale_for(vendor)
+        sale = registered_sale_for(vendor)
         item = sale.items.get()
 
         response = signed_in_as(vendor).post(
@@ -382,7 +382,7 @@ class TestModifyProductListGate:
     ) -> None:
         """FR-021 keeps working at the service boundary too."""
         owner = _vendor(OTHER_VENDOR_EMAIL)
-        sale = _sale_for(owner)
+        sale = registered_sale_for(owner)
         admin = _administrator()
         item = sale.items.get()
 

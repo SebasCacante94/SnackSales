@@ -34,6 +34,7 @@ from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, modify_sale, register_sale
+from apps.sales.tests.sale_setup import modify_payload
 from tests.markup import confirm_trigger_count, page_body, page_head
 
 pytestmark = pytest.mark.django_db
@@ -87,21 +88,6 @@ def _registered_sale(
         client=client_obj,
         items=[{"product": product, "quantity": quantity}],
     )
-
-
-def _modify_payload(sale: Sale, **overrides: str) -> dict[str, str]:
-    """Build a modify POST body that keeps every line as it currently is.
-
-    The screen is submitted as a target state, so a test that only cares
-    about one line still has to send the others. ``overrides`` replaces
-    individual values by field name (``f"item_qty_{item.pk}"``,
-    ``f"new_qty_{product.pk}"``, ``f"remove_item_{item.pk}"``, ``version``).
-    """
-    payload: dict[str, str] = {"version": str(sale.version)}
-    for item in sale.items.all():
-        payload[f"item_qty_{item.pk}"] = str(item.quantity)
-    payload.update(overrides)
-    return payload
 
 
 def _cancelled(vendor: User, sale: Sale) -> Sale:
@@ -405,7 +391,7 @@ class TestAdminModifyAnotherVendorSale:
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -430,7 +416,7 @@ class TestAdminModifyAnotherVendorSale:
         client.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD)
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
+            modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
         )
 
         assert response.status_code == 302
@@ -580,7 +566,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -602,7 +588,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
         )
 
         assert response.status_code == 302
@@ -624,7 +610,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
+            modify_payload(sale, **{f"new_qty_{new_product.pk}": "3"}),
         )
 
         assert response.status_code == 302
@@ -647,7 +633,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale),
+            modify_payload(sale),
         )
 
         assert response.status_code == 302
@@ -666,7 +652,7 @@ class TestVendorModifyPost:
 
         client = _login_http_client()
         response = client.post(
-            reverse("sales:modify", args=[sale.pk]), _modify_payload(sale)
+            reverse("sales:modify", args=[sale.pk]), modify_payload(sale)
         )
         assert response.status_code == 404
 
@@ -682,7 +668,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
         )
 
         assert response.status_code == 400
@@ -712,7 +698,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"remove_item_{dropped_item.pk}": "on"}),
+            modify_payload(sale, **{f"remove_item_{dropped_item.pk}": "on"}),
         )
 
         assert response.status_code == 302
@@ -742,7 +728,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(
+            modify_payload(
                 sale,
                 **{f"remove_item_{item.pk}": "on" for item in sale.items.all()},
             ),
@@ -767,7 +753,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"new_qty_{inactive.pk}": "1"}),
+            modify_payload(sale, **{f"new_qty_{inactive.pk}": "1"}),
         )
 
         assert response.status_code == 400
@@ -793,7 +779,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "2"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "2"}),
         )
 
         assert response.status_code == 302
@@ -824,7 +810,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "4"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "4"}),
         )
 
         assert response.status_code == 400
@@ -842,7 +828,7 @@ class TestVendorModifyPost:
 
         response = _login_http_client().post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
         )
 
         assert response.status_code == 400
@@ -857,7 +843,7 @@ class TestVendorModifyPost:
 
         response = _login_http_client().post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "10"}),
             HTTP_HX_REQUEST="true",
         )
 
@@ -883,7 +869,7 @@ class TestVendorModifyPost:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"new_qty_{product.pk}": "1"}),
+            modify_payload(sale, **{f"new_qty_{product.pk}": "1"}),
         )
 
         assert response.status_code == 400
@@ -1055,7 +1041,7 @@ class TestModifyScreenScriptPlacement:
 
         response = _login_http_client().post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "0"}),
         )
         content = _content(response)
 
@@ -1305,7 +1291,7 @@ class TestModifyNoOp:
         client = _login_http_client()
         response = client.post(
             reverse("sales:modify", args=[sale.pk]),
-            _modify_payload(sale),
+            modify_payload(sale),
         )
 
         assert response.status_code == 302

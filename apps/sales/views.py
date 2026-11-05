@@ -26,6 +26,7 @@ from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
     HttpResponseBase,
+    HttpResponseForbidden,
     HttpResponseNotAllowed,
 )
 from django.shortcuts import get_object_or_404, redirect, render
@@ -38,6 +39,7 @@ from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import (
     ViewDecorator,
+    get_effective_permissions,
     has_permission,
     require_any_catalog_permission,
     require_catalog_permission,
@@ -53,7 +55,7 @@ from apps.pricing.services import (
     listing_for_client,
 )
 from apps.products.models import Product
-from apps.sales.access import can_view_sale
+from apps.sales.access import can_view_sale, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
@@ -1504,6 +1506,12 @@ class VendorConfirmSaleView(View):
             # this is the authoritative check, never the number on screen.
             messages.error(request, str(exc))
             return redirect("sales:create")
+        except SaleOperationNotPermittedError as exc:
+            # The service is the authority on ``sales.create``. A revocation
+            # landing between the view gate and the call is a permission
+            # failure, not a server error: answer 403 and keep the cart so a
+            # transient denial can be retried.
+            return HttpResponseForbidden(str(exc))
         except SaleNotOwnedByVendorError:
             # The key was minted for a different user (a reused or forged
             # session): drop the cart rather than leak anything about the
@@ -2105,8 +2113,9 @@ class VendorSaleDetailView(View):
     Shows the line items with product, quantity, frozen unit_price, and
     subtotal. Modification and cancellation actions are offered only while
     the Sale is not cancelled (cancelled sales are read-only everywhere) and
-    only to an actor who effectively holds ``sales.update_own`` /
-    ``sales.cancel_own`` - the buttons are hidden, the service still refuses.
+    only when ``sale_action_decision`` grants the action to this actor - the
+    exact decision ``modify_sale`` / ``cancel_sale`` enforce, so the buttons
+    and the endpoints cannot disagree.
 
     Also the one place a Vendor can reach the Receipt of a sale they
     registered: ``sales:admin_sale_receipt`` applies the same ownership rule
@@ -2117,11 +2126,18 @@ class VendorSaleDetailView(View):
         """Render one of the current Vendor's sales in detail."""
         sale = _load_sale_for_actor(request, pk)
         user = cast(User, request.user)
+        effective = get_effective_permissions(user)
         ctx = {
             "sale": sale,
             "transitions": _sale_transitions(sale),
-            "can_update": has_permission(user, "sales.update_own"),
-            "can_cancel": has_permission(user, "sales.cancel_own"),
+            "can_update": sale_action_decision(
+                user, sale, "update", effective=effective
+            )
+            in ("all", "own"),
+            "can_cancel": sale_action_decision(
+                user, sale, "cancel", effective=effective
+            )
+            in ("all", "own"),
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
@@ -2490,10 +2506,12 @@ class AdminSalesListView(View):
 class AdminSaleDetailView(View):
     """Detail view for a single sale, showing all line items.
 
-    The cancellation trigger is offered to whoever holds the matching
-    cancellation scope: ``sales.cancel_all`` (an Administrator, any Sale,
-    FR-021) or ``sales.cancel_own`` (a Vendor viewing their own Sale). The
-    same dedicated cancellation screen serves both roles.
+    The Modify and Cancel triggers are offered only when
+    ``sale_action_decision`` grants that action to the actor - the same
+    decision ``modify_sale`` / ``cancel_sale`` enforce, including the
+    ownership rule. A mixed grant therefore cannot produce a button the
+    endpoint rejects: ``sales.view_all`` alone shows neither action, and
+    ``sales.cancel_own`` does not show Cancel on somebody else's Sale.
 
     The route name says "Admin" but the gate is the shared own-or-all view
     scope (``sales.view_own`` or ``sales.view_all``), so ownership is enforced
@@ -2506,10 +2524,17 @@ class AdminSaleDetailView(View):
         """Render sale detail with all SaleItems."""
         sale = _load_sale_for_actor(request, pk)
         user = cast(User, request.user)
+        effective = get_effective_permissions(user)
         ctx = {
             "sale": sale,
-            "can_cancel": has_permission(user, "sales.cancel_all")
-            or has_permission(user, "sales.cancel_own"),
+            "can_update": sale_action_decision(
+                user, sale, "update", effective=effective
+            )
+            in ("all", "own"),
+            "can_cancel": sale_action_decision(
+                user, sale, "cancel", effective=effective
+            )
+            in ("all", "own"),
         }
         ctx.update(_shell_context(request, "sales:admin_sales_list", "Venta"))
         return render(
