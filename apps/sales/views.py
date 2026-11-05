@@ -58,6 +58,9 @@ from apps.products.models import Product
 from apps.sales.access import can_view_sale, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
+    ConfirmationAttemptFailedError,
+    ConfirmationAttemptNotOwnedError,
+    ConfirmationAttemptRequiredError,
     EmptySaleItemsError,
     InactiveClientError,
     InactiveClientForModificationError,
@@ -93,8 +96,10 @@ from apps.sales.services import (
     SaleItemInput,
     SaleItemUpdate,
     addable_products_for_sale,
+    begin_confirmation_attempt,
     cancel_sale,
     current_price_for,
+    fail_confirmation_attempt,
     modification_editability,
     modify_sale,
     register_sale,
@@ -206,6 +211,14 @@ RECOVERED_SALE_MESSAGE = "Tu última venta ya quedó registrada. Este es su comp
 #: redirect is exactly the dishonesty this ticket removes, so it is stated.
 NO_SALE_IN_PROGRESS_MESSAGE = (
     "No hay ninguna venta en curso. Selecciona un cliente para registrar una venta."
+)
+
+#: What the Vendor is told when a confirmation hits a rejected attempt that is
+#: not a business-rule refusal (a key belonging to another User, or an attempt
+#: that vanished between its creation and the registration call). Deliberately
+#: generic: nothing about the other User's confirmation may leak through it.
+CONFIRMATION_ATTEMPT_REJECTED_MESSAGE = (
+    "No se pudo confirmar la venta. Intenta de nuevo."
 )
 
 #: What the Vendor is told when the in-progress cart somehow carries no
@@ -480,6 +493,46 @@ def _clear_cart(request: HttpRequest) -> None:
     """
     request.session.pop(SESSION_CART_KEY, None)
     request.session.modified = True
+
+
+def _retire_confirmation_key(request: HttpRequest) -> None:
+    """Give the kept cart a fresh key after its attempt reached a terminal state.
+
+    A definitive rejection marks the attempt ``failed`` and a late original
+    aborts on a failed attempt, so the key must not be reused: reusing it
+    would hit the same terminal row forever. The cart itself is preserved so
+    the Vendor can adjust quantities and retry; only its key is replaced, and
+    the next confirmation mints a new attempt.
+    """
+    cart = _get_cart(request)
+    if cart is None:
+        return
+    cart["idempotency_key"] = ""
+    _set_cart(request, cart)
+
+
+def _fail_attempt_after_rejection(
+    request: HttpRequest,
+    idempotency_key: str,
+) -> None:
+    """Mark the attempt failed after a definitive domain rejection.
+
+    Runs in its own transaction, after ``register_sale`` rolled its sale
+    transaction back, exactly as ADR 0017 separates a definitive rejection
+    from the attempt's resolution. Missing or foreign attempts are swallowed
+    here: the Vendor already receives the rejection that matters, and this is
+    operational bookkeeping, not a second error surface.
+    """
+    try:
+        fail_confirmation_attempt(
+            actor=cast(User, request.user),
+            idempotency_key=idempotency_key,
+        )
+    except (
+        ConfirmationAttemptRequiredError,
+        ConfirmationAttemptNotOwnedError,
+    ):
+        return
 
 
 def _forget_last_confirmed_sale(request: HttpRequest) -> None:
@@ -1460,6 +1513,19 @@ class VendorConfirmSaleView(View):
     is cleared and the created Sale is recorded as the recovery reference, in
     one session write, so the next sale starts from a fresh key.
 
+    Every keyed confirmation also creates or resumes its
+    ``SaleConfirmationAttempt`` before ``register_sale`` is called (ADR 0017):
+    the attempt is committed first, then locked as the first operation of the
+    sale transaction, and it reaches ``confirmed`` in the same commit as the
+    Sale. A definitive domain rejection marks it ``failed`` in its own
+    transaction, and a kept cart gets a fresh key so the retry starts a new
+    attempt instead of replaying a dead one. A confirmation that meets an
+    already-failed attempt reports the failure and replaces the key without
+    registering anything: re-registering automatically would let two
+    concurrent retries mint different keys and create two Sales. A key
+    belonging to another User is rejected without revealing anything about
+    their confirmation.
+
     An uncertain outcome has two complementary routes (ticket 07 US 53-58):
     when the session write was lost the cart is still armed and the key
     above answers the replay; when it persisted there is no cart left, and
@@ -1538,15 +1604,28 @@ class VendorConfirmSaleView(View):
             for line in summary["lines"]
         ]
         idempotency_key = _ensure_idempotency_key(cart)
+        actor = cast(User, request.user)
+        # The attempt is created (or resumed) in its own committed transaction
+        # before the sale transaction opens (ADR 0017). It is what makes this
+        # confirmation recoverable after logout and what serializes retries;
+        # ``register_sale`` then locks it first and refuses to run without it.
+        try:
+            begin_confirmation_attempt(actor=actor, idempotency_key=idempotency_key)
+        except ConfirmationAttemptNotOwnedError:
+            # The key belongs to another User: never resolve or expose it.
+            _clear_cart(request)
+            messages.error(request, CONFIRMATION_ATTEMPT_REJECTED_MESSAGE)
+            return redirect("sales:create")
         _set_cart(request, cart)
         try:
             sale = register_sale(
-                actor=cast(User, request.user),
+                actor=actor,
                 client=summary["client"],
                 items=items,
                 idempotency_key=idempotency_key,
             )
         except InactiveClientError as exc:
+            _fail_attempt_after_rejection(request, idempotency_key)
             messages.error(
                 request,
                 f"El cliente {exc.client_name} fue desactivado y no puede recibir "
@@ -1561,20 +1640,41 @@ class VendorConfirmSaleView(View):
             # missing units. Availability in the catalog and the cart is
             # informational (BR-033), so the rejection is shown verbatim -
             # this is the authoritative check, never the number on screen.
+            # The attempt is failed (a definitive rejection) and the kept cart
+            # gets a fresh key so the retry does not hit a dead attempt.
+            _fail_attempt_after_rejection(request, idempotency_key)
+            _retire_confirmation_key(request)
+            messages.error(request, str(exc))
+            return redirect("sales:create")
+        except ConfirmationAttemptFailedError as exc:
+            # A late original lost the takeover race: recovery already
+            # declared this attempt failed, so no Sale may be created. The
+            # dead key is replaced and the Vendor is told nothing was
+            # registered rather than being left with an unusable cart.
+            _retire_confirmation_key(request)
             messages.error(request, str(exc))
             return redirect("sales:create")
         except SaleOperationNotPermittedError as exc:
             # The service is the authority on ``sales.create``. A revocation
             # landing between the view gate and the call is a permission
             # failure, not a server error: answer 403 and keep the cart so a
-            # transient denial can be retried.
+            # transient denial can be retried. The attempt is failed and its
+            # key retired because this confirmation definitively registered
+            # nothing; leaving it pending would block the next sale until the
+            # lease expired for no reason.
+            _fail_attempt_after_rejection(request, idempotency_key)
+            _retire_confirmation_key(request)
             return HttpResponseForbidden(str(exc))
-        except SaleNotOwnedByVendorError:
+        except (
+            ConfirmationAttemptRequiredError,
+            ConfirmationAttemptNotOwnedError,
+            SaleNotOwnedByVendorError,
+        ):
             # The key was minted for a different user (a reused or forged
-            # session): drop the cart rather than leak anything about the
-            # Sale it points at.
+            # session) or its attempt vanished: drop the cart rather than leak
+            # anything about the Sale it points at.
             _clear_cart(request)
-            messages.error(request, "No se pudo confirmar la venta. Intenta de nuevo.")
+            messages.error(request, CONFIRMATION_ATTEMPT_REJECTED_MESSAGE)
             return redirect("sales:create")
         except (
             UnresolvablePriceError,
@@ -1582,6 +1682,8 @@ class VendorConfirmSaleView(View):
             InvalidQuantityError,
             EmptySaleItemsError,
         ) as exc:
+            _fail_attempt_after_rejection(request, idempotency_key)
+            _retire_confirmation_key(request)
             messages.error(
                 request,
                 f"{exc} Revise los productos del carrito.",

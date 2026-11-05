@@ -242,3 +242,54 @@ class InvalidQuantityError(SnackSalesError):
             f"La cantidad de un producto en la venta debe ser un entero "
             f"positivo. Se recibió: {quantity}."
         )
+
+
+class ConfirmationAttemptRequiredError(SnackSalesError):
+    """Raised when a keyed confirmation arrives without its attempt.
+
+    A confirmation carrying an idempotency key requires a
+    ``SaleConfirmationAttempt`` (ADR 0017): the attempt is the mutex that
+    serializes retries and the record recovery reads. Key-less calls remain
+    available to tests, seeds and internal automations only, so this rule is
+    enforced by ``register_sale`` before it opens its sale transaction. The
+    message is user-facing so it is written in Spanish.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__(
+            "No se puede confirmar la venta: falta el registro de su intento "
+            "de confirmación."
+        )
+
+
+class ConfirmationAttemptNotOwnedError(SnackSalesError):
+    """Raised when an attempt belongs to another User.
+
+    The key is globally unique in storage and actor-scoped in access: another
+    User's key is never a way to read or resolve their Sale. The message is
+    deliberately neutral; the confirmation view answers it with the same
+    generic explanation it gives any unusable key, so nothing about the other
+    User's confirmation leaks.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a neutral, user-facing message."""
+        super().__init__("El intento de confirmación no pertenece a este usuario.")
+
+
+class ConfirmationAttemptFailedError(SnackSalesError):
+    """Raised when a confirmation targets an attempt already declared failed.
+
+    Once recovery has marked an attempt ``failed``, no Sale may be created
+    under that key: a late original request that lost the takeover race must
+    abort when it locks the row and reads the terminal state. The message is
+    user-facing so it is written in Spanish.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with a descriptive, user-facing message."""
+        super().__init__(
+            "El intento de confirmación ya fue declarado fallido y no se "
+            "registró ninguna venta."
+        )

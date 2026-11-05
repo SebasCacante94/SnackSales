@@ -11,7 +11,10 @@ keys are kept: the snapshot is what the receipt *displays*, the foreign key
 is what the system *relates*.
 """
 
+from datetime import timedelta
+
 from django.db import models
+from django.utils import timezone
 
 from core.models import UUIDModel
 
@@ -20,6 +23,11 @@ from core.models import UUIDModel
 #: rule and is enforced by ``apps.sales.services`` (deliberate asymmetry: 0 is
 #: corruption, 999 is a decision).
 MAX_ITEM_QUANTITY = 999
+
+#: How long an attempt's claim lasts before recovery may take it over. The
+#: lease is static and never renewed (ADR 0017): it is a takeover threshold,
+#: not a liveness proof - the row lock is what actually serializes writers.
+CONFIRMATION_ATTEMPT_LEASE = timedelta(minutes=5)
 
 
 class Sale(UUIDModel):
@@ -203,6 +211,17 @@ class Sale(UUIDModel):
             models.Index(fields=["vendor", "created_at"]),
             models.Index(fields=["client", "created_at"]),
         ]
+        constraints = [
+            # Target of the composite foreign key that binds a confirmed
+            # attempt to its Sale's actor and key (ADR 0017). PostgreSQL
+            # requires the referenced columns to be uniquely constrained; the
+            # primary key already makes this trivially unique, but the
+            # constraint is what the FK can name.
+            models.UniqueConstraint(
+                fields=["id", "vendor", "idempotency_key"],
+                name="unique_sale_id_vendor_idempotency_key",
+            ),
+        ]
 
     def __str__(self) -> str:
         """Return a human-readable sale identifier."""
@@ -339,6 +358,193 @@ class Receipt(UUIDModel):
     def __str__(self) -> str:
         """Return a human-readable receipt identifier."""
         return f"Recibo #{self.number}"
+
+
+class SaleConfirmationAttempt(UUIDModel):
+    """Operational record of one sale-confirmation attempt (ADR 0017).
+
+    The attempt is the mutex of a confirmation: it identifies the actor and
+    the idempotency key, survives the session, and lets an uncertain outcome
+    be resolved later without duplicating a Sale. It is deliberately *not* a
+    draft Sale - it stores no client, lines, quantities, prices or totals and
+    can never resume or edit a Sale.
+
+    The row moves ``pending`` -> ``confirmed`` (with the Sale it produced) or
+    ``pending`` -> ``failed`` (when the confirmation was definitively
+    rejected or its lease was taken over). A ``confirmed`` attempt keeps the
+    Sale for recovery; ``failed`` keeps the key reserved only while the row
+    exists. The state/sale and state/resolution rules are one
+    ``CheckConstraint`` each, expressed as OR alternatives instead of a
+    conjunction, because every legal state narrows the same pair of columns.
+
+    Attributes:
+        actor: The User who started the confirmation.
+        idempotency_key: The key carried by the attempt, globally unique like
+            the Sale's own key.
+        sale: The Sale this attempt produced, only while ``confirmed``.
+        status: ``pending``, ``confirmed`` or ``failed``.
+        failure_code: Optional operational code for a failed attempt.
+        created_at / claimed_at / lease_expires_at: The attempt's claim
+            window. ``claimed_at`` is fixed at creation and the five-minute
+            lease is never renewed.
+        resolved_at: When the attempt reached a terminal state.
+        presented_at: When the server rendered the confirmed result; it means
+            "presented", not "read".
+        acknowledged_at: The explicit acknowledgment that unblocks new sales.
+    """
+
+    class Status(models.TextChoices):
+        """State of a sale-confirmation attempt."""
+
+        PENDING = "pending", "Pendiente"
+        CONFIRMED = "confirmed", "Confirmada"
+        FAILED = "failed", "Fallida"
+
+    actor = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.PROTECT,
+        related_name="sale_confirmation_attempts",
+        verbose_name="actor",
+    )
+    idempotency_key = models.CharField(
+        "clave de idempotencia",
+        max_length=64,
+        unique=True,
+        help_text="Clave del intento; única en la base de datos.",
+    )
+    sale = models.OneToOneField(
+        Sale,
+        on_delete=models.PROTECT,
+        related_name="confirmation_attempt",
+        verbose_name="venta",
+        null=True,
+        blank=True,
+    )
+    status = models.CharField(
+        "estado",
+        max_length=10,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    failure_code = models.CharField(
+        "código de falla",
+        max_length=64,
+        blank=True,
+        default="",
+    )
+    # Not auto_now_add: creation and claim are stamped with the same instant
+    # so the row-level ``created_at <= claimed_at`` check holds on insert.
+    created_at = models.DateTimeField(
+        "fecha de creación",
+        default=timezone.now,
+        editable=False,
+    )
+    claimed_at = models.DateTimeField(
+        "fecha de reclamo",
+    )
+    lease_expires_at = models.DateTimeField(
+        "vencimiento del reclamo",
+    )
+    resolved_at = models.DateTimeField(
+        "fecha de resolución",
+        null=True,
+        blank=True,
+    )
+    presented_at = models.DateTimeField(
+        "fecha de presentación",
+        null=True,
+        blank=True,
+    )
+    acknowledged_at = models.DateTimeField(
+        "fecha de reconocimiento",
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        """Metadata and row-level guarantees for the attempt.
+
+        The database, not only the service, is part of the contract: a
+        ``pending`` or ``failed`` attempt has no Sale, a ``confirmed`` one
+        must have it, terminal states carry ``resolved_at``, presentation is
+        terminal-only and acknowledgment is confirmed-and-presented-only.
+        The timestamp order is enforced in one check so a hand-written row
+        cannot describe an impossible chronology.
+        """
+
+        verbose_name = "intento de confirmación"
+        verbose_name_plural = "intentos de confirmación"
+        ordering = ["-created_at"]
+        indexes = [
+            # Recovery after login queries the actor's attempts (ticket 07);
+            # the unique key already indexes the confirmation path.
+            models.Index(fields=["actor", "created_at"]),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="pending", sale__isnull=True)
+                    | models.Q(status="confirmed", sale__isnull=False)
+                    | models.Q(status="failed", sale__isnull=True)
+                ),
+                name="sale_attempt_status_sale_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="pending", resolved_at__isnull=True)
+                    | models.Q(
+                        status__in=["confirmed", "failed"],
+                        resolved_at__isnull=False,
+                    )
+                ),
+                name="sale_attempt_status_resolution_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(presented_at__isnull=True)
+                    | (
+                        models.Q(status__in=["confirmed", "failed"])
+                        & models.Q(resolved_at__isnull=False)
+                        & models.Q(presented_at__gte=models.F("resolved_at"))
+                    )
+                ),
+                name="sale_attempt_presentation_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(acknowledged_at__isnull=True)
+                    | (
+                        models.Q(status="confirmed")
+                        & models.Q(presented_at__isnull=False)
+                        & models.Q(acknowledged_at__gte=models.F("presented_at"))
+                    )
+                ),
+                name="sale_attempt_acknowledgment_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(claimed_at__gte=models.F("created_at"))
+                    & models.Q(lease_expires_at__gt=models.F("claimed_at"))
+                    & (
+                        models.Q(resolved_at__isnull=True)
+                        | models.Q(resolved_at__gte=models.F("created_at"))
+                    )
+                    & (
+                        models.Q(presented_at__isnull=True)
+                        | models.Q(presented_at__gte=models.F("resolved_at"))
+                    )
+                    & (
+                        models.Q(acknowledged_at__isnull=True)
+                        | models.Q(acknowledged_at__gte=models.F("presented_at"))
+                    )
+                ),
+                name="sale_attempt_timestamp_order",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return a readable representation of the attempt."""
+        return f"Intento {self.idempotency_key} ({self.get_status_display()})"
 
 
 class ReceiptSequence(UUIDModel):

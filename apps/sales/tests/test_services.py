@@ -33,36 +33,34 @@ from apps.pricing.services import (
     create_pricelist,
     update_pricelist_item,
 )
+from apps.pricing.tests.factories import default_price_list
 from apps.products.models import Product
 from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
+    ConfirmationAttemptNotOwnedError,
     EmptySaleItemsError,
     InactiveClientError,
     InactiveProductForSaleError,
     InvalidQuantityError,
     QuantityAboveMaximumError,
-    SaleNotOwnedByVendorError,
 )
 from apps.sales.models import (
     MAX_ITEM_QUANTITY,
     Receipt,
     ReceiptSequence,
     Sale,
+    SaleConfirmationAttempt,
     SaleItem,
 )
 from apps.sales.services import (
     addable_products_for_sale,
+    begin_confirmation_attempt,
     current_price_for,
     register_sale,
     require_active_client,
     sale_cart_summary_for,
 )
-
-
-def _default_pricelist() -> PriceList:
-    """Return the default PriceList seeded by the bootstrap migration."""
-    return PriceList.objects.get(is_default=True)
 
 
 def _ensure_default_pricelist() -> PriceList:
@@ -142,7 +140,7 @@ class TestRegisterSale:
         product = ProductFactory()
         client_list = create_pricelist(name="Lista del Cliente")
         add_pricelist_item(client_list, product, 1500)
-        add_pricelist_item(_default_pricelist(), product, 2000)
+        add_pricelist_item(default_price_list(), product, 2000)
         client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
@@ -159,7 +157,7 @@ class TestRegisterSale:
         vendor = VendorFactory()
         product = ProductFactory()
         client_list = create_pricelist(name="Lista del Cliente")
-        add_pricelist_item(_default_pricelist(), product, 2000)
+        add_pricelist_item(default_price_list(), product, 2000)
         client = ClientFactory(price_list=client_list)
 
         sale = register_sale(
@@ -576,6 +574,7 @@ class TestRegisterSaleIdempotency:
         add_pricelist_item(client.price_list, product, 1500)
         items = [{"product": product, "quantity": 2}]
 
+        begin_confirmation_attempt(actor=vendor, idempotency_key="key-1")
         first = register_sale(
             actor=vendor, client=client, items=items, idempotency_key="key-1"
         )
@@ -599,6 +598,7 @@ class TestRegisterSaleIdempotency:
         add_pricelist_item(client.price_list, product, 1500)
         items = [{"product": product, "quantity": 1}]
 
+        begin_confirmation_attempt(actor=vendor, idempotency_key="key-1")
         register_sale(actor=vendor, client=client, items=items, idempotency_key="key-1")
         register_sale(actor=vendor, client=client, items=items, idempotency_key="key-1")
 
@@ -614,11 +614,12 @@ class TestRegisterSaleIdempotency:
         product = ProductFactory()
         add_pricelist_item(client.price_list, product, 1500)
         items = [{"product": product, "quantity": 1}]
+        begin_confirmation_attempt(actor=vendor, idempotency_key="key-1")
         first = register_sale(
             actor=vendor, client=client, items=items, idempotency_key="key-1"
         )
 
-        with pytest.raises(SaleNotOwnedByVendorError):
+        with pytest.raises(ConfirmationAttemptNotOwnedError):
             register_sale(
                 actor=other_vendor,
                 client=client,
@@ -628,6 +629,7 @@ class TestRegisterSaleIdempotency:
 
         assert Sale.objects.count() == 1
         assert first.vendor_id == vendor.pk
+        assert SaleConfirmationAttempt.objects.get().actor_id == vendor.pk
 
     def test_different_keys_should_create_different_sales(self) -> None:
         """Distinct confirmations are distinct Sales: the key is not a lock."""
@@ -637,6 +639,8 @@ class TestRegisterSaleIdempotency:
         add_pricelist_item(client.price_list, product, 1500)
         items = [{"product": product, "quantity": 1}]
 
+        begin_confirmation_attempt(actor=vendor, idempotency_key="key-1")
+        begin_confirmation_attempt(actor=vendor, idempotency_key="key-2")
         first = register_sale(
             actor=vendor, client=client, items=items, idempotency_key="key-1"
         )
@@ -665,15 +669,16 @@ class TestRegisterSaleIdempotencyConcurrency:
     """Two racing confirmations with one key must register exactly one Sale.
 
     Uses the real test database transactionally (``transaction=True``) so each
-    worker thread talks to PostgreSQL over its own connection. The unique
-    constraint on ``Sale.idempotency_key`` is the arbiter: the loser of the
-    race catches its ``IntegrityError`` inside a savepoint and reads back the
-    winner's Sale instead of registering a second one.
+    worker thread talks to PostgreSQL over its own connection. The
+    ``SaleConfirmationAttempt`` row lock is the arbiter (ADR 0017): the loser
+    waits on it, then reads the attempt ``confirmed`` with the winner's Sale
+    and returns that same Sale instead of registering a second one.
     """
 
     @pytest.mark.django_db(transaction=True)
     def test_concurrent_same_key_should_register_exactly_one_sale(self) -> None:
         """A double-tapped confirmation does not duplicate the sale."""
+        SaleConfirmationAttempt.objects.all().delete()
         Sale.objects.all().delete()
         ReceiptSequence.objects.all().delete()
         # ``transaction=True`` flushes the DB after each such test, so the
@@ -685,6 +690,7 @@ class TestRegisterSaleIdempotencyConcurrency:
         client = ClientFactory(price_list=default)
         product = ProductFactory()
         add_pricelist_item(default, product, 1500)
+        begin_confirmation_attempt(actor=vendor, idempotency_key="race-key")
 
         count = 2
         barrier = threading.Barrier(count)
@@ -726,7 +732,11 @@ class TestRegisterSaleIdempotencyConcurrency:
             )
             year = _current_year()
             assert ReceiptSequence.objects.get(year=year).last_number == 1
+            attempt = SaleConfirmationAttempt.objects.get()
+            assert attempt.status == SaleConfirmationAttempt.Status.CONFIRMED
+            assert attempt.sale_id == Sale.objects.get().pk
         finally:
+            SaleConfirmationAttempt.objects.all().delete()
             Sale.objects.all().delete()
             ReceiptSequence.objects.all().delete()
             client.delete()
@@ -1011,6 +1021,7 @@ class TestRegisterSaleStockIdempotency:
         level = activate_stock_control(product, count=10, actor=admin)
         items = [{"product": product, "quantity": 3}]
 
+        begin_confirmation_attempt(actor=vendor, idempotency_key="stock-key")
         first = register_sale(
             actor=vendor, client=client, items=items, idempotency_key="stock-key"
         )

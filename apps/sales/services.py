@@ -23,6 +23,14 @@ Three concurrency controls coexist here, and they solve different problems:
   repeated confirmation return the already-created Sale instead of
   registering a second one.
 
+A fourth, the ``SaleConfirmationAttempt`` (ADR 0017), sits in front of the
+registration path: a keyed confirmation must carry one, and its row lock is
+the first database operation of the sale transaction. The attempt serializes
+retries, survives the session for recovery, and reaches ``confirmed`` in the
+same commit as the Sale. Without it a key is only storage-level uniqueness;
+with it the replay is resolved under a mutex and a failed takeover can never
+be undone by a late request.
+
 Modification (``modify_sale``) edits quantities on existing SaleItems (their
 unit_price stays frozen at registration value, BR-005), removes lines the
 Vendor no longer wants, and adds new lines priced with the current resolution
@@ -50,7 +58,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -73,6 +81,9 @@ from apps.products.models import Product
 from apps.sales.access import SaleAction, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
+    ConfirmationAttemptFailedError,
+    ConfirmationAttemptNotOwnedError,
+    ConfirmationAttemptRequiredError,
     EmptySaleItemsError,
     InactiveClientError,
     InactiveClientForModificationError,
@@ -87,14 +98,27 @@ from apps.sales.exceptions import (
     UnresolvablePriceForIncreaseError,
 )
 from apps.sales.models import (
+    CONFIRMATION_ATTEMPT_LEASE,
     MAX_ITEM_QUANTITY,
     Receipt,
     ReceiptSequence,
     Sale,
+    SaleConfirmationAttempt,
     SaleItem,
 )
 
 SALE_ENTITY_TYPE = "sales.sale"
+
+#: PostgreSQL SQLSTATE for "a lock could not be obtained without waiting".
+#: Recovery uses ``FOR UPDATE NOWAIT``: this exact code means the original
+#: transaction still holds the attempt, so the answer is "in progress", never
+#: "failed" (ADR 0017). Any other operational error is a genuine failure.
+ATTEMPT_LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+#: Operational failure codes stored on a failed attempt. They are metadata,
+#: not an audit trail: the attempt itself emits no ``AuditLog`` row.
+ATTEMPT_FAILURE_DOMAIN_REJECTION = "domain_rejection"
+ATTEMPT_FAILURE_LEASE_EXPIRED = "lease_expired"
 
 
 class SaleItemInput(TypedDict):
@@ -667,14 +691,25 @@ def register_sale(
     registering a second one, so a double tap or a retried request cannot
     consume a second receipt number. A key is only accepted back to its own
     actor - presenting another Vendor's key yields no access to their sale.
-    Concurrent submissions with the same key are serialized by the unique
-    constraint, and the loser reads back the winner's Sale.
+
+    A keyed confirmation is resolved through its ``SaleConfirmationAttempt``
+    (ADR 0017), which must already exist: the attempt's row is locked as the
+    very first database operation of the sale transaction, before the Client,
+    the Sale, any ``StockLevel`` and the ``ReceiptSequence``. That lock, not
+    the savepoint below, is what serializes retries; the Sale, items, stock,
+    Receipt, audit and the attempt's ``confirmed`` transition commit together,
+    and a rollback leaves the attempt ``pending``. A ``failed`` attempt aborts
+    before any write - no Sale can be created after a takeover declared it
+    failed. The nested savepoint survives only as a defensive fallback for a
+    key collision outside the attempt contract. Key-less calls skip the
+    attempt path entirely and stay limited to tests, seeds and internal
+    automations.
 
     While a Product's stock control is active, this transaction additionally
     deducts each controlled line (ADR 0016): the ``StockLevel`` rows are locked
-    by ascending Product id after the idempotency savepoint and before the
-    receipt number, insufficient stock rejects the whole confirmation, and a
-    Product without control is simply skipped. The deduction is the inventory
+    by ascending Product id after the attempt lock and before the receipt
+    number, insufficient stock rejects the whole confirmation, and a Product
+    without control is simply skipped. The deduction is the inventory
     domain's write; the sale transaction only hosts it so the Sale, its items,
     its Receipt and its stock can never disagree.
 
@@ -685,8 +720,8 @@ def register_sale(
             once per Sale (DB ``unique_sale_product``); a duplicate raises
             ``IntegrityError``.
         idempotency_key: Key identifying this confirmation attempt, unique in
-            the database. ``None`` skips the replay guard, which is what
-            direct service callers and tests use.
+            the database. ``None`` skips the attempt/replay path, which is
+            what direct service callers and tests use.
 
     Returns:
         The newly created, already-persisted Sale (with items and receipt),
@@ -696,6 +731,12 @@ def register_sale(
         SaleOperationNotPermittedError: If ``actor`` does not effectively
             hold ``sales.create``. The confirmation view maps this denial to
             HTTP 403 instead of letting it become a server error.
+        ConfirmationAttemptRequiredError: If a key is supplied without its
+            attempt. Raised before the sale transaction opens.
+        ConfirmationAttemptNotOwnedError: If the key belongs to another
+            actor's attempt.
+        ConfirmationAttemptFailedError: If the attempt was already declared
+            failed; a late original request aborts.
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any item quantity is not a positive int.
         QuantityAboveMaximumError: If any quantity exceeds the per-line cap.
@@ -718,12 +759,29 @@ def register_sale(
         raise SaleOperationNotPermittedError("sales.create")
     _validate_quantities(items)
 
+    # A keyed confirmation is resolved through its attempt, never through a
+    # bare key lookup (ADR 0017): the attempt must already exist - the view
+    # creates or resumes it before calling here - and it is locked as the
+    # first database operation of the sale transaction below. Requiring it
+    # before the transaction is what turns "a key with no attempt" into a
+    # clean contract violation instead of a silently unprotected race.
+    attempt: SaleConfirmationAttempt | None = None
     if idempotency_key is not None:
-        replayed = _find_replayed_sale(actor, idempotency_key)
-        if replayed is not None:
-            return replayed
+        attempt = _require_confirmation_attempt(actor, idempotency_key)
 
     with transaction.atomic():
+        if attempt is not None:
+            assert idempotency_key is not None
+            try:
+                attempt = _lock_confirmation_attempt(actor, idempotency_key)
+            except SaleConfirmationAttempt.DoesNotExist:
+                # The pre-check saw it and it vanished before the lock: treat
+                # the key as missing rather than letting a DoesNotExist leak.
+                raise ConfirmationAttemptRequiredError() from None
+            replayed = _resolve_attempt_replay(attempt, actor, idempotency_key)
+            if replayed is not None:
+                return replayed
+
         current_client = Client.objects.select_for_update().get(pk=client.pk)
         if not current_client.is_active:
             raise InactiveClientError(current_client.display_name)
@@ -741,12 +799,16 @@ def register_sale(
         except IntegrityError:
             if idempotency_key is None:
                 raise
-            # A concurrent confirmation with the same key won the race. The
-            # savepoint rolled the failed INSERT back, so this transaction is
-            # still usable and can read the committed winner.
+            # Defensive fallback only (ADR 0017): the attempt lock is the
+            # normal arbiter, but if a collision outside that contract still
+            # reaches the unique key, the savepoint rolled the failed INSERT
+            # back and this transaction can read the committed winner. The
+            # attempt, if present, is associated with it in this same unit.
             replayed = _find_replayed_sale(actor, idempotency_key)
             if replayed is None:
                 raise
+            if attempt is not None:
+                _confirm_attempt(attempt, replayed)
             return replayed
 
         total = 0
@@ -788,6 +850,12 @@ def register_sale(
             entity_type=SALE_ENTITY_TYPE,
             entity_id=sale.pk,
         )
+        # The attempt reaches its terminal state in the very transaction that
+        # created the Sale (ADR 0017). A rollback anywhere above leaves it
+        # pending, so recovery can still take over; a commit can never leave
+        # a visible Sale without its confirmed attempt.
+        if attempt is not None:
+            _confirm_attempt(attempt, sale)
     return sale
 
 
@@ -825,6 +893,299 @@ def _find_replayed_sale(actor: User, idempotency_key: str) -> Sale | None:
             str(existing.pk), actor.get_full_name() or actor.email
         )
     return existing
+
+
+AttemptRecoveryOutcome = Literal["in_progress", "confirmed", "failed"]
+"""The three answers recovery may give for one attempt.
+
+``in_progress`` means the original confirmation still holds the row lock (or
+is inside its lease window) and no terminal answer exists yet; ``confirmed``
+means a visible Sale exists and has been associated; ``failed`` means no Sale
+was registered and the key may be abandoned.
+"""
+
+
+@dataclass(frozen=True)
+class ConfirmationAttemptRecovery:
+    """The outcome of resolving one attempt, with the row it was read from.
+
+    ``sale`` is the confirmed Sale when ``outcome`` is ``confirmed`` and None
+    otherwise. The attempt is returned even for ``in_progress`` so a caller
+    can show its claim window without a second read.
+    """
+
+    outcome: AttemptRecoveryOutcome
+    attempt: SaleConfirmationAttempt
+    sale: Sale | None
+
+
+def _sqlstate_of(exc: BaseException) -> str | None:
+    """Return the PostgreSQL SQLSTATE carried by ``exc``, if any.
+
+    Kept local to the sales services, like each app's token-search helper:
+    recovery needs exactly one code (``55P03``), and coupling the sales
+    attempt to the inventory module's private helper would spread a database
+    detail across two domains for three lines of code. Django wraps driver
+    errors and drops the code, keeping the original psycopg exception on
+    ``__cause__``, so both are inspected.
+    """
+    for candidate in (exc, exc.__cause__):
+        sqlstate = getattr(candidate, "sqlstate", None)
+        if isinstance(sqlstate, str):
+            return sqlstate
+    return None
+
+
+def _require_attempt_owner(attempt: SaleConfirmationAttempt, actor: User) -> None:
+    """Raise unless ``attempt`` belongs to ``actor``.
+
+    The key is globally unique in storage and actor-scoped in access, so an
+    attempt found by another User's key is never resolved, associated or
+    exposed through this one.
+    """
+    if attempt.actor_id != actor.pk:
+        raise ConfirmationAttemptNotOwnedError()
+
+
+def _require_confirmation_attempt(
+    actor: User, idempotency_key: str
+) -> SaleConfirmationAttempt:
+    """Return the key's existing attempt, or reject the confirmation.
+
+    Called before ``register_sale`` opens its transaction: a key without an
+    attempt is outside the contract, and an attempt belonging to another
+    actor is never a way to reach their Sale.
+    """
+    attempt = SaleConfirmationAttempt.objects.filter(
+        idempotency_key=idempotency_key
+    ).first()
+    if attempt is None:
+        raise ConfirmationAttemptRequiredError()
+    _require_attempt_owner(attempt, actor)
+    return attempt
+
+
+def _lock_confirmation_attempt(
+    actor: User, idempotency_key: str
+) -> SaleConfirmationAttempt:
+    """Lock the key's attempt and validate it belongs to ``actor``.
+
+    The caller must already be inside the transaction whose first database
+    operation is this lock. A missing attempt is a contract violation, not a
+    lock failure.
+    """
+    attempt = SaleConfirmationAttempt.objects.select_for_update().get(
+        idempotency_key=idempotency_key
+    )
+    _require_attempt_owner(attempt, actor)
+    return attempt
+
+
+def _visible_sale_for(actor: User, idempotency_key: str) -> Sale | None:
+    """Return the Sale this actor's key already produced, if visible."""
+    return (
+        Sale.objects.filter(idempotency_key=idempotency_key, vendor=actor)
+        .select_related("receipt")
+        .first()
+    )
+
+
+def _confirm_attempt(attempt: SaleConfirmationAttempt, sale: Sale) -> None:
+    """Move a pending attempt to ``confirmed`` and associate its Sale.
+
+    Must run inside the transaction that created/replayed the Sale, while the
+    attempt row is locked. ``resolved_at`` is the terminal timestamp; the
+    presentation fields stay for the recovery flow (ticket 07).
+    """
+    attempt.status = SaleConfirmationAttempt.Status.CONFIRMED
+    attempt.sale = sale
+    attempt.resolved_at = timezone.now()
+    attempt.failure_code = ""
+    attempt.save(update_fields=["status", "sale", "resolved_at", "failure_code"])
+
+
+def _fail_attempt(attempt: SaleConfirmationAttempt, failure_code: str) -> None:
+    """Move a pending attempt to ``failed``; no Sale may exist under it."""
+    attempt.status = SaleConfirmationAttempt.Status.FAILED
+    attempt.resolved_at = timezone.now()
+    attempt.failure_code = failure_code
+    attempt.save(update_fields=["status", "resolved_at", "failure_code"])
+
+
+def _resolve_attempt_replay(
+    attempt: SaleConfirmationAttempt,
+    actor: User,
+    idempotency_key: str,
+) -> Sale | None:
+    """Return the Sale this attempt already produced, resolving a replay.
+
+    Runs under the attempt lock, before any Client, Sale, StockLevel or
+    ReceiptSequence write. A confirmed attempt returns its Sale untouched; a
+    pending attempt that nevertheless has a visible Sale (an inconsistency
+    the lock cannot produce, but a defensive read can) is associated and
+    returned without writing stock, Receipt, sequence or audit. A failed
+    attempt aborts: once recovery declared it failed, no Sale may appear.
+    """
+    if attempt.status == SaleConfirmationAttempt.Status.FAILED:
+        raise ConfirmationAttemptFailedError()
+    if attempt.status == SaleConfirmationAttempt.Status.CONFIRMED:
+        assert attempt.sale_id is not None
+        return Sale.objects.select_related("receipt").get(pk=attempt.sale_id)
+    sale = _visible_sale_for(actor, idempotency_key)
+    if sale is not None:
+        _confirm_attempt(attempt, sale)
+    return sale
+
+
+def begin_confirmation_attempt(
+    *, actor: User, idempotency_key: str
+) -> SaleConfirmationAttempt:
+    """Create or resume the attempt that carries one confirmation key.
+
+    The attempt is committed in its own transaction before the sale
+    transaction opens, with a static five-minute lease that is never renewed.
+    A concurrent creation loses the unique-key race and reads back the
+    winner; either way the same actor/key pair resolves to one row, so
+    retries and double taps share one mutex.
+
+    Args:
+        actor: The User confirming the sale.
+        idempotency_key: The cart's key, non-empty and at most 64 characters.
+
+    Returns:
+        The existing attempt (whatever its state) or a newly created pending
+        one.
+
+    Raises:
+        ConfirmationAttemptRequiredError: If ``idempotency_key`` is empty.
+        ConfirmationAttemptNotOwnedError: If the key already belongs to
+            another User.
+    """
+    if not idempotency_key:
+        raise ConfirmationAttemptRequiredError()
+    existing = SaleConfirmationAttempt.objects.filter(
+        idempotency_key=idempotency_key
+    ).first()
+    if existing is not None:
+        _require_attempt_owner(existing, actor)
+        return existing
+
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            return SaleConfirmationAttempt.objects.create(
+                actor=actor,
+                idempotency_key=idempotency_key,
+                created_at=now,
+                claimed_at=now,
+                lease_expires_at=now + CONFIRMATION_ATTEMPT_LEASE,
+            )
+    except IntegrityError:
+        existing = SaleConfirmationAttempt.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if existing is None:
+            raise
+        _require_attempt_owner(existing, actor)
+        return existing
+
+
+def fail_confirmation_attempt(
+    *,
+    actor: User,
+    idempotency_key: str,
+    failure_code: str = ATTEMPT_FAILURE_DOMAIN_REJECTION,
+) -> SaleConfirmationAttempt:
+    """Mark a pending attempt failed after a definitive rejection.
+
+    Runs in its own transaction and locks only the attempt - never Client,
+    StockLevel or ReceiptSequence. If the attempt is already terminal it is
+    returned untouched: a confirmed attempt is never downgraded by a losing
+    request that happened to be rejected, and a failed one is idempotent. A
+    visible Sale is associated instead of failing, because a committed Sale
+    is proof the confirmation succeeded.
+
+    Raises:
+        ConfirmationAttemptRequiredError: If no attempt exists for the key.
+        ConfirmationAttemptNotOwnedError: If it belongs to another User.
+    """
+    with transaction.atomic():
+        try:
+            attempt = _lock_confirmation_attempt(actor, idempotency_key)
+        except SaleConfirmationAttempt.DoesNotExist:
+            raise ConfirmationAttemptRequiredError() from None
+        if attempt.status != SaleConfirmationAttempt.Status.PENDING:
+            return attempt
+        sale = _visible_sale_for(actor, idempotency_key)
+        if sale is not None:
+            _confirm_attempt(attempt, sale)
+        else:
+            _fail_attempt(attempt, failure_code)
+        return attempt
+
+
+def recover_confirmation_attempt(
+    *, actor: User, idempotency_key: str
+) -> ConfirmationAttemptRecovery | None:
+    """Resolve what happened to one attempt, without declaring a live one failed.
+
+    The row is taken with ``FOR UPDATE NOWAIT``. If the lock is unavailable
+    the original transaction is still running, so the answer is
+    ``in_progress`` - absence of a visible Sale never proves failure. With the
+    lock held, the original cannot be inside its sale transaction, so a
+    visible Sale can be associated safely, a pending attempt past its lease
+    can be declared failed, and a live pending attempt is still
+    ``in_progress``. Recovery locks only the attempt.
+
+    Args:
+        actor: The User whose attempts may be resolved.
+        idempotency_key: The key whose outcome is being checked.
+
+    Returns:
+        The recovery outcome, or None when this actor has no attempt for the
+        key. Another User's attempt is indistinguishable from a missing one.
+    """
+    attempt = SaleConfirmationAttempt.objects.filter(
+        idempotency_key=idempotency_key, actor=actor
+    ).first()
+    if attempt is None:
+        return None
+
+    try:
+        with transaction.atomic():
+            locked = SaleConfirmationAttempt.objects.select_for_update(nowait=True).get(
+                pk=attempt.pk
+            )
+            _require_attempt_owner(locked, actor)
+            outcome: AttemptRecoveryOutcome
+            sale: Sale | None = None
+            if locked.status == SaleConfirmationAttempt.Status.CONFIRMED:
+                assert locked.sale_id is not None
+                sale = Sale.objects.select_related("receipt").get(pk=locked.sale_id)
+                outcome = "confirmed"
+            elif locked.status == SaleConfirmationAttempt.Status.FAILED:
+                outcome = "failed"
+            else:
+                sale = _visible_sale_for(actor, idempotency_key)
+                if sale is not None:
+                    _confirm_attempt(locked, sale)
+                    outcome = "confirmed"
+                elif locked.lease_expires_at <= timezone.now():
+                    _fail_attempt(locked, ATTEMPT_FAILURE_LEASE_EXPIRED)
+                    outcome = "failed"
+                else:
+                    outcome = "in_progress"
+    except SaleConfirmationAttempt.DoesNotExist:
+        return None
+    except OperationalError as exc:
+        if _sqlstate_of(exc) != ATTEMPT_LOCK_NOT_AVAILABLE_SQLSTATE:
+            raise
+        return ConfirmationAttemptRecovery(
+            outcome="in_progress",
+            attempt=attempt,
+            sale=None,
+        )
+    return ConfirmationAttemptRecovery(outcome=outcome, attempt=locked, sale=sale)
 
 
 def _lock_and_consume(year: int) -> ReceiptSequence:

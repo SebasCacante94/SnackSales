@@ -40,7 +40,7 @@ from apps.sales.exceptions import (
     SaleNotOwnedByVendorError,
     SaleOperationNotPermittedError,
 )
-from apps.sales.models import Sale
+from apps.sales.models import Sale, SaleConfirmationAttempt
 from apps.sales.services import cancel_sale, modify_sale, register_sale
 from apps.sales.tests.armed_cart import arm_sale_cart
 from apps.sales.tests.factories import SaleFactory
@@ -317,3 +317,6 @@ class TestRegisterSalePermission:
             action=AuditLog.Action.SALE_REGISTERED
         ).exists()
         assert SESSION_CART_KEY in setup.session
+        attempt = SaleConfirmationAttempt.objects.get()
+        assert attempt.status == SaleConfirmationAttempt.Status.FAILED
+        assert attempt.sale_id is None

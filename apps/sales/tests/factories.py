@@ -14,12 +14,20 @@ its own transaction.
 """
 
 import factory
+from django.utils import timezone
 from factory.django import DjangoModelFactory
 
 from apps.accounts.tests.factories import UserFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
-from apps.sales.models import Receipt, ReceiptSequence, Sale, SaleItem
+from apps.sales.models import (
+    CONFIRMATION_ATTEMPT_LEASE,
+    Receipt,
+    ReceiptSequence,
+    Sale,
+    SaleConfirmationAttempt,
+    SaleItem,
+)
 
 
 class SaleFactory(DjangoModelFactory):
@@ -117,3 +125,26 @@ class ReceiptSequenceFactory(DjangoModelFactory):
 
     year = factory.Sequence(lambda n: 2024 + n)
     last_number = 0
+
+
+class SaleConfirmationAttemptFactory(DjangoModelFactory):
+    """Factory for creating a pending confirmation attempt.
+
+    The defaults describe a live claim that satisfies every row-level check:
+    one timestamp for creation and claim, and a five-minute lease. Tests that
+    need a terminal state override ``status`` together with ``sale`` and
+    ``resolved_at`` as required - the database rejects an impossible
+    combination, which is the point of the constraints.
+    """
+
+    class Meta:
+        model = SaleConfirmationAttempt
+
+    actor = factory.SubFactory(UserFactory)
+    idempotency_key = factory.Sequence(lambda n: f"attempt-{n:08d}")
+    status = SaleConfirmationAttempt.Status.PENDING
+    created_at = factory.LazyFunction(timezone.now)
+    claimed_at = factory.LazyAttribute(lambda o: o.created_at)
+    lease_expires_at = factory.LazyAttribute(
+        lambda o: o.claimed_at + CONFIRMATION_ATTEMPT_LEASE
+    )

@@ -38,7 +38,7 @@ from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import add_pricelist_item
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
-from apps.sales.models import Receipt, Sale
+from apps.sales.models import Receipt, Sale, SaleConfirmationAttempt
 from apps.sales.tests.factories import SaleFactory
 from apps.sales.views import SESSION_CART_KEY
 from tests.markup import page_body, submit_button_opening_tag
@@ -1168,7 +1168,11 @@ class TestConfirmSale:
         assert SESSION_CART_KEY not in client.session
 
     def test_confirm_keeps_the_key_when_the_price_cannot_be_resolved(self) -> None:
-        """A recoverable failure keeps the cart, so the retry still dedupes."""
+        """A pre-registration refusal keeps the cart and its key.
+
+        The unavailable-line guard runs before any attempt is created, so
+        there is nothing terminal to retire and the retry still dedupes.
+        """
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
@@ -1188,6 +1192,7 @@ class TestConfirmSale:
         assert response.status_code == 302
         assert not Sale.objects.exists()
         assert client.session[SESSION_CART_KEY]["idempotency_key"] == cart_key
+        assert not SaleConfirmationAttempt.objects.exists()
 
     def test_confirm_shows_empty_cart_error_without_items(self) -> None:
         """Confirming with an empty cart is rejected with a clear message."""
