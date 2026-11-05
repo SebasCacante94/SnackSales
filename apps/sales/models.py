@@ -29,6 +29,17 @@ MAX_ITEM_QUANTITY = 999
 #: not a liveness proof - the row lock is what actually serializes writers.
 CONFIRMATION_ATTEMPT_LEASE = timedelta(minutes=5)
 
+#: How long an acknowledged, confirmed attempt is kept before cleanup. The
+#: acknowledgment is the terminal event the Vendor performed after seeing the
+#: receipt; the operational row exists only for recovery, so 90 days is long
+#: enough to reconstruct an outcome and short enough to bound growth.
+CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION = timedelta(days=90)
+
+#: How long a failed attempt is kept after resolution. One year is expressed
+#: as 365 days on purpose: the retention window is a fixed operational policy,
+#: not a calendar anniversary, so a leap year does not move the deadline.
+CONFIRMATION_ATTEMPT_FAILED_RETENTION = timedelta(days=365)
+
 
 class Sale(UUIDModel):
     """A sale transaction between a Vendor and a Client.

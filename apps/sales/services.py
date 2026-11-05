@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, TypedDict
 
 from django.db import IntegrityError, OperationalError, transaction
@@ -101,6 +102,8 @@ from apps.sales.exceptions import (
     UnresolvablePriceForIncreaseError,
 )
 from apps.sales.models import (
+    CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION,
+    CONFIRMATION_ATTEMPT_FAILED_RETENTION,
     CONFIRMATION_ATTEMPT_LEASE,
     MAX_ITEM_QUANTITY,
     Receipt,
@@ -1317,6 +1320,55 @@ def recover_confirmation_attempt(
             sale=None,
         )
     return ConfirmationAttemptRecovery(outcome=outcome, attempt=locked, sale=sale)
+
+
+def purge_confirmation_attempts(*, now: datetime | None = None) -> int:
+    """Delete resolved attempts whose retention window has elapsed.
+
+    Cleanup is deliberately narrow, because deleting an attempt changes what
+    the Vendor can recover. It never touches a ``pending`` attempt (an
+    unresolved confirmation: the original request may still be running or may
+    have produced a Sale nobody has seen) and never touches a ``confirmed``
+    attempt without ``acknowledged_at`` (the result must stay recoverable and
+    must keep blocking new Sales until the Vendor sees it). Only two groups
+    are eligible:
+
+    * ``confirmed`` attempts acknowledged at or before ``now - 90 days``;
+    * ``failed`` attempts resolved at or before ``now - 365 days``.
+
+    Deleting an attempt never deletes the Sale, its items, its receipt or any
+    audit row: the attempt is operational state (ADR 0017) and the commercial
+    record is independent. The attempt's globally unique key stops being
+    reserved with the row; if an inconsistent Sale carries the same key,
+    ``Sale.idempotency_key`` keeps it reserved on its own table.
+
+    The policy is one ``DELETE`` statement. PostgreSQL re-evaluates the
+    predicate after any row-lock wait, so a concurrent acknowledgment or
+    recovery can never be overtaken: a row that becomes newer than the cutoff
+    is not deleted. Running it twice therefore deletes nothing the second
+    time.
+
+    Args:
+        now: The instant the retention windows are measured from. Defaults to
+            the current time; tests pin an explicit instant at the boundary.
+
+    Returns:
+        The number of attempt rows deleted.
+    """
+    reference = now if now is not None else timezone.now()
+    acknowledged_cutoff = reference - CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION
+    failed_cutoff = reference - CONFIRMATION_ATTEMPT_FAILED_RETENTION
+    _, deleted_by_model = SaleConfirmationAttempt.objects.filter(
+        Q(
+            status=SaleConfirmationAttempt.Status.CONFIRMED,
+            acknowledged_at__lte=acknowledged_cutoff,
+        )
+        | Q(
+            status=SaleConfirmationAttempt.Status.FAILED,
+            resolved_at__lte=failed_cutoff,
+        )
+    ).delete()
+    return deleted_by_model.get(SaleConfirmationAttempt._meta.label, 0)
 
 
 def _lock_and_consume(year: int) -> ReceiptSequence:
