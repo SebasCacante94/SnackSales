@@ -2,11 +2,18 @@
     <div class="text-center mb-6">
       <h2 class="text-xl font-bold">SnackSales</h2>
       <p class="text-gray-500 text-sm">Comprobante de venta</p>
-      {% if show_bad %}
-      <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
-      {% endif %}
+      {% comment %}
+      One primary state, never a stack: a voided Sale must not read as merely
+      modified, and a modified Sale must not read as freshly registered. The
+      badge follows the Sale's current status; the modification trail is shown
+      separately below so a later cancellation keeps it as history.
+      {% endcomment %}
       {% if sale.status == sale.Status.CANCELLED %}
       <p class="mt-1 inline-block bg-red-100 text-red-800 text-xs font-medium px-3 py-1 rounded-full">Venta anulada</p>
+      {% elif sale.status == sale.Status.MODIFIED %}
+      <p class="mt-1 inline-block bg-yellow-100 text-yellow-800 text-xs font-medium px-3 py-1 rounded-full">Venta modificada</p>
+      {% elif show_bad %}
+      <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
       {% endif %}
     </div>
 
@@ -20,6 +27,28 @@
         <span class="text-gray-900">{{ sale.receipt.generated_at|date:"d/m/Y H:i" }}</span>
       </div>
     </div>
+
+    {% comment %}
+    The latest SALE_MODIFIED, read from AuditLog and not from a duplicated
+    field on the Sale. Deliberately shown for a cancelled Sale too: the trail
+    is what happened, and the receipt must not hide it because the status has
+    moved on. The query behind this never filters by sale.status.
+    {% endcomment %}
+    {% if transitions.modified and sale.status != sale.Status.ACTIVE %}
+    <div class="border-b pb-4 mb-4 text-sm break-inside-avoid">
+      <div class="flex justify-between gap-4">
+        <span class="font-semibold text-gray-500">Modificada:</span>
+        <span class="text-gray-900 text-right">
+          {{ transitions.modified.when|date:"d/m/Y H:i" }}{% if transitions.modified.by %} por {{ transitions.modified.by }}{% endif %}
+        </span>
+      </div>
+      {% if sale.status == sale.Status.CANCELLED %}
+      <p class="mt-1 text-xs text-gray-500 text-right">
+        Referencia hist&oacute;rica: la venta se anul&oacute; despu&eacute;s de esta modificaci&oacute;n.
+      </p>
+      {% endif %}
+    </div>
+    {% endif %}
 
     <div class="border-b pb-4 mb-4 text-sm">
       <div class="flex justify-between gap-4">

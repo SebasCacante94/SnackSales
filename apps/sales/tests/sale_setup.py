@@ -18,7 +18,7 @@ from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import default_price_list
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
-from apps.sales.services import register_sale
+from apps.sales.services import cancel_sale, modify_sale, register_sale
 
 DEFAULT_BUSINESS_NAME = "Tienda Don Jorge"
 DEFAULT_PRODUCT_NAME = "Papas Limón"
@@ -54,3 +54,31 @@ def modify_payload(sale: Sale, **overrides: str) -> dict[str, str]:
         payload[f"item_qty_{item.pk}"] = str(item.quantity)
     payload.update(overrides)
     return payload
+
+
+def change_first_line_quantity(actor: User, sale: Sale, quantity: int) -> Sale:
+    """Change the first line's quantity, producing real ``SALE_MODIFIED`` rows.
+
+    Both receipt suites need a genuine modification - not a fabricated audit
+    row - and the service is the only correct way to create one. Keeping the
+    four-line call here avoids a per-module copy that would drift from the
+    ``expected_version`` contract.
+    """
+    item = sale.items.first()
+    assert item is not None
+    return modify_sale(
+        actor=actor,
+        sale=sale,
+        items=[{"item": item, "quantity": quantity}],
+        expected_version=sale.version,
+    )
+
+
+def cancel_with_reason(
+    actor: User,
+    sale: Sale,
+    reason: str,
+    notes: str = "",
+) -> Sale:
+    """Cancel ``sale`` through the real service with the caller's reason."""
+    return cancel_sale(actor=actor, sale=sale, reason=reason, notes=notes)

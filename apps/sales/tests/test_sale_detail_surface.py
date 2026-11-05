@@ -35,11 +35,10 @@ from datetime import UTC, datetime
 from typing import ClassVar, cast
 
 import pytest
-from django.db import connection, models
+from django.db import connection
 from django.test import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
-from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import clear_user_permission
@@ -51,8 +50,17 @@ from apps.pricing.services import add_pricelist_item, update_pricelist_item
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import InvalidCancellationReasonError
 from apps.sales.models import Sale
-from apps.sales.services import cancel_sale, modify_sale, register_sale
+from apps.sales.services import register_sale
 from apps.sales.templatetags.money import format_cop
+from apps.sales.tests.audit_history import (
+    delete_audit_rows,
+    local_stamp,
+    pin_audit_dates,
+)
+from apps.sales.tests.sale_setup import (
+    cancel_with_reason,
+    change_first_line_quantity,
+)
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -110,74 +118,6 @@ def _register(actor: User, *, lines: int = 1, quantity: int = 2) -> Sale:
         add_pricelist_item(price_list, product, 1500 + index)
         items.append({"product": product, "quantity": quantity})
     return register_sale(actor=actor, client=client_obj, items=items)
-
-
-def _modify(actor: User, sale: Sale, *, quantity: int = 5) -> Sale:
-    """Apply a real modification: raise the quantity of the first line.
-
-    An empty target is rejected by the service (a Sale without lines has no
-    economic meaning), so the change has to touch an actual line for the
-    audit trail to contain what the screen is supposed to read.
-    """
-    item = sale.items.first()
-    assert item is not None
-    return modify_sale(
-        actor=actor,
-        sale=sale,
-        items=[{"item": item, "quantity": quantity}],
-        expected_version=sale.version,
-    )
-
-
-def _cancel(
-    actor: User,
-    sale: Sale,
-    *,
-    reason: str,
-    notes: str = "",
-) -> Sale:
-    """Cancel ``sale`` and return it."""
-    return cancel_sale(actor=actor, sale=sale, reason=reason, notes=notes)
-
-
-def _local_stamp(when: datetime) -> str:
-    """Format an audit timestamp as the template's ``date`` filter renders it.
-
-    ``created_at`` is stored in UTC and the filter converts to the active
-    timezone, so comparing a raw ``created_at`` against the rendered markup
-    would break near midnight.
-    """
-    return timezone.localtime(when).strftime("%d/%m/%Y %H:%M")
-
-
-def _pin_audit_dates(sale: Sale, action: str, when: datetime) -> datetime:
-    """Move every ``action`` row for ``sale`` to ``when`` and return ``when``.
-
-    Test scaffolding, not production behaviour. ``AuditLog`` is append-only
-    (ADR 0002) and ``AuditLogQuerySet`` rejects ``update()``, so this goes
-    through a plain ``QuerySet`` on purpose: fabricating a dated history is
-    precisely what the test needs and precisely what the application must
-    never be able to do. Without it, a modification happens on the same day the
-    Sale was registered and the assertion could not tell the two sources apart.
-    """
-    models.QuerySet(model=AuditLog).filter(
-        entity_type="sales.sale",
-        entity_id=sale.pk,
-        action=action,
-    ).update(created_at=when)
-    return when
-
-
-def _delete_audit_rows(sale: Sale) -> None:
-    """Delete every audit row for ``sale``.
-
-    Same reasoning as ``_pin_audit_dates``: ``AuditLog`` is append-only
-    (ADR 0002) and the application may never delete a row, but proving a screen
-    does not *depend* on the trail requires removing it.
-    """
-    models.QuerySet(model=AuditLog).filter(
-        entity_type="sales.sale", entity_id=sale.pk
-    ).delete()
 
 
 class TestReceiptLink:
@@ -240,7 +180,7 @@ class TestReceiptLink:
         """A voided sale still has a receipt: that is the audit trail."""
         vendor = _vendor()
         sale = _register(vendor)
-        _cancel(vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA)
+        cancel_with_reason(vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA)
 
         response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_receipt", args=[sale.pk])
@@ -265,7 +205,7 @@ class TestActionSet:
     def test_a_modified_sale_still_offers_all_three(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        _modify(vendor, sale)
+        change_first_line_quantity(vendor, sale, 5)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
@@ -277,7 +217,7 @@ class TestActionSet:
         """Cancelled is read-only everywhere (BR-023)."""
         vendor = _vendor()
         sale = _register(vendor)
-        _cancel(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
+        cancel_with_reason(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
@@ -288,7 +228,7 @@ class TestActionSet:
     def test_a_cancelled_sale_keeps_the_read_only_notice(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        _cancel(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
+        cancel_with_reason(vendor, sale, reason=Sale.CancellationReason.CLIENTE_RECHAZO)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
@@ -312,7 +252,7 @@ class TestAuditHistory:
     def test_a_modified_sale_shows_who_and_when(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        modified = _modify(vendor, sale)
+        modified = change_first_line_quantity(vendor, sale, 5)
 
         body = screen_markup(_detail(signed_in_as(vendor), modified))
 
@@ -323,14 +263,14 @@ class TestAuditHistory:
     def test_a_modified_sale_shows_the_modification_date(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        modified = _modify(vendor, sale)
-        pinned = _pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
+        modified = change_first_line_quantity(vendor, sale, 5)
+        pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
 
         body = screen_markup(_detail(signed_in_as(vendor), modified))
 
         # Pinned to a day of its own: reading ``sale.created_at`` (which is
         # today) instead of the trail would render a different date and fail.
-        assert f"Modificada el {_local_stamp(pinned)}" in body
+        assert f"Modificada el {local_stamp(pinned)}" in body
 
     def test_an_active_sale_shows_no_modification_line(self) -> None:
         vendor = _vendor()
@@ -343,7 +283,7 @@ class TestAuditHistory:
     def test_a_cancelled_sale_shows_who_when_and_why(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
 
@@ -356,16 +296,16 @@ class TestAuditHistory:
     def test_the_cancellation_date_comes_from_the_audit_trail(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
-        pinned = _pin_audit_dates(
+        pinned = pin_audit_dates(
             cancelled, AuditLog.Action.SALE_CANCELLED, CANCELLED_ON
         )
 
         body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
-        assert f"Anulada el {_local_stamp(pinned)}" in body
+        assert f"Anulada el {local_stamp(pinned)}" in body
 
     def test_the_query_count_does_not_grow_with_the_line_count(self) -> None:
         """Ten lines must not mean ten audit queries.
@@ -400,7 +340,7 @@ class TestCancellationNote:
     def test_the_note_is_shown_for_the_otro_reason(self) -> None:
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor,
             sale,
             reason=Sale.CancellationReason.OTHER,
@@ -423,7 +363,7 @@ class TestCancellationNote:
         """
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
 
@@ -435,7 +375,7 @@ class TestCancellationNote:
         """The Vendor typed it; hiding it would discard their own words."""
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor,
             sale,
             reason=Sale.CancellationReason.VENTA_DUPLICADA,
@@ -455,10 +395,10 @@ class TestCancellationNote:
         """
         vendor = _vendor()
         sale = _register(vendor)
-        cancelled = _cancel(
+        cancelled = cancel_with_reason(
             vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA
         )
-        _delete_audit_rows(cancelled)
+        delete_audit_rows(cancelled)
 
         body = screen_markup(_detail(signed_in_as(vendor), cancelled))
 
@@ -470,7 +410,7 @@ class TestCancellationNote:
         sale = _register(vendor)
 
         with pytest.raises(InvalidCancellationReasonError):
-            _cancel(vendor, sale, reason=Sale.CancellationReason.OTHER)
+            cancel_with_reason(vendor, sale, reason=Sale.CancellationReason.OTHER)
 
 
 class TestMobileLinesAndPayment:

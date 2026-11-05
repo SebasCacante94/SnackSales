@@ -1633,9 +1633,19 @@ class VendorSaleCreatedView(View):
         registered" is the same authorization question as every other sale
         screen, and two views answering it differently is how a Vendor ends
         up reading a stranger's customer data.
+
+        The audit transitions are loaded here for the same reason the
+        standalone document loads them: this page renders the very same
+        ``receipt_body.html``, and reopening the URL after a later
+        modification or cancellation must not show a receipt that pretends
+        none happened. A fresh registration simply has no such rows, so the
+        block stays absent.
         """
         sale = _load_sale_for_actor(request, pk, related=("receipt",))
-        ctx = {"sale": sale}
+        ctx = {
+            "sale": sale,
+            "transitions": _sale_transitions(sale),
+        }
         ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
         return render(request, "sales/created.html", ctx)
 
@@ -2124,6 +2134,11 @@ def _sale_transitions(sale: Sale) -> dict[str, SaleTransition | None]:
     Vendor's sale can carry dozens of ``SALE_MODIFIED`` rows (one per changed
     line), and reading them per line would make the query count scale with the
     size of the cart on a phone.
+
+    The receipt uses the same read, deliberately for both statuses: a Sale
+    that was modified and later cancelled must still show its modification as
+    historical reference, so the query is never narrowed by ``sale.status``.
+    That is a fact about the trail, not about the Sale's current state.
     """
     entries = (
         AuditLog.objects.filter(
@@ -2153,7 +2168,9 @@ def _as_transition(entry: AuditLog) -> SaleTransition:
     """Return one audit entry as a displayable transition.
 
     A system-initiated audit row has no user; the screen then says "por"
-    nothing rather than showing a blank actor.
+    nothing rather than showing a blank actor. The author of a Sale
+    modification is always a real account with mandatory first and last names
+    (the ``User`` table's check constraint), so the name is never empty.
     """
     user = entry.user
     return SaleTransition(
@@ -2641,6 +2658,12 @@ class AdminSaleReceiptView(View):
     Shows the receipt number, date/time, client info, vendor name,
     line items, and total. No fiscal data (FR-026 scope).
 
+    A modified Sale keeps its number and issue date and gains the "Venta
+    modificada" indication plus the latest ``SALE_MODIFIED`` from AuditLog
+    (date and author). A Sale that was modified and later cancelled keeps
+    "Venta anulada" as the primary state and shows the modification as
+    historical reference - one document, never a second receipt.
+
     The receipt carries the customer's NIT, address and phone, so it follows
     the same ownership rule as every other sale screen (BR-007): a Vendor
     reaches only the receipts they issued, an Administrator any (FR-021).
@@ -2657,7 +2680,10 @@ class AdminSaleReceiptView(View):
         return render(
             request,
             "sales/admin_sale_receipt.html",
-            {"sale": sale},
+            {
+                "sale": sale,
+                "transitions": _sale_transitions(sale),
+            },
         )
 
 
