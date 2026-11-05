@@ -292,7 +292,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
-| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price, atomic receipt generation, Client re-validated at confirmation time, cancelled sales read-only |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment / no-restock-on-cancellation (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada, Merma and Corrección row expansions (`inventory:entry` | `loss` | `correction`, recording through `register_entry(origin="general")`, `register_loss` and `register_correction`) shipped with ticket 03, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and a per-user batch draft that keeps the typed quantities and the key and prunes only applied rows) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the eight-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada, Merma and Corrección row expansions call the shipped services (the entry's `general` origin, the dictated negative loss, the signed correction including a stored zero), collapse with the new balance/state/last movement and announce that result; **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
@@ -373,8 +373,17 @@ executable checks in services, not as comments:
   time in the service (default list assigned if none given).
 - `SaleItem.unit_price` is frozen at creation and never recalculated from
   `PriceListItem` after the fact (BR-005). On a modification, existing lines
-  keep their frozen price and only newly added lines are priced at the
-  current price (BR-024).
+  keep their frozen price for **every** unit, including units added by a
+  quantity increase; the current price is only a condition that permits the
+  increase. Only newly added lines are priced at the current price (BR-024).
+- Corrections are always allowed; additions are not. Keeping, reducing or
+  removing a line is permitted even when the Product is inactive, has no
+  current price, or the Client is inactive. Increasing an existing line or
+  adding a new one requires an active Product, a current resolvable price
+  and an active Client. A modification mixing a correction with a
+  unit-adding operation is rejected whole when the Client is inactive, with
+  no partial writes. A new line whose current price differs from the one
+  shown is reconfirmed before saving (BR-024, BR-026).
 - A `Sale` freezes the data the Receipt displays at creation time (FR-033 /
   BR-019, ADR 0010): client business name, full name, NIT, address,
   department, municipality, phone, vendor full name, and per line the
@@ -386,14 +395,19 @@ executable checks in services, not as comments:
   rejected, never rounded (BR-021). Line quantities are `1..999`
   (`MAX_ITEM_QUANTITY`, BR-022).
 - Registering a `Sale` is idempotent (BR-020): `Sale.idempotency_key` is
-  nullable and unique, minted when the session cart is persisted, reused on
-  every retry of the same confirmation, and discarded when the cart is
-  cleared. A retry returns the existing Sale - it never consumes a second
-  receipt number. The replay lookup is scoped to the original actor, so a
-  key is never a way to read another user's Sale, and changing the selected
-  `Client` mints a new key. The concurrent case is resolved with a nested
-  `transaction.atomic()` savepoint: on `IntegrityError` only the savepoint
-  rolls back, then the winning Sale is read.
+  nullable and **globally unique**, minted when the session cart is
+  persisted, reused on every retry of the same confirmation, and removed
+  from the cart when it is cleared (the `SaleConfirmationAttempt` may
+  retain it for recovery). A retry returns the existing Sale - it never
+  consumes a second receipt number, stock deduction, Receipt or audit row.
+  The replay lookup is scoped to the original actor, so a key is never a
+  way to read another user's Sale, and changing the selected `Client` mints
+  a new key. **A confirmation carrying a key requires a
+  `SaleConfirmationAttempt`; `register_sale` locks it before `Client` and
+  resolves replay under that lock.** The nested
+  `transaction.atomic()` savepoint remains only as a defensive fallback for
+  a collision outside the new contract, not as the normal arbiter. Key-less
+  calls are limited to tests, seeds and internal automations.
 - `Sale.version` starts at 1 and increments on every accepted modification.
   `modify_sale(..., expected_version=...)` compares the target state against
   the row locked `SELECT ... FOR UPDATE` and raises
@@ -510,19 +524,41 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   the same way on SQLite; a "SQLite for quick local dev" shortcut would
   silently invalidate the concurrency guarantee from ADR 0003.
 - PostgreSQL via Django ORM (`psycopg`). No raw SQL unless a specific
-  aggregation genuinely cannot be expressed reasonably in the ORM - and if
-  so, isolate it in the repository-like query method, not inline in a view.
+  aggregation or database constraint genuinely cannot be expressed
+  reasonably in the ORM - and if so, isolate it in the repository-like query
+  method or the owning migration, never inline in a view.
 - Migrations are reviewed like code: one logical schema change per
   migration where practical; never edit an already-applied migration.
 - `ReceiptSequence` numbering uses `SELECT ... FOR UPDATE` inside the same
-  transaction that creates the `Sale` and `Receipt` (ADR 0003) - this is
-  the one place where explicit row locking is required and expected.
+  transaction that creates the `Sale` and `Receipt` (ADR 0003) - the
+  original explicit row-locking seam. ADR 0017 adds the
+  `SaleConfirmationAttempt` row lock and the existing Sale row lock used by
+  modifications/cancellations; keep their order as documented below.
+- A confirmation carrying a `SaleConfirmationAttempt` follows the lock
+  order `SaleConfirmationAttempt -> Client -> Sale -> StockLevel (ascending
+  product id) -> ReceiptSequence` (ADR 0017). Recovery and failure
+  transitions lock only the attempt. A route that does not use an attempt
+  starts at `Client` and never acquires an attempt after it.
 - Use database constraints (not just service-level checks) for invariants
   that must hold regardless of code path: non-nullable `Client.price_list`,
   unique `(price_list, product)` on `PriceListItem`, unique `event year`
   on `ReceiptSequence`. A partial unique index on `PriceList.is_default`
   (where true) guarantees at most one default; a `CheckConstraint`
-  (`price >= MIN_PRICE`, 50 COP) backs BR-012.
+  (`price >= MIN_PRICE`, 50 COP) backs BR-012. `SaleConfirmationAttempt`
+  carries one `CheckConstraint` for `status`/`sale` with OR alternatives
+  (`pending` and `failed` without Sale, `confirmed` with Sale), one for
+  `status`/`resolved_at`, checks that `presented_at` exists only for a
+  terminal state and `acknowledged_at` only for a confirmed, presented
+  attempt, and the timestamp order `created_at <= claimed_at <
+  lease_expires_at`, `resolved_at >= created_at`, `presented_at >=
+  resolved_at`, `acknowledged_at >= presented_at`. Its `sale` is
+  one-to-one, its idempotency key is globally unique, and a composite FK
+  `(sale_id, actor_id, idempotency_key)` to
+  `Sale(id, vendor_id, idempotency_key)` enforces the actor/key
+  association, backed by a unique constraint on
+  `Sale(id, vendor_id, idempotency_key)`. Django 6.1 has no
+  `CompositeForeignKey`; that one FK is declared with SQL in the migration
+  as a deliberate integrity exception.
 - The 5-active `PriceList` quota **cannot be a SQL constraint** (PostgreSQL
   cannot count rows inside a check) - it is enforced in the service under a
   transaction-scoped `pg_advisory_xact_lock` that serializes create and
@@ -543,7 +579,9 @@ There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
 project are either **Django Admin** (the technical-superuser-only console,
 including the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
-including its Administrator list/filter/detail views, the client
+including its Administrator list/filter/detail views plus the
+`sales:restore_cart` and `sales:resolve_confirmation` recovery endpoints,
+the client
 management screens `customers:admin_list | detail | create | update` plus
 the `customers:toggle_status` endpoint, the product management screens
 `products:admin_list | detail | create | update` plus the
@@ -689,6 +727,18 @@ For the custom (non-Admin) views, keep them disciplined:
   behind it is `apps/sales/access.py` (`can_view_sale`), which the inventory
   ledger also consults before rendering a Sale link, so a link never lands
   on a route that would answer 404.
+- **Sale write actions share one decision between visibility and
+  authorization.** `apps/sales/access.py` holds
+  `sale_action_decision(user, sale, action, *, effective=None)`, which
+  returns the effective scope (`*_all`, own `*_own`, missing permission or
+  not-owner). `_require_sale_authorization` maps that decision to the
+  existing `SaleOperationNotPermittedError` / `SaleNotOwnedByVendorError`,
+  and the detail views map the same result to `can_update` / `can_cancel`.
+  `can_view_sale` remains the separate read-scope predicate used by
+  `_load_sale_for_actor`. Do not duplicate the write rule in a template or
+  a second helper. `register_sale` also checks `sales.create` inside the
+  service; the confirmation view translates that denial to `403`. No
+  catalog codename, Group or migration changes for this.
 - **Django Admin is superuser-only (ADR 0014).** Access requires
   `is_active=True` **and** `is_superuser=True` - `is_staff` alone is not
   sufficient. The mechanism is `SnackSalesAdminSite(AdminSite)`, registered
@@ -870,12 +920,20 @@ treat these as non-negotiable coverage, not aspirational:
    given `Product`.
 2. Sale creation: atomic creation of `Sale` + `SaleItem`s + `Receipt` +
    `ReceiptSequence` increment, all-or-nothing.
-3. Sale modification: only active `Product`s addable; inactive `Product`s
-   already present remain (reducible/removable, never re-addable); frozen
-   prices preserved on surviving lines, current price on new ones; the
-   Client is immutable; at least one line always remains; `version`
+3. Sale modification: only active `Product`s with a current resolvable
+   price are addable; inactive or unpriced `Product`s already present
+   remain but can only be kept, reduced or removed, never increased or
+   re-added. Corrections are always allowed; increasing an existing line or
+   adding a new one requires an active `Product`, a current price and an
+   active `Client`. An existing line's frozen `unit_price` applies to every
+   unit, including units added by an increase; the current price is only a
+   permission gate, never a reprice. A new line is priced at the current
+   price and is reconfirmed if that price differs from the one shown.
+   The Client is immutable; at least one line always remains; `version`
    increments only on a real change; a stale `expected_version` is
-   rejected; status transitions correctly.
+   rejected; status transitions correctly; a modification that mixes a
+   correction with a unit-adding operation is rejected whole when the
+   Client is inactive.
 4. Permission enforcement: a `Vendor` cannot reach Administrator-only
    views/Admin pages, cannot modify another `Vendor`'s `Sale`.
 5. `AuditLog` generation: correct records for each auditable operation
@@ -891,9 +949,13 @@ treat these as non-negotiable coverage, not aspirational:
    `pg_advisory_xact_lock` from BR-015).
 8. Sale registration idempotency: a sequential retry returns the existing
    `Sale` and consumes no second receipt number, and a genuinely concurrent
-   pair of confirmations produces exactly one `Sale` (BR-020; exercises the
-   unique constraint plus the nested savepoint). The replay lookup must
+   pair of confirmations produces exactly one `Sale` (BR-020). A confirmation
+   carrying a key requires a `SaleConfirmationAttempt`; the attempt row is
+   locked before `Client` and serializes the race. The replay lookup must
    stay actor-scoped: another user's key is not a way to read the `Sale`.
+   The old nested savepoint is a defensive fallback, not the normal arbiter.
+   Cover replay without duplicated stock, `Receipt`, `ReceiptSequence` or
+   audit rows.
 9. Cancellation rules (BR-023): a closed-list reason is required, `otro`
    demands notes, a cancelled `Sale` is read-only everywhere, and the
    `SALE_CANCELLED` audit rows land in the same transaction as the status
@@ -1027,6 +1089,27 @@ treat these as non-negotiable coverage, not aspirational:
     badge shares the section read) pinned by the extended budget test,
     including the non-growth proof and the no-inventory-query proof for a
     viewer without the permission.
+12. Sale hardening extension (ADR 0017, approved 2026-11): the Q5/Q8
+    modification matrix and frozen-price-on-increase behavior; Q3
+    new-line reconfirmation; Q2 modified-receipt indication (latest
+    `SALE_MODIFIED` even when the Sale is later cancelled); Q6 shared
+    write-action visibility versus endpoint/service for own/all, direct
+    grants and revokes, plus `sales.create` inside `register_sale`; Q7
+    conflict attempt (30-minute session state, opening does not consume,
+    success/discard/expiry consume, incompatible structure does not
+    prefill); Q9 local recovery copy and `SaleConfirmationAttempt`
+    lifecycle, including the 12-hour Sale Cart TTL independent of the
+    14-day Django session, the separate 12-hour local-copy TTL,
+    session/cart/local-copy expiry as different events, the lease/lock
+    proof, late-request abort, actor/key
+    association, attempt retention (`pending` and confirmed-unacknowledged
+    never deleted, confirmed-acknowledged 90 days, failed one year with the
+    key reserved only while the row exists), logout recovery by actor,
+    structural versus commercial restore validation, `presented_at` versus
+    explicit `acknowledged_at`, and no duplicated stock, Receipt or audit on
+    replay; Q10 `updated_at`; and the 31 December / 1 January receipt-year
+    boundary in `America/Bogota`. Lock/constraint/composite-FK seams run
+    against real PostgreSQL.
 
 ---
 
@@ -1213,6 +1296,25 @@ floor, and nothing more.
   `sidebar_groups_for()` (the flat `nav_items_for()` feeds the dashboard
   card grids, not the sidebar). Login and password reset are standalone (outside the
   shell).
+- **Local Sale Cart recovery copy (ADR 0017).** The Sale Cart remains
+  server-authoritative in the Django session. A device-local mirror in
+  `localStorage` may store only the last server-confirmed snapshot:
+  `owner_id`, `client_id`, product ids and quantities, the idempotency key,
+  accepted/presented prices and timestamps. It never stores names, NIT,
+  phone, address, product names, credentials or tokens. `owner_id` only
+  partitions storage; it is not identity or authorization, and every
+  restore is revalidated by the server. The mirror is written from
+  successful server responses only, so an edit whose response was lost is
+  not presented as recoverable. Restore is explicit and refused when the
+  server cart exists. The Sale Cart has its own 12-hour lifetime,
+  independent of the Django session's configured 14-day lifetime; the
+  local copy has its own 12-hour TTL. Session expiry, cart expiry and
+  local-copy expiry are different events. Both the cart and the copy are
+  cleared on logout, confirmation or a new Sale. `localStorage` is readable
+  by same-origin JavaScript; treat every value as untrusted. The Sale Cart,
+  the Local Cart Recovery Copy, the Sale Confirmation Attempt and
+  the confirmed Sale are four different concepts (ADR 0017); do not render
+  or name them as interchangeable.
 - **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px
   expanded / 72px collapsed, toggle at bottom, state in `localStorage`.
   Mobile/tablet (< 1024px): drawer overlay, 280px, state in Alpine.js
@@ -1518,21 +1620,24 @@ analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
   WhiteNoise). This is not optional and not automatic - it must be an
   explicit task on the pre-launch checklist.
 
-**Time-zone contract of the time-resolved screens (dashboard, audit, export).**
-- *Problem:* every period window, daily trend bucket, audit date filter and
-  sales-export column resolves in the **active** Django time zone
-  (`timezone.localdate`, `make_aware`, `TruncDate(tzinfo=get_current_timezone)`),
-  which is the business zone `America/Bogota` only because `TIME_ZONE` is
-  declared once in `config/settings/base.py` and nothing activates another
-  zone per request (no `LocaleMiddleware`, no `timezone.activate`).
+**Time-zone contract of the time-resolved screens and the receipt year (dashboard, audit, export).**
+- *Problem:* every period window, daily trend bucket, audit date filter,
+  sales-export column and the `ReceiptSequence` year resolves in the
+  **active** Django time zone (`timezone.localdate`, `timezone.localtime`,
+  `make_aware`, `TruncDate(tzinfo=get_current_timezone)`), which is the
+  business zone `America/Bogota` only because `TIME_ZONE` is declared once
+  in `config/settings/base.py` and nothing activates another zone per
+  request (no `LocaleMiddleware`, no `timezone.activate`).
 - *Risk:* adding `LocaleMiddleware` or any per-request zone activation
   (e.g. a future per-user time-zone preference) would silently move every
-  window and bucket of the Administrator dashboard, the audit date filters
-  and the sales export, without a single failing line of business logic.
+  window and bucket of the Administrator dashboard, the audit date filters,
+  the sales export and the receipt-year boundary, without a single failing
+  line of business logic.
 - *Guardrail:* do not introduce per-request time-zone activation without an
   ADR that revisits this contract across those surfaces. The suite pins the
   current behaviour (`test_dashboard_periods.py` asserts window bounds are
-  aware `America/Bogota` midnights), so a `TIME_ZONE` drift fails tests
+  aware `America/Bogota` midnights) and the receipt-year boundary test pins
+  the 31 December / 1 January split, so a `TIME_ZONE` drift fails tests
   rather than passing silently. See `docs/ui-specs/dashboard-admin.md`.
 
 **Git branching/PR policy.**

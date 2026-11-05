@@ -125,11 +125,11 @@ Transacción registrada por un Vendor para un Client. Tiene estados: `active`, `
 _Avoid_: venta, factur
 
 **SaleItem**:
-Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (congelado) y subtotal. Los productos inactivos permanecen intactos en el historial. Una línea recién agregada mediante modificación congela el Product en ese momento.
+Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (congelado) y subtotal. Los productos inactivos permanecen intactos en el historial. Una línea recién agregada mediante modificación congela el Product en ese momento. El `unit_price` congelado se aplica a todas las unidades de la línea, incluso cuando una modificación aumenta su cantidad; el aumento no recalcula ni cambia el precio unitario de la línea.
 _Avoid_: detalle de venta, línea de venta
 
 **Receipt**:
-Documento digital interno generado automáticamente al confirmar una Sale. Se renderiza al leerlo, desde los Frozen Data de la venta, y es accesible por URL, optimizado para pantalla e impresión. Solo persiste su identidad: número secuencial inmutable por año (YYYY-NNNNN) y fecha de generación. Se crea en la misma transacción atómica que la Sale.
+Documento digital interno generado automáticamente al confirmar una Sale. Se renderiza al leerlo, desde los Frozen Data de la venta, y es accesible por URL, optimizado para pantalla e impresión. Solo persiste su identidad: número secuencial inmutable por año (YYYY-NNNNN) y fecha de generación. Se crea en la misma transacción atómica que la Sale. Si la Sale fue modificada, el comprobante lo indica y referencia la última modificación registrada en la auditoría; si además fue anulada, el estado principal es anulado y la modificación queda como referencia histórica. Una modificación no emite un comprobante nuevo.
 _Avoid_: comprobante, factura
 
 **ReceiptSequence**:
@@ -149,8 +149,16 @@ Número entero de la Sale que comienza en 1 y que el cliente de unmodified indic
 _Avoid_: concurrencia optimista, lock, revisión
 
 **Sale Cart**:
-Estado efímero del vendedor mientras arma una venta: el cliente seleccionado y las líneas con su cantidad. Vive en la sesión de Django, está ligado explícitamente al usuario autenticado que lo creó (el servidor verifica la propiedad antes de modificarlo o confirmarlo), no existe modelo Draft ni persistencia permanente. Se invalida al confirmar la venta, al cambiar de cliente, ante una discrepancia de propiedad, al iniciar una nueva venta o mediante la lógica de recuperación definida para el flujo. Lleva una clave de idempotencia que se invalida al confirmar, de modo que un reenvío no registre dos veces la misma venta.
-_Avoid_: borrador, venta sin confirmar, carrito local
+Estado efímero del vendedor mientras arma una venta: el cliente seleccionado y las líneas con su cantidad. Vive en la sesión de Django y el servidor es su autoridad. Está ligado explícitamente al usuario autenticado que lo creó (el servidor verifica la propiedad antes de modificarlo o confirmarlo). No es un borrador ni una venta. Se invalida al confirmar la venta, al cambiar de cliente, ante una discrepancia de propiedad, al iniciar una nueva venta, al vencer su vigencia propia de 12 horas o mediante la lógica de recuperación definida para el flujo. La duración configurada de la sesión de Django (14 días) no es la vigencia del carrito: son plazos independientes. Lleva una clave de idempotencia que se invalida para el carrito al confirmar, de modo que un reenvío no registre dos veces la misma venta; el Sale Confirmation Attempt puede conservar esa clave para recuperar el resultado y demostrar que no hubo duplicado.
+_Avoid_: borrador, venta sin confirmar; "carrito local" solo se usa para la Local Cart Recovery Copy, nunca como sinónimo del Sale Cart
+
+**Local Cart Recovery Copy**:
+Copia local, en el dispositivo del vendedor, del último estado del Sale Cart que el servidor confirmó. Sirve solo para recuperar trabajo cuando la sesión o su cookie se pierden; no es fuente de verdad, no autoriza operaciones, no confirma ventas y no contiene datos personales, credenciales ni tokens. Tiene un TTL propio de 12 horas, independiente de la duración de la sesión de Django y de la vigencia del Sale Cart, y se limpia al cerrar sesión, al confirmar o al iniciar una nueva venta. Restaurarla es una acción explícita y el servidor revalida su estructura y todas las condiciones comerciales.
+_Avoid_: borrador local, venta guardada, carrito local como autoridad
+
+**Sale Confirmation Attempt**:
+Registro operativo de un intento de confirmación de venta. Identifica al actor y la clave de idempotencia, y su estado (`pending`, `confirmed`, `failed`). No contiene cliente, líneas, cantidades, precios ni totales; no es un borrador ni una venta. Sirve para resolver un resultado incierto, impedir una nueva venta mientras el resultado no esté resuelto y asociar la clave con la Sale confirmada. Un intento confirmado se conserva hasta que el vendedor reconoce el resultado; uno pendiente se resuelve bajo bloqueo; uno fallido se conserva por un tiempo limitado.
+_Avoid_: borrador de venta, venta pendiente, intento de borrador
 
 ### Operations
 

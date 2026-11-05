@@ -179,10 +179,12 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Flujos alternativos:**
   - 3a. El vendedor busca un producto por nombre o código.
   - 2a. Un producto no tiene precio ni en la lista del cliente ni en la predeterminada → el sistema no lo muestra como disponible para ese cliente.
+  - 5a. El precio vigente de una línea difiere del último mostrado → el sistema no registra la venta y pide una aceptación explícita de los precios actuales.
 - **Errores:**
   - El cliente seleccionado está inactivo → el sistema impide continuar.
+  - La respuesta de la confirmación se pierde → el sistema conserva un intento operativo y permite determinar si la venta se registró, sin duplicarla, incluso después de cerrar sesión.
   - No hay conexión a internet → la operación no puede completarse (no hay modo offline).
-- **Postcondiciones:** Queda registrada una venta con estado "activa" y su comprobante digital asociado, visible en las consultas del vendedor y del administrador.
+- **Postcondiciones:** Queda registrada una venta con estado "activa" y su comprobante digital asociado, visible en las consultas del vendedor y del administrador; el intento de confirmación queda resuelto y no permite iniciar otra venta mientras sea incierto.
 
 ### UC-002 — Modificar o anular venta propia
 
@@ -191,11 +193,13 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Flujo principal:**
   1. El vendedor consulta sus ventas registradas.
   2. Selecciona la venta a modificar o anular.
-  3. Realiza el cambio (edición de productos/cantidades, o anulación).
+  3. Realiza el cambio (edición de productos/cantidades, o anulación). Reducir o eliminar líneas es siempre una corrección permitida; aumentar una cantidad o agregar un producto exige que el producto y el cliente estén activos y que el producto tenga precio vigente para ese cliente, y conserva el precio congelado de las líneas existentes.
   4. El sistema registra el cambio, actualiza el estado de la venta y deja constancia en auditoría.
-- **Flujos alternativos:** Ninguno identificado.
-- **Errores:** El vendedor intenta modificar una venta que no le pertenece → el sistema deniega la acción.
-- **Postcondiciones:** La venta queda con su estado actualizado (modificada o anulada); no se elimina físicamente el registro; queda un rastro de auditoría.
+- **Flujos alternativos:**
+  - 3a. Una línea nueva se agrega con un precio vigente distinto del mostrado → el sistema no guarda la modificación y pide aceptación explícita de los precios actuales.
+  - 3b. Otra modificación se guardó primero → el sistema rechaza la versión obsoleta y conserva el intento para que el vendedor lo revise y lo reaplique explícitamente.
+- **Errores:** El vendedor intenta modificar una venta que no le pertenece → el sistema deniega la acción. Un aumento o una línea nueva con producto inactivo, sin precio vigente o con cliente inactivo → el sistema rechaza la modificación completa sin escrituras parciales.
+- **Postcondiciones:** La venta queda con su estado actualizado (modificada o anulada); no se elimina físicamente el registro; queda un rastro de auditoría. El comprobante conserva su número y fecha, indica la modificación y, si la venta se anula, muestra el estado anulado como principal.
 
 ### UC-003 — Gestionar clientes
 
@@ -321,7 +325,7 @@ FR-015  Al resolver el precio de un producto para un cliente, el sistema debe us
 FR-016  El Usuario general puede buscar y seleccionar únicamente clientes activos para registrar una venta.
 FR-017  Toda venta debe estar asociada a un cliente registrado; no se permiten ventas sin cliente.
 FR-018  El sistema debe calcular automáticamente el total de una venta a partir de los productos, cantidades y precios resueltos.
-FR-019  Al confirmar una venta, el sistema debe generar un comprobante digital interno asociado.
+FR-019  Al confirmar una venta, el sistema debe generar un comprobante digital interno asociado. Si la venta se modifica, el comprobante debe indicar esa condición y la última modificación registrada en la auditoría, sin emitir un comprobante nuevo; si además se anula, el estado principal del comprobante es anulado.
 FR-020  El Usuario general puede modificar o anular únicamente las ventas que él mismo registró.
 FR-021  El Administrador puede modificar o anular cualquier venta.
 FR-022  Las ventas modificadas o anuladas no deben eliminarse físicamente; deben conservar su historial y cambiar de estado.
@@ -372,14 +376,14 @@ BR-015  En ningún momento pueden existir más de 5 listas de precios activas (l
 BR-016  Una lista de precios desactivada puede reactivarse si hay cupo disponible; las listas inactivas no consumen cupo.
 BR-017  El NIT y el teléfono de un Cliente son opcionales; si se proporcionan, deben ser válidos (dígito de verificación correcto para el NIT, número colombiano válido para el teléfono). Un valor inválido rechaza el guardado; no existe modo de "guardar con advertencia".
 BR-018  El departamento y el municipio de un Cliente son opcionales, pero no independientes: si se informa el municipio, el departamento es obligatorio; ambos deben existir en el catálogo DIVIPOLA y el municipio debe pertenecer al departamento informado. Un valor inválido rechaza el guardado. Ambos se almacenan con la grafía del catálogo.
-BR-019  Los datos congelados de una venta (FR-033) son de solo lectura una vez creada la venta: ninguna modificación posterior del cliente, del producto o del vendedor los reescribe. En particular, modificar o anular una venta no altera sus datos congelados.
-BR-020  Registrar una venta es idempotente: un reintento de la misma confirmación (doble toque, refresco, conexión inestable) devuelve la venta ya creada en lugar de crear una segunda venta y consumir un segundo número de comprobante. La clave que identifica la confirmación se crea junto con el carrito, se reutiliza en cada reintento y se descarta al confirmar; solo el vendedor que la creó puede reutilizarla.
+BR-019  Los datos congelados de una venta (FR-033) son de solo lectura una vez creada la venta: ninguna modificación posterior del cliente, del producto o del vendedor los reescribe. En particular, modificar o anular una venta no altera sus datos congelados. El comprobante de una venta modificada indica esa condición y referencia la última modificación, sin emitir un comprobante nuevo; si la venta se anula, el estado principal sigue siendo anulado.
+BR-020  Registrar una venta es idempotente: un reintento de la misma confirmación (doble toque, refresco, conexión inestable) devuelve la venta ya creada en lugar de crear una segunda venta y consumir un segundo número de comprobante. La clave que identifica la confirmación se crea junto con el carrito, se reutiliza en cada reintento y se retira del carrito al confirmar; no se reutiliza para una nueva venta. El registro operativo del intento puede conservarla para recuperar el resultado y demostrar que no hubo duplicado. Solo el vendedor que la creó puede reutilizarla. La recuperación de una confirmación incierta debe sobrevivir al cierre de sesión y a la pérdida del almacenamiento local, sin permitir iniciar otra venta mientras el resultado siga siendo incierto. La venta ya registrada no se duplica; el intento confirmado se conserva hasta que el vendedor reconozca el resultado.
 BR-021  Todos los valores monetarios de una venta (total de la venta, precio unitario y subtotal de cada línea) son enteros de pesos colombianos. Las fracciones de peso no se redondean ni se truncan: se rechazan.
 BR-022  La cantidad de una línea de venta es un entero entre 1 y 999 unidades. Una cantidad fuera de ese rango rechaza la venta o la modificación.
 BR-023  Anular una venta exige indicar un motivo de la lista cerrada (error al registrar, venta duplicada, el cliente rechazó el pedido, otro); el motivo "otro" exige además una nota. La anulación es irreversible en el MVP: una venta anulada queda de solo lectura y no puede modificarse.
-BR-024  Al modificar una venta, el cliente no puede cambiarse y los precios de las líneas existentes permanecen congelados; solo las líneas nuevas se valoran con el precio vigente. Se permite quitar líneas, pero la venta debe conservar al menos un producto.
+BR-024  Al modificar una venta, el cliente no puede cambiarse y los precios de las líneas existentes permanecen congelados; el precio unitario congelado se aplica a todas las unidades de la línea, incluso cuando la cantidad se aumenta. Solo las líneas nuevas se valoran con el precio vigente. Aumentar la cantidad de una línea existente o agregar una línea nueva exige que el producto esté activo, tenga precio vigente para el cliente y que el cliente esté activo; la existencia de precio vigente es una condición para permitir el aumento, no una autorización para repreciar la línea. Reducir o eliminar líneas se permite aunque el producto esté inactivo o sin precio vigente y aunque el cliente esté inactivo, siempre que la venta conserve al menos un producto. Una modificación que combine una corrección con una operación que agrega unidades se rechaza completa si el cliente está inactivo, sin escrituras parciales.
 BR-025  Modificar una venta es concurrente: cada modificación se realiza sobre una copia que el sistema comprueba contra la versión de la venta al momento de guardarla. Si otra modificación se guardó primero, la segunda se rechaza indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario.
-BR-026  Al confirmar una venta, si el precio vigente de una línea difiere del último precio mostrado al vendedor para esa línea, la venta no se registra: se muestran el precio anterior y el nuevo por producto junto con el total actualizado, y solo una acción explícita del vendedor registra con los precios vigentes en ese mismo paso. La comparación se resuelve en el servidor con los precios del dominio (nunca se confían importes del navegador), y la reconfirmación no elude la validación de cliente activo ni la disponibilidad de productos.
+BR-026  Al confirmar una venta, si el precio vigente de una línea difiere del último precio mostrado al vendedor para esa línea, la venta no se registra: se muestran el precio anterior y el nuevo por producto junto con el total actualizado, y solo una acción explícita del vendedor registra con los precios vigentes en ese mismo paso. La comparación se resuelve en el servidor con los precios del dominio (nunca se confían importes del navegador), y la reconfirmación no elude la validación de cliente activo ni la disponibilidad de productos. La misma regla se aplica a las líneas nuevas agregadas al modificar una venta: si el precio vigente difiere del último mostrado, la modificación no se guarda y se muestra la diferencia hasta que el vendedor acepte explícitamente los precios actuales. Las líneas existentes no se reprecian.
 BR-027  El saldo físico de un producto con control activo es siempre la suma de los deltas de su libro de movimientos; el libro es inmutable (solo inserciones, sin edición ni borrado) y cada movimiento conserva el saldo resultante. La reparación de un saldo divergente es una acción explícita y auditada, nunca automática, y solo procede cuando la cadena de movimientos es coherente; una cadena corrupta se detecta e informa como incidente y no se repara por el sistema. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-028  El control de existencias es por generaciones: activarlo crea un movimiento inicial puente con el conteo físico; desactivarlo congela el saldo y no permite movimientos retroactivos por ventas hechas sin control; reactivarlo exige un conteo físico nuevo. El pendiente de devolución de una venta se calcula únicamente con los movimientos de la generación vigente. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-029  Registrar o modificar una venta con control activo es atómico con respecto a las existencias: la venta y sus movimientos se confirman juntos, o no se registra ninguno de los dos. Anular una venta nunca repone existencias automáticamente; el reingreso físico es una operación explícita del Administrador. La anulación no bloquea la devolución ni el reingreso físico explícitos posteriores, que siguen sujetos a las reglas de generación, cantidades, permisos y auditoría, y la operación de inventario nunca modifica la venta anulada. *(Enmienda datada 2026-10, ADR 0016; aclaración datada 2026-10.)*
@@ -451,8 +455,11 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 ### Invariantes
 
 - Un Cliente siempre tiene una Lista de precios asignada (nunca nula).
-- El precio unitario aplicado en un Detalle de venta queda "congelado" al momento de la venta; no cambia si la lista de precios se modifica después.
+- El precio unitario aplicado en un Detalle de venta queda "congelado" al momento de la venta; no cambia si la lista de precios se modifica después. El precio congelado se aplica a todas las unidades de la línea, incluso cuando una modificación aumenta su cantidad.
 - No puede registrarse una Venta sin Cliente asociado.
+- Aumentar la cantidad de una línea existente o agregar una línea nueva exige producto activo, precio vigente para el cliente y cliente activo; reducir o eliminar líneas se permite aunque el producto o el cliente estén inactivos, siempre que la venta conserve al menos una línea.
+- El comprobante de una venta modificada indica esa condición y referencia la última modificación; si la venta se anula, el estado principal sigue siendo anulado y la modificación queda como referencia histórica.
+- Un intento de confirmación es un registro operativo, no una venta ni un borrador: identifica actor, clave, estado y venta asociada cuando corresponde, y no contiene cliente, líneas, cantidades, precios ni totales. No puede usarse para reanudar ni editar una venta.
 - Un Producto sin precio resoluble (ni en la lista del cliente ni en la lista predeterminada) no puede incluirse en una Venta para ese cliente.
 - Un Usuario general solo puede modificar/anular Ventas donde él mismo sea el vendedor registrado.
 - La lista de precios predeterminada es siempre activa y nunca puede desactivarse ni eliminarse.
@@ -494,10 +501,10 @@ Administrador crea una lista → define precios por producto dentro de ella → 
 Administrador abre Existencias → consulta saldo, mínimo, estado y último movimiento por producto → activa el control con un conteo inicial o registra entrada, merma, corrección o conteo → define el mínimo de un producto con control activo → consulta el historial de movimientos de solo lectura. Los productos sin control se muestran como «Sin control» y nunca como agotados. La disponibilidad que ve el Vendedor en el flujo de venta es informativa y no reserva unidades.
 
 ### Registro de venta
-Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante.
+Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante. Si la respuesta de la confirmación se pierde, el sistema conserva un intento operativo para determinar si la venta se registró, incluso después de cerrar sesión, y no permite iniciar otra venta mientras el resultado siga siendo incierto. Una copia local de recuperación puede restaurar el carrito cuando la sesión se pierde, pero el servidor sigue siendo la autoridad y revalida todo al confirmar.
 
 ### Generación de comprobante/factura
-Al confirmarse una venta, el sistema genera automáticamente un comprobante digital interno (no fiscal), disponible para consulta y descarga, asociado de forma permanente a esa venta.
+Al confirmarse una venta, el sistema genera automáticamente un comprobante digital interno (no fiscal), disponible para consulta y descarga, asociado de forma permanente a esa venta. Si la venta se modifica, el mismo comprobante indica esa condición y referencia la última modificación; no se emite un comprobante nuevo. Si la venta se anula, el estado principal del comprobante es anulado.
 
 ---
 
@@ -547,6 +554,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - El Administrador puede desactivar el acceso de un usuario sin eliminar su historial.
 - No se identificaron requisitos de seguridad adicionales más allá de lo básico (confirmado explícitamente en la entrevista: "no hay preocupaciones de backups y otras cuestiones" más allá de lo elemental). Se documentan recomendaciones estándar como NFR, no como requisitos exigidos por el negocio.
 - Dado que el sistema maneja datos de contacto de negocios (clientes), se recomienda limitar el acceso de lectura/escritura de esta información según el sistema de permisos ya definido.
+- La copia local de recuperación del carrito no almacena credenciales, tokens, nombres, NIT, teléfonos, direcciones ni otros datos personales; solo identificadores, cantidades, clave de idempotencia, precios de referencia y marcas de tiempo. Todos esos valores son manipulables por el cliente y el servidor los revalida.
 
 ---
 
@@ -555,6 +563,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - El sistema debe registrar de forma transversal las operaciones sensibles sobre: ventas (creación, modificación, anulación), listas de precios (creación, cambios de precio, activación/desactivación, cambio de la predeterminada), permisos de usuario (activación/desactivación), datos de clientes/productos (creación, edición, activación/reactivación y desactivación), existencias (activación/desactivación del control, entradas físicas, mermas, ajustes por conteo o corrección, devoluciones de venta y comprobaciones de consistencia entre saldo y libro) y mínimo de existencias por producto (cambio del nivel mínimo, con acción propia). *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11.)*
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
+- Los intentos de confirmación son estado operativo de recuperación, no eventos de negocio: no generan filas de auditoría. La venta y sus eventos semánticos (`SALE_REGISTERED`, `SALE_MODIFIED`, `SALE_CANCELLED`) siguen siendo la fuente de trazabilidad.
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
 
 ---
@@ -640,9 +649,25 @@ Given dos confirmaciones simultáneas de la misma venta en curso
 When ambas llegan al servidor
 Then el sistema registra una sola venta y un solo comprobante
 
+Given una confirmación de venta cuya respuesta se perdió y el vendedor cierra sesión
+When vuelve a autenticarse
+Then el sistema consulta el intento del actor sin depender de la sesión anterior y le muestra si la venta se registró, sin duplicarla
+
+Given un intento de confirmación pendiente
+When el vendedor intenta iniciar o confirmar otra venta
+Then el sistema lo bloquea hasta resolver el intento
+
+Given un intento de confirmación confirmado que el vendedor todavía no ha reconocido
+When vuelve a iniciar sesión
+Then el sistema le presenta el comprobante de la venta y solo después de su reconocimiento explícito le permite iniciar otra venta
+
 Given una venta que otro usuario ya modificó
 When el vendedor guarda su versión anterior de esa venta
 Then el sistema rechaza la acción indicando que la venta cambió, en lugar de sobrescribir el trabajo del otro usuario
+
+Given un intento de modificación rechazado por conflicto de versión
+When el vendedor lo revisa y decide reaplicarlo
+Then el sistema le muestra el estado actual y su intento, le permite reabrir el formulario con esos datos y exige una confirmación explícita contra la versión actual; no aplica nada automáticamente
 
 Given una venta con líneas y un producto que se debe quitar por error
 When el vendedor modifica la venta y deja al menos una línea
@@ -651,6 +676,22 @@ Then el sistema guarda la venta sin esa línea, sin alterar los precios de las l
 Given una venta con una única línea
 When el vendedor intenta quitarla
 Then el sistema rechaza la acción porque una venta no puede quedar sin productos
+
+Given una venta con una línea de 5 unidades a $1.000 y el precio vigente del producto cambió a $1.200
+When el vendedor aumenta la línea a 7 unidades y el producto sigue activo con precio vigente
+Then las 7 unidades conservan el precio congelado de $1.000 y no se crean líneas ni tramos nuevos
+
+Given una venta con una línea de un producto inactivo o sin precio vigente para el cliente
+When el vendedor intenta aumentar su cantidad
+Then el sistema rechaza la modificación completa sin escribir la venta, la auditoría ni el inventario
+
+Given una venta de un cliente inactivo
+When el vendedor intenta aumentar cantidades o agregar productos
+Then el sistema rechaza la modificación completa, pero permite reducir o eliminar líneas
+
+Given una modificación que agrega una línea nueva
+When el precio vigente del producto difiere del que se mostró al vendedor
+Then el sistema no guarda la modificación, muestra la diferencia y exige una aceptación explícita de los precios actuales
 
 Given una venta a la que el vendedor quiere anular
 When no elige un motivo de la lista cerrada
@@ -691,6 +732,14 @@ Then el sistema deniega el acceso con ese mismo mensaje genérico, sin distingui
 Given un administrador que modifica el precio de un producto en una lista
 When existe una venta previa ya registrada con ese producto
 Then el precio de la venta histórica no cambia (permanece el precio congelado al momento de la venta)
+
+Given una venta modificada
+When se consulta o imprime su comprobante
+Then el comprobante conserva su número y fecha, muestra el estado actual, indica que fue modificada y referencia la última modificación de la auditoría
+
+Given una venta modificada y luego anulada
+When se consulta su comprobante
+Then el estado principal es «anulada» y la modificación aparece como referencia histórica
 
 Given un administrador que intenta desactivar la lista de precios predeterminada
 When confirma la desactivación
