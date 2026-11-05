@@ -25,9 +25,25 @@ response away and land the Vendor on a blank page.
        class="inline-flex items-center px-4 py-4 -mx-4 -my-2 text-blue-600 text-sm">Volver a mis ventas</a>
   </div>
 
-  {# Frozen Data (ADR 0010): every identifying value below is the copy the
-     Sale captured at registration, never the live Client/Product rows. A
-     rename or a deactivation afterwards must not rewrite history. #}
+  {% if pending_conflict %}
+  {% comment %}
+    A saved attempt is session form state, not part of the Sale. The link is
+    the way back to the review after the Vendor leaves the immediate redirect;
+    opening it never consumes the attempt.
+  {% endcomment %}
+  <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+    <p class="font-semibold">Tienes un intento de modificación sin aplicar</p>
+    <p class="mt-1">
+      <a href="{% url 'sales:modify_conflict' sale.pk %}" class="underline font-medium">Revisa el intento y decide si quieres reaplicarlo</a>.
+    </p>
+  </div>
+  {% endif %}
+
+  {% comment %}
+    Frozen Data (ADR 0010): every identifying value below is the copy the
+    Sale captured at registration, never the live Client/Product rows. A
+    rename or a deactivation afterwards must not rewrite history.
+  {% endcomment %}
   <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 text-sm">
     <div class="flex justify-between pb-1">
       <span class="text-gray-500">Cliente:</span>
@@ -87,9 +103,11 @@ response away and land the Vendor on a blank page.
         <span class="text-gray-500">Estado:</span>
         {% include "components/sale_status_badge.html" %}
       </div>
-      {# The cancellation reason and its note sit with the Sale's own frozen
-         data, not inside the audit-history block: they are properties of the
-         Sale, and they must render even if a trail row is ever missing. #}
+      {% comment %}
+        The cancellation reason and its note sit with the Sale's own frozen
+        data, not inside the audit-history block: they are properties of the
+        Sale, and they must render even if a trail row is ever missing.
+      {% endcomment %}
       {% if sale.cancel_reason %}
       <div class="mt-3 pt-3 border-t border-gray-200">
         <div class="flex justify-between pb-1">
@@ -106,10 +124,12 @@ response away and land the Vendor on a blank page.
       {% endif %}
   </div>
 
-  {# The transitions, read from AuditLog rather than from new columns on the
-     Sale: the trail already holds the actor and the timestamp, it is
-     append-only (ADR 0002), and reading it means a Sale modified before this
-     screen existed reads correctly with no backfill. #}
+  {% comment %}
+    The transitions, read from AuditLog rather than from new columns on the
+    Sale: the trail already holds the actor and the timestamp, it is
+    append-only (ADR 0002), and reading it means a Sale modified before this
+    screen existed reads correctly with no backfill.
+  {% endcomment %}
   {% if transitions.modified or transitions.cancelled %}
   <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-4 text-sm">
     <h3 class="font-semibold text-gray-700 mb-2">Historial</h3>
@@ -172,8 +192,10 @@ response away and land the Vendor on a blank page.
          class="block bg-blue-600 text-white px-4 py-4 rounded-lg text-center font-medium hover:bg-blue-700">Modificar</a>
       {% endif %}
       {% if can_cancel %}
-      {# The dialog states the irreversible consequence once; the screen it
-         opens is where the reason is chosen, not this trigger. #}
+      {% comment %}
+        The dialog states the irreversible consequence once; the screen it
+        opens is where the reason is chosen, not this trigger.
+      {% endcomment %}
       <a href="{% url 'sales:cancel' sale.pk %}"
          data-confirm-open
          data-confirm-title="Anular venta"

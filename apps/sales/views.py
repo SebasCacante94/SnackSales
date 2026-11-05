@@ -101,6 +101,8 @@ from apps.sales.exporting import (
     export_rows,
 )
 from apps.sales.forms import (
+    ITEM_QUANTITY_FIELD_PREFIX,
+    REMOVE_ITEM_FIELD_PREFIX,
     AddedSaleLine,
     CancelSaleForm,
     ClientSearchForm,
@@ -110,7 +112,24 @@ from apps.sales.forms import (
     SalesExportForm,
     SalesFilterForm,
 )
-from apps.sales.models import MAX_ITEM_QUANTITY, Sale, SaleConfirmationAttempt
+from apps.sales.models import (
+    MAX_ITEM_QUANTITY,
+    Sale,
+    SaleConfirmationAttempt,
+    SaleItem,
+)
+from apps.sales.modification_conflict import (
+    REAPPLY_CONFLICT_FIELD,
+    ModificationConflict,
+    ModificationConflictAddition,
+    ModificationConflictError,
+    ModificationConflictLine,
+    conflict_form_data,
+    modification_conflict_is_expired,
+    parse_modification_conflict,
+    serialize_modification_conflict,
+    structure_is_compatible,
+)
 from apps.sales.services import (
     SALE_ENTITY_TYPE,
     AttemptRecoveryOutcome,
@@ -182,6 +201,36 @@ SALES_RECOVERY_PERMISSION: list[ViewDecorator] = [
 ]
 
 SESSION_CART_KEY = "sale_cart"
+
+#: Session slot holding the last modification rejected for a stale version
+#: (ticket 10). It is form state, not a draft Sale: at most one attempt exists
+#: per session and a new conflict replaces the previous one. The value is
+#: written and read only through the helpers below, so the 30-minute lifetime
+#: and the owner/sale scoping are decided in one place.
+SESSION_MODIFICATION_CONFLICT_KEY = "sale_modification_conflict"
+
+#: Shown when the review/reopen routes are reached with no live attempt: it
+#: expired, was discarded, or was already applied.
+NO_MODIFICATION_CONFLICT_MESSAGE = (
+    "No hay un intento de modificación pendiente para esta venta."
+)
+
+#: The explicit discard was completed.
+MODIFICATION_CONFLICT_DISCARDED_MESSAGE = "Descartaste el intento de modificación."
+
+#: Why a live attempt cannot be prefilled. The review screen states one of
+#: these instead of offering a form that would silently mix states.
+MODIFICATION_CONFLICT_CANCELLED_MESSAGE = (
+    "La venta fue anulada después de tu intento, así que ya no se puede reaplicar."
+)
+MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE = (
+    "La estructura de líneas de la venta cambió y tu intento ya no encaja en "
+    "el estado actual."
+)
+MODIFICATION_CONFLICT_MISSING_PRODUCT_MESSAGE = (
+    "Uno de los productos que agregaste ya no está disponible, así que el "
+    "intento no se puede reaplicar."
+)
 
 #: Session flag marking the local recovery copy as spent. Clearing the server
 #: cart and clearing the browser mirror are different writes: the server can
@@ -654,6 +703,118 @@ def _mark_recovery_copy_for_clearing(request: HttpRequest) -> None:
 def _take_recovery_copy_clear(request: HttpRequest) -> bool:
     """Consume the "copy is spent" flag, returning whether this page carries it."""
     return bool(request.session.pop(SESSION_CLEAR_RECOVERY_KEY, False))
+
+
+def _load_modification_conflict(
+    request: HttpRequest,
+    sale: Sale,
+    *,
+    now: datetime | None = None,
+) -> ModificationConflict | None:
+    """Return the live attempt for ``sale``, dropping an unusable one.
+
+    A malformed payload, another User's attempt or an expired one is consumed
+    on read, because none of them may ever be prefilled. A valid attempt for a
+    *different* Sale is left untouched: visiting another Sale's conflict screen
+    must not destroy work that is still usable elsewhere.
+
+    Expiry is lazy - the session has no clock - but every read checks it, so
+    an attempt can never be reapplied after its 30-minute window.
+    """
+    raw = request.session.get(SESSION_MODIFICATION_CONFLICT_KEY)
+    if raw is None:
+        return None
+    try:
+        conflict = parse_modification_conflict(raw)
+    except ModificationConflictError:
+        request.session.pop(SESSION_MODIFICATION_CONFLICT_KEY, None)
+        request.session.modified = True
+        return None
+    if conflict.owner_id != cast(User, request.user).pk:
+        request.session.pop(SESSION_MODIFICATION_CONFLICT_KEY, None)
+        request.session.modified = True
+        return None
+    if conflict.sale_id != sale.pk:
+        return None
+    if modification_conflict_is_expired(conflict, now=now):
+        request.session.pop(SESSION_MODIFICATION_CONFLICT_KEY, None)
+        request.session.modified = True
+        return None
+    return conflict
+
+
+def _store_modification_conflict(
+    request: HttpRequest,
+    sale: Sale,
+    form: ModifySaleForm,
+    *,
+    now: datetime | None = None,
+) -> ModificationConflict:
+    """Persist the rejected target state, replacing any previous attempt.
+
+    Only called after ``ModifySaleForm`` reported valid, so the quantities,
+    removals and added Products are exactly what the Vendor submitted. The
+    price reference of a new line is the one the form carries at this point -
+    after an accepted price difference has already been adopted - so reopening
+    does not ask the Vendor to accept the same prices again.
+    """
+    lines = [
+        ModificationConflictLine(
+            item_id=item.pk,
+            product_id=item.product_id,
+            quantity=form.cleaned_data[f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"],
+            removed=form.is_removed(item),
+        )
+        for item in form.existing_items
+    ]
+    added = [
+        ModificationConflictAddition(
+            product_id=entry["product_pk"],
+            quantity=entry["quantity"],
+            price=entry["price"],
+        )
+        for entry in form.cleaned_data["added_products"]
+    ]
+    conflict = ModificationConflict(
+        sale_id=sale.pk,
+        owner_id=cast(User, request.user).pk,
+        submitted_version=form.cleaned_data["version"],
+        stored_at=now if now is not None else timezone.now(),
+        lines=tuple(lines),
+        added=tuple(added),
+    )
+    request.session[SESSION_MODIFICATION_CONFLICT_KEY] = (
+        serialize_modification_conflict(conflict)
+    )
+    request.session.modified = True
+    return conflict
+
+
+def _clear_modification_conflict(
+    request: HttpRequest,
+    *,
+    sale_id: uuid.UUID | None = None,
+) -> bool:
+    """Consume the stored attempt, optionally only when it belongs to ``sale_id``.
+
+    A success, an explicit discard and expiry are the only ways an attempt
+    stops existing. Passing ``sale_id`` keeps a successful edit of one Sale
+    from throwing away an unrelated attempt kept for another Sale; a malformed
+    payload is dropped regardless, since it can never be used.
+    """
+    raw = request.session.get(SESSION_MODIFICATION_CONFLICT_KEY)
+    if raw is None:
+        return False
+    if sale_id is not None:
+        try:
+            stored = parse_modification_conflict(raw)
+        except ModificationConflictError:
+            stored = None
+        if stored is not None and stored.sale_id != sale_id:
+            return False
+    request.session.pop(SESSION_MODIFICATION_CONFLICT_KEY, None)
+    request.session.modified = True
+    return True
 
 
 def _cart_recovery_snapshot(request: HttpRequest) -> dict[str, Any] | None:
@@ -2472,7 +2633,7 @@ def _target_items(
             {
                 "item": item,
                 "product": None,
-                "quantity": form.cleaned_data[f"item_qty_{item.pk}"],
+                "quantity": form.cleaned_data[f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"],
             }
         )
     added = form.cleaned_data["added_products"]
@@ -2631,7 +2792,7 @@ def _target_total_for(
     for item in form.existing_items:
         if form.is_removed(item):
             continue
-        quantity = cleaned.get(f"item_qty_{item.pk}")
+        quantity = cleaned.get(f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}")
         if not isinstance(quantity, int):
             quantity = item.quantity
         total += item.unit_price * quantity
@@ -3039,20 +3200,113 @@ class VendorSaleDetailView(View):
         sale = _load_sale_for_actor(request, pk)
         user = cast(User, request.user)
         effective = get_effective_permissions(user)
+        can_update = sale_action_decision(
+            user, sale, "update", effective=effective
+        ) in ("all", "own")
+        can_cancel = sale_action_decision(
+            user, sale, "cancel", effective=effective
+        ) in ("all", "own")
         ctx = {
             "sale": sale,
             "transitions": _sale_transitions(sale),
-            "can_update": sale_action_decision(
-                user, sale, "update", effective=effective
-            )
-            in ("all", "own"),
-            "can_cancel": sale_action_decision(
-                user, sale, "cancel", effective=effective
-            )
-            in ("all", "own"),
+            # The review and reopen routes need the update scope, so a viewer
+            # who cannot act must not be offered a link that would answer 403.
+            "pending_conflict": (
+                can_update and _load_modification_conflict(request, sale) is not None
+            ),
+            "can_update": can_update,
+            "can_cancel": can_cancel,
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
+
+
+#: The two notices the modification screen can carry about a saved attempt.
+#: They are mutually exclusive by construction: one status value instead of
+#: two independent booleans makes the impossible combination unrepresentable.
+MODIFY_CONFLICT_NOTICE_PENDING = "pending"
+MODIFY_CONFLICT_NOTICE_REAPPLY = "reapply"
+
+
+def _modify_context(
+    sale: Sale,
+    form: ModifySaleForm,
+    added_rows: list[_AddedProductRowView],
+    available_products: list[tuple[Product, int]],
+    *,
+    search: str,
+    request: HttpRequest,
+    price_differences: list[_NewLinePriceDifferenceView] | None = None,
+    conflict_notice: str = "",
+) -> dict[str, Any]:
+    """Build the shared context for the modify page renders.
+
+    The editable state comes from ``modification_editability`` - the same
+    BR-024 classification ``modify_sale`` enforces - so the screen never
+    re-derives "can this line grow?" from the Product and PriceList. A
+    blocked line's quantity widget gets the current quantity as its ``max``
+    (browser guidance only; the service remains the authority) and the
+    sentence that names the reason and the allowed corrections.
+    ``target_total`` is the display projection of the submitted state, so the
+    running total the Vendor sees matches the lines above it - the same
+    number the difference block states when a price moved.
+
+    ``conflict_notice`` is either empty, ``pending`` (the ordinary editor
+    points at a saved attempt it deliberately did not prefill) or ``reapply``
+    (the render reached from the explicit reopen and using the Sale's current
+    version). It is a notice, never a prefill: only the reopen route builds
+    the form data from the attempt.
+    """
+    editability = modification_editability(sale)
+    blocks = {state.item.pk: state.increase_block for state in editability.lines}
+    can_remove = len(form.existing_items) > 1
+    existing_rows = []
+    for item in form.existing_items:
+        block = blocks.get(item.pk)
+        quantity_field = form[f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"]
+        max_quantity = item.quantity if block is not None else MAX_ITEM_QUANTITY
+        quantity_field.field.widget.attrs["max"] = str(max_quantity)
+        existing_rows.append(
+            {
+                "item": item,
+                "field": quantity_field,
+                "field_name": f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}",
+                "remove_field": form[f"{REMOVE_ITEM_FIELD_PREFIX}{item.pk}"],
+                "remove_field_name": f"{REMOVE_ITEM_FIELD_PREFIX}{item.pk}",
+                "is_removed": form.is_removed(item),
+                "increase_block_message": (
+                    _increase_block_message(block, can_remove=can_remove)
+                    if block is not None
+                    else None
+                ),
+            }
+        )
+    ctx: dict[str, Any] = {
+        "sale": sale,
+        "form": form,
+        "version_field": form["version"],
+        "existing_rows": existing_rows,
+        "added_rows": added_rows,
+        "available_products": available_products,
+        "search": search,
+        "client_can_add_products": editability.client_is_active,
+        "inactive_client_message": (
+            None
+            if editability.client_is_active
+            else _inactive_client_modification_message(can_remove=can_remove)
+        ),
+        "price_differences": price_differences or [],
+        "target_total": _target_total_for(form, added_rows),
+        "conflict_notice": conflict_notice,
+        "reapply_conflict_field": REAPPLY_CONFLICT_FIELD,
+    }
+    page_title = (
+        "Reaplicar intento"
+        if conflict_notice == MODIFY_CONFLICT_NOTICE_REAPPLY
+        else "Modificar venta"
+    )
+    ctx.update(_shell_context(request, "sales:my_sales", page_title))
+    return ctx
 
 
 @method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
@@ -3069,12 +3323,14 @@ class VendorModifySaleView(View):
 
     The form also carries the ``Sale.version`` the screen read. If the sale
     changed underneath (another tab, another person), ``modify_sale`` rejects
-    the save instead of overwriting it, and the Vendor is sent to the detail
-    page to reload. A modification that exceeds a controlled Product's
-    balance is rejected whole by ``modify_sale`` (``InsufficientStockError``);
-    the view only re-renders the submitted form with the domain's message, so
-    the Sale, its version, its audit trail and the ledger keep their previous
-    state.
+    the save instead of overwriting it; the rejected target is stored as
+    session form state and the Vendor is sent to the conflict review, where
+    the current Sale and the attempt are shown side by side and reopening is
+    an explicit action against the current version (ticket 10). A modification
+    that exceeds a controlled Product's balance is rejected whole by
+    ``modify_sale`` (``InsufficientStockError``); the view only re-renders the
+    submitted form with the domain's message, so the Sale, its version, its
+    audit trail and the ledger keep their previous state.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -3083,16 +3339,20 @@ class VendorModifySaleView(View):
         if sale.status == Sale.Status.CANCELLED:
             return redirect("sales:detail", pk=sale.pk)
         form = ModifySaleForm(sale)
+        conflict = _load_modification_conflict(request, sale)
         return render(
             request,
             "sales/modify.html",
-            self._context(
+            _modify_context(
                 sale,
                 form,
                 [],
                 _addable_products(sale),
                 search="",
                 request=request,
+                conflict_notice=(
+                    MODIFY_CONFLICT_NOTICE_PENDING if conflict is not None else ""
+                ),
             ),
         )
 
@@ -3110,6 +3370,14 @@ class VendorModifySaleView(View):
         """
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
+            # A tab opened before the cancellation can still submit a complete
+            # target. It is not applicable, but it is still the Vendor's work:
+            # keep it for the review when the shape is valid, so the screen can
+            # show the cancelled Sale and the attempt and withhold the prefill.
+            cancelled_form = ModifySaleForm(sale, request.POST)
+            if cancelled_form.is_valid():
+                _store_modification_conflict(request, sale, cancelled_form)
+                return redirect("sales:modify_conflict", pk=sale.pk)
             messages.error(
                 request,
                 "Una venta cancelada es de solo lectura y no puede modificarse.",
@@ -3130,6 +3398,7 @@ class VendorModifySaleView(View):
             )
         if differences:
             _adopt_presented_prices(form, differences)
+        version_before = sale.version
         try:
             modified = modify_sale(
                 sale=sale,
@@ -3141,12 +3410,20 @@ class VendorModifySaleView(View):
             raise Http404("No se encontró la venta.") from None
         except SaleNotOwnedByVendorError:
             raise Http404("No se encontró la venta.") from None
-        except SaleVersionConflictError as exc:
-            messages.error(request, str(exc))
-            return redirect("sales:detail", pk=sale.pk)
-        except CannotModifyCancelledSaleError as exc:
-            messages.error(request, str(exc))
-            return redirect("sales:detail", pk=sale.pk)
+        except SaleVersionConflictError:
+            # The edit is not applied, but it is not lost either: the target
+            # state is kept as session form state so the Vendor can review the
+            # current Sale against it and explicitly reopen the form. Nothing
+            # here writes the Sale, its audit trail or its stock.
+            _store_modification_conflict(request, sale, form)
+            return redirect("sales:modify_conflict", pk=sale.pk)
+        except CannotModifyCancelledSaleError:
+            # The Sale was active when the form was loaded and was cancelled
+            # before the service could lock it. The edit cannot be applied,
+            # but it is still the Vendor's work: keep it for the review, which
+            # will show the cancelled state and withhold the prefill.
+            _store_modification_conflict(request, sale, form)
+            return redirect("sales:modify_conflict", pk=sale.pk)
         except (
             InactiveClientForModificationError,
             InactiveProductForSaleError,
@@ -3167,6 +3444,16 @@ class VendorModifySaleView(View):
                 f"{exc} Revisa los precios antes de modificar la venta.",
             )
             return self._render_invalid(request, sale, form, products)
+        # A real save consumes the attempt for this Sale. A no-op save does not
+        # by itself: the ordinary editor does not prefill the attempt, so a
+        # Vendor pressing Save without changing anything must not destroy work
+        # they never reviewed. The explicit reopen carries a hidden marker, so
+        # a reapply whose target is already current consumes it even though
+        # ``modify_sale`` applied no change. Attempts for other Sales are left
+        # alone too.
+        reapplying = bool(request.POST.get(REAPPLY_CONFLICT_FIELD))
+        if reapplying or modified.version != version_before:
+            _clear_modification_conflict(request, sale_id=modified.pk)
         messages.success(request, "La venta fue modificada.")
         return redirect("sales:detail", pk=modified.pk)
 
@@ -3215,7 +3502,7 @@ class VendorModifySaleView(View):
         return render(
             request,
             "sales/modify.html",
-            self._context(
+            _modify_context(
                 sale,
                 form,
                 _added_product_rows(sale, added, resolved_products),
@@ -3227,73 +3514,248 @@ class VendorModifySaleView(View):
             status=200 if _is_htmx(request) else 400,
         )
 
-    def _context(
-        self,
-        sale: Sale,
-        form: ModifySaleForm,
-        added_rows: list[_AddedProductRowView],
-        available_products: list[tuple[Product, int]],
-        *,
-        search: str,
-        request: HttpRequest | None = None,
-        price_differences: list[_NewLinePriceDifferenceView] | None = None,
-    ) -> dict[str, Any]:
-        """Build the shared context for the modify page renders.
 
-        The editable state comes from ``modification_editability`` - the same
-        BR-024 classification ``modify_sale`` enforces - so the screen never
-        re-derives "can this line grow?" from the Product and PriceList. A
-        blocked line's quantity widget gets the current quantity as its
-        ``max`` (browser guidance only; the service remains the authority)
-        and the sentence that names the reason and the allowed corrections.
-        ``target_total`` is the display projection of the submitted state, so
-        the running total the Vendor sees matches the lines above it - the
-        same number the difference block states when a price moved.
-        """
-        editability = modification_editability(sale)
-        blocks = {state.item.pk: state.increase_block for state in editability.lines}
-        can_remove = len(form.existing_items) > 1
-        existing_rows = []
-        for item in form.existing_items:
-            block = blocks.get(item.pk)
-            quantity_field = form[f"item_qty_{item.pk}"]
-            max_quantity = item.quantity if block is not None else MAX_ITEM_QUANTITY
-            quantity_field.field.widget.attrs["max"] = str(max_quantity)
-            existing_rows.append(
-                {
-                    "item": item,
-                    "field": quantity_field,
-                    "field_name": f"item_qty_{item.pk}",
-                    "remove_field": form[f"remove_item_{item.pk}"],
-                    "remove_field_name": f"remove_item_{item.pk}",
-                    "is_removed": form.is_removed(item),
-                    "increase_block_message": (
-                        _increase_block_message(block, can_remove=can_remove)
-                        if block is not None
-                        else None
-                    ),
-                }
+class _ModificationConflictAttemptRowView(TypedDict):
+    """One existing line as the saved attempt wanted it, beside the current one.
+
+    ``missing`` means the SaleItem the attempt edited no longer exists. It
+    blocks the prefill only when the attempt wanted to keep that line; a
+    missing line the attempt wanted removed is already in the requested state
+    and the screen says so instead of flagging it as a conflict.
+    """
+
+    product_name: str
+    quantity: int
+    removed: bool
+    current_quantity: int | None
+    missing: bool
+
+
+class _ModificationConflictAdditionRowView(TypedDict):
+    """One new line the saved attempt wanted to add."""
+
+    product_name: str
+    quantity: int
+    unavailable: bool
+
+
+def _reapply_blocked_reason(
+    sale: Sale,
+    conflict: ModificationConflict,
+    *,
+    current_items: list[SaleItem],
+    products: dict[uuid.UUID, Product],
+) -> str:
+    """Return why the attempt cannot be prefilled, or ``""`` when it can.
+
+    One decision shared by the review screen and the reopen route, so the
+    button the Vendor sees and the endpoint it calls cannot disagree. The
+    reasons are presentation-level structural facts; every business rule is
+    still revalidated by ``modify_sale`` when the form is saved.
+    """
+    if sale.status == Sale.Status.CANCELLED:
+        return MODIFICATION_CONFLICT_CANCELLED_MESSAGE
+    if any(addition.product_id not in products for addition in conflict.added):
+        return MODIFICATION_CONFLICT_MISSING_PRODUCT_MESSAGE
+    if not structure_is_compatible(
+        conflict,
+        current_item_ids={item.pk for item in current_items},
+        current_product_ids={item.product_id for item in current_items},
+    ):
+        return MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE
+    return ""
+
+
+def _modification_conflict_context(
+    request: HttpRequest,
+    sale: Sale,
+    conflict: ModificationConflict,
+) -> dict[str, Any]:
+    """Build the review screen's current-versus-attempt comparison.
+
+    The current state is the Sale exactly as it stands now; the attempt is the
+    target the Vendor submitted, rendered with the names the current lines
+    carry. Nothing is merged: the two lists sit side by side so the decision
+    to reapply is informed and explicit. ``can_reapply`` comes from the single
+    structural decision ``_reapply_blocked_reason`` - a cancelled Sale, a
+    changed line set or a missing added Product all block the prefill and
+    carry the reason that explains it.
+    """
+    current_items = list(sale.items.all())
+    current_by_item = {item.pk: item for item in current_items}
+
+    needed_product_ids = {
+        line.product_id
+        for line in conflict.lines
+        if line.item_id not in current_by_item
+    }
+    needed_product_ids.update(conflict.added_product_ids)
+    products = Product.objects.in_bulk(needed_product_ids)
+
+    attempt_rows: list[_ModificationConflictAttemptRowView] = []
+    for line in conflict.lines:
+        item = current_by_item.get(line.item_id)
+        if item is not None:
+            product_name = item.product_name or item.product.name
+        else:
+            product = products.get(line.product_id)
+            product_name = (
+                product.name if product is not None else "Producto no disponible"
             )
-        ctx: dict[str, Any] = {
-            "sale": sale,
-            "form": form,
-            "version_field": form["version"],
-            "existing_rows": existing_rows,
-            "added_rows": added_rows,
-            "available_products": available_products,
-            "search": search,
-            "client_can_add_products": editability.client_is_active,
-            "inactive_client_message": (
-                None
-                if editability.client_is_active
-                else _inactive_client_modification_message(can_remove=can_remove)
+        attempt_rows.append(
+            _ModificationConflictAttemptRowView(
+                product_name=product_name,
+                quantity=line.quantity,
+                removed=line.removed,
+                current_quantity=None if item is None else item.quantity,
+                missing=item is None,
+            )
+        )
+
+    added_rows: list[_ModificationConflictAdditionRowView] = []
+    for addition in conflict.added:
+        product = products.get(addition.product_id)
+        added_rows.append(
+            _ModificationConflictAdditionRowView(
+                product_name=(
+                    product.name if product is not None else "Producto no disponible"
+                ),
+                quantity=addition.quantity,
+                unavailable=product is None,
+            )
+        )
+
+    blocked_reason = _reapply_blocked_reason(
+        sale,
+        conflict,
+        current_items=current_items,
+        products=products,
+    )
+    ctx: dict[str, Any] = {
+        "sale": sale,
+        "conflict": conflict,
+        "current_items": current_items,
+        "attempt_rows": attempt_rows,
+        "added_rows": added_rows,
+        "can_reapply": not blocked_reason,
+        "blocked_reason": blocked_reason,
+    }
+    ctx.update(_shell_context(request, "sales:my_sales", "Revisar intento"))
+    return ctx
+
+
+@method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
+class ModificationConflictView(View):
+    """Review the saved attempt beside the Sale's current state (ticket 10).
+
+    Reached after a version conflict and from the ordinary editor's notice.
+    Opening this screen never consumes the attempt: the Vendor may compare,
+    leave, and come back until the 30-minute window closes. Only an explicit
+    discard, a successful save or expiry end it; opening the reopened form
+    does not either.
+
+    A cancelled Sale or an incompatible line structure still renders the
+    comparison - the Vendor's work is shown, never silently dropped - but the
+    reopen action is withheld and ``blocked_reason`` states why.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the current Sale beside the stored attempt."""
+        sale = _load_sale_for_actor(request, pk)
+        conflict = _load_modification_conflict(request, sale)
+        if conflict is None:
+            messages.error(request, NO_MODIFICATION_CONFLICT_MESSAGE)
+            return redirect("sales:detail", pk=sale.pk)
+        return render(
+            request,
+            "sales/modify_conflict.html",
+            _modification_conflict_context(request, sale, conflict),
+        )
+
+
+@method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
+class ModificationConflictReopenView(View):
+    """Render the ordinary modification form prefilled with the attempt.
+
+    This is the one route that turns the stored attempt into form values, and
+    only after the same structural check the review screen shows. The hidden
+    version is always the Sale's *current* version, so the save is a fresh
+    edit: ``modify_sale`` revalidates permissions, Client, Products, prices,
+    quantities and stock, and a new conflict replaces this attempt rather than
+    applying it. Opening this screen does not consume anything.
+
+    Expiry governs the stored attempt, not a form already opened from it: once
+    the Vendor has explicitly reopened, the submission is an ordinary edit and
+    every rule is revalidated against the state at save time.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Prefill the edit form from the attempt, or explain why it cannot."""
+        sale = _load_sale_for_actor(request, pk)
+        conflict = _load_modification_conflict(request, sale)
+        if conflict is None:
+            messages.error(request, NO_MODIFICATION_CONFLICT_MESSAGE)
+            return redirect("sales:detail", pk=sale.pk)
+        current_items = list(sale.items.all())
+        current_item_ids = {item.pk for item in current_items}
+        products = Product.objects.in_bulk(conflict.added_product_ids)
+        blocked_reason = _reapply_blocked_reason(
+            sale,
+            conflict,
+            current_items=current_items,
+            products=products,
+        )
+        if blocked_reason:
+            messages.error(request, blocked_reason)
+            return redirect("sales:modify_conflict", pk=sale.pk)
+
+        form = ModifySaleForm(
+            sale,
+            conflict_form_data(
+                conflict,
+                current_version=sale.version,
+                current_item_ids=current_item_ids,
             ),
-            "price_differences": price_differences or [],
-            "target_total": _target_total_for(form, added_rows),
-        }
-        if request is not None:
-            ctx.update(_shell_context(request, "sales:my_sales", "Modificar venta"))
-        return ctx
+        )
+        if not form.is_valid():
+            messages.error(request, MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE)
+            return redirect("sales:modify_conflict", pk=sale.pk)
+        added = form.cleaned_data["added_products"]
+        return render(
+            request,
+            "sales/modify.html",
+            _modify_context(
+                sale,
+                form,
+                _added_product_rows(sale, added, products),
+                _addable_products(
+                    sale,
+                    exclude={entry["product_pk"] for entry in added},
+                ),
+                search="",
+                request=request,
+                conflict_notice=MODIFY_CONFLICT_NOTICE_REAPPLY,
+            ),
+        )
+
+
+@method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
+class ModificationConflictDiscardView(View):
+    """Explicitly abandon the saved attempt (ticket 10).
+
+    POST-only and driven by the shared confirmation dialog: discarding is a
+    deliberate decision, not something a navigation or a reload can trigger.
+    The Sale is untouched; only the session's form state is consumed.
+    """
+
+    def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Consume the attempt for this Sale and return to its detail."""
+        sale = _load_sale_for_actor(request, pk)
+        if _clear_modification_conflict(request, sale_id=sale.pk):
+            messages.success(request, MODIFICATION_CONFLICT_DISCARDED_MESSAGE)
+        else:
+            messages.info(request, NO_MODIFICATION_CONFLICT_MESSAGE)
+        return redirect("sales:detail", pk=sale.pk)
 
 
 @method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")

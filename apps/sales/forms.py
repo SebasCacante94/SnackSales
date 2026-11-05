@@ -33,14 +33,21 @@ from core.date_range import (  # noqa: F401  (re-exported for existing callers)
     add_date_range_errors,
 )
 
-#: Form field prefixes of the modification screen's price reconfirmation
-#: (BR-026). ``new_price_<product_pk>`` carries the price the Vendor was shown
-#: when the line was added - the accepted reference the service call compares
-#: against what the domain resolves. ``presented_price_<product_pk>`` is
-#: written only by the server when it renders a difference block, so an
-#: explicit acceptance can tell "still the prices on screen" from "the price
-#: moved again". Neither value is ever used as the price to charge:
-#: ``modify_sale`` resolves every new line itself.
+#: Form field prefixes of the modification screen. They are shared with the
+#: Modification Conflict Attempt (ticket 10), which rebuilds the same POST
+#: shape when the Vendor explicitly reopens a rejected edit, so the two
+#: representations cannot drift apart.
+ITEM_QUANTITY_FIELD_PREFIX = "item_qty_"
+REMOVE_ITEM_FIELD_PREFIX = "remove_item_"
+NEW_LINE_QUANTITY_FIELD_PREFIX = "new_qty_"
+
+#: Price-reconfirmation prefixes (BR-026). ``new_price_<product_pk>`` carries
+#: the price the Vendor was shown when the line was added - the accepted
+#: reference the service call compares against what the domain resolves.
+#: ``presented_price_<product_pk>`` is written only by the server when it
+#: renders a difference block, so an explicit acceptance can tell "still the
+#: prices on screen" from "the price moved again". Neither value is ever used
+#: as the price to charge: ``modify_sale`` resolves every new line itself.
 NEW_LINE_PRICE_FIELD_PREFIX = "new_price_"
 PRESENTED_PRICE_FIELD_PREFIX = "presented_price_"
 
@@ -256,12 +263,12 @@ class ModifySaleForm(forms.Form):
     @staticmethod
     def _item_field_name(item: SaleItem) -> str:
         """Return the field name for an existing SaleItem's quantity."""
-        return f"item_qty_{item.pk}"
+        return f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"
 
     @staticmethod
     def _remove_field_name(item: SaleItem) -> str:
         """Return the field name for an existing SaleItem's remove checkbox."""
-        return f"remove_item_{item.pk}"
+        return f"{REMOVE_ITEM_FIELD_PREFIX}{item.pk}"
 
     def is_removed(self, item: SaleItem) -> bool:
         """Return whether the submission marked ``item`` for removal.
@@ -313,9 +320,9 @@ class ModifySaleForm(forms.Form):
 
         added: list[AddedSaleLine] = []
         for key, raw in self.data.items():
-            if not key.startswith("new_qty_"):
+            if not key.startswith(NEW_LINE_QUANTITY_FIELD_PREFIX):
                 continue
-            product_str = key.removeprefix("new_qty_")
+            product_str = key.removeprefix(NEW_LINE_QUANTITY_FIELD_PREFIX)
             try:
                 product_pk = uuid.UUID(product_str)
             except ValueError:

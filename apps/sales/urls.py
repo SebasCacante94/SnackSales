@@ -113,6 +113,21 @@ urlpatterns = [
         name="modify",
     ),
     path(
+        "mis-ventas/<uuid:pk>/modificar/conflicto/",
+        views.ModificationConflictView.as_view(),
+        name="modify_conflict",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/modificar/conflicto/reabrir/",
+        views.ModificationConflictReopenView.as_view(),
+        name="modify_conflict_reopen",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/modificar/conflicto/descartar/",
+        views.ModificationConflictDiscardView.as_view(),
+        name="modify_conflict_discard",
+    ),
+    path(
         "mis-ventas/<uuid:pk>/productos/",
         views.ModifyProductListView.as_view(),
         name="modify_products",

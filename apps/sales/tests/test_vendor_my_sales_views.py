@@ -859,8 +859,10 @@ class TestVendorModifyPost:
         assert added_item.quantity == 3
         assert added_item.unit_price == 2000
 
-    def test_post_rejects_cancelled_sale_with_error_message(self) -> None:
-        """A cancelled Sale is read-only even on form submission."""
+    def test_post_when_sale_is_cancelled_should_keep_the_attempt_for_review(
+        self,
+    ) -> None:
+        """A cancelled Sale stays read-only, but the submitted edit is kept."""
         vendor = _vendor_with_create_and_view_permission()
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
@@ -875,9 +877,13 @@ class TestVendorModifyPost:
         )
 
         assert response.status_code == 302
-        assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
-        detail_page = client.get(response["Location"])
-        assert "no puede modificarse" in _content(detail_page)
+        assert reverse("sales:modify_conflict", args=[sale.pk]) in response["Location"]
+        review_page = client.get(response["Location"])
+        body = _content(review_page)
+        assert "La venta fue anulada después de tu intento" in body
+        assert "Reabrir formulario con mi intento" not in body
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.CANCELLED
 
     def test_post_404_for_other_vendors_sale(self) -> None:
         """Another Vendor's Sale cannot be modified (BR-007)."""

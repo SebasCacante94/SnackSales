@@ -160,6 +160,10 @@ _Avoid_: borrador local, venta guardada, carrito local como autoridad
 Registro operativo de un intento de confirmación de venta. Identifica al actor y la clave de idempotencia, y su estado (`pending`, `confirmed`, `failed`). No contiene cliente, líneas, cantidades, precios ni totales; no es un borrador ni una venta. Sirve para resolver un resultado incierto, impedir una nueva venta mientras el resultado no esté resuelto y asociar la clave con la Sale confirmada. Un intento confirmado se conserva hasta que el vendedor reconoce el resultado; uno pendiente se resuelve bajo bloqueo; uno fallido se conserva por un tiempo limitado.
 _Avoid_: borrador de venta, venta pendiente, intento de borrador
 
+**Modification Conflict Attempt**:
+Estado temporal de formulario que conserva el objetivo de una modificación rechazada por conflicto de versión: cantidades, eliminaciones y productos nuevos. Vive en la sesión durante 30 minutos, no es un borrador ni una Sale y nunca se aplica automáticamente. La pantalla de revisión muestra la venta actual y el intento; solo una acción explícita reabre el formulario con la versión actual, y el servicio revalida todas las reglas. Si la venta fue anulada, si hay una línea actual que el intento no conocía o si una línea que el intento quería conservar ya no existe, no se precarga; una línea que el intento quería quitar y ya no está no bloquea la reapertura, porque el estado actual ya cumple ese extremo. Guardar con éxito, descartar explícitamente o vencer lo consumen; un nuevo conflicto reemplaza el anterior.
+_Avoid_: borrador de modificación, venta pendiente, merge automático
+
 ### Operations
 
 **AuditLog**:

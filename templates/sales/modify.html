@@ -12,6 +12,18 @@
       </div>
     </div>
 
+    {% if conflict_notice == 'reapply' %}
+    <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-blue-50 border border-blue-300 text-blue-800">
+      <p class="font-semibold">Estás reaplicando tu intento guardado</p>
+      <p class="mt-1">El formulario usa la versión actual de la venta (versión {{ sale.version }}). Revisa las cantidades y el estado antes de guardar; nada se aplica hasta que confirmes.</p>
+    </div>
+    {% elif conflict_notice == 'pending' %}
+    <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+      <p class="font-semibold">Tienes un intento de modificación sin aplicar</p>
+      <p class="mt-1">No se precargó en este formulario. <a href="{% url 'sales:modify_conflict' sale.pk %}" class="underline font-medium">Revísalo y decide si quieres reaplicarlo</a>.</p>
+    </div>
+    {% endif %}
+
     {% if inactive_client_message %}
     <div class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
       {{ inactive_client_message }}
@@ -22,6 +34,10 @@
       {% csrf_token %}
       {# The version this screen read; modify_sale rejects a stale save. #}
       {{ version_field }}
+      {% if conflict_notice == 'reapply' %}
+      {# Marks this save as the reviewed attempt, so even a no-op consumes it. #}
+      <input type="hidden" name="{{ reapply_conflict_field }}" value="1">
+      {% endif %}
       {% if form.non_field_errors %}
       <div class="mb-4">
         {% for error in form.non_field_errors %}

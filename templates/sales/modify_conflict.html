@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% load money %}
+
+{% block title %}Revisar intento de modificación - SnackSales{% endblock %}
+
+{% comment %}
+  The version-conflict review screen (ticket 10).
+
+  Its job is to make the two states visible before any decision: the Sale as
+  it is now, and the target the rejected submission carried. Reopening the
+  editor is an explicit action on this page, and it is offered only when the
+  line structure still matches (a cancelled Sale or a changed structure shows
+  the attempt but no prefill). Discarding is a POST behind the shared
+  confirmation dialog; merely visiting this screen consumes nothing.
+{% endcomment %}
+
+{% block content %}
+<div class="max-w-md mx-auto pb-8">
+  <div class="flex items-center justify-between mb-4">
+    <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+    <div>
+      {% include "components/sale_status_badge.html" %}
+    </div>
+  </div>
+
+  <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+    <p class="font-semibold">La venta cambió antes de guardar</p>
+    <p class="mt-1">Tu intento de modificación no se aplicó. Revisa el estado actual y el intento, y decide explícitamente qué hacer.</p>
+  </div>
+
+  <section aria-labelledby="current-sale-heading" class="bg-white rounded-lg shadow-sm border border-gray-200 mb-4">
+    <div class="px-4 py-3 border-b border-gray-200">
+      <h2 id="current-sale-heading" class="text-sm font-semibold text-gray-700">Estado actual de la venta</h2>
+      <p class="text-xs text-gray-500 mt-1">{{ sale.client_business_name }} · Versión {{ sale.version }} · {{ sale.created_at|date:"d/m/Y H:i" }}</p>
+    </div>
+    <ul class="divide-y divide-gray-100">
+      {% for item in current_items %}
+      <li class="px-4 py-3 flex items-center justify-between gap-3">
+        <span class="text-sm text-gray-900 min-w-0 truncate">{{ item.product_name }}</span>
+        <span class="text-sm text-gray-600 whitespace-nowrap">{{ item.quantity }} und.</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="flex items-center justify-between px-4 py-3 bg-gray-50 border-t border-gray-200">
+      <span class="text-sm font-semibold text-gray-900">Total actual</span>
+      <span class="text-sm font-semibold text-gray-900">{{ sale.total|money }}</span>
+    </div>
+  </section>
+
+  <section aria-labelledby="attempt-heading" class="bg-white rounded-lg shadow-sm border border-blue-200 mb-4">
+    <div class="px-4 py-3 border-b border-blue-100">
+      <h2 id="attempt-heading" class="text-sm font-semibold text-gray-700">Tu intento</h2>
+      <p class="text-xs text-gray-500 mt-1">
+        Preparado sobre la versión {{ conflict.submitted_version }} · guardado a las {{ conflict.stored_at|date:"H:i" }}
+      </p>
+    </div>
+    <ul class="divide-y divide-gray-100">
+      {% for row in attempt_rows %}
+      <li class="px-4 py-3">
+        <p class="text-sm text-gray-900">{{ row.product_name }}</p>
+        {% if row.missing and row.removed %}
+        <p class="text-xs text-gray-500 mt-1">Ya no está en la venta, como pediste.</p>
+        {% elif row.missing %}
+        <p class="text-xs text-red-600 mt-1">Esta línea ya no existe en la venta actual.</p>
+        {% elif row.removed %}
+        <p class="text-xs text-red-700 mt-1">Quitar esta línea (actualmente {{ row.current_quantity }} und.).</p>
+        {% elif row.current_quantity == row.quantity %}
+        <p class="text-xs text-gray-500 mt-1">Sin cambio: {{ row.quantity }} und.</p>
+        {% else %}
+        <p class="text-xs text-amber-700 mt-1">Tu intento: {{ row.quantity }} und. · actual: {{ row.current_quantity }} und.</p>
+        {% endif %}
+      </li>
+      {% endfor %}
+      {% for row in added_rows %}
+      <li class="px-4 py-3">
+        <p class="text-sm text-gray-900">Agregar {{ row.quantity }} &times; {{ row.product_name }}</p>
+        {% if row.unavailable %}
+        <p class="text-xs text-red-600 mt-1">Este producto ya no está disponible.</p>
+        {% else %}
+        <p class="text-xs text-blue-700 mt-1">Línea nueva.</p>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% if can_reapply %}
+  <a href="{% url 'sales:modify_conflict_reopen' sale.pk %}"
+     class="block bg-blue-600 text-white px-4 py-4 rounded-lg text-center font-medium hover:bg-blue-700">
+    Reabrir formulario con mi intento
+  </a>
+  <p class="text-xs text-gray-500 mt-2 mb-4">
+    El formulario se abrirá con la versión actual de la venta. Podrás revisarlo y guardar; no se aplica nada automáticamente.
+  </p>
+  {% else %}
+  <div class="mb-4 px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700">
+    {{ blocked_reason }}
+  </div>
+  <a href="{% url 'sales:detail' sale.pk %}"
+     class="block bg-white text-blue-700 border border-blue-300 rounded-lg px-4 py-4 text-center font-medium mb-4">
+    Volver a la venta
+  </a>
+  {% endif %}
+
+  {% comment %}
+    Discard is the explicit end of the attempt and is always available, even
+    when the attempt cannot be reapplied: leaving stale form state in the
+    session until its 30-minute window closes would be worse than letting the
+    Vendor close it now. The shared dialog performs the POST, so a tap on the
+    button never discards by itself.
+  {% endcomment %}
+  <button type="button"
+          data-confirm-open
+          data-confirm-title="Descartar intento de modificación"
+          data-confirm-entity="Tu intento de modificación"
+          data-confirm-body="Se eliminará y no podrás reaplicarlo. La venta no cambia."
+          data-confirm-label="Descartar intento"
+          data-confirm-cancel="Volver"
+          data-confirm-url="{% url 'sales:modify_conflict_discard' sale.pk %}"
+          data-confirm-method="POST"
+          data-confirm-mode="form"
+          data-confirm-tone="danger"
+          data-confirm-icon="danger"
+          data-confirm-initial-focus="cancel"
+          class="w-full border border-red-300 text-red-700 px-4 py-4 rounded-lg text-center font-medium hover:bg-red-50">
+    Descartar intento
+  </button>
+</div>
+{% endblock %}
