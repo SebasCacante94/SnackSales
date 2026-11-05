@@ -23,12 +23,14 @@ cancellation never claims merchandise came back to the warehouse.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from threading import Barrier, Thread
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from django.db import connections
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.permissions import sync_permission_catalog
@@ -109,6 +111,20 @@ def _register_active_sale(
             for product, quantity, _price in lines
         ],
     )
+
+
+def _backdate_updated_at(sale: Sale) -> datetime:
+    """Move the stored ``updated_at`` a day back so a later touch is visible.
+
+    Registration already stamps ``updated_at`` and the test runs in
+    microseconds, so comparing two ``now`` values would not tell a real
+    update from a coincidence. Backdating gives the assertion a bound the
+    service has to cross only when it actually writes the row.
+    """
+    moment = timezone.now() - timedelta(days=1)
+    Sale.objects.filter(pk=sale.pk).update(updated_at=moment)
+    sale.refresh_from_db()
+    return moment
 
 
 @pytest.mark.django_db
@@ -1242,6 +1258,140 @@ class TestCancelSaleReason:
 
         assert excinfo.value.codename == "sales.cancel_own"
         assert Sale.objects.get(pk=sale.pk).status == Sale.Status.ACTIVE
+
+
+@pytest.mark.django_db
+class TestSaleUpdatedAt:
+    """``updated_at`` is the technical last-update timestamp (ticket 02A).
+
+    It moves only when the Sale row really changes: a modification with a
+    genuine difference, or the first cancellation. An unchanged submit and a
+    repeated cancellation leave it (and the version, and the audit trail)
+    alone. ``AuditLog`` remains the semantic who/when record; ``updated_at``
+    never replaces it.
+    """
+
+    def test_modify_when_a_change_is_applied_should_touch_updated_at(self) -> None:
+        """A genuine modification moves the technical timestamp."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        previous = _backdate_updated_at(sale)
+        before_change = timezone.now()
+
+        modified = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 2}],
+        )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.updated_at > previous
+        assert modified.updated_at == stored.updated_at
+        audit_row = AuditLog.objects.get(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        )
+        assert audit_row.user_id == vendor.pk
+        assert audit_row.field == f"item.{product.pk}.quantity"
+        assert (audit_row.old_value, audit_row.new_value) == ("1", "2")
+        assert audit_row.created_at >= before_change
+
+    def test_modify_when_nothing_changed_should_not_touch_updated_at(self) -> None:
+        """An unchanged submit writes nothing: no timestamp, version or audit."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        previous = _backdate_updated_at(sale)
+
+        result = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": item.quantity}],
+        )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.updated_at == previous
+        assert result.updated_at == previous
+        assert stored.version == 1
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+            ).count()
+            == 0
+        )
+
+    def test_cancel_when_transition_is_real_should_touch_updated_at(self) -> None:
+        """The first cancellation moves the technical timestamp."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        previous = _backdate_updated_at(sale)
+        before_change = timezone.now()
+
+        cancelled = cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.status == Sale.Status.CANCELLED
+        assert stored.updated_at > previous
+        assert cancelled.updated_at == stored.updated_at
+        audit_row = AuditLog.objects.get(
+            action=AuditLog.Action.SALE_CANCELLED,
+            entity_id=sale.pk,
+            field="status",
+        )
+        assert audit_row.user_id == vendor.pk
+        assert (audit_row.old_value, audit_row.new_value) == (
+            "active",
+            Sale.Status.CANCELLED,
+        )
+        assert audit_row.created_at >= before_change
+
+    def test_cancel_when_already_cancelled_should_not_touch_updated_at(self) -> None:
+        """The idempotent second cancellation writes nothing at all."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory()
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 1, 1500)]
+        )
+        cancel_sale(
+            sale=sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+        # A caller from a second tab may hold the pre-backdate instance; the
+        # replay must still answer with the stored contract, not its copy.
+        stale_caller = Sale.objects.get(pk=sale.pk)
+        previous = _backdate_updated_at(sale)
+        audit_before = AuditLog.objects.filter(entity_id=sale.pk).count()
+
+        result = cancel_sale(
+            sale=stale_caller,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.updated_at == previous
+        assert result.updated_at == previous
+        assert result.version == 2
+        assert stored.version == 2
+        assert AuditLog.objects.filter(entity_id=sale.pk).count() == audit_before
 
 
 @pytest.mark.django_db

@@ -44,7 +44,11 @@ class Sale(UUIDModel):
         client_* / vendor_full_name: Frozen copies of the identifying data the
             Receipt displays (ADR 0010). Never refreshed.
         created_at: Timestamp when the sale was registered.
-        updated_at: Timestamp of the last modification.
+        updated_at: Timestamp of the last accepted technical update - a real
+            modification or the first cancellation. A no-op leaves it
+            untouched. It is not the semantic audit date; ``AuditLog`` records
+            who changed what and when. The sale services are the write
+            boundary and include this field only on a real change.
     """
 
     class Status(models.TextChoices):

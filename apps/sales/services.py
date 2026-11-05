@@ -661,7 +661,10 @@ def modify_sale(
     pesos. On a genuine change the status moves to ``modified`` and
     ``version`` is incremented; submitting the identical state is a no-op
     that leaves both untouched, so a double submit cannot manufacture a
-    change or an audit row.
+    change or an audit row. A genuine change also stamps ``updated_at``, the
+    technical last-update timestamp; the no-op leaves it alone too. It is
+    never the semantic record of who changed what - that remains the
+    ``AuditLog`` row.
 
     ``expected_version`` is the optimistic-concurrency guard: the editing
     screen passes the ``version`` it read. If the stored version has moved
@@ -848,12 +851,13 @@ def modify_sale(
         locked.total = new_total
         locked.status = Sale.Status.MODIFIED
         locked.version += 1
-        locked.save(update_fields=["total", "status", "version"])
+        locked.save(update_fields=["total", "status", "version", "updated_at"])
     # Mutate the caller's object in place so callers holding the pre-lock
     # instance (e.g. a view's loaded model) observe the persisted state.
     sale.status = locked.status
     sale.total = locked.total
     sale.version = locked.version
+    sale.updated_at = locked.updated_at
     return sale
 
 
@@ -870,6 +874,10 @@ def cancel_sale(
     Receipt are never deleted (a cancelled Sale remains in history and its
     receipt number is never reused, ADR 0003). Cancelling an already
     cancelled Sale is a no-op (idempotent), so a double submit cannot raise.
+    A real transition stamps ``updated_at``, the technical last-update
+    timestamp; the repeated cancellation leaves it (and the version, and the
+    audit trail) untouched. ``AuditLog`` stays the semantic record of who
+    cancelled and when.
 
     It writes no stock movement of any kind, either (FR-038 / BR-029): the
     merchandise did not walk back into the warehouse because a record was
@@ -912,7 +920,15 @@ def cancel_sale(
     with transaction.atomic():
         locked: Sale = Sale.objects.select_for_update().get(pk=sale.pk)
         if locked.status == Sale.Status.CANCELLED:
-            sale.status = Sale.Status.CANCELLED
+            # Idempotent replay: the row is already where this call would
+            # put it, so nothing is written. Refresh the caller's object
+            # from the locked row so it observes the stored contract even
+            # when it was loaded before another request cancelled.
+            sale.status = locked.status
+            sale.cancel_reason = locked.cancel_reason
+            sale.cancel_notes = locked.cancel_notes
+            sale.version = locked.version
+            sale.updated_at = locked.updated_at
             return sale
         if reason not in locked.CancellationReason.values:
             raise InvalidCancellationReasonError()
@@ -931,6 +947,7 @@ def cancel_sale(
                 "cancel_reason",
                 "cancel_notes",
                 "version",
+                "updated_at",
             ]
         )
         log_action(
@@ -965,4 +982,5 @@ def cancel_sale(
     sale.cancel_reason = locked.cancel_reason
     sale.cancel_notes = locked.cancel_notes
     sale.version = locked.version
+    sale.updated_at = locked.updated_at
     return sale
