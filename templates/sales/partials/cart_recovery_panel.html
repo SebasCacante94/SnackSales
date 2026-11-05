@@ -1,0 +1,53 @@
+{% comment %}
+  Local Sale Cart recovery panel (ADR 0017).
+
+  It is rendered on the no-client-selected step, where the server cart does
+  not exist. The panel starts hidden: only the shell's script knows whether
+  this device holds a recovery copy for the signed-in User, and only that
+  script reveals the offer. Restoration is therefore an explicit action, never
+  an automatic one, and no cart content is ever echoed from the copy before
+  the server has validated it.
+
+  The form posts the raw copy to the server endpoint with a full-page submit
+  (``hx-boost="false"``), because the endpoint answers with a redirect whose
+  page is the rebuilt workspace. Every value in the x-data config is
+  server-composed: a storage key, UUIDs and integer literals, never user text.
+{% endcomment %}
+<div
+  x-data="saleCartRestore({
+    storageKey: '{{ cart_recovery.storage_key }}',
+    ownerId: '{{ cart_recovery.owner_id }}',
+    schemaVersion: {{ cart_recovery.schema_version }},
+    ttlHours: {{ cart_recovery.ttl_hours }}
+  })"
+  x-show="available"
+  x-cloak
+  class="bg-white rounded-lg shadow-sm border border-blue-200 p-4 mb-4"
+>
+  <h2 class="text-base font-semibold text-gray-900">Venta guardada en este dispositivo</h2>
+  <p class="text-sm text-gray-600 mt-1">
+    Hay una venta sin confirmar guardada en este navegador. Puedes restaurarla
+    para continuar donde quedaste; el servidor revisará los precios y las
+    existencias antes de confirmarla.
+  </p>
+  <p class="text-xs text-gray-500 mt-1" x-show="savedAt">
+    Guardada: <span x-text="savedAt"></span>
+  </p>
+  <form method="post"
+        action="{% url 'sales:restore_cart' %}"
+        hx-boost="false"
+        x-on:submit="prepare($event)"
+        class="mt-3 flex flex-wrap items-center gap-2">
+    {% csrf_token %}
+    <input type="hidden" name="payload" x-ref="payload">
+    <button type="submit"
+            class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+      Restaurar venta
+    </button>
+    <button type="button"
+            x-on:click="discard()"
+            class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+      Descartar
+    </button>
+  </form>
+</div>

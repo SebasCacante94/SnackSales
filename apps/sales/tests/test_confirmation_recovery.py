@@ -28,6 +28,7 @@ from typing import cast
 import pytest
 from django.test import Client as HttpClient
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
@@ -85,6 +86,7 @@ def _second_cart_for(setup: ArmedSaleCart, key: str) -> dict[str, object]:
         "items": {str(setup.product.pk): 1},
         "idempotency_key": key,
         "owner_id": str(setup.user.pk),
+        "cart_saved_at": timezone.now().isoformat(),
     }
 
 

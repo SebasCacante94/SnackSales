@@ -77,6 +77,11 @@ urlpatterns = [
         name="change_client",
     ),
     path(
+        "registrar/restaurar/",
+        views.VendorRestoreCartView.as_view(),
+        name="restore_cart",
+    ),
+    path(
         "registrar/confirmar/",
         views.VendorConfirmSaleView.as_view(),
         name="confirm",

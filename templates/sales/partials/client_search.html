@@ -1,4 +1,6 @@
 <section>
+  {% if cart_recovery_clear %}<div data-sale-cart-recovery-clear hidden></div>{% endif %}
+  {% if cart_recovery %}{% include "sales/partials/cart_recovery_panel.html" %}{% endif %}
   <h2 class="text-lg font-semibold mb-3">Selecciona un cliente</h2>
   <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial, propietario, código, dirección o municipio.</p>
 

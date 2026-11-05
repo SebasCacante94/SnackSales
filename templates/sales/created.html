@@ -3,7 +3,7 @@
 {% block title %}Comprobante {{ sale.receipt.number }} - SnackSales{% endblock %}
 
 {% block content %}
-  <div class="max-w-lg mx-auto">
+  <div class="max-w-lg mx-auto" data-sale-cart-recovery-clear>
     {# The row wears .shell-nav-actions and .no-print: both classes are named in base.html's @media print block, so on paper the receipt below is all that is left. #}
     <div class="shell-nav-actions no-print mb-6 flex flex-wrap items-center gap-3">
       <form method="post" action="{% url 'sales:new_sale' %}" class="flex-1 min-w-[8rem]">

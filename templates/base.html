@@ -36,6 +36,8 @@
   hx-target="#main-content"
   hx-swap="outerHTML"
   hx-indicator="#loading-bar"
+  data-sale-cart-owner="{{ user.pk }}"
+  data-logout-url="{% url 'accounts:logout' %}"
   class="bg-gray-100 min-h-screen"
   x-data="{
     collapsed: localStorage.getItem('sidebar-collapsed') === 'true',
@@ -174,5 +176,11 @@
   {# content block precisely because a screen cannot render markup past        #}
   {# </main> on its own.                                                       #}
   {% block page_modals %}{% endblock %}
+
+  {# ── Sale Cart local recovery copy ─────────────────────────────────────── #}
+  {# Loaded once by the shell: writes the server-confirmed cart snapshot to   #}
+  {# localStorage, clears it on logout or a confirmed result, and defines the #}
+  {# explicit restore component used by the no-client step (ADR 0017).        #}
+  {% include "sales/partials/cart_recovery_script.html" %}
 </body>
 </html>

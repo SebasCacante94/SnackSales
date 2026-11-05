@@ -32,6 +32,7 @@ from typing import cast
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
@@ -359,7 +360,12 @@ class TestRejectionIsNotAFalseSuccess:
         vendor = cast(User, VendorFactory())
         http = signed_in_as(vendor)
         session = http.session
-        session[SESSION_CART_KEY] = {"owner_id": str(vendor.pk), "items": {}}
+        session[SESSION_CART_KEY] = {
+            "owner_id": str(vendor.pk),
+            "items": {},
+            "idempotency_key": uuid.uuid4().hex,
+            "cart_saved_at": timezone.now().isoformat(),
+        }
         session.save()
 
         response = http.post(reverse("sales:confirm"))

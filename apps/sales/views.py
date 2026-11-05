@@ -56,6 +56,25 @@ from apps.pricing.services import (
 )
 from apps.products.models import Product
 from apps.sales.access import can_view_sale, sale_action_decision
+from apps.sales.cart_recovery import (
+    ACCEPTED_PRICES_KEY,
+    CART_CLIENT_KEY,
+    CART_IDEMPOTENCY_KEY,
+    CART_ITEM_SEQS_KEY,
+    CART_ITEMS_KEY,
+    CART_OWNER_KEY,
+    CART_SAVED_AT_KEY,
+    PRESENTED_PRICES_KEY,
+    SALE_CART_LIFETIME,
+    SALE_CART_RECOVERY_SCHEMA_VERSION,
+    CartRecoveryError,
+    RecoveryCopyExpiredError,
+    cart_is_stale,
+    parse_cart_saved_at,
+    parse_recovery_copy,
+    recovery_snapshot,
+    recovery_storage_key,
+)
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     ConfirmationAttemptFailedError,
@@ -164,13 +183,17 @@ SALES_RECOVERY_PERMISSION: list[ViewDecorator] = [
 
 SESSION_CART_KEY = "sale_cart"
 
-#: Cart field recording the primary key (as text) of the User who created the
-#: cart. The cart lives only in the session, so before this field existed
-#: nothing inside it identified its author and its safety depended entirely on
-#: logout clearing the session. Ownership is now stated explicitly and
-#: verified before the cart is read, modified or confirmed (US 61-63) - a
-#: check on the cart's own contents, not a change to the session mechanism.
-CART_OWNER_KEY = "owner_id"
+#: Session flag marking the local recovery copy as spent. Clearing the server
+#: cart and clearing the browser mirror are different writes: the server can
+#: only set this flag before the redirect, and the next create page turns it
+#: into the markup the shell's script reads. It is consumed on that render so
+#: a later visit cannot clear a newer copy.
+SESSION_CLEAR_RECOVERY_KEY = "sale_cart_recovery_clear"
+
+# The cart's field names shared with the local recovery copy - the owner stamp
+# (US 61-63), the accepted-price reference and the presented-price snapshot
+# (ticket 06 US 39-47) - live in ``apps.sales.cart_recovery`` so the server
+# cart and the ``localStorage`` mirror cannot drift apart.
 
 #: What the Vendor is told when the session cart belongs to another User.
 #: Deliberately about the cart alone: the other User's client, products and
@@ -178,22 +201,6 @@ CART_OWNER_KEY = "owner_id"
 FOREIGN_CART_MESSAGE = (
     "Este carrito de venta no es tuyo y se descartó. Inicia una nueva venta."
 )
-
-#: Cart field recording, per product id, the last price shown to the Vendor
-#: as that line's price. It is the *accepted price* - the reference the
-#: confirmation compares the domain's current resolution against, so a price
-#: that moved since the Vendor last saw it can never register silently
-#: (ticket 06 US 39-47).
-ACCEPTED_PRICES_KEY = "accepted_prices"
-
-#: Cart field holding a snapshot of the prices the current difference put on
-#: screen - written by the render that shows the difference block and by the
-#: confirmation that blocks on it (its redirect re-renders exactly the same
-#: prices). It exists only while such a block is showing, and it is what lets
-#: an acceptance tell "still the very prices I showed" from "the price moved
-#: again in the meantime" - the second must ask again rather than register an
-#: amount nobody agreed to.
-PRESENTED_PRICES_KEY = "presented_prices"
 
 #: The POST field carrying the Vendor's explicit acceptance of the prices the
 #: difference block showed. Its presence means "register with those"; it is a
@@ -260,6 +267,36 @@ CONFIRMATION_BLOCK_MESSAGE = (
 #: consequence instead of only confirming the click.
 CONFIRMATION_ACKNOWLEDGED_MESSAGE = (
     "Comprobante reconocido. Ya puedes iniciar una nueva venta."
+)
+
+#: What the Vendor is told when the explicit restore succeeds. It states the
+#: two conditions the server will re-check rather than promising the copied
+#: amounts are still current: prices and stock are revalidated before the
+#: confirmation can register anything (ADR 0017).
+RECOVERY_COPY_RESTORED_MESSAGE = (
+    "Recuperamos la venta guardada en este dispositivo. Revisa los precios y "
+    "las existencias antes de confirmarla."
+)
+
+#: What the Vendor is told when a restore is refused because the server still
+#: holds a cart. The server cart wins: the local copy is only a mirror of a
+#: lost session, never an override of live work.
+RECOVERY_COPY_SERVER_CART_MESSAGE = (
+    "Ya tienes una venta en curso. El carrito del servidor es el que vale."
+)
+
+#: What the Vendor is told when the copy is well-formed but past its 12-hour
+#: window. Stated separately from a malformed copy because the Vendor's loss
+#: is different: the work aged out, it was not corrupted.
+RECOVERY_COPY_EXPIRED_MESSAGE = (
+    "La venta guardada en este dispositivo venció. Inicia una nueva venta."
+)
+
+#: What the Vendor is told when the copy fails structural validation. The
+#: sentence stays generic on purpose: the payload is untrusted and nothing
+#: about its contents (or another User's values) may be echoed back.
+RECOVERY_COPY_INVALID_MESSAGE = (
+    "No se pudo recuperar la venta guardada. Inicia una nueva venta."
 )
 
 #: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
@@ -480,19 +517,45 @@ def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
     ``{"client_id": str, "owner_id": str, "items": {product_id_str: quantity_int},
     "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str,
     "accepted_prices": {product_id_str: price_int}, "presented_prices":
-    {product_id_str: price_int}}``.
+    {product_id_str: price_int}, "cart_saved_at": iso_timestamp}``.
     ``item_seqs`` is the presentation-level guard that lets an out-of-order
     quantity request be recognized (see ``VendorAddItemView``), and
     ``owner_id`` records who created the cart (see ``_drop_foreign_cart``).
     ``accepted_prices`` is the accepted-price reference of ticket 06 and
     ``presented_prices`` the snapshot of the last difference block (see
     ``_sync_price_reference``); both are cleared whenever the Client changes.
-    Returns None when no cart exists yet in the session.
+
+    The cart carries its own 12-hour lifetime (ADR 0017), independent of the
+    Django session's configured 14-day duration: a cart read past its
+    ``cart_saved_at`` window is discarded here, so no surface can act on
+    stale work. A cart whose timestamp is missing or unreadable cannot prove
+    its age, so it is discarded too rather than granted a fresh window.
+
+    Returns None when no cart exists yet in the session, or when the one it
+    held has expired.
     """
     cart = request.session.get(SESSION_CART_KEY)
     if not isinstance(cart, dict) or not cart:
         return None
+    if _cart_expired(cart):
+        request.session.pop(SESSION_CART_KEY, None)
+        request.session.modified = True
+        return None
     return cart
+
+
+def _cart_expired(cart: object) -> bool:
+    """Return whether a persisted cart cannot prove it is still within 12h.
+
+    The one predicate shared by every read: a non-cart is not classified here
+    (the callers already distinguish "nothing there"), while a cart whose
+    save instant is missing, unparseable or past the window is expired. That
+    keeps the ownership check from mistaking aging-out for a foreign cart.
+    """
+    if not isinstance(cart, dict) or not cart:
+        return False
+    saved_at = parse_cart_saved_at(cart.get(CART_SAVED_AT_KEY))
+    return saved_at is None or cart_is_stale(saved_at)
 
 
 def _stored_line_seq(cart: dict[str, Any], product_pk: Any) -> int:
@@ -554,9 +617,12 @@ def _set_cart(request: HttpRequest, cart: dict[str, Any]) -> None:
 
     Every persisted cart carries an idempotency key, so a confirmation always
     has one to send even if the cart was created before this cart was
-    confirmed for the first time.
+    confirmed for the first time. It also carries the moment of this save:
+    the cart's own 12-hour lifetime is measured from its last confirmed
+    server write, not from the session's configured duration (ADR 0017).
     """
     _ensure_idempotency_key(cart)
+    cart[CART_SAVED_AT_KEY] = timezone.now().isoformat()
     request.session[SESSION_CART_KEY] = cart
     request.session.modified = True
 
@@ -570,6 +636,44 @@ def _clear_cart(request: HttpRequest) -> None:
     """
     request.session.pop(SESSION_CART_KEY, None)
     request.session.modified = True
+
+
+def _mark_recovery_copy_for_clearing(request: HttpRequest) -> None:
+    """Mark the browser's recovery copy as spent by a deliberate reset.
+
+    The server cannot remove a ``localStorage`` entry; it can only state the
+    decision and let the next rendered page carry it. Used where the server
+    cart is discarded on purpose - changing Client, starting a new Sale, and
+    a confirmation the Client's deactivation blocked - so the mirror is not
+    offered back as if that work were still current (ADR 0017).
+    """
+    request.session[SESSION_CLEAR_RECOVERY_KEY] = True
+    request.session.modified = True
+
+
+def _take_recovery_copy_clear(request: HttpRequest) -> bool:
+    """Consume the "copy is spent" flag, returning whether this page carries it."""
+    return bool(request.session.pop(SESSION_CLEAR_RECOVERY_KEY, False))
+
+
+def _cart_recovery_snapshot(request: HttpRequest) -> dict[str, Any] | None:
+    """Return the server snapshot a cart render may mirror locally.
+
+    The snapshot is built from the persisted cart, never from the request or
+    from the rendered DOM: that is what makes the local copy represent the
+    last state the server confirmed rather than an edit whose response was
+    lost (ADR 0017). It is written into the response by the cart fragment,
+    and the shell's script is what copies it to ``localStorage``.
+    """
+    cart = _get_cart(request)
+    if cart is None:
+        return None
+    return recovery_snapshot(cart, owner_id=str(cast(User, request.user).pk))
+
+
+def _cart_recovery_storage_key(request: HttpRequest) -> str:
+    """Return the per-User ``localStorage`` key the snapshot is written to."""
+    return recovery_storage_key(cast(User, request.user).pk)
 
 
 def _retire_confirmation_key(request: HttpRequest) -> None:
@@ -721,15 +825,24 @@ def _drop_foreign_cart(request: HttpRequest) -> bool:
     session architecture and the idempotency key are untouched - the key
     leaves with the dropped cart, exactly as it does on any other reset.
 
+    An expired cart is dropped silently before the ownership question is
+    asked: aging out is not a foreign cart, and reporting it as one would
+    accuse the session of something it simply outlived. The expiry check
+    mirrors ``_get_cart`` so the read that discards the cart does not make
+    this helper misclassify it.
+
     Returns:
         True when a foreign or unusable cart was found and discarded, so the
         caller answers with the "start a new sale" response instead of its
         own; False when the slot is empty, holds only an empty remainder,
-        or holds the caller's own cart.
+        holds an expired cart, or holds the caller's own cart.
     """
     raw_cart = request.session.get(SESSION_CART_KEY)
     if raw_cart is None:
         # Nothing in the slot: there is no cart to protect.
+        return False
+    if _cart_expired(raw_cart):
+        _clear_cart(request)
         return False
     cart = _get_cart(request)
     if cart is None:
@@ -1037,6 +1150,28 @@ def _sync_price_reference(
     return differences
 
 
+def _cart_render_context(
+    request: HttpRequest,
+    summary: _CartSummaryView,
+) -> dict[str, Any]:
+    """Build the context shared by every response that draws the cart.
+
+    The price reference is reconciled first, because it may write the cart
+    (adopting the prices just shown, or recording the ones a difference
+    displayed). The recovery snapshot is read after that write, so the mirror
+    always describes the exact state the server just confirmed - and a
+    response that shows a difference mirrors that difference instead of
+    laundering it away locally.
+    """
+    differences = _sync_price_reference(request, summary)
+    return {
+        "summary": _cart_for_display(summary),
+        "price_differences": differences,
+        "cart_recovery_snapshot": _cart_recovery_snapshot(request),
+        "cart_recovery_storage_key": _cart_recovery_storage_key(request),
+    }
+
+
 def _render_cart(
     request: HttpRequest,
     summary: _CartSummaryView,
@@ -1051,12 +1186,10 @@ def _render_cart(
     displays. ``status`` exists for the one caller answering an invalid form,
     which has to keep the screen it already has rather than report success.
     This is also where the informational stock figures are attached, so the
-    inventory read follows the render and a validation summary pays nothing.
+    inventory read follows the render and a validation summary pays nothing,
+    and where the server snapshot the browser mirrors is emitted (ADR 0017).
     """
-    context: dict[str, Any] = {
-        "summary": _cart_for_display(summary),
-        "price_differences": _sync_price_reference(request, summary),
-    }
+    context = _cart_render_context(request, summary)
     if form is not None:
         context["form"] = form
     return render(request, "sales/partials/cart.html", context, status=status)
@@ -1188,10 +1321,22 @@ def _client_search_context(request: HttpRequest) -> dict[str, Any]:
     One definition shared by every surface that renders
     ``sales/partials/client_search.html`` - the create page and the
     change-client step - so the two empty states cannot drift apart.
+
+    It also carries the recovery panel's configuration: the per-User storage
+    key, the owning User and the two version/lifetime values. They are
+    server-composed so the browser script never guesses the scope of the
+    copy it is about to offer (ADR 0017).
     """
+    user = cast(User, request.user)
     return {
         "client_search_form": ClientSearchForm(),
-        "recent_clients": _recent_clients_for(cast(User, request.user)),
+        "recent_clients": _recent_clients_for(user),
+        "cart_recovery": {
+            "storage_key": recovery_storage_key(user.pk),
+            "owner_id": str(user.pk),
+            "schema_version": SALE_CART_RECOVERY_SCHEMA_VERSION,
+            "ttl_hours": int(SALE_CART_LIFETIME.total_seconds() // 3600),
+        },
     }
 
 
@@ -1235,6 +1380,7 @@ class VendorSaleCreateView(View):
         summary = _cart_summary(request)
         ctx = self._context(request, summary)
         ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
+        ctx["cart_recovery_clear"] = _take_recovery_copy_clear(request)
         return render(request, "sales/create.html", ctx)
 
     def _context(
@@ -1247,12 +1393,14 @@ class VendorSaleCreateView(View):
             return _client_search_context(request)
         cart = _get_cart(request) or {}
         items = cart.get("items", {})
-        return {
-            "summary": _cart_for_display(summary),
-            "product_form": ProductSearchForm(),
-            "products": _product_rows(summary["client"], items),
-            "price_differences": _sync_price_reference(request, summary),
-        }
+        context = _cart_render_context(request, summary)
+        context.update(
+            {
+                "product_form": ProductSearchForm(),
+                "products": _product_rows(summary["client"], items),
+            }
+        )
+        return context
 
 
 # Token-AND search field set for the Vendor's client search inside the sale
@@ -1380,12 +1528,14 @@ class VendorSelectClientView(View):
         assert summary is not None
         cart = _get_cart(request) or {}
         items = cart.get("items", {})
-        return {
-            "summary": _cart_for_display(summary),
-            "product_form": ProductSearchForm(),
-            "products": _product_rows(summary["client"], items),
-            "price_differences": _sync_price_reference(request, summary),
-        }
+        context = _cart_render_context(request, summary)
+        context.update(
+            {
+                "product_form": ProductSearchForm(),
+                "products": _product_rows(summary["client"], items),
+            }
+        )
+        return context
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -1560,7 +1710,12 @@ class VendorChangeClientView(View):
 
         Discarding is how the Vendor starts over, so this endpoint is also a
         cart touch and verifies ownership first: a foreign cart is dropped
-        with the explanation instead of silently disappearing.
+        with the explanation instead of silently disappearing. It also marks
+        the local recovery copy as spent: the server cart was discarded on
+        purpose, so offering the mirror straight back would resurrect exactly
+        the work this action removed. An HTMX response carries the marker
+        itself; the full-page redirect records it for the create page to
+        render (the server cannot remove a ``localStorage`` entry directly).
         """
         if _drop_foreign_cart(request):
             return _foreign_cart_response(request)
@@ -1569,11 +1724,131 @@ class VendorChangeClientView(View):
             return blocked
         _clear_cart(request)
         if _is_htmx(request):
+            context = _client_search_context(request)
+            context["cart_recovery_clear"] = True
             return render(
                 request,
                 "sales/partials/client_search.html",
-                _client_search_context(request),
+                context,
             )
+        _mark_recovery_copy_for_clearing(request)
+        return redirect("sales:create")
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorRestoreCartView(View):
+    """Rebuild the session cart from an explicit local recovery copy.
+
+    The browser holds the last snapshot the server confirmed; this endpoint is
+    the only way it can become session state again (ADR 0017). The copy is
+    untrusted: structure and identity are validated first, the Client and
+    Products it names are resolved on the server, and the cart is rebuilt with
+    the authenticated User as its owner. Commercial conditions are *not*
+    decided here - inactive or unpriced Products stay in the cart and are
+    flagged at render, a changed price is presented for acceptance, and
+    insufficient stock is rejected at confirmation - so the Vendor sees what
+    changed instead of losing the whole cart.
+
+    The restore is refused when the server already holds a cart: the server
+    cart wins and the local copy is only a mirror of a lost session. A
+    structurally missing Product is skipped with a message; the rest of the
+    lines are restored. A copy whose key already belongs to a terminal
+    confirmation attempt is never reused as a second confirmation: a failed
+    attempt gets a fresh key, while a confirmed one sends the Vendor to its
+    existing result.
+    """
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Validate the copy, rebuild the cart and return to the workspace."""
+        if _drop_foreign_cart(request):
+            messages.error(request, FOREIGN_CART_MESSAGE)
+            return redirect("sales:create")
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
+        if _get_cart(request) is not None:
+            messages.error(request, RECOVERY_COPY_SERVER_CART_MESSAGE)
+            return redirect("sales:create")
+        actor = cast(User, request.user)
+        try:
+            recovered = parse_recovery_copy(
+                request.POST.get("payload", ""), actor_id=actor.pk
+            )
+        except RecoveryCopyExpiredError:
+            messages.error(request, RECOVERY_COPY_EXPIRED_MESSAGE)
+            return redirect("sales:create")
+        except CartRecoveryError:
+            messages.error(request, RECOVERY_COPY_INVALID_MESSAGE)
+            return redirect("sales:create")
+        client = Client.objects.filter(pk=recovered.client_id).first()
+        if client is None:
+            messages.error(request, RECOVERY_COPY_INVALID_MESSAGE)
+            return redirect("sales:create")
+        idempotency_key = recovered.idempotency_key
+        used_by = SaleConfirmationAttempt.objects.filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if used_by is not None:
+            if used_by.actor_id != actor.pk:
+                messages.error(request, RECOVERY_COPY_INVALID_MESSAGE)
+                return redirect("sales:create")
+            if used_by.status != SaleConfirmationAttempt.Status.FAILED:
+                # A confirmed result already exists: the copy is a stale view
+                # of the confirmation, not a new cart to confirm again.
+                messages.info(
+                    request,
+                    "Esta venta guardada ya tiene un resultado registrado. "
+                    "Revisa el comprobante.",
+                )
+                return redirect("sales:resolve_confirmation", pk=used_by.pk)
+            # The attempt was definitively rejected, so the copy is still
+            # valid work but its key is dead. Retire it before rebuilding.
+            idempotency_key = uuid.uuid4().hex
+        products = Product.objects.in_bulk(recovered.product_ids)
+        kept = {str(product_pk) for product_pk in products}
+        items = {
+            product_id: quantity
+            for product_id, quantity in recovered.items.items()
+            if product_id in kept
+        }
+        if len(items) != len(recovered.items):
+            skipped = len(recovered.items) - len(items)
+            if skipped == 1:
+                message = (
+                    "Se omitió 1 producto que ya no existe. "
+                    "El resto de la venta se restauró."
+                )
+            else:
+                message = (
+                    f"Se omitieron {skipped} productos que ya no existen. "
+                    "El resto de la venta se restauró."
+                )
+            messages.warning(request, message)
+        _set_cart(
+            request,
+            {
+                CART_OWNER_KEY: str(actor.pk),
+                CART_CLIENT_KEY: str(client.pk),
+                CART_ITEMS_KEY: items,
+                CART_ITEM_SEQS_KEY: {
+                    product_id: sequence
+                    for product_id, sequence in recovered.item_seqs.items()
+                    if product_id in kept
+                },
+                ACCEPTED_PRICES_KEY: {
+                    product_id: price
+                    for product_id, price in recovered.accepted_prices.items()
+                    if product_id in kept
+                },
+                PRESENTED_PRICES_KEY: {
+                    product_id: price
+                    for product_id, price in recovered.presented_prices.items()
+                    if product_id in kept
+                },
+                CART_IDEMPOTENCY_KEY: idempotency_key,
+            },
+        )
+        messages.success(request, RECOVERY_COPY_RESTORED_MESSAGE)
         return redirect("sales:create")
 
 
@@ -1741,7 +2016,11 @@ class VendorConfirmSaleView(View):
                 f"El cliente {exc.client_name} fue desactivado y no puede recibir "
                 "la venta. Selecciona otro cliente.",
             )
+            # The cart is discarded because the Client it belongs to cannot
+            # receive the sale. The local mirror is marked too, so the next
+            # create page does not offer the discarded work straight back.
             _clear_cart(request)
+            _mark_recovery_copy_for_clearing(request)
             return redirect("sales:create")
         except (InactiveProductForSaleError, InsufficientStockError) as exc:
             # Both sentences are the domain's own and already explain the
@@ -1962,6 +2241,7 @@ class VendorStartNewSaleView(View):
             messages.error(request, FOREIGN_CART_MESSAGE)
             return redirect("sales:create")
         _clear_cart(request)
+        _mark_recovery_copy_for_clearing(request)
         return redirect("sales:create")
 
 

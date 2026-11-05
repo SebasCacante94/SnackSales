@@ -1,0 +1,242 @@
+{% comment %}
+  Local Sale Cart recovery copy (ADR 0017).
+
+  Loaded once by the Application Shell. It mirrors the last server-confirmed
+  cart into localStorage from the snapshot the cart fragment renders, and it
+  clears the copy on logout, on a confirmed result and when the page marks the
+  copy as spent.
+
+  Two rules are load-bearing here:
+
+  * the copy is written from the server-rendered JSON only, never from the
+    DOM's inputs. A quantity the Vendor typed but did not submit is not part
+    of any response, so it can never be presented as recoverable;
+  * the copy is a mirror, not an authority. The restore panel is the only
+    reader, it is rendered only on the no-client step, and the server
+    revalidates the whole payload before it becomes session state.
+
+  The storage prefix mirrors ``SALE_CART_RECOVERY_STORAGE_PREFIX`` in
+  ``apps/sales/cart_recovery.py``; the key itself is always composed by the
+  server and carried in the markup, so the browser never guesses the scope.
+{% endcomment %}
+<script>
+  (function () {
+    "use strict";
+
+    // Mirrors apps/sales/cart_recovery.py. Only the prefix is browser-owned:
+    // the full key is rendered by the server on every cart response.
+    var STORAGE_PREFIX = "snacksales.sale-cart-recovery";
+
+    // The copy carries identifiers, quantities, the key, price references
+    // and timestamps - nothing else. Whitelisting the fields on write makes
+    // that privacy rule structural even if a later snapshot gains a field.
+    var SNAPSHOT_FIELDS = [
+      "schema_version",
+      "owner_id",
+      "client_id",
+      "lines",
+      "idempotency_key",
+      "accepted_prices",
+      "presented_prices",
+      "cart_saved_at"
+    ];
+
+    function storage() {
+      try {
+        return window.localStorage;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function storageKey(ownerId) {
+      return STORAGE_PREFIX + "." + ownerId;
+    }
+
+    function currentOwner() {
+      return document.body.getAttribute("data-sale-cart-owner") || "";
+    }
+
+    function writeSnapshot() {
+      var host = document.querySelector("[data-sale-cart-recovery-key]");
+      if (!host) return;
+      var element = host.querySelector('script[type="application/json"]');
+      if (!element) return;
+      var parsed;
+      try {
+        parsed = JSON.parse(element.textContent);
+      } catch (error) {
+        return;
+      }
+      if (!parsed || typeof parsed !== "object") return;
+      var copy = {};
+      for (var index = 0; index < SNAPSHOT_FIELDS.length; index += 1) {
+        var field = SNAPSHOT_FIELDS[index];
+        if (Object.prototype.hasOwnProperty.call(parsed, field)) {
+          copy[field] = parsed[field];
+        }
+      }
+      if (typeof copy.owner_id !== "string" || !copy.owner_id) return;
+      var store = storage();
+      if (!store) return;
+      var key = host.getAttribute("data-sale-cart-recovery-key") || storageKey(copy.owner_id);
+      // Multiple tabs converge on the server cart, but their responses can
+      // land out of order. The mirror keeps the newest server-confirmed
+      // state, so an older in-flight response can never roll it back.
+      var existingRaw = null;
+      try {
+        existingRaw = store.getItem(key);
+      } catch (error) {
+        existingRaw = null;
+      }
+      if (existingRaw) {
+        try {
+          var previous = JSON.parse(existingRaw);
+          var previousSaved = Date.parse(previous.cart_saved_at);
+          var incomingSaved = Date.parse(copy.cart_saved_at);
+          if (
+            !isNaN(previousSaved) &&
+            !isNaN(incomingSaved) &&
+            incomingSaved < previousSaved
+          ) {
+            return;
+          }
+        } catch (error) {
+          // A malformed mirror is replaced by the server snapshot.
+        }
+      }
+      try {
+        store.setItem(key, JSON.stringify(copy));
+      } catch (error) {
+        // Private mode or a full quota: the copy is a courtesy, never a
+        // requirement, so a failure to mirror must not break the screen.
+      }
+    }
+
+    function clearCurrentCopy() {
+      var ownerId = currentOwner();
+      if (!ownerId) return;
+      var store = storage();
+      if (!store) return;
+      try {
+        store.removeItem(storageKey(ownerId));
+      } catch (error) {
+        // Nothing to do: an unreadable storage is treated as an absent copy.
+      }
+    }
+
+    function isLogout(form) {
+      var action = form.getAttribute("action") || "";
+      var logoutPath = document.body.getAttribute("data-logout-url") || "";
+      if (!action || !logoutPath) return false;
+      try {
+        return new URL(action, window.location.href).pathname === logoutPath;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function run() {
+      // A page that reaches a confirmed Sale proves the copy is spent: no
+      // cart may be offered back after the Sale exists. The marker is
+      // rendered by the created page and by the confirmed recovery result.
+      if (document.querySelector("[data-sale-cart-recovery-clear]")) {
+        clearCurrentCopy();
+      }
+      writeSnapshot();
+    }
+
+    document.addEventListener("DOMContentLoaded", run);
+    document.addEventListener("htmx:afterSwap", run);
+    document.addEventListener("htmx:afterSettle", run);
+    document.addEventListener("submit", function (event) {
+      var form = event.target;
+      if (form && form.getAttribute && isLogout(form)) {
+        clearCurrentCopy();
+      }
+    });
+
+    // The explicit restore offer. It reads only the per-User mirror, checks
+    // its own version and 12-hour window against the server-provided config,
+    // and posts the raw copy for the endpoint's full validation.
+    function saleCartRestore(config) {
+      return {
+        storageKey: config.storageKey,
+        ownerId: config.ownerId,
+        schemaVersion: config.schemaVersion,
+        ttlHours: config.ttlHours,
+        available: false,
+        savedAt: "",
+        payload: "",
+        init: function () {
+          var copy = this.read();
+          if (!copy) return;
+          this.payload = JSON.stringify(copy);
+          this.available = true;
+          var saved = new Date(copy.cart_saved_at);
+          if (!isNaN(saved.getTime())) {
+            this.savedAt = saved.toLocaleString();
+          }
+        },
+        read: function () {
+          var store = storage();
+          if (!store) return null;
+          var raw;
+          try {
+            raw = store.getItem(this.storageKey);
+          } catch (error) {
+            return null;
+          }
+          if (!raw) return null;
+          var copy;
+          try {
+            copy = JSON.parse(raw);
+          } catch (error) {
+            this.remove();
+            return null;
+          }
+          if (!copy || copy.schema_version !== this.schemaVersion) {
+            this.remove();
+            return null;
+          }
+          if (String(copy.owner_id) !== String(this.ownerId)) {
+            this.remove();
+            return null;
+          }
+          var saved = Date.parse(copy.cart_saved_at);
+          var now = Date.now();
+          var windowMs = this.ttlHours * 3600 * 1000;
+          if (isNaN(saved) || now - saved > windowMs || saved > now + 60000) {
+            this.remove();
+            return null;
+          }
+          return copy;
+        },
+        remove: function () {
+          var store = storage();
+          if (!store) return;
+          try {
+            store.removeItem(this.storageKey);
+          } catch (error) {
+            // Already unreadable: the offer simply stays hidden.
+          }
+        },
+        prepare: function (event) {
+          if (!this.payload) {
+            event.preventDefault();
+            return;
+          }
+          if (this.$refs.payload) this.$refs.payload.value = this.payload;
+        },
+        discard: function () {
+          this.remove();
+          this.available = false;
+          this.savedAt = "";
+          this.payload = "";
+        }
+      };
+    }
+
+    window.saleCartRestore = saleCartRestore;
+  })();
+</script>
