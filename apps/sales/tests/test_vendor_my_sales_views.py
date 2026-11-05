@@ -24,11 +24,12 @@ from apps.accounts.tests.factories import (
     VendorFactory,
 )
 from apps.customers.models import Client
+from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.inventory.models import StockLevel, StockMovement
 from apps.inventory.services import activate_stock_control
-from apps.pricing.models import PriceList
-from apps.pricing.services import add_pricelist_item
+from apps.pricing.models import PriceList, PriceListItem
+from apps.pricing.services import add_pricelist_item, remove_pricelist_item
 from apps.products.models import Product
 from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
@@ -128,6 +129,26 @@ def _sale_with_controlled_stock(
         quantity=quantity,
     )
     return sale, product
+
+
+def _sale_with_inactive_client(
+    *,
+    quantity: int = 2,
+) -> tuple[Sale, Product, Client]:
+    """Register a priced one-line Sale, then deactivate its Client.
+
+    BR-024 distinguishes corrections from new units on exactly this state:
+    the Sale stays historical content while the Client may no longer receive
+    additions or increases. Returning the live ``Client`` lets a test add a
+    second priced Product after deactivation without rebuilding the world.
+    """
+    vendor = _vendor_with_create_and_view_permission()
+    client_obj = ClientFactory(price_list=_default_pricelist())
+    product = ProductFactory(name="Papas Limón")
+    add_pricelist_item(client_obj.price_list, product, 1500)
+    sale = _registered_sale(vendor, client_obj, product, quantity=quantity)
+    deactivate_client(client_obj)
+    return sale, cast(Product, product), cast(Client, client_obj)
 
 
 def _assert_shortfall_rejected_without_writing(
@@ -551,6 +572,211 @@ class TestVendorModifyGet:
         assert response.status_code == 404
 
 
+class TestModifyScreenGuidance:
+    """The modify screen explains which lines may grow and which corrections remain."""
+
+    def _sale_for_guidance(
+        self,
+        *,
+        quantity: int = 3,
+    ) -> tuple[Sale, Product, Client]:
+        """Register a priced Sale owned by the logged-in Vendor."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=quantity)
+        return sale, cast(Product, product), cast(Client, client_obj)
+
+    def test_get_when_line_can_grow_should_not_show_a_block_reason(self) -> None:
+        """An active, priced Product keeps its line open for an increase."""
+        sale, _product, _client_obj = self._sale_for_guidance()
+
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+
+        content = _content(response)
+        assert response.status_code == 200
+        assert "No puedes aumentar" not in content
+        assert "Agregar productos" in content
+
+    def test_get_when_product_inactive_should_explain_and_cap_the_line(self) -> None:
+        """A retired Product states why it cannot grow and what still is allowed."""
+        sale, product, _client_obj = self._sale_for_guidance()
+        deactivate_product(product)
+
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+
+        content = _content(response)
+        assert "No puedes aumentar: el producto está inactivo." in content
+        assert "Puedes mantener o reducir esta línea;" in content
+        assert "la venta debe conservar al menos un producto." in content
+        assert 'max="3"' in content
+
+    def test_get_when_line_has_no_current_price_should_explain_and_cap_it(
+        self,
+    ) -> None:
+        """An unpriced line says the price is missing and offers corrections."""
+        sale, product, client_obj = self._sale_for_guidance()
+        remove_pricelist_item(
+            PriceListItem.objects.get(price_list=client_obj.price_list, product=product)
+        )
+
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+
+        content = _content(response)
+        assert (
+            "No puedes aumentar: no tiene precio vigente para este cliente." in content
+        )
+        assert "Puedes mantener o reducir esta línea;" in content
+        assert 'max="3"' in content
+
+    def test_get_when_client_inactive_should_warn_and_hide_additions(self) -> None:
+        """The whole screen states the inactive-Client consequence once."""
+        sale, _product, client_obj = self._sale_for_guidance()
+        deactivate_client(client_obj)
+
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+
+        content = _content(response)
+        assert "El cliente está inactivo." in content
+        assert "Solo puedes mantener o reducir la línea existente;" in content
+        assert "no puedes aumentar cantidades ni agregar productos." in content
+        assert "Agregar productos" not in content
+        assert "No puedes aumentar: el cliente está inactivo." in content
+        assert 'max="3"' in content
+
+    def test_get_when_another_line_remains_should_offer_removal(self) -> None:
+        """A blocked line may still be removed while another line survives."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        blocked = ProductFactory(name="Papas Limón")
+        survivor = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, blocked, 1500)
+        add_pricelist_item(client_obj.price_list, survivor, 2000)
+        sale = register_sale(
+            actor=vendor,
+            client=client_obj,
+            items=[
+                {"product": blocked, "quantity": 2},
+                {"product": survivor, "quantity": 1},
+            ],
+        )
+        deactivate_product(blocked)
+
+        response = _login_http_client().get(reverse("sales:modify", args=[sale.pk]))
+
+        content = _content(response)
+        assert "No puedes aumentar: el producto está inactivo." in content
+        assert "Puedes mantener, reducir o quitar esta línea." in content
+
+
+class TestVendorModifyCorrectionRules:
+    """BR-024 through the endpoint: corrections pass, new units do not."""
+
+    def test_post_when_client_inactive_and_reducing_should_save(self) -> None:
+        """Reducing a line is a correction and remains available."""
+        sale, product, _client_obj = _sale_with_inactive_client(quantity=4)
+        item = sale.items.get(product=product)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "2"}),
+        )
+
+        assert response.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        assert sale.items.get(product=product).quantity == 2
+
+    def test_post_when_client_inactive_and_increasing_should_reject(self) -> None:
+        """Increasing is a new-unit operation a closed Client cannot receive."""
+        sale, product, _client_obj = _sale_with_inactive_client()
+        item = sale.items.get(product=product)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "4"}),
+        )
+
+        assert response.status_code == 400
+        assert "solo se permiten correcciones" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.version == 1
+        assert sale.items.get(product=product).quantity == 2
+
+    def test_post_when_client_inactive_and_adding_should_reject(self) -> None:
+        """Adding a Product to a closed Client is refused before any write."""
+        sale, _existing, client_obj = _sale_with_inactive_client()
+        added = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, added, 2000)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            modify_payload(sale, **{f"new_qty_{added.pk}": "1"}),
+        )
+
+        assert response.status_code == 400
+        assert "no puedes aumentar cantidades ni agregar productos" in _content(
+            response
+        )
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert not sale.items.filter(product=added).exists()
+
+    def test_post_when_client_inactive_and_mixing_should_reject_whole(self) -> None:
+        """A correction travelling with an addition does not land partially."""
+        sale, reduced, client_obj = _sale_with_inactive_client(quantity=4)
+        added = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, added, 2000)
+        item = sale.items.get(product=reduced)
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            modify_payload(
+                sale,
+                **{
+                    f"item_qty_{item.pk}": "1",
+                    f"new_qty_{added.pk}": "2",
+                },
+            ),
+        )
+
+        assert response.status_code == 400
+        assert "solo se permiten correcciones" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.version == 1
+        assert sale.total == 6000
+        assert sale.items.get(product=reduced).quantity == 4
+        assert not sale.items.filter(product=added).exists()
+
+    def test_post_when_increasing_unpriced_line_should_reject(self) -> None:
+        """The service refuses a crafted increase the capped widget would hide."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product, quantity=2)
+        item = sale.items.get(product=product)
+        remove_pricelist_item(
+            PriceListItem.objects.get(price_list=client_obj.price_list, product=product)
+        )
+
+        response = _login_http_client().post(
+            reverse("sales:modify", args=[sale.pk]),
+            modify_payload(sale, **{f"item_qty_{item.pk}": "5"}),
+        )
+
+        assert response.status_code == 400
+        assert "no tiene precio vigente" in _content(response)
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.ACTIVE
+        assert sale.version == 1
+        assert sale.items.get(product=product).quantity == 2
+
+
 class TestVendorModifyPost:
     """Modifying submits the target state through ``modify_sale``."""
 
@@ -958,6 +1184,28 @@ class TestModifyProductListContent:
         content = response.content.decode()
 
         assert "Papas Retiradas" not in content
+
+    def test_product_list_is_empty_when_client_is_inactive(self) -> None:
+        """An inactive Client closes the picker, not just the POST."""
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        in_sale = ProductFactory(name="Papas Limón")
+        addable = ProductFactory(name="Papas BBQ")
+        add_pricelist_item(client_obj.price_list, in_sale, 1500)
+        add_pricelist_item(client_obj.price_list, addable, 2000)
+        sale = _registered_sale(vendor, client_obj, in_sale, quantity=2)
+        deactivate_client(client_obj)
+
+        response = _login_http_client().get(
+            reverse("sales:modify_products", args=[sale.pk]),
+            {"search": "Papas"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        content = _content(response)
+        assert response.status_code == 200
+        assert "Papas BBQ" not in content
+        assert "+ Agregar" not in content
 
 
 class TestModifyScreenScriptPlacement:

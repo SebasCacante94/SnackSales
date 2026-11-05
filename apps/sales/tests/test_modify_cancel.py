@@ -42,6 +42,7 @@ from apps.accounts.tests.factories import (
 )
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
+from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.inventory.exceptions import InsufficientStockError
 from apps.inventory.models import StockLevel, StockMovement
@@ -51,6 +52,7 @@ from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import (
     add_pricelist_item,
     create_pricelist,
+    remove_pricelist_item,
     update_pricelist_item,
 )
 from apps.products.services import deactivate_product
@@ -58,6 +60,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
+    InactiveClientForModificationError,
     InactiveProductForSaleError,
     InvalidCancellationReasonError,
     ProductAlreadyInSaleError,
@@ -65,6 +68,7 @@ from apps.sales.exceptions import (
     SaleNotOwnedByVendorError,
     SaleOperationNotPermittedError,
     SaleVersionConflictError,
+    UnresolvablePriceForIncreaseError,
 )
 from apps.sales.models import (
     MAX_ITEM_QUANTITY,
@@ -806,6 +810,357 @@ class TestModifySalePriceResolution:
         assert new_b.quantity == 1
         assert new_b.subtotal == 2000
         assert sale.total == 6000
+
+
+@pytest.mark.django_db
+class TestModifyCorrectionVersusNewUnits:
+    """BR-024: corrections are always allowed; added units are not.
+
+    Keeping, reducing or removing an existing line is a correction. Growing
+    a line or adding a Product is a new-unit operation and requires an active
+    Product, a current price and an active Client. An increased line keeps
+    its frozen price for every unit; the current price only permits the
+    increase. An inactive Client rejects the whole target as soon as it adds
+    units, even when corrections travel with it, and no rejection leaves the
+    Sale, its audit trail, its version or the stock touched.
+    """
+
+    def test_modify_when_increasing_active_priced_line_should_keep_frozen_price(
+        self,
+    ) -> None:
+        """The acceptance case: 5 units at 1000 grown to 7 keep all at 1000."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Clásicas")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 5, 1000)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        price_item = PriceListItem.objects.get(
+            price_list=client.price_list, product=product
+        )
+        update_pricelist_item(price_item, product=product, price=1200)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 7}],
+        )
+
+        updated = SaleItem.objects.get(sale=sale, product=product)
+        assert updated.quantity == 7
+        assert updated.unit_price == 1000
+        assert updated.subtotal == 7000
+        assert sale.total == 7000
+        assert SaleItem.objects.filter(sale=sale).count() == 1
+
+    def test_modify_when_increasing_line_without_current_price_should_reject_whole(
+        self,
+    ) -> None:
+        """An unpriced line cannot grow and the rejection writes nothing."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        level.refresh_from_db()
+        assert level.quantity == 8
+        item = SaleItem.objects.get(sale=sale, product=product)
+        remove_pricelist_item(
+            PriceListItem.objects.get(price_list=client.price_list, product=product)
+        )
+        audit_before = AuditLog.objects.filter(entity_id=sale.pk).count()
+
+        with pytest.raises(UnresolvablePriceForIncreaseError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item, "product": None, "quantity": 4}],
+            )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.version == 1
+        assert stored.total == 3000
+        assert SaleItem.objects.get(pk=item.pk).quantity == 2
+        assert AuditLog.objects.filter(entity_id=sale.pk).count() == audit_before
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        ).exists()
+        level.refresh_from_db()
+        assert level.quantity == 8
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+
+    def test_modify_when_keeping_unpriced_line_should_be_allowed(self) -> None:
+        """A correction with no change remains a valid target without a price."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        remove_pricelist_item(
+            PriceListItem.objects.get(price_list=client.price_list, product=product)
+        )
+
+        result = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 2}],
+        )
+
+        assert result.status == Sale.Status.ACTIVE
+        assert SaleItem.objects.get(pk=item.pk).unit_price == 1500
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        ).exists()
+
+    def test_modify_when_reducing_unpriced_line_should_restock_with_control(
+        self,
+    ) -> None:
+        """Reducing an unpriced line is a correction and still returns stock."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        remove_pricelist_item(
+            PriceListItem.objects.get(price_list=client.price_list, product=product)
+        )
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 9
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 2
+        assert SaleItem.objects.get(pk=item.pk).quantity == 1
+
+    def test_modify_when_removing_unpriced_line_should_be_allowed(self) -> None:
+        """An unpriced existing line can be dropped like any correction."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        kept_product = ProductFactory(name="Papas Limón")
+        dropped_product = ProductFactory(name="Papas BBQ")
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(kept_product, 2, 1500), (dropped_product, 1, 2000)],
+        )
+        kept_item = SaleItem.objects.get(sale=sale, product=kept_product)
+        remove_pricelist_item(
+            PriceListItem.objects.get(
+                price_list=client.price_list, product=dropped_product
+            )
+        )
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": kept_item, "product": None, "quantity": 2}],
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        assert not SaleItem.objects.filter(sale=sale, product=dropped_product).exists()
+
+    def test_modify_when_client_inactive_should_allow_keeping_line(self) -> None:
+        """An inactive Client still permits the no-op correction."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        deactivate_client(client)
+
+        result = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 2}],
+        )
+
+        assert result.status == Sale.Status.ACTIVE
+        assert result.version == 1
+        assert SaleItem.objects.get(pk=item.pk).quantity == 2
+
+    def test_modify_when_client_inactive_should_allow_reducing_and_restock(
+        self,
+    ) -> None:
+        """Reducing for an inactive Client is a correction, stock included."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        deactivate_client(client)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 1500
+        level.refresh_from_db()
+        assert level.quantity == 9
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 2
+
+    def test_modify_when_client_inactive_should_allow_removing_line(self) -> None:
+        """An inactive Client still permits removing a historical line."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        kept_product = ProductFactory(name="Papas Limón")
+        dropped_product = ProductFactory(name="Papas BBQ")
+        sale = _register_active_sale(
+            actor=vendor,
+            client=client,
+            lines=[(kept_product, 2, 1500), (dropped_product, 1, 2000)],
+        )
+        kept_item = SaleItem.objects.get(sale=sale, product=kept_product)
+        deactivate_client(client)
+
+        sale = modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": kept_item, "product": None, "quantity": 2}],
+        )
+
+        assert sale.status == Sale.Status.MODIFIED
+        assert sale.total == 3000
+        assert not SaleItem.objects.filter(sale=sale, product=dropped_product).exists()
+
+    def test_modify_when_client_inactive_should_reject_increase_whole(self) -> None:
+        """Increasing for an inactive Client is a new-unit operation refused whole."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        deactivate_client(client)
+        audit_before = AuditLog.objects.filter(entity_id=sale.pk).count()
+
+        with pytest.raises(InactiveClientForModificationError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[{"item": item, "product": None, "quantity": 4}],
+            )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.version == 1
+        assert stored.total == 3000
+        assert SaleItem.objects.get(pk=item.pk).quantity == 2
+        assert AuditLog.objects.filter(entity_id=sale.pk).count() == audit_before
+
+    def test_modify_when_client_inactive_should_reject_addition_whole(self) -> None:
+        """A new Product is a new commercial act a closed Client cannot receive."""
+        vendor = VendorFactory()
+        client = ClientFactory()
+        existing_product = ProductFactory(name="Papas Limón")
+        added_product = ProductFactory(name="Papas BBQ")
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(existing_product, 2, 1500)]
+        )
+        existing_item = SaleItem.objects.get(sale=sale, product=existing_product)
+        add_pricelist_item(client.price_list, added_product, 2000)
+        deactivate_client(client)
+        audit_before = AuditLog.objects.filter(entity_id=sale.pk).count()
+
+        with pytest.raises(InactiveClientForModificationError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[
+                    {"item": existing_item, "product": None, "quantity": 2},
+                    {"item": None, "product": added_product, "quantity": 1},
+                ],
+            )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.version == 1
+        assert not SaleItem.objects.filter(sale=sale, product=added_product).exists()
+        assert AuditLog.objects.filter(entity_id=sale.pk).count() == audit_before
+
+    def test_modify_when_client_inactive_and_mixing_should_reject_whole(
+        self,
+    ) -> None:
+        """A mixed target is refused whole: no line, audit, version or stock changes."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        reduced_product = ProductFactory(name="Papas Limón")
+        added_product = ProductFactory(name="Papas BBQ")
+        reduced_level = activate_stock_control(reduced_product, count=10, actor=admin)
+        added_level = activate_stock_control(added_product, count=10, actor=admin)
+        sale = _register_active_sale(
+            actor=vendor, client=client, lines=[(reduced_product, 3, 1500)]
+        )
+        reduced_item = SaleItem.objects.get(sale=sale, product=reduced_product)
+        add_pricelist_item(client.price_list, added_product, 2000)
+        deactivate_client(client)
+        audit_before = AuditLog.objects.filter(entity_id=sale.pk).count()
+        reduced_level.refresh_from_db()
+        added_level.refresh_from_db()
+        assert reduced_level.quantity == 7
+        assert added_level.quantity == 10
+
+        with pytest.raises(InactiveClientForModificationError):
+            modify_sale(
+                sale=sale,
+                actor=vendor,
+                items=[
+                    {"item": reduced_item, "product": None, "quantity": 1},
+                    {"item": None, "product": added_product, "quantity": 2},
+                ],
+            )
+
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.status == Sale.Status.ACTIVE
+        assert stored.version == 1
+        assert stored.total == 4500
+        assert SaleItem.objects.get(pk=reduced_item.pk).quantity == 3
+        assert not SaleItem.objects.filter(sale=sale, product=added_product).exists()
+        assert AuditLog.objects.filter(entity_id=sale.pk).count() == audit_before
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED, entity_id=sale.pk
+        ).exists()
+        reduced_level.refresh_from_db()
+        added_level.refresh_from_db()
+        assert reduced_level.quantity == 7
+        assert added_level.quantity == 10
+        assert not StockMovement.objects.filter(
+            kind=StockMovement.Kind.SALE_MODIFICATION, sale=sale
+        ).exists()
 
 
 @pytest.mark.django_db

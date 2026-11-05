@@ -36,6 +36,50 @@ class InactiveClientError(SnackSalesError):
         )
 
 
+class InactiveClientForModificationError(SnackSalesError):
+    """Raised when a modification adds units while the Client is inactive.
+
+    Corrections stay allowed for an inactive Client: keeping, reducing or
+    removing an existing line fixes a historical error and creates no new
+    commercial act, so it must remain possible (BR-024). Increasing a line or
+    adding a new one does create new units, and a closed account may not
+    receive them. An attempt that mixes a correction with such a new-unit
+    operation is rejected whole, so the Vendor never gets a partial edit.
+    The message is user-facing so it is written in Spanish.
+    """
+
+    def __init__(self, client_name: str) -> None:
+        """Initialize with the client name for error context."""
+        self.client_name = client_name
+        super().__init__(
+            f"El cliente '{client_name}' está inactivo: solo se permiten "
+            "correcciones sobre las líneas existentes. No puedes aumentar "
+            "cantidades ni agregar productos."
+        )
+
+
+class UnresolvablePriceForIncreaseError(SnackSalesError):
+    """Raised when an existing line is increased without a current price.
+
+    An existing line keeps its frozen ``unit_price`` for every unit, so a
+    quantity increase is only permitted while the Product is active and still
+    has a resolvable current price for the Client (BR-024). The current price
+    is a condition, never a reprice: it is not written to the line. This is a
+    different rejection from ``UnresolvablePriceError`` for an added line, so
+    the message can state exactly which correction remains available.
+    """
+
+    def __init__(self, product_name: str, client_name: str) -> None:
+        """Initialize with product and client names for error context."""
+        self.product_name = product_name
+        self.client_name = client_name
+        super().__init__(
+            f"El producto '{product_name}' no tiene precio vigente para el "
+            f"cliente '{client_name}' y no puede aumentarse. Puedes mantenerla "
+            "o reducirla, y quitarla solo si la venta conserva otro producto."
+        )
+
+
 class CannotModifyCancelledSaleError(SnackSalesError):
     """Raised when a sale that is already cancelled is modified.
 
@@ -129,12 +173,14 @@ class InvalidCancellationReasonError(SnackSalesError):
 
 
 class InactiveProductForSaleError(SnackSalesError):
-    """Raised when a sale modification adds a deactivated product.
+    """Raised when a sale modification adds or increases a deactivated product.
 
-    Only currently active Products may be newly added to a Sale (ticket 09);
-    a deactivated Product that is already in the Sale remains as historical
-    content but cannot be re-added. The service rejects the new line before
-    any write. The message is user-facing so it is written in Spanish.
+    Only currently active Products may be newly added to a Sale, and only an
+    active Product may have an existing line increased (BR-024). A
+    deactivated Product that is already in the Sale remains as historical
+    content: it can be kept, reduced or removed, but never re-added or grown.
+    The service rejects the whole target before any write. The message is
+    user-facing so it is written in Spanish.
     """
 
     def __init__(self, product_name: str) -> None:
@@ -142,7 +188,7 @@ class InactiveProductForSaleError(SnackSalesError):
         self.product_name = product_name
         super().__init__(
             f"El producto '{product_name}' está inactivo y no puede agregarse "
-            "a la venta."
+            "ni aumentarse en la venta."
         )
 
 

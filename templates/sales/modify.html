@@ -12,6 +12,12 @@
       </div>
     </div>
 
+    {% if inactive_client_message %}
+    <div class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+      {{ inactive_client_message }}
+    </div>
+    {% endif %}
+
     <form id="modify-form" method="post" action="{% url 'sales:modify' sale.pk %}" class="mb-4">
       {% csrf_token %}
       {# The version this screen read; the service rejects the save if the
@@ -41,6 +47,9 @@
           <div class="flex-1 min-w-0 peer-checked:line-through peer-checked:text-gray-400">
             <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
             <p class="text-sm text-gray-500">{{ row.item.unit_price|money }} c/u</p>
+            {% if row.increase_block_message %}
+            <p class="text-xs text-amber-700 mt-1">{{ row.increase_block_message }}</p>
+            {% endif %}
             {% if row.field.errors %}
             <p class="text-xs text-red-600 mt-1">{{ row.field.errors|join:", " }}</p>
             {% endif %}
@@ -69,6 +78,7 @@
       </div>
     </form>
 
+    {% if client_can_add_products %}
     <h3 class="text-sm font-semibold text-gray-700 mb-2">Agregar productos</h3>
     <form hx-get="{% url 'sales:modify_products' sale.pk %}"
           hx-target="#available-products"
@@ -85,6 +95,7 @@
     </div>
 
     <div id="added-lines"></div>
+    {% endif %}
 
     <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4 shell-nav-actions">
       <div class="max-w-md mx-auto flex items-center justify-between gap-4">

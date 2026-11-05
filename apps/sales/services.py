@@ -47,7 +47,8 @@ later display (ADR 0010).
 from __future__ import annotations
 
 import uuid
-from typing import TypedDict
+from dataclasses import dataclass
+from typing import Literal, TypedDict
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -61,10 +62,12 @@ from apps.inventory.services import (
     adjust_stock_for_sale_modification,
     deduct_stock_for_sale,
 )
+from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
     listing_for_client,
     resolve_price,
     resolve_price_or_none,
+    resolved_prices_for_client,
 )
 from apps.products.models import Product
 from apps.sales.access import SaleAction, sale_action_decision
@@ -72,6 +75,7 @@ from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
     InactiveClientError,
+    InactiveClientForModificationError,
     InactiveProductForSaleError,
     InvalidCancellationReasonError,
     InvalidQuantityError,
@@ -80,6 +84,7 @@ from apps.sales.exceptions import (
     SaleNotOwnedByVendorError,
     SaleOperationNotPermittedError,
     SaleVersionConflictError,
+    UnresolvablePriceForIncreaseError,
 )
 from apps.sales.models import (
     MAX_ITEM_QUANTITY,
@@ -117,6 +122,88 @@ class SaleItemUpdate(TypedDict):
     item: SaleItem | None
     product: Product | None
     quantity: int
+
+
+IncreaseBlockReason = Literal[
+    "client_inactive",
+    "product_inactive",
+    "price_unavailable",
+]
+"""Why an existing line may not be increased.
+
+The classification is a domain read, not a template decision: the same
+reasons drive the modify screen's explanation and ``modify_sale``'s
+rejection, so a line the screen marks as non-increasable can never be
+accepted by the service (BR-024).
+"""
+
+
+@dataclass(frozen=True)
+class ModificationLineState:
+    """One existing line with the reason its quantity may not grow.
+
+    ``increase_block`` is ``None`` when the Product is active, has a current
+    price for the Client and the Client is active - the three conditions a
+    new-unit operation requires. Corrections (keeping, reducing or removing
+    the line) remain allowed regardless of this value.
+    """
+
+    item: SaleItem
+    increase_block: IncreaseBlockReason | None
+
+
+@dataclass(frozen=True)
+class ModificationState:
+    """The editable state of a Sale's existing lines during a modification.
+
+    A read-only projection over the Sale used by the modify screen, so the
+    explanation of why a line cannot be increased and the enforcement in
+    ``modify_sale`` share one rule. ``client_is_active`` is separate because
+    an inactive Client blocks additions even before any line is considered.
+    """
+
+    client_is_active: bool
+    lines: list[ModificationLineState]
+
+
+@dataclass(frozen=True)
+class _ExistingLineChange:
+    """An existing SaleItem kept by the target, with its requested quantity."""
+
+    item: SaleItem
+    quantity: int
+
+
+@dataclass(frozen=True)
+class _NewSaleLine:
+    """A Product added by the target, priced once during validation."""
+
+    product: Product
+    quantity: int
+    unit_price: int
+
+
+@dataclass(frozen=True)
+class _ModificationPlan:
+    """The validated target of a modification, built before any write.
+
+    Separating classification from application is what makes "no partial
+    writes" structural rather than a consequence of the transaction: every
+    correction/new-unit rule, every Product state, every current price and
+    the duplicate-Product check are decided here, so an invalid target never
+    reaches the first ``delete``/``save``.
+    """
+
+    removals: list[SaleItem]
+    existing: list[_ExistingLineChange]
+    additions: list[_NewSaleLine]
+
+    @property
+    def has_changes(self) -> bool:
+        """Return whether applying this target would change anything."""
+        if self.removals or self.additions:
+            return True
+        return any(line.quantity != line.item.quantity for line in self.existing)
 
 
 class SaleCartLine(TypedDict):
@@ -244,6 +331,11 @@ def addable_products_for_sale(
     availability and price decisions come from ``listing_for_client``; this
     only applies the "not already present / not already added" rule.
 
+    An inactive Client closes the screen to additions entirely: adding a
+    Product is a new commercial act, and ``modify_sale`` rejects it whole
+    (BR-024). Returning nothing here keeps the picker from offering an
+    operation the service would refuse.
+
     Args:
         sale: The Sale being modified (its original lines are preserved).
         search: Optional Product name substring filter.
@@ -252,6 +344,8 @@ def addable_products_for_sale(
     Returns:
         A list of ``(Product, price)`` pairs, ordered by Product name.
     """
+    if not sale.client.is_active:
+        return []
     in_sale = set(sale.items.values_list("product_id", flat=True))
     withheld = exclude or set()
     return [
@@ -278,6 +372,156 @@ def current_price_for(client: Client, product: Product) -> int | None:
         The current price in whole COP, or None when unresolvable.
     """
     return resolve_price_or_none(client, product)
+
+
+def _increase_block_reason(
+    client: Client,
+    item: SaleItem,
+    *,
+    prices: dict[uuid.UUID, int],
+) -> IncreaseBlockReason | None:
+    """Return why ``item`` may not be increased, or None when it may.
+
+    This is the single classification behind both the modify screen and
+    ``modify_sale``. The order is deliberate: an inactive Client blocks every
+    new-unit operation regardless of the Product, then an inactive Product
+    blocks it, and only then does the missing current price matter. Keeping,
+    reducing or removing the line is never blocked by any of these reasons.
+
+    ``prices`` is the whole-client price map (``resolved_prices_for_client``),
+    passed in so a screen with several lines pays one read rather than one
+    per line.
+    """
+    if not client.is_active:
+        return "client_inactive"
+    if not item.product.is_active:
+        return "product_inactive"
+    if item.product_id not in prices:
+        return "price_unavailable"
+    return None
+
+
+def modification_editability(sale: Sale) -> ModificationState:
+    """Return what a modification may do with each existing line of ``sale``.
+
+    The modify screen renders this projection instead of re-deriving "can
+    this line grow?" from the Product and the PriceList: that decision is
+    BR-024's, and ``modify_sale`` must reach the same answer when the form is
+    submitted. A line reported here as blocked can still be kept, reduced or
+    removed - those are corrections, always allowed.
+
+    Args:
+        sale: The Sale being modified.
+
+    Returns:
+        A ``ModificationState`` with the Client's active flag and one
+        ``ModificationLineState`` per existing SaleItem.
+    """
+    items = list(sale.items.select_related("product").all())
+    prices = (
+        {} if not sale.client.is_active else resolved_prices_for_client(sale.client)
+    )
+    return ModificationState(
+        client_is_active=sale.client.is_active,
+        lines=[
+            ModificationLineState(
+                item=item,
+                increase_block=_increase_block_reason(sale.client, item, prices=prices),
+            )
+            for item in items
+        ],
+    )
+
+
+def _plan_modification(
+    sale: Sale,
+    existing_items: dict[uuid.UUID, SaleItem],
+    items: list[SaleItemUpdate],
+) -> _ModificationPlan:
+    """Classify and validate a modification target before any write.
+
+    The correction/new-unit rules, the Product state and current price of
+    every operation that adds units, and the duplicate-Product check are all
+    decided here. Only a fully valid target reaches the application step, so
+    a rejection cannot leave a deleted line, an audit row or a version bump
+    behind - even before the transaction's rollback is considered (BR-024).
+    Stock availability is deliberately not part of this projection: it is
+    judged under the StockLevel locks by the inventory service, still inside
+    the same transaction.
+
+    Args:
+        sale: The locked Sale being modified.
+        existing_items: The Sale's current items, keyed by primary key.
+        items: The submitted target lines.
+
+    Returns:
+        The validated plan.
+
+    Raises:
+        InactiveClientForModificationError: If the target adds units and the
+            Client is inactive.
+        InactiveProductForSaleError: If an added line or an increased line
+            uses a deactivated Product.
+        UnresolvablePriceForIncreaseError: If an increased line has no
+            current price for the Client.
+        UnresolvablePriceError: If an added Product has no current price.
+        ProductAlreadyInSaleError: If an added Product is already on the Sale.
+    """
+    target_item_pks = {entry["item"].pk for entry in items if entry["item"] is not None}
+    removals = [
+        item for pk, item in existing_items.items() if pk not in target_item_pks
+    ]
+    existing_products = {item.product_id for item in existing_items.values()}
+    has_new_units = any(
+        entry["item"] is None
+        or entry["quantity"] > existing_items[entry["item"].pk].quantity
+        for entry in items
+    )
+    # One whole-client price read covers every increase and addition; an
+    # inactive Client is rejected before any price matters, so it pays none.
+    prices = (
+        resolved_prices_for_client(sale.client)
+        if has_new_units and sale.client.is_active
+        else {}
+    )
+
+    existing: list[_ExistingLineChange] = []
+    additions: list[_NewSaleLine] = []
+    for entry in items:
+        if entry["item"] is not None:
+            item = existing_items[entry["item"].pk]
+            quantity = entry["quantity"]
+            if quantity > item.quantity:
+                block = _increase_block_reason(sale.client, item, prices=prices)
+                if block == "client_inactive":
+                    raise InactiveClientForModificationError(sale.client.display_name)
+                if block == "product_inactive":
+                    raise InactiveProductForSaleError(item.product.name)
+                if block == "price_unavailable":
+                    raise UnresolvablePriceForIncreaseError(
+                        item.product.name, sale.client.display_name
+                    )
+            existing.append(_ExistingLineChange(item=item, quantity=quantity))
+            continue
+
+        product = entry["product"]
+        assert product is not None
+        if not sale.client.is_active:
+            raise InactiveClientForModificationError(sale.client.display_name)
+        if not product.is_active:
+            raise InactiveProductForSaleError(product.name)
+        if product.pk in existing_products:
+            raise ProductAlreadyInSaleError(product.name)
+        if product.pk not in prices:
+            raise UnresolvablePriceError(product.name, sale.client.display_name)
+        additions.append(
+            _NewSaleLine(
+                product=product,
+                quantity=entry["quantity"],
+                unit_price=prices[product.pk],
+            )
+        )
+    return _ModificationPlan(removals=removals, existing=existing, additions=additions)
 
 
 def _require_sale_authorization(sale: Sale, actor: User, action: SaleAction) -> None:
@@ -648,12 +892,25 @@ def modify_sale(
     ``resolve_price`` with the current rules, so they reflect the price list
     as it is now, not as it was at registration.
 
+    Corrections and new-unit operations are different acts (BR-024).
+    Keeping an existing line, reducing its quantity or removing it is a
+    correction: it is always allowed, even when the Product is inactive or
+    has no current price and even when the Client is inactive, because it
+    fixes an existing commitment. Increasing an existing line or adding a
+    new one is a new-unit operation and requires an active Product, a
+    current resolvable price for the Client and an active Client. An
+    increased line keeps its frozen ``unit_price`` for every unit - the
+    current price only permits the increase and never reprices the line -
+    while a new line is priced at the current resolution. A modification
+    that mixes a correction with a new-unit operation while the Client is
+    inactive is rejected whole, so the Vendor never receives a partial edit.
+
     Removal is allowed but not to the point of emptiness: a Sale with no
     lines has no economic meaning, so the target must keep at least one.
     A previously deactivated Product already in the Sale stays available as
-    historical content - it can be reduced or removed, but not increased or
-    re-added after removal, because that would be a new sale of a product
-    that is no longer offered.
+    historical content - it can be kept, reduced or removed, but not
+    increased or re-added after removal, because that would be a new sale of
+    a product that is no longer offered.
 
     The operation locks the Sale row for update, so a concurrent cancel or
     second modification serializes on the same row instead of clobbering
@@ -717,12 +974,17 @@ def modify_sale(
         EmptySaleItemsError: If ``items`` is empty.
         InvalidQuantityError: If any item quantity is not a positive int.
         QuantityAboveMaximumError: If any quantity exceeds the per-line cap.
+        InactiveClientForModificationError: If the target increases a line
+            or adds a Product while the Client is inactive (BR-024).
         InactiveProductForSaleError: If a new line, or an increase of an
             existing line, uses a deactivated Product.
         ProductAlreadyInSaleError: If a new ``product`` is already on the
             Sale.
         UnresolvablePriceError: If a new Product has no price for the
             Sale's Client (BR-006).
+        UnresolvablePriceForIncreaseError: If an existing line is increased
+            while its Product has no current price for the Client, even
+            though the line itself keeps its frozen price.
         InsufficientStockError: If an added or increased line exceeds the
             available stock of a controlled Product; the whole modification
             is rejected and the Sale keeps its previous content and version
@@ -743,18 +1005,20 @@ def modify_sale(
         existing_items = {
             item.pk: item for item in locked.items.select_related("product").all()
         }
-        existing_products = {item.product_id for item in existing_items.values()}
-        target_item_pks = {
-            entry["item"].pk for entry in items if entry["item"] is not None
-        }
+        # The whole target is classified and validated before the first
+        # write: a rejected correction/new-unit mix can never leave an
+        # earlier deletion or audit row behind (BR-024). The transaction
+        # below is still what makes the stock and version writes atomic.
+        plan = _plan_modification(locked, existing_items, items)
+        if not plan.has_changes:
+            return locked
+
         # The physical change each edited line implies, in the sign the
         # ledger records (positive = stock back on the shelf, negative =
         # stock leaving, FR-038). Lines nobody edited never land here, so
         # they cannot invent a movement.
         stock_changes: list[tuple[Product, int]] = []
-        changed = False
-        for item_pk in set(existing_items) - target_item_pks:
-            removed_item = existing_items[item_pk]
+        for removed_item in plan.removals:
             log_action(
                 user=actor,
                 action=AuditLog.Action.SALE_MODIFIED,
@@ -766,74 +1030,58 @@ def modify_sale(
             )
             removed_item.delete()
             stock_changes.append((removed_item.product, removed_item.quantity))
-            changed = True
 
         new_total = 0
-        for entry in items:
-            if entry["item"] is not None:
-                item = existing_items[entry["item"].pk]
-                quantity = entry["quantity"]
-                if item.quantity != quantity:
-                    if not item.product.is_active and quantity > item.quantity:
-                        raise InactiveProductForSaleError(item.product.name)
-                    old_quantity = item.quantity
-                    item.quantity = quantity
-                    item.subtotal = item.unit_price * quantity
-                    item.save(update_fields=["quantity", "subtotal"])
-                    changed = True
-                    stock_changes.append((item.product, old_quantity - quantity))
-                    log_action(
-                        user=actor,
-                        action=AuditLog.Action.SALE_MODIFIED,
-                        entity_type=SALE_ENTITY_TYPE,
-                        entity_id=sale.pk,
-                        field=f"item.{item.product_id}.quantity",
-                        old_value=old_quantity,
-                        new_value=quantity,
-                    )
-                new_total += item.subtotal
-            else:
-                product = entry["product"]
-                assert product is not None
-                if not product.is_active:
-                    raise InactiveProductForSaleError(product.name)
-                if product.pk in existing_products:
-                    raise ProductAlreadyInSaleError(product.name)
-                quantity = entry["quantity"]
-                unit_price = resolve_price(locked.client, product)
-                subtotal = unit_price * quantity
-                new_total += subtotal
-                SaleItem.objects.create(
-                    sale=locked,
-                    product=product,
-                    quantity=quantity,
-                    unit_price=unit_price,
-                    subtotal=subtotal,
-                    **_product_snapshot(product),
-                )
-                changed = True
-                stock_changes.append((product, -quantity))
+        for change in plan.existing:
+            item = change.item
+            quantity = change.quantity
+            if item.quantity != quantity:
+                old_quantity = item.quantity
+                item.quantity = quantity
+                item.subtotal = item.unit_price * quantity
+                item.save(update_fields=["quantity", "subtotal"])
+                stock_changes.append((item.product, old_quantity - quantity))
                 log_action(
                     user=actor,
                     action=AuditLog.Action.SALE_MODIFIED,
                     entity_type=SALE_ENTITY_TYPE,
                     entity_id=sale.pk,
-                    field=f"item.{product.pk}.quantity",
-                    old_value=None,
+                    field=f"item.{item.product_id}.quantity",
+                    old_value=old_quantity,
                     new_value=quantity,
                 )
-                log_action(
-                    user=actor,
-                    action=AuditLog.Action.SALE_MODIFIED,
-                    entity_type=SALE_ENTITY_TYPE,
-                    entity_id=sale.pk,
-                    field=f"item.{product.pk}.unit_price",
-                    old_value=None,
-                    new_value=unit_price,
-                )
+            new_total += item.subtotal
 
-        if not changed:
-            return locked
+        for addition in plan.additions:
+            subtotal = addition.unit_price * addition.quantity
+            new_total += subtotal
+            SaleItem.objects.create(
+                sale=locked,
+                product=addition.product,
+                quantity=addition.quantity,
+                unit_price=addition.unit_price,
+                subtotal=subtotal,
+                **_product_snapshot(addition.product),
+            )
+            stock_changes.append((addition.product, -addition.quantity))
+            log_action(
+                user=actor,
+                action=AuditLog.Action.SALE_MODIFIED,
+                entity_type=SALE_ENTITY_TYPE,
+                entity_id=sale.pk,
+                field=f"item.{addition.product.pk}.quantity",
+                old_value=None,
+                new_value=addition.quantity,
+            )
+            log_action(
+                user=actor,
+                action=AuditLog.Action.SALE_MODIFIED,
+                entity_type=SALE_ENTITY_TYPE,
+                entity_id=sale.pk,
+                field=f"item.{addition.product.pk}.unit_price",
+                old_value=None,
+                new_value=addition.unit_price,
+            )
 
         # Stock joins this very transaction (ADR 0016). The Sale row is
         # already locked above, so the StockLevel locks follow the global

@@ -712,6 +712,29 @@ def listing_for_client(
     return [(product, price_by_id[product.pk]) for product in queryset]
 
 
+def resolved_prices_for_client(client: Client) -> dict[uuid.UUID, int]:
+    """Return every Product's resolved price for ``client`` in one read.
+
+    Screens and services that must judge several Products at once (the sale
+    modification's per-line editability, for instance) need the same
+    client-list-then-default-list rule as ``resolve_price`` but cannot afford
+    two queries per line. This exposes the whole mapping that
+    ``listing_for_client`` already builds, so the rule stays in one place and
+    a batch caller pays a fixed cost instead of an N+1.
+
+    The map includes Products whose commercial row is inactive; callers that
+    care must check ``Product.is_active`` themselves. A Product absent from
+    the map has no resolvable price (BR-006).
+
+    Args:
+        client: The Client whose list prices the Products.
+
+    Returns:
+        A mapping of Product id to price in whole COP.
+    """
+    return _resolved_prices_for_client(client)
+
+
 def resolve_price_or_none(client: Client, product: Product) -> int | None:
     """Return the price ``product`` carries for ``client``, or None.
 

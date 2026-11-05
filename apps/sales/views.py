@@ -60,6 +60,7 @@ from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     EmptySaleItemsError,
     InactiveClientError,
+    InactiveClientForModificationError,
     InactiveProductForSaleError,
     InvalidCancellationReasonError,
     InvalidQuantityError,
@@ -68,6 +69,7 @@ from apps.sales.exceptions import (
     SaleNotOwnedByVendorError,
     SaleOperationNotPermittedError,
     SaleVersionConflictError,
+    UnresolvablePriceForIncreaseError,
 )
 from apps.sales.exporting import (
     EXPORT_CONTENT_TYPES,
@@ -86,11 +88,13 @@ from apps.sales.forms import (
 from apps.sales.models import MAX_ITEM_QUANTITY, Sale
 from apps.sales.services import (
     SALE_ENTITY_TYPE,
+    IncreaseBlockReason,
     SaleItemInput,
     SaleItemUpdate,
     addable_products_for_sale,
     cancel_sale,
     current_price_for,
+    modification_editability,
     modify_sale,
     register_sale,
     require_active_client,
@@ -235,6 +239,58 @@ SALE_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
     ("", "Todas"),
     *((status.value, status.label) for status in Sale.Status),  # pyright: ignore[reportAssignmentType]
 )
+
+#: What the modify screen tells the Vendor about a line it cannot increase.
+#: Each sentence names the reason; the corrections that remain are appended
+#: by ``_increase_block_message`` because removing the last line is rejected
+#: by the "at least one product" rule. The classification is the service's
+#: (``modification_editability``); this mapping only translates it.
+INCREASE_BLOCK_REASONS: dict[IncreaseBlockReason, str] = {
+    "client_inactive": "No puedes aumentar: el cliente está inactivo.",
+    "product_inactive": "No puedes aumentar: el producto está inactivo.",
+    "price_unavailable": (
+        "No puedes aumentar: no tiene precio vigente para este cliente."
+    ),
+}
+
+
+def _increase_block_message(
+    reason: IncreaseBlockReason,
+    *,
+    can_remove: bool,
+) -> str:
+    """Compose the line-level explanation for a non-increasable line.
+
+    A Sale must always keep at least one line, so the screen must not offer
+    removal on its only line. ``can_remove`` is true only when another line
+    survives; otherwise the correction sentence names keeping and reducing.
+    """
+    corrections = (
+        "Puedes mantener, reducir o quitar esta línea."
+        if can_remove
+        else (
+            "Puedes mantener o reducir esta línea; la venta debe conservar "
+            "al menos un producto."
+        )
+    )
+    return f"{INCREASE_BLOCK_REASONS[reason]} {corrections}"
+
+
+def _inactive_client_modification_message(*, can_remove: bool) -> str:
+    """Compose the whole-screen consequence of an inactive Client (BR-024).
+
+    Stated once, while each line still says why it cannot grow. The removal
+    clause follows the same "at least one product" rule as the line messages.
+    """
+    corrections = (
+        "Solo puedes mantener, reducir o quitar las líneas existentes;"
+        if can_remove
+        else "Solo puedes mantener o reducir la línea existente;"
+    )
+    return (
+        f"El cliente está inactivo. {corrections} no puedes aumentar "
+        "cantidades ni agregar productos."
+    )
 
 
 def _shell_context(
@@ -2214,11 +2270,17 @@ class VendorModifySaleView(View):
             messages.error(request, str(exc))
             return redirect("sales:detail", pk=sale.pk)
         except (
+            InactiveClientForModificationError,
             InactiveProductForSaleError,
             ProductAlreadyInSaleError,
             InsufficientStockError,
             QuantityAboveMaximumError,
         ) as exc:
+            messages.error(request, str(exc))
+            return self._render_invalid(request, sale, form)
+        except UnresolvablePriceForIncreaseError as exc:
+            # The message already names the line, the reason and the
+            # corrections that remain, so it is shown verbatim.
             messages.error(request, str(exc))
             return self._render_invalid(request, sale, form)
         except UnresolvablePriceError as exc:
@@ -2274,25 +2336,53 @@ class VendorModifySaleView(View):
         search: str,
         request: HttpRequest | None = None,
     ) -> dict[str, Any]:
-        """Build the shared context for the modify page renders."""
-        ctx: dict[str, Any] = {
-            "sale": sale,
-            "form": form,
-            "version_field": form["version"],
-            "existing_rows": [
+        """Build the shared context for the modify page renders.
+
+        The editable state comes from ``modification_editability`` - the same
+        BR-024 classification ``modify_sale`` enforces - so the screen never
+        re-derives "can this line grow?" from the Product and PriceList. A
+        blocked line's quantity widget gets the current quantity as its
+        ``max`` (browser guidance only; the service remains the authority)
+        and the sentence that names the reason and the allowed corrections.
+        """
+        editability = modification_editability(sale)
+        blocks = {state.item.pk: state.increase_block for state in editability.lines}
+        can_remove = len(form.existing_items) > 1
+        existing_rows = []
+        for item in form.existing_items:
+            block = blocks.get(item.pk)
+            quantity_field = form[f"item_qty_{item.pk}"]
+            max_quantity = item.quantity if block is not None else MAX_ITEM_QUANTITY
+            quantity_field.field.widget.attrs["max"] = str(max_quantity)
+            existing_rows.append(
                 {
                     "item": item,
-                    "field": form[f"item_qty_{item.pk}"],
+                    "field": quantity_field,
                     "field_name": f"item_qty_{item.pk}",
                     "remove_field": form[f"remove_item_{item.pk}"],
                     "remove_field_name": f"remove_item_{item.pk}",
                     "is_removed": form.is_removed(item),
+                    "increase_block_message": (
+                        _increase_block_message(block, can_remove=can_remove)
+                        if block is not None
+                        else None
+                    ),
                 }
-                for item in form.existing_items
-            ],
+            )
+        ctx: dict[str, Any] = {
+            "sale": sale,
+            "form": form,
+            "version_field": form["version"],
+            "existing_rows": existing_rows,
             "added_rows": added_rows,
             "available_products": available_products,
             "search": search,
+            "client_can_add_products": editability.client_is_active,
+            "inactive_client_message": (
+                None
+                if editability.client_is_active
+                else _inactive_client_modification_message(can_remove=can_remove)
+            ),
         }
         if request is not None:
             ctx.update(_shell_context(request, "sales:my_sales", "Modificar venta"))
