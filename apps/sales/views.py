@@ -119,15 +119,19 @@ from apps.sales.models import (
     SaleItem,
 )
 from apps.sales.modification_conflict import (
+    MODIFICATION_FORM_STRUCTURE_FIELD,
     REAPPLY_CONFLICT_FIELD,
     ModificationConflict,
     ModificationConflictAddition,
     ModificationConflictError,
     ModificationConflictLine,
+    ModificationFormStructureError,
     conflict_form_data,
     modification_conflict_is_expired,
     parse_modification_conflict,
+    parse_modification_form_structure,
     serialize_modification_conflict,
+    sign_modification_form_structure,
     structure_is_compatible,
 )
 from apps.sales.services import (
@@ -226,6 +230,10 @@ MODIFICATION_CONFLICT_CANCELLED_MESSAGE = (
 MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE = (
     "La estructura de líneas de la venta cambió y tu intento ya no encaja en "
     "el estado actual."
+)
+MODIFICATION_CONFLICT_NEW_LINE_MESSAGE = (
+    "La venta recibió una línea nueva después de que preparaste el intento. "
+    "Tu intento se conserva, pero no se precarga para no mezclar estados."
 )
 MODIFICATION_CONFLICT_MISSING_PRODUCT_MESSAGE = (
     "Uno de los productos que agregaste ya no está disponible, así que el "
@@ -743,6 +751,31 @@ def _load_modification_conflict(
     return conflict
 
 
+def _persist_modification_conflict(
+    request: HttpRequest,
+    sale: Sale,
+    *,
+    submitted_version: int,
+    lines: list[ModificationConflictLine],
+    added: list[ModificationConflictAddition],
+    now: datetime | None = None,
+) -> ModificationConflict:
+    """Persist a target state as the session's one live attempt."""
+    conflict = ModificationConflict(
+        sale_id=sale.pk,
+        owner_id=cast(User, request.user).pk,
+        submitted_version=submitted_version,
+        stored_at=now if now is not None else timezone.now(),
+        lines=tuple(lines),
+        added=tuple(added),
+    )
+    request.session[SESSION_MODIFICATION_CONFLICT_KEY] = (
+        serialize_modification_conflict(conflict)
+    )
+    request.session.modified = True
+    return conflict
+
+
 def _store_modification_conflict(
     request: HttpRequest,
     sale: Sale,
@@ -775,19 +808,147 @@ def _store_modification_conflict(
         )
         for entry in form.cleaned_data["added_products"]
     ]
-    conflict = ModificationConflict(
-        sale_id=sale.pk,
-        owner_id=cast(User, request.user).pk,
+    return _persist_modification_conflict(
+        request,
+        sale,
         submitted_version=form.cleaned_data["version"],
-        stored_at=now if now is not None else timezone.now(),
-        lines=tuple(lines),
-        added=tuple(added),
+        lines=lines,
+        added=added,
+        now=now,
     )
-    request.session[SESSION_MODIFICATION_CONFLICT_KEY] = (
-        serialize_modification_conflict(conflict)
+
+
+def _signed_form_structure(
+    sale: Sale,
+    form: ModifySaleForm,
+    user: User,
+) -> str:
+    """Sign the lines and hidden version this exact render is showing.
+
+    The token is regenerated on every render, including the re-render after a
+    rejected POST. That is what keeps it describing what the Vendor saw rather
+    than an older structure that is no longer on screen.
+    """
+    raw_version = form["version"].value()
+    try:
+        version = int(raw_version)
+    except (TypeError, ValueError):
+        return ""
+    if version < 1 or not form.existing_items:
+        return ""
+    return sign_modification_form_structure(
+        sale_id=sale.pk,
+        owner_id=user.pk,
+        version=version,
+        item_ids=[item.pk for item in form.existing_items],
     )
-    request.session.modified = True
-    return conflict
+
+
+def _submitted_line_quantity(raw: object) -> int | None:
+    """Parse a submitted quantity for a rendered line that no longer exists.
+
+    Current lines are validated by their own form field. This helper covers the
+    one remaining gap: a line the signed render proves was on screen but that
+    the other edit has since deleted, so the bound form no longer declares its
+    field. Its submitted value still has to prove the form was complete.
+    """
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if 1 <= value <= MAX_ITEM_QUANTITY else None
+
+
+def _store_stale_structure_conflict(
+    request: HttpRequest,
+    sale: Sale,
+    form: ModifySaleForm,
+    *,
+    now: datetime | None = None,
+) -> ModificationConflict | None:
+    """Keep an invalid stale submission only when the render proves why it failed.
+
+    This is the narrow bridge between a form that cannot pass validation and the
+    Modification Conflict Attempt. It never guesses a target: the signed token
+    must prove which SaleItems were on screen, every rendered field must have
+    arrived with a valid quantity, and the only form errors may be the required
+    fields of lines that appeared after that render. Anything else - no token,
+    a tampered token, a missing rendered field, an empty or invalid value, a
+    non-field error - returns ``None`` so the caller keeps the ordinary inline
+    error path and no attempt is created.
+    """
+    if not form.errors:
+        return None
+    submitted_version = form.cleaned_data.get("version")
+    if not isinstance(submitted_version, int) or submitted_version == sale.version:
+        return None
+    try:
+        structure = parse_modification_form_structure(
+            form.data.get(MODIFICATION_FORM_STRUCTURE_FIELD)
+        )
+    except ModificationFormStructureError:
+        return None
+    user = cast(User, request.user)
+    if structure.sale_id != sale.pk or structure.owner_id != user.pk:
+        return None
+    if structure.version != submitted_version:
+        return None
+
+    current_items = form.existing_items
+    current_by_id = {item.pk: item for item in current_items}
+    added_item_ids = set(current_by_id) - structure.item_ids
+    if not added_item_ids:
+        return None
+    expected_errors = {
+        f"{ITEM_QUANTITY_FIELD_PREFIX}{item_id}" for item_id in added_item_ids
+    }
+    if set(form.errors) != expected_errors:
+        return None
+
+    for item_id in structure.item_ids:
+        field_name = f"{ITEM_QUANTITY_FIELD_PREFIX}{item_id}"
+        if field_name not in form.data:
+            return None
+        if item_id in current_by_id:
+            if not isinstance(form.cleaned_data.get(field_name), int):
+                return None
+        elif _submitted_line_quantity(form.data.get(field_name)) is None:
+            return None
+
+    for item_id in added_item_ids:
+        if f"{ITEM_QUANTITY_FIELD_PREFIX}{item_id}" in form.data:
+            return None
+
+    lines = [
+        ModificationConflictLine(
+            item_id=item.pk,
+            product_id=item.product_id,
+            quantity=form.cleaned_data[f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"],
+            removed=form.is_removed(item),
+        )
+        for item in current_items
+        if item.pk in structure.item_ids
+    ]
+    added = [
+        ModificationConflictAddition(
+            product_id=entry["product_pk"],
+            quantity=entry["quantity"],
+            price=entry["price"],
+        )
+        for entry in form.cleaned_data.get("added_products", [])
+    ]
+    if not lines and not added:
+        return None
+    return _persist_modification_conflict(
+        request,
+        sale,
+        submitted_version=submitted_version,
+        lines=lines,
+        added=added,
+        now=now,
+    )
 
 
 def _clear_modification_conflict(
@@ -3299,6 +3460,12 @@ def _modify_context(
         "target_total": _target_total_for(form, added_rows),
         "conflict_notice": conflict_notice,
         "reapply_conflict_field": REAPPLY_CONFLICT_FIELD,
+        "structure_field": MODIFICATION_FORM_STRUCTURE_FIELD,
+        "structure_token": _signed_form_structure(
+            sale,
+            form,
+            cast(User, request.user),
+        ),
     }
     page_title = (
         "Reaplicar intento"
@@ -3369,22 +3536,29 @@ class VendorModifySaleView(View):
         lines never participate: they keep their frozen ``unit_price``.
         """
         sale = _load_sale_for_actor(request, pk)
+        form = ModifySaleForm(sale, request.POST)
         if sale.status == Sale.Status.CANCELLED:
             # A tab opened before the cancellation can still submit a complete
             # target. It is not applicable, but it is still the Vendor's work:
             # keep it for the review when the shape is valid, so the screen can
             # show the cancelled Sale and the attempt and withhold the prefill.
-            cancelled_form = ModifySaleForm(sale, request.POST)
-            if cancelled_form.is_valid():
-                _store_modification_conflict(request, sale, cancelled_form)
+            if form.is_valid():
+                _store_modification_conflict(request, sale, form)
+                return redirect("sales:modify_conflict", pk=sale.pk)
+            # An invalid form can still prove a structural conflict: the signed
+            # render token shows that a line appeared after the form was drawn.
+            # It is kept for review too; the cancelled status still withholds
+            # every reapply path.
+            if _store_stale_structure_conflict(request, sale, form) is not None:
                 return redirect("sales:modify_conflict", pk=sale.pk)
             messages.error(
                 request,
                 "Una venta cancelada es de solo lectura y no puede modificarse.",
             )
             return redirect("sales:detail", pk=sale.pk)
-        form = ModifySaleForm(sale, request.POST)
         if not form.is_valid():
+            if _store_stale_structure_conflict(request, sale, form) is not None:
+                return redirect("sales:modify_conflict", pk=sale.pk)
             return self._render_invalid(request, sale, form)
         added = form.cleaned_data["added_products"]
         products = _added_products_for(added)
@@ -3557,6 +3731,8 @@ def _reapply_blocked_reason(
         return MODIFICATION_CONFLICT_CANCELLED_MESSAGE
     if any(addition.product_id not in products for addition in conflict.added):
         return MODIFICATION_CONFLICT_MISSING_PRODUCT_MESSAGE
+    if any(item.pk not in conflict.item_ids for item in current_items):
+        return MODIFICATION_CONFLICT_NEW_LINE_MESSAGE
     if not structure_is_compatible(
         conflict,
         current_item_ids={item.pk for item in current_items},

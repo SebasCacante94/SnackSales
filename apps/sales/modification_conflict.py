@@ -22,6 +22,13 @@ merge the version guard exists to prevent. In that case the screen still shows
 the attempt, but offers no prefill. Sales whose status is cancelled are also
 never prefilled.
 
+An attempt recovered from a form that failed validation is narrower. A signed
+form-structure token proves which SaleItems that render actually showed, and
+the attempt is kept only when every rendered field arrived with a valid
+quantity and the only errors are the required fields of lines that appeared
+afterwards. The new lines are never assigned a quantity; the compatibility
+rule above then keeps such an attempt review-only while they exist.
+
 The payload is stored in the session, which is server-controlled but can carry
 an older shape after a deployment; the parser therefore validates every field
 defensively, like the local Sale Cart recovery copy.
@@ -34,6 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.core import signing
 from django.utils import timezone
 
 from apps.sales.forms import (
@@ -51,6 +59,19 @@ MODIFICATION_CONFLICT_LIFETIME = timedelta(minutes=30)
 
 #: Payload version. A future shape is never guessed at.
 MODIFICATION_CONFLICT_SCHEMA_VERSION = 1
+
+#: Hidden field carrying the signed structure of the modify form's last render.
+#: It is evidence of which SaleItems were on screen, never an authorization to
+#: write: a valid token can only turn an invalid stale submission into session
+#: form state, and the service still revalidates every rule on any save.
+MODIFICATION_FORM_STRUCTURE_FIELD = "modification_structure"
+
+#: Salt namespacing the form-structure signature. A token minted for another
+#: purpose cannot be replayed here even though both use ``SECRET_KEY``.
+MODIFICATION_FORM_STRUCTURE_SALT = "sales.modification-form-structure"
+
+#: Payload version of the signed form-structure token.
+MODIFICATION_FORM_STRUCTURE_SCHEMA_VERSION = 1
 
 #: A quantity follows the sold line's own 1..999 rule (BR-022).
 MIN_LINE_QUANTITY = 1
@@ -71,6 +92,33 @@ REAPPLY_CONFLICT_FIELD = "reapply_conflict"
 
 class ModificationConflictError(ValueError):
     """The session payload is not a structurally valid Modification Conflict."""
+
+
+class ModificationFormStructureError(ValueError):
+    """The signed form-structure token is missing, malformed or not ours."""
+
+
+@dataclass(frozen=True, slots=True)
+class ModificationFormStructure:
+    """The SaleItems a modify-form render actually put on screen.
+
+    Attributes:
+        sale_id: The Sale whose modify screen was rendered.
+        owner_id: The User who received that render. It is not a second
+            authorization check; it keeps a token from one session from being
+            presented by another.
+        version: The value of the form's hidden ``version`` field at that
+            render. It is not necessarily the Sale's current version: after a
+            rejected POST the re-render keeps the submitted version while
+            showing the current lines.
+        item_ids: Every SaleItem for which that render declared a quantity
+            field. A line absent here cannot have had a field in the form.
+    """
+
+    sale_id: uuid.UUID
+    owner_id: uuid.UUID
+    version: int
+    item_ids: frozenset[uuid.UUID]
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +236,87 @@ def structure_is_compatible(
         not line.removed for line in conflict.lines if line.item_id in current_item_ids
     )
     return kept or bool(conflict.added)
+
+
+def sign_modification_form_structure(
+    *,
+    sale_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    version: int,
+    item_ids: list[uuid.UUID],
+) -> str:
+    """Sign the exact structure a modify-form render put on screen.
+
+    The token is minted from the rendered fields, not from a later query, so
+    it proves the set of SaleItems the Vendor could have seen. It carries no
+    quantities: the submitted values are validated against the POST, never
+    reconstructed from this evidence.
+    """
+    payload: dict[str, Any] = {
+        "schema_version": MODIFICATION_FORM_STRUCTURE_SCHEMA_VERSION,
+        "sale_id": str(sale_id),
+        "owner_id": str(owner_id),
+        "version": version,
+        "item_ids": [str(item_id) for item_id in item_ids],
+    }
+    return signing.dumps(
+        payload,
+        salt=MODIFICATION_FORM_STRUCTURE_SALT,
+        compress=True,
+    )
+
+
+def parse_modification_form_structure(token: object) -> ModificationFormStructure:
+    """Validate a signed form-structure token and rebuild the render evidence.
+
+    Every failure is a :class:`ModificationFormStructureError`: the caller
+    treats it as "this POST cannot prove what the form showed" and falls back
+    to the ordinary inline-error path. No token is ever trusted for anything
+    beyond the item ids of the render it describes.
+    """
+    if not isinstance(token, str) or not token:
+        raise ModificationFormStructureError("Falta la estructura del formulario.")
+    try:
+        raw = signing.loads(token, salt=MODIFICATION_FORM_STRUCTURE_SALT)
+    except (signing.BadSignature, ValueError, TypeError):
+        raise ModificationFormStructureError(
+            "La estructura del formulario no es válida."
+        ) from None
+    if not isinstance(raw, dict):
+        raise ModificationFormStructureError(
+            "La estructura del formulario no tiene la forma esperada."
+        )
+    if raw.get("schema_version") != MODIFICATION_FORM_STRUCTURE_SCHEMA_VERSION:
+        raise ModificationFormStructureError(
+            "La versión de la estructura del formulario no es compatible."
+        )
+
+    sale_id = _parse_uuid(raw.get("sale_id"), field="sale_id")
+    owner_id = _parse_uuid(raw.get("owner_id"), field="owner_id")
+    version = _parse_positive_int(raw.get("version"), field="version")
+    raw_item_ids = raw.get("item_ids")
+    if not isinstance(raw_item_ids, list) or not raw_item_ids:
+        raise ModificationFormStructureError(
+            "La estructura del formulario no tiene líneas."
+        )
+    if len(raw_item_ids) > MAX_CONFLICT_LINES:
+        raise ModificationFormStructureError(
+            "La estructura del formulario tiene demasiadas líneas."
+        )
+    item_ids: set[uuid.UUID] = set()
+    for raw_item_id in raw_item_ids:
+        item_id = _parse_uuid(raw_item_id, field="item_id")
+        if item_id in item_ids:
+            raise ModificationFormStructureError(
+                "La estructura del formulario repite una línea."
+            )
+        item_ids.add(item_id)
+    return ModificationFormStructure(
+        sale_id=sale_id,
+        owner_id=owner_id,
+        version=version,
+        item_ids=frozenset(item_ids),
+    )
 
 
 def conflict_form_data(

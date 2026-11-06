@@ -15,7 +15,9 @@ line structure no longer matches.
 
 from __future__ import annotations
 
+import html
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, cast
@@ -40,7 +42,11 @@ from apps.products.models import Product
 from apps.products.services import deactivate_product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale, SaleItem
-from apps.sales.modification_conflict import REAPPLY_CONFLICT_FIELD
+from apps.sales.modification_conflict import (
+    MODIFICATION_FORM_STRUCTURE_FIELD,
+    REAPPLY_CONFLICT_FIELD,
+    sign_modification_form_structure,
+)
 from apps.sales.services import (
     SaleItemUpdate,
     cancel_sale,
@@ -51,6 +57,7 @@ from apps.sales.tests.sale_setup import modify_payload
 from apps.sales.views import (
     MODIFICATION_CONFLICT_CANCELLED_MESSAGE,
     MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE,
+    MODIFICATION_CONFLICT_NEW_LINE_MESSAGE,
     SESSION_MODIFICATION_CONFLICT_KEY,
 )
 from tests.markup import confirm_trigger_count
@@ -61,10 +68,12 @@ pytestmark = pytest.mark.django_db
 FIRST_PRODUCT_NAME = "Papas Limón"
 SECOND_PRODUCT_NAME = "Chocorramo"
 NEW_PRODUCT_NAME = "Gaseosa Personal"
+CONCURRENT_PRODUCT_NAME = "Galletas de avena"
 
 FIRST_PRICE = 1500
 SECOND_PRICE = 2000
 NEW_PRICE = 2500
+CONCURRENT_PRICE = 1800
 
 #: The quantities the attempt and the other actor move around. They are
 #: deliberately different so a screen assertion can tell "current" from
@@ -72,6 +81,7 @@ NEW_PRICE = 2500
 STALE_FIRST_QUANTITY = 4
 OTHER_ACTOR_QUANTITY = 3
 NEW_LINE_QUANTITY = 3
+CONCURRENT_LINE_QUANTITY = 2
 
 
 @dataclass
@@ -221,6 +231,79 @@ def _reprice_new_line(setup: ConflictSetup, price: int) -> None:
     update_pricelist_item(item, product=setup.new_product, price=price)
 
 
+def _form_value(markup: str, name: str) -> str:
+    """Return the value of the named hidden or quantity input."""
+    match = re.search(rf'name="{re.escape(name)}"[^>]*value="([^"]*)"', markup)
+    assert match is not None, f"the rendered form has no field {name!r}"
+    return html.unescape(match.group(1))
+
+
+def _rendered_modify_payload(http: HttpClient, sale: Sale) -> dict[str, str]:
+    """Submit the exact structure the modify screen rendered for ``sale``.
+
+    The signed structure token is read from the real GET response, so the test
+    follows the same path a browser does instead of minting evidence itself.
+    """
+    response = http.get(reverse("sales:modify", args=[sale.pk]))
+    assert response.status_code == 200
+    markup = response.content.decode()
+    payload = {
+        "version": _form_value(markup, "version"),
+        MODIFICATION_FORM_STRUCTURE_FIELD: _form_value(
+            markup, MODIFICATION_FORM_STRUCTURE_FIELD
+        ),
+    }
+    for item in sale.items.all():
+        payload[f"item_qty_{item.pk}"] = _form_value(markup, f"item_qty_{item.pk}")
+    return payload
+
+
+def _priced_concurrent_product(setup: ConflictSetup) -> Product:
+    """Create and price one Product another actor can add to the Sale."""
+    product = cast(Product, ProductFactory(name=CONCURRENT_PRODUCT_NAME))
+    add_pricelist_item(setup.client_obj.price_list, product, CONCURRENT_PRICE)
+    return product
+
+
+def _add_line(
+    setup: ConflictSetup,
+    product: Product,
+    *,
+    quantity: int = CONCURRENT_LINE_QUANTITY,
+) -> Sale:
+    """Add ``product`` to the Sale as an Administrator, bumping its version."""
+    administrator = cast(User, AdministratorFactory())
+    fresh = Sale.objects.get(pk=setup.sale.pk)
+    items: list[SaleItemUpdate] = [
+        {"item": item, "quantity": item.quantity} for item in fresh.items.all()
+    ]
+    items.append({"item": None, "product": product, "quantity": quantity})
+    modified = modify_sale(
+        actor=administrator,
+        sale=fresh,
+        items=items,
+        expected_version=fresh.version,
+    )
+    setup.sale.refresh_from_db()
+    return modified
+
+
+def _stale_payload_with_new_line(
+    setup: ConflictSetup,
+) -> tuple[dict[str, str], Product]:
+    """Render the original form, then let another actor add a line.
+
+    The returned payload is exactly what the Vendor's open form would submit:
+    the signed structure of the render, the rendered line fields, and the
+    Vendor's own target changes. The concurrent line is added afterwards.
+    """
+    payload = _rendered_modify_payload(setup.http, setup.sale)
+    payload.update(setup.attempt_fields())
+    concurrent = _priced_concurrent_product(setup)
+    _add_line(setup, concurrent)
+    return payload, concurrent
+
+
 def _stored_attempt(setup: ConflictSetup) -> dict[str, Any]:
     """Return the raw session payload the conflict left behind."""
     return cast(dict[str, Any], setup.http.session[SESSION_MODIFICATION_CONFLICT_KEY])
@@ -325,6 +408,261 @@ class TestConflictKeepsTheAttempt:
         assert first.status_code == 200
         assert second.status_code == 200
         assert SESSION_MODIFICATION_CONFLICT_KEY in setup.http.session
+
+
+class TestStaleInvalidFormRecovery:
+    """Only a proven structural change turns an invalid stale form into an attempt."""
+
+    def test_modify_when_a_line_was_added_after_render_should_keep_a_partial_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload = _rendered_modify_payload(setup.http, setup.sale)
+        payload.update(setup.attempt_fields())
+        concurrent = _priced_concurrent_product(setup)
+        _add_line(setup, concurrent)
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 302
+        assert response.url == reverse("sales:modify_conflict", args=[setup.sale.pk])
+        attempt = _stored_attempt(setup)
+        assert attempt["submitted_version"] == 1
+        assert _line_by_item(attempt, setup.first_item)["quantity"] == (
+            STALE_FIRST_QUANTITY
+        )
+        assert _line_by_item(attempt, setup.second_item)["removed"] is True
+        current = setup.current
+        concurrent_item = current.items.get(product=concurrent)
+        assert str(concurrent_item.pk) not in {
+            line["item_id"] for line in attempt["lines"]
+        }
+        assert attempt["added"] == [
+            {
+                "product_id": str(setup.new_product.pk),
+                "quantity": NEW_LINE_QUANTITY,
+                "price": NEW_PRICE,
+            }
+        ]
+        assert current.version == 2
+        assert current.items.count() == 3
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED,
+            entity_id=current.pk,
+            user=setup.user,
+        ).exists()
+
+    def test_review_when_a_line_was_added_should_show_the_attempt_without_prefill(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        setup.post_modify(payload)
+
+        review = setup.review()
+        body = screen_markup(review)
+
+        assert review.status_code == 200
+        assert CONCURRENT_PRODUCT_NAME in body
+        assert f"{STALE_FIRST_QUANTITY} und." in body
+        assert MODIFICATION_CONFLICT_NEW_LINE_MESSAGE in body
+        assert MODIFICATION_CONFLICT_INCOMPATIBLE_MESSAGE not in body
+        assert "Reabrir formulario con mi intento" not in body
+        assert "Descartar intento" in body
+        assert confirm_trigger_count(review.content.decode()) == 1
+
+        reopen = setup.reopen()
+        assert reopen.status_code == 302
+        assert reopen.url == reverse(
+            "sales:modify_conflict",
+            args=[setup.sale.pk],
+        )
+        assert SESSION_MODIFICATION_CONFLICT_KEY in setup.http.session
+
+
+class TestStaleInvalidFormRejection:
+    """An incomplete, manipulated or ordinary invalid form never becomes an attempt."""
+
+    def test_modify_when_a_rendered_line_field_is_missing_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload.pop(f"item_qty_{setup.first_item.pk}")
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+        assert "obligatorio" in screen_markup(response).lower()
+
+    @pytest.mark.parametrize(
+        "invalid_value",
+        ["", "0", "1000", "no-es-un-numero"],
+    )
+    def test_modify_when_a_rendered_line_value_is_invalid_should_not_keep_an_attempt(
+        self,
+        invalid_value: str,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[f"item_qty_{setup.first_item.pk}"] = invalid_value
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_with_token_for_another_user_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[MODIFICATION_FORM_STRUCTURE_FIELD] = sign_modification_form_structure(
+            sale_id=setup.sale.pk,
+            owner_id=uuid.uuid4(),
+            version=1,
+            item_ids=[setup.first_item.pk, setup.second_item.pk],
+        )
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_when_an_added_line_is_invalid_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[f"new_qty_{setup.new_product.pk}"] = "0"
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_without_structure_token_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload = modify_payload(setup.sale, **setup.attempt_fields())
+        concurrent = _priced_concurrent_product(setup)
+        _add_line(setup, concurrent)
+        payload.pop(MODIFICATION_FORM_STRUCTURE_FIELD, None)
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_when_the_structure_token_is_tampered_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[MODIFICATION_FORM_STRUCTURE_FIELD] = (
+            f"{payload[MODIFICATION_FORM_STRUCTURE_FIELD]}x"
+        )
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_with_token_for_another_sale_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        other_sale = register_sale(
+            actor=setup.user,
+            client=setup.client_obj,
+            items=[{"product": setup.first_product, "quantity": 1}],
+        )
+        other_payload = _rendered_modify_payload(setup.http, other_sale)
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[MODIFICATION_FORM_STRUCTURE_FIELD] = other_payload[
+            MODIFICATION_FORM_STRUCTURE_FIELD
+        ]
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_modify_without_version_change_should_not_keep_an_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload = _rendered_modify_payload(setup.http, setup.sale)
+        payload[f"item_qty_{setup.first_item.pk}"] = "0"
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+    def test_rerender_after_an_invalid_post_should_sign_the_structure_it_shows(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        payload[f"item_qty_{setup.first_item.pk}"] = ""
+
+        rejected = setup.post_modify(payload)
+
+        assert rejected.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+        rerendered = screen_markup(rejected)
+        second_payload = {
+            "version": _form_value(rerendered, "version"),
+            MODIFICATION_FORM_STRUCTURE_FIELD: _form_value(
+                rerendered,
+                MODIFICATION_FORM_STRUCTURE_FIELD,
+            ),
+            f"item_qty_{setup.first_item.pk}": str(STALE_FIRST_QUANTITY),
+            f"item_qty_{setup.second_item.pk}": str(setup.second_item.quantity),
+            # The line added concurrently is deliberately omitted.
+        }
+
+        response = setup.post_modify(second_payload)
+
+        assert response.status_code == 400
+        assert SESSION_MODIFICATION_CONFLICT_KEY not in setup.http.session
+
+
+class TestCancelledStaleFormRecovery:
+    """A structural change before cancellation still preserves the attempt."""
+
+    def test_modify_when_a_line_was_added_before_cancellation_should_keep_the_attempt(
+        self,
+    ) -> None:
+        setup = _setup()
+        payload, _concurrent = _stale_payload_with_new_line(setup)
+        cancel_sale(
+            actor=setup.user,
+            sale=setup.current,
+            reason=Sale.CancellationReason.ERROR_AL_REGISTRAR,
+        )
+        setup.sale.refresh_from_db()
+
+        response = setup.post_modify(payload)
+
+        assert response.status_code == 302
+        assert response.url == reverse("sales:modify_conflict", args=[setup.sale.pk])
+        assert SESSION_MODIFICATION_CONFLICT_KEY in setup.http.session
+        review_body = screen_markup(setup.review())
+        assert MODIFICATION_CONFLICT_CANCELLED_MESSAGE in review_body
+        assert "Reabrir formulario con mi intento" not in review_body
+        sale = setup.current
+        assert sale.status == Sale.Status.CANCELLED
+        assert sale.version == 3
+        assert sale.items.count() == 3
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED,
+            entity_id=sale.pk,
+            user=setup.user,
+        ).exists()
 
 
 class TestExplicitReapply:

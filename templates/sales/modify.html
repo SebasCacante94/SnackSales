@@ -34,6 +34,8 @@
       {% csrf_token %}
       {# The version this screen read; modify_sale rejects a stale save. #}
       {{ version_field }}
+      {# Signed evidence of the lines this exact render showed; never a write grant. #}
+      <input type="hidden" name="{{ structure_field }}" value="{{ structure_token }}">
       {% if conflict_notice == 'reapply' %}
       {# Marks this save as the reviewed attempt, so even a no-op consumes it. #}
       <input type="hidden" name="{{ reapply_conflict_field }}" value="1">
