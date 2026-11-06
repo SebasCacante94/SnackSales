@@ -6,6 +6,10 @@ wording. Keeping the two error sentences and the three comparisons here means
 a change is made once: the forms still own their fields and attach the
 complaint to the field the user has to fix, but the judgement is this module's.
 
+The day boundaries those ranges compare against live in
+:mod:`core.local_day`, which services may import without pulling form
+machinery into their dependency graph.
+
 The rules are deliberately only about shape: a bound after today is impossible
 (a Sale, an audit event or a stock movement cannot exist in the future) and a
 range that runs backwards describes nothing. Empty bounds stay legitimate, so

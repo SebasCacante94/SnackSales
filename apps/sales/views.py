@@ -155,6 +155,7 @@ from apps.sales.services import (
     require_active_client,
     sale_cart_summary_for,
 )
+from core.local_day import local_day_end, local_day_start, local_day_window
 
 SALES_VIEW_OWN_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -3108,31 +3109,30 @@ def _parse_my_sales_state(request: HttpRequest) -> MySalesListState:
 def _my_sales_period_range(
     state: MySalesListState,
 ) -> tuple[datetime, datetime] | None:
-    """Return the inclusive/exclusive UTC range the period covers, or None.
+    """Return the inclusive/exclusive local range the period covers, or None.
 
-    Everything is computed on the local calendar date and converted through
-    the existing ``_date_to_datetime_lower`` / ``_date_to_datetime_upper``
-    helpers, so "Hoy" means today in ``America/Bogota`` and the boundaries
-    match the Administrator's date filter exactly. ``None`` means "no time
-    axis": either ``all`` or an explicit date (which wins over the period).
+    The edges come from :func:`core.local_day.local_day_window` for a single
+    day and :func:`core.local_day.local_day_start` for a multi-day range, so
+    "Hoy" means today in ``America/Bogota`` and the boundaries match the
+    Administrator's date filter exactly. ``None`` means "no time axis": either
+    ``all`` or an explicit date (which wins over the period).
     """
     if state.date:
-        target = date.fromisoformat(state.date)
-        return _date_to_datetime_lower(target), _date_to_datetime_upper(target)
+        return local_day_window(date.fromisoformat(state.date))
     today = timezone.localdate()
     if state.period == "today":
-        return _date_to_datetime_lower(today), _date_to_datetime_upper(today)
+        return local_day_window(today)
     if state.period == "week":
         monday = today - timedelta(days=today.weekday())
         sunday = monday + timedelta(days=6)
-        return _date_to_datetime_lower(monday), _date_to_datetime_upper(sunday)
+        return local_day_start(monday), local_day_start(sunday + timedelta(days=1))
     if state.period == "month":
         first = today.replace(day=1)
         if first.month == 12:
             following = first.replace(year=first.year + 1, month=1)
         else:
             following = first.replace(month=first.month + 1)
-        return _date_to_datetime_lower(first), _date_to_datetime_lower(following)
+        return local_day_start(first), local_day_start(following)
     return None
 
 
@@ -4024,27 +4024,6 @@ class VendorCancelSaleView(View):
         return redirect("sales:detail", pk=sale.pk)
 
 
-def _date_to_datetime_lower(d: date) -> datetime:
-    """Convert a date to a timezone-aware datetime at start of day (inclusive).
-
-    Uses the project's active timezone (America/Bogota) so the boundary
-    matches what the user expects when they pick a date in the filter.
-    """
-    return timezone.make_aware(
-        datetime(d.year, d.month, d.day),
-    )
-
-
-def _date_to_datetime_upper(d: date) -> datetime:
-    """Convert a date to a timezone-aware datetime one day after (exclusive).
-
-    The upper bound is exclusive so a simple ``>=`` / ``<`` pair covers the
-    full calendar day, allowing PostgreSQL to use a plain B-tree index on
-    the ``created_at`` column.
-    """
-    return _date_to_datetime_lower(d + timedelta(days=1))
-
-
 def _apply_filters(queryset: QuerySet[Sale], form: SalesFilterForm) -> QuerySet[Sale]:
     """Apply filter form fields to a Sale queryset.
 
@@ -4052,19 +4031,19 @@ def _apply_filters(queryset: QuerySet[Sale], form: SalesFilterForm) -> QuerySet[
     treated as "no filter" and leave the queryset unchanged for that
     dimension.
 
-    Date filters use timezone-aware datetime boundaries instead of
-    ``__date`` lookups so a normal B-tree index on ``created_at`` can
-    be used effectively.
+    Date filters use the shared half-open local-day edges
+    (:func:`core.local_day.local_day_start` / :func:`core.local_day.local_day_end`)
+    instead of ``__date`` lookups, so a normal B-tree index on ``created_at``
+    applies and the day edge is the same one the audit list and the inventory
+    ledger use and the Vendor's day summary must use.
     """
     cleaned = form.cleaned_data
     if cleaned.get("date_from"):
         queryset = queryset.filter(
-            created_at__gte=_date_to_datetime_lower(cleaned["date_from"]),
+            created_at__gte=local_day_start(cleaned["date_from"])
         )
     if cleaned.get("date_to"):
-        queryset = queryset.filter(
-            created_at__lt=_date_to_datetime_upper(cleaned["date_to"]),
-        )
+        queryset = queryset.filter(created_at__lt=local_day_end(cleaned["date_to"]))
     if cleaned.get("client"):
         queryset = queryset.filter(client=cleaned["client"])
     if cleaned.get("vendor"):

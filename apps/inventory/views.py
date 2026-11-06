@@ -159,6 +159,7 @@ from apps.inventory.services import (
     with_stock_state,
 )
 from apps.products.models import Product
+from core.local_day import local_day_end, local_day_start
 
 INVENTORY_STOCKS_PERMISSION = "inventory.view"
 STOCK_LIST_PAGE_SIZE = 25
@@ -1895,22 +1896,6 @@ def _parse_movement_date(raw: str) -> dt.date | None:
         return None
 
 
-def _movement_day_start(day: dt.date) -> dt.datetime:
-    """Return the timezone-aware first instant of ``day``.
-
-    The same bound the audit list uses, computed against the active business
-    time zone. A daytime movement outside the range is neither dropped nor
-    brought in by a timezone-boundary mixup, and the stored instant is only
-    compared, never rewritten.
-    """
-    return dt.datetime.combine(day, dt.time.min, tzinfo=timezone.get_current_timezone())
-
-
-def _movement_day_end(day: dt.date) -> dt.datetime:
-    """Return the excluded instant just past ``day``."""
-    return _movement_day_start(day + dt.timedelta(days=1))
-
-
 @dataclass(frozen=True, slots=True)
 class MovementListState:
     """The query-string state of a movement ledger request.
@@ -2058,9 +2043,9 @@ def _filtered_movements(
     if cleaned.get("kind"):
         query = query.filter(kind=cleaned["kind"])
     if cleaned.get("date_from"):
-        query = query.filter(created_at__gte=_movement_day_start(cleaned["date_from"]))
+        query = query.filter(created_at__gte=local_day_start(cleaned["date_from"]))
     if cleaned.get("date_to"):
-        query = query.filter(created_at__lt=_movement_day_end(cleaned["date_to"]))
+        query = query.filter(created_at__lt=local_day_end(cleaned["date_to"]))
     return query.order_by(*order)
 
 

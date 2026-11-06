@@ -1650,6 +1650,11 @@ analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
   aware `America/Bogota` midnights) and the receipt-year boundary test pins
   the 31 December / 1 January split, so a `TIME_ZONE` drift fails tests
   rather than passing silently. See `docs/ui-specs/dashboard-admin.md`.
+- *Shared day edge:* a date filter or day summary must not rebuild a local
+  midnight by hand. Use `core.local_day.local_day_start`,
+  `local_day_end` or `local_day_window`, the one half-open rule the sales
+  list/export, audit list, inventory ledger, dashboard windows and Vendor day
+  summary share.
 
 **Git branching/PR policy.**
 - *Problem:* no explicit team agreement yet, only the default trunk-based

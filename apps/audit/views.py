@@ -50,6 +50,7 @@ from apps.accounts.permissions import ViewDecorator, require_catalog_permission
 from apps.audit.forms import MODULE_ENTITY_TYPES, AuditFilterForm
 from apps.audit.models import AuditLog
 from apps.audit.presentation import build_rows
+from core.local_day import local_day_end, local_day_start
 
 AUDIT_LIST_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
@@ -225,16 +226,6 @@ def _is_uuid(raw: str) -> bool:
     return True
 
 
-def _day_start(day: dt.date) -> dt.datetime:
-    """Return the timezone-aware first instant of ``day``."""
-    return dt.datetime.combine(day, dt.time.min, tzinfo=timezone.get_current_timezone())
-
-
-def _day_end(day: dt.date) -> dt.datetime:
-    """Return the excluded instant just past ``day`` (ticket 02 edge rule)."""
-    return _day_start(day + dt.timedelta(days=1))
-
-
 def _actions_matching(token: str) -> list[str]:
     """Return the real action values whose value or label contains ``token``.
 
@@ -279,7 +270,8 @@ def _q_token(token: str) -> Q:
 def _filter_queryset(cleaned: dict[str, Any]) -> QuerySet[AuditLog]:
     """Apply the validated filters, one narrowing per non-empty dimension.
 
-    Bounds are computed with :func:`_day_start`/:func:`_day_end`, never
+    Bounds are computed with :func:`core.local_day.local_day_start` and
+    :func:`core.local_day.local_day_end`, never
     ``__date`` lookups, so the existing B-tree index on ``created_at``
     applies and a daytime event outside the range is neither dropped nor
     brought in by a timezone-boundary mixup. The stored instant is never
@@ -289,9 +281,9 @@ def _filter_queryset(cleaned: dict[str, Any]) -> QuerySet[AuditLog]:
     """
     query = AuditLog.objects.select_related("user")
     if cleaned.get("date_from"):
-        query = query.filter(created_at__gte=_day_start(cleaned["date_from"]))
+        query = query.filter(created_at__gte=local_day_start(cleaned["date_from"]))
     if cleaned.get("date_to"):
-        query = query.filter(created_at__lt=_day_end(cleaned["date_to"]))
+        query = query.filter(created_at__lt=local_day_end(cleaned["date_to"]))
     if cleaned.get("user"):
         query = query.filter(user=cleaned["user"])
     module = cleaned.get("module")

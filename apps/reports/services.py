@@ -63,7 +63,7 @@ another for the badge.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 
@@ -77,6 +77,7 @@ from apps.customers.models import Client
 from apps.inventory.services import ALERT_STOCK_STATES, StockState, with_stock_state
 from apps.products.models import Product
 from apps.sales.models import Sale
+from core.local_day import local_day_start
 
 #: The window a Dashboard URL without a usable ``?periodo`` renders: the
 #: selector's default, and where a stale or hand-edited value lands (US 19).
@@ -462,21 +463,9 @@ def resolve_period(raw: str | None) -> str:
     return DEFAULT_PERIOD
 
 
-def _local_midnight(day: date) -> datetime:
-    """Return aware midnight of ``day`` in the business time zone.
-
-    The business time zone is the *active* Django zone (module docstring):
-    every window bound built through this helper and the trend's
-    ``TruncDate`` grouping read that same zone, so the two can never
-    disagree - and the suite pins it to ``America/Bogota``. Resolve here,
-    never with a hard-coded zone string.
-    """
-    return timezone.make_aware(datetime.combine(day, time.min))
-
-
 def _window(day_from: date, day_to: date) -> TimeWindow:
     """Return the half-open ``[day_from 00:00, day_to 00:00)`` range."""
-    return TimeWindow(start=_local_midnight(day_from), end=_local_midnight(day_to))
+    return TimeWindow(start=local_day_start(day_from), end=local_day_start(day_to))
 
 
 def _previous_month_window(today: date) -> TimeWindow:
@@ -680,7 +669,7 @@ def trend_section(
             created_at__gte=windows.current.start,
             # The window ends after today: a bucket for a day that has not
             # happened would be a zero the business has not lived yet.
-            created_at__lt=_local_midnight(reference_day + timedelta(days=1)),
+            created_at__lt=local_day_start(reference_day + timedelta(days=1)),
         )
         .values(day=TruncDate("created_at", tzinfo=timezone.get_current_timezone()))
         .annotate(day_total=Sum("total", default=0))

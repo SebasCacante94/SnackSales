@@ -13,9 +13,9 @@ build on:
 * two rows of GET chips - period (Hoy / Esta semana / Este mes / Todas / Otra
   fecha) and status (Todas / Activas / Modificadas / Canceladas) - that
   combine instead of overwriting each other;
-* ``America/Bogota`` inclusive/exclusive day boundaries, reusing the module's
-  existing ``_date_to_datetime_lower`` / ``_date_to_datetime_upper`` rather
-  than a second timezone abstraction;
+* ``America/Bogota`` inclusive/exclusive day boundaries, reusing the shared
+  ``core.local_day.local_day_window`` rather than a second timezone
+  abstraction;
 * two visually distinct empty states, because "you have never sold anything"
   and "nothing matches what you just asked for" are different situations and
   only one of them wants a call to action.
