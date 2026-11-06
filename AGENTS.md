@@ -315,6 +315,13 @@ projections of the dashboard scope extension. What remains forbidden is
 `reports` becoming a query repository for other screens; those keep their
 owning app.)
 
+**Vendor Home (Inicio).** `DashboardView` renders `accounts/workspace.html` for
+the non-Administrator branch. The approved screen has three permission-filtered
+cards (Nueva venta, Mis ventas and Resumen de hoy); Cartera de clientes and
+Productos remain in the persistent sidebar/drawer. The approved personal day
+summary (`vendor_day_summary`) is a `sales` read gated by `sales.view_own`, not
+a `reports` aggregation. Specification: `docs/ui-specs/vendor-home.md`.
+
 Naming inside code (models, services, variables, templates, commit messages)
 follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
 `Vendor`, `Administrator`, never their Spanish equivalents in code**, even
@@ -829,10 +836,13 @@ For the custom (non-Admin) views, keep them disciplined:
 - **Deactivating a `User` does not invalidate already-issued sessions.**
   This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
   of Scope: "Session invalidation on user deactivation"), not an oversight
-  to fix silently - a `Vendor` mid-session can finish an in-progress sale
-  after being deactivated, and is only blocked on their next login attempt.
-  Do not add session-invalidation middleware without first confirming the
-  scope has changed.
+  to fix silently. The session remains authenticated, but the account is
+  inactive: `has_permission` returns `False`, so catalog-gated views and
+  services deny it, and it cannot authenticate again. In the current
+  implementation a deactivated Vendor cannot start or finish a Sale through
+  the HTTP views/services; it is blocked on the next gated request. Do not
+  add session-invalidation middleware without first confirming the scope
+  has changed.
 
 ---
 
@@ -1485,11 +1495,12 @@ floor, and nothing more.
   either way - the standalone CLI is a self-contained binary). Track
   switching this before the first real deploy as a checklist item, not
   something that resolves itself - see Section 21.
-- **Mobile-first for Vendor-facing screens** (sale registration, workspace,
-  cartera de clientes, product catalog): large touch targets, minimal
-  steps, usable one-handed where reasonable (`docs/PRD.md` Section 12).
-  All custom screens share the Application Shell; the sidebar complements
-  the landing pages, it does not replace them.
+- **Mobile-first for Vendor-facing screens** (sale registration, workspace/
+  Inicio, cartera de clientes, product catalog): large touch targets, minimal
+  steps, usable one-handed where reasonable (`docs/PRD.md` Section 12; Vendor
+  Home specification: `docs/ui-specs/vendor-home.md`). All custom screens share
+  the Application Shell; the sidebar complements the landing pages, it does not
+  replace them.
 - The `Receipt` template needs a `@media print` stylesheet in addition to
   its normal responsive layout, since it must render usably both on screen
   and via browser print (`docs/spec-mvp.md` user story 52).

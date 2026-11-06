@@ -19,8 +19,9 @@ rather than an architectural decision.
   the Application Shell (ADR 0006). Page title: "Panel de administración".
 - The page is a **role-aware hub**: an active member of the `Administrador`
   group gets this Dashboard; everyone else gets the Vendor workspace
-  (`accounts/workspace.html`). The technical superuser never reaches it - the
-  business-route middleware redirects `/panel/` to `/admin/` (ADR 0014).
+  (`accounts/workspace.html`; its own specification is
+  `docs/ui-specs/vendor-home.md`). The technical superuser never reaches it -
+  the business-route middleware redirects `/panel/` to `/admin/` (ADR 0014).
 - Opening the hub is a **role decision**; the data inside it follows
   **effective permissions** (see "Section authorization"). The sidebar
   "Dashboard" entry is role-gated (`NavItem.codename = None`) and survives any

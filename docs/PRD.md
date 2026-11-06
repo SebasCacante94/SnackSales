@@ -71,8 +71,9 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Generación de comprobante digital interno por cada venta (sin validez fiscal/DIAN).
 - Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
 - Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
-- Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas, entradas/mermas/ajustes manuales auditados, mínimo de existencias por producto y disponibilidad informativa para el Vendedor. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. Enmienda datada 2026-11: se aprueban el mínimo por producto y la clasificación centralizada de estados, y se registra la especificación de interfaz `docs/ui-specs/inventory-admin.md`, **pendiente de revisión final del responsable del producto**; la implementación de servicios, migraciones y pantallas requiere autorización expresa y separada.)*
+- Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas, entradas/mermas/ajustes manuales auditados, mínimo de existencias por producto y disponibilidad informativa para el Vendedor. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. Enmienda datada 2026-11: se aprueban el mínimo por producto y la clasificación centralizada de estados, y se registra la especificación de interfaz `docs/ui-specs/inventory-admin.md`, **pendiente de revisión final del responsable del producto**; los servicios, migraciones y pantallas fueron autorizados e implementados por tickets. Actualización datada 2026-11: la implementación está completada; la revisión final del responsable del producto sigue pendiente.)*
 - Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
+- Pantalla de inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy) y un resumen personal del día (cantidad y monto de ventas válidas; las canceladas no suman). *(Enmienda datada 2026-11; especificación en `docs/ui-specs/vendor-home.md`.)*
 
 ### Post-MVP
 
@@ -518,6 +519,7 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 - Confirmación clara antes de registrar la venta (evitar errores costosos de corregir en campo).
 - Tras confirmar, mostrar el comprobante generado de forma inmediata y accesible (sin necesidad de imprimir).
 - Pantalla de "mis ventas" simple, donde el vendedor pueda ver, editar o anular únicamente lo que él registró.
+- *(Enmienda datada 2026-11)* En su pantalla de inicio, el vendedor ve tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy) y un resumen compacto de sus ventas del día: cantidad de ventas válidas (Activas y Modificadas) y monto total vendido. Las ventas Canceladas no suman; se informan como nota complementaria cuando existen y corresponden a ventas creadas ese mismo día. No ve cifras del negocio ni de otros vendedores. Cartera de clientes y Productos siguen accesibles en la navegación persistente. Especificación: `docs/ui-specs/vendor-home.md`.
 - En el catálogo de venta, la disponibilidad de un producto con control activo se muestra como información («Disponible: N»; «Agotado» en 0): no reserva unidades y la validación definitiva ocurre al confirmar. Un producto sin control no muestra cifra.
 - No requiere pantallas de gestión de clientes, productos, precios o usuarios (fuera de su alcance de permisos).
 
@@ -729,6 +731,11 @@ Given un usuario con la cuenta desactivada por el administrador
 When intenta iniciar sesión con la contraseña incorrecta
 Then el sistema deniega el acceso con ese mismo mensaje genérico, sin distinguir el motivo del fallo
 
+# Pantalla de inicio del Vendedor (enmienda datada 2026-11)
+Given un vendedor autenticado en su pantalla de inicio
+When consulta el resumen de hoy
+Then ve la cantidad de ventas válidas (activas y modificadas) y el monto total vendido del día, sin incluir las canceladas; si existen ventas canceladas creadas ese mismo día, se informan como nota complementaria
+
 Given un administrador que modifica el precio de un producto en una lista
 When existe una venta previa ya registrada con ese producto
 Then el precio de la venta histórica no cambia (permanece el precio congelado al momento de la venta)
@@ -915,7 +922,7 @@ El MVP debe permitir que el negocio opere completamente su ciclo de venta digita
 - Administrador puede dar de alta usuarios, clientes, productos y listas de precios, y asignar precios y listas a clientes.
 - Vendedor puede iniciar sesión desde su celular, seleccionar un cliente, ver productos con el precio correcto ya resuelto, registrar una venta y obtener un comprobante digital.
 - Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
-- Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones, definir mínimos, consultar la disponibilidad y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11; pendiente de implementación.)*
+- Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones, definir mínimos, consultar la disponibilidad y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11; implementado; pendiente de revisión final del responsable del producto.)*
 - La interfaz es utilizable cómodamente tanto en celular como en escritorio.
 
 No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.

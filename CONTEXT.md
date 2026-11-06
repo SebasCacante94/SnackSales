@@ -190,11 +190,15 @@ _Avoid_: item de navegación, entrada de menú
 
 **Dashboard**:
 Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y el URL name (`accounts:dashboard`) son únicos para todos los Users de negocio; el contenido divide en Dashboard (membresía del Group `Administrador`) y Workspace (el resto). El Superusuario técnico no usa este hub: se despacha a `/admin/` (ADR 0014). El acceso al hub - incluida la entrada «Dashboard» de la sidebar - es una decisión de rol, no de permiso: un Vendor con un permiso adicional nunca ve métricas agregadas, y un Administrador sin `sales.view_all` conserva el acceso al Dashboard. Dentro del Dashboard, cada sección de datos obedece a los permisos efectivos: sin el permiso correspondiente la sección no se calcula ni se muestra. Se implementa en `apps/accounts/navigation.py` + `views.py`; la agregación de métricas vive en `apps/reports/services.py`.
-_Avoid_: home, inicio, home del admin
+_Avoid_: home, home del admin; «Inicio» es la etiqueta del Workspace del Vendedor, no del Dashboard
 
 **Workspace**:
-Página post-login del Vendor (`/panel/`). Lista de acciones operativas (Nueva venta, Mis ventas, Cartera de clientes, Productos) resuelta por permisos efectivos del catálogo. Un User sin permisos ve un mensaje de cuenta sin permisos. Se mantiene como landing page con tarjetas de acceso rápido; la sidebar complementa la navegación, no la reemplaza.
-_Avoid_: escritorio del vendedor, home del vendedor
+Página post-login de la rama no-Administrador (`/panel/`, `accounts:dashboard`), etiquetada «Inicio» en la interfaz. Muestra tres accesos principales resueltos por permisos efectivos: Nueva venta (`sales.create`), Mis ventas (`sales.view_own`) y Resumen de hoy (`sales.view_own`), más un saludo con el nombre completo. Cartera de clientes y Productos siguen en la navegación persistente (sidebar en escritorio, drawer en móvil). Un User sin permisos ve un mensaje de cuenta sin permisos; una cuenta inactiva con sesión ve un mensaje específico. Se mantiene como landing page; la sidebar complementa la navegación, no la reemplaza.
+_Avoid_: home, escritorio del vendedor; «Inicio» es la etiqueta visible, no un término de dominio
+
+**Resumen personal del día**:
+Indicador compacto de la pantalla de Inicio del Vendedor. Muestra la cantidad de ventas válidas del día (Activas y Modificadas, por `created_at` en `America/Bogota`) y el monto total vendido. Las ventas Canceladas creadas ese mismo día no suman; se informan como nota complementaria cuando existen. Es estrictamente personal: no es un reporte, un dashboard ni una métrica del negocio, y no incluye clientes distintos, productos vendidos, promedios, comparaciones, rankings ni datos de otros vendedores.
+_Avoid_: dashboard del vendedor, métricas del vendedor, resumen de ventas del negocio
 
 **Período del dashboard**:
 Ventana temporal que selecciona el Administrator en el Dashboard: `hoy`, `últimos 7 días` o `este mes` (predeterminado). Solo las métricas de ventas responden al período; los conteos de Clients y Products activos son instantáneos. Todos los intervalos son semiabiertos (inicio incluido, fin excluido) en la zona horaria del negocio (`America/Bogota`, que es la zona activa de Django: se declara una sola vez en `settings.TIME_ZONE` y el código usa las utilidades locales de Django, sin fijar la zona a mano), y cada período se compara con su período anterior equivalente (día calendario anterior, 7 días inmediatamente anteriores, o los días equivalentes del mes anterior según el día del mes).

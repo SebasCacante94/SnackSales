@@ -19,10 +19,10 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 
 SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
 
-- **Administración**: gestión de clientes, productos, listas de precios y usuarios en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009) + consulta de auditoría read-only en el shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014).
+- **Administración**: gestión de clientes, productos, listas de precios, usuarios y existencias en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009, ADR 0016) + consulta de auditoría read-only en el shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014).
 - **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
 
-El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN), ni gestión de inventario/stock, ni modo offline.
+El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN) ni modo offline. El control de existencias central por producto forma parte del MVP (ADR 0016); no hay inventario por ubicación, vehículo o vendedor, reservas ni previsión de demanda.
 
 ### Áreas funcionales actuales
 
@@ -32,21 +32,22 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
 | **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
 | **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
+| **Existencias** | Control central por producto (saldo + libro inmutable), activación/desactivación, entradas, mermas, correcciones, conteos, mínimo, integridad, movimientos y disponibilidad informativa para el Vendedor (ADR 0016) |
 | **Ventas** | Registro, modificación y anulación (vendedor solo sobre las suyas; administrador sobre todas), estados `active`/`modified`/`cancelled`, precios congelados en SaleItem |
 | **Comprobantes** | Generación atómica en la misma transacción que la venta, número secuencial inmutable `YYYY-NNNNN`, HTML optimizado para pantalla e impresión |
 | **Auditoría** | Registro inmutable de operaciones sensibles (quién, cuándo, qué cambió, valores anterior/nuevo), acciones semánticas (`SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, etc.) |
-| **Dashboard y reportes** | Dashboard del administrador (métricas del mes actual: ventas, clientes/productos activos, totales), listado de ventas con filtros por fecha/cliente/vendedor |
+| **Dashboard y reportes** | Dashboard del administrador con selector de período, comparación con el período anterior, tendencia diaria, rankings top 5 y sección de existencias; listado de ventas con filtros por fecha/cliente/vendedor |
 
 ### Dos experiencias, por diseño
 
-- **Administrador**: Dashboard con métricas agregadas + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
-- **Usuario general (Vendedor)**: Workspace operativo con acciones permitidas por sus permisos efectivos (Nueva venta, Mis ventas, Cartera de clientes, Productos).
+- **Administrador**: Dashboard con selector de período, métricas, tendencia, rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
+- **Usuario general (Vendedor)**: Inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy) y un resumen personal del día; Cartera de clientes y Productos siguen en la navegación persistente. Todas las acciones se filtran por permisos efectivos.
 
 ---
 
 ## Qué no es
 
-- **No** es un sistema de gestión de materias primas, inventario, stock o producción.
+- **No** es un sistema de producción ni de inventario por ubicación, vehículo o vendedor, ni de reservas o previsión de demanda. El control de existencias central por producto sí forma parte del MVP (ADR 0016).
 - **No** gestiona facturación electrónica con validez fiscal ante la DIAN.
 - **No** utiliza Django REST Framework en el MVP (todo es server-side rendered HTML).
 - **No** tiene modo offline ni sincronización posterior.
@@ -117,8 +118,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 | Rol | Post-login (`/panel/`) | Acceso principal |
 |-----|------------------------|------------------|
-| **Administrador** (superuser o grupo `Administrador`) | Dashboard con métricas del mes + grid de 6 módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios, usuarios y consulta de auditoría custom en el shell (ADR 0007, ADR 0008, ADR 0009, ADR 0012) + vistas custom de ventas |
-| **Usuario general / Vendedor** | Workspace operativo con acciones según permisos efectivos | Nueva venta, Mis ventas, Cartera de clientes, Productos (solo lectura) |
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con selector de período, métricas, tendencia, rankings, sección de existencias y grid de módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios, usuarios y consulta de auditoría custom en el shell (ADR 0007, ADR 0008, ADR 0009, ADR 0012) + vistas custom de ventas |
+| **Usuario general / Vendedor** | Inicio del Vendedor con tres accesos principales y resumen personal del día, según permisos efectivos | Nueva venta, Mis ventas y Resumen de hoy; Cartera de clientes y Productos en la navegación persistente |
 
 > **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
 
@@ -273,12 +274,12 @@ SnackSales/
 
 | App | Owns | Reglas clave |
 |-----|------|--------------|
-| `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
+| `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace (Inicio del Vendedor) | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
 | `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
-| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, Vistas admin ventas | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación |
-| `reports` | Métricas dashboard | Solo lectura cross-domain (sales + customers + products) |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, vistas admin de ventas, resumen personal del día (`vendor_day_summary`) | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación |
+| `reports` | Métricas del dashboard del Administrador | Solo lectura cross-domain (sales + customers + products + inventory); el resumen personal del Vendedor vive en `sales` |
 | `audit` | `AuditLog` | Trail inmutable, campo a campo + acciones semánticas |
 
 ---
@@ -552,21 +553,22 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 | `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
 | `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
 | `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope | Cómo se implementa el MVP (técnico) |
-| `docs/adr/` | ADR 0001–0012 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría) | Decisiones arquitectónicas vinculantes |
+| `docs/adr/` | ADR 0001–0017 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario y carrito local) | Decisiones arquitectónicas vinculantes |
+| `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, e Inicio del Vendedor | Comportamiento visual e interacción de esas pantallas |
 
-> **Jerarquía de conflicto**: ADR > `spec-mvp.md` (implementation) > `PRD.md` (business rules) > `AGENTS.md`.
+> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR.
 
 ---
 
 ## Estado actual
 
-✅ **MVP completo** — todas las funcionalidades planificadas están implementadas y probadas.
+✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada el 2026-11-06 y su implementación queda pendiente de una instrucción separada; este documento no autoriza cambios de código.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).
 - Switch Tailwind CDN → CLI standalone antes de primer deploy productivo.
 - Políticas de backup (recomendado en NFR-009, no implementado).
-- Límite de tiempo para modificar/anular ventas (BR-008, decisión abierta).
+- Revisión futura de un límite de tiempo para modificar/anular ventas (BR-008; hoy no existe límite).
 
 **Riesgo residual reconocido - zona horaria del negocio**: todo el cálculo de tiempo (ventanas y tendencia del dashboard, filtros de auditoría, exportación de ventas) resuelve en la **zona activa** de Django, que es `America/Bogota` porque se declara una sola vez en `TIME_ZONE` (`config/settings/base.py`) y no existe `LocaleMiddleware` ni ninguna llamada a `timezone.activate` que pueda cambiarla por petición. Introducir `LocaleMiddleware` o soporte multi-zona (p. ej. preferencia de zona por usuario) movería en silencio todas esas ventanas y cubetas: el contrato debe revisarse primero, junto con sus pruebas (ver `AGENTS.md` sección 21 y `docs/ui-specs/dashboard-admin.md`).
 
