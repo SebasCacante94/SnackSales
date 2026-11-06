@@ -48,8 +48,6 @@ class TestOperationalNav:
         assert labels == [
             "Nueva venta",
             "Mis ventas",
-            "Cartera de clientes",
-            "Productos",
         ]
 
     def test_order_matches_catalog_order(self, usuario_general: User) -> None:
@@ -58,9 +56,11 @@ class TestOperationalNav:
         assert [item.codename for item in items] == [
             "sales.create",
             "sales.view_own",
-            "customers.view",
-            "products.view",
         ]
+
+    def test_home_is_not_an_operational_card(self) -> None:
+        """Inicio belongs to the sidebar catalog, not the action-card grid."""
+        assert all(item.url_name != "accounts:dashboard" for item in OPERATIONAL_NAV)
 
     def test_user_without_permissions_sees_nothing(self) -> None:
         # A plain UserFactory, not a VendorFactory: the base group grants the
@@ -205,6 +205,12 @@ class TestNavItemFields:
 
         assert item.icon == "plus"
         assert item.category is None
+
+    def test_operational_cards_carry_their_description(self) -> None:
+        descriptions = {item.url_name: item.description for item in OPERATIONAL_NAV}
+
+        assert descriptions["sales:create"] == "Registrar una venta"
+        assert descriptions["sales:my_sales"] == "Historial y correcciones"
 
     def test_sidebar_admin_items_have_categories(self) -> None:
         labels = {item.label: item.category for item in SIDEBAR_ADMIN_NAV}
@@ -388,11 +394,30 @@ class TestSidebarGroups:
 
         assert [g.label for g in groups] == [None]
         assert self._flatten(groups) == [
+            "Inicio",
             "Nueva venta",
             "Mis ventas",
             "Cartera de clientes",
             "Productos",
         ]
+
+    def test_vendor_sidebar_starts_with_the_role_gated_home(
+        self, usuario_general: User
+    ) -> None:
+        """Inicio carries no codename: the hub belongs to the role, not a grant."""
+        first = sidebar_groups_for(usuario_general)[0].items[0]
+
+        assert first.label == "Inicio"
+        assert first.url_name == "accounts:dashboard"
+        assert first.codename is None
+
+    def test_administrator_sidebar_has_no_inicio_item(
+        self, administrador: User
+    ) -> None:
+        labels = self._flatten(sidebar_groups_for(administrador))
+
+        assert "Inicio" not in labels
+        assert "Dashboard" in labels
 
     def test_revoked_permission_removes_item_from_sidebar(
         self, usuario_general: User
@@ -407,7 +432,7 @@ class TestSidebarGroups:
         labels = self._flatten(sidebar_groups_for(usuario_general))
 
         assert "Nueva venta" not in labels
-        assert labels == ["Mis ventas", "Cartera de clientes", "Productos"]
+        assert labels == ["Inicio", "Mis ventas", "Cartera de clientes", "Productos"]
 
     def test_vendor_without_products_view_loses_productos(
         self, usuario_general: User
@@ -422,7 +447,27 @@ class TestSidebarGroups:
         labels = self._flatten(sidebar_groups_for(usuario_general))
 
         assert "Productos" not in labels
-        assert labels == ["Nueva venta", "Mis ventas", "Cartera de clientes"]
+        assert labels == ["Inicio", "Nueva venta", "Mis ventas", "Cartera de clientes"]
+
+    def test_inicio_survives_every_vendor_permission_revoke(
+        self, usuario_general: User
+    ) -> None:
+        for codename in (
+            "sales.create",
+            "sales.view_own",
+            "customers.view",
+            "products.view",
+        ):
+            set_user_permission(
+                usuario_general,
+                codename,
+                grant=False,
+                actor=AdminFactory(),
+            )
+
+        labels = self._flatten(sidebar_groups_for(usuario_general))
+
+        assert labels == ["Inicio"]
 
     def test_empty_category_is_dropped(self, administrador: User) -> None:
         # Every CATÁLOGO item must go, not just two of them: the category

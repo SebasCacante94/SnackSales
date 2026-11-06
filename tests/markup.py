@@ -14,7 +14,10 @@ assertions unreliable in two ways that both bit us in practice:
 
 Slicing ``#main-content`` out first scopes an assertion to the screen
 under test. It is also the element HTMX swaps, so it is exactly the
-region a boosted navigation replaces.
+region a boosted navigation replaces. The shell parsers
+(``active_nav_state`` and ``anchor_with_nav_name``) live here too so the
+shell suite and every screen that declares an active nav share one
+implementation.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import re
 
 _MAIN_OPEN_RE = re.compile(r'<main\b[^>]*\bid="main-content"[^>]*>', re.DOTALL)
 _MAIN_CLOSE = "</main>"
+_ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
 
 #: Matches an element that really carries the marker attribute. A plain
 #: substring search cannot be used because the dialog's own script and the
@@ -55,6 +59,33 @@ def page_body(markup: str) -> str:
     close = markup.find(_MAIN_CLOSE, start)
     assert close != -1, "#main-content is never closed"
     return markup[start:close]
+
+
+def active_nav_state(markup: str) -> tuple[str, int]:
+    """Return ``(active_nav, matching sidebar links)`` from rendered HTML.
+
+    The sidebar highlight is applied client-side by Alpine from the exact
+    ``data-nav-name``/``data-active-nav`` pair, so the server-rendered contract
+    to assert is: ``<main>`` declares the active nav and exactly one sidebar
+    link carries that same name. Shared by the shell suite and the Vendor Home
+    suite so neither re-implements the parse.
+    """
+    match = _ACTIVE_NAV_RE.search(markup)
+    assert match is not None, "main#main-content must declare data-active-nav"
+    active = match.group(1)
+    return active, markup.count(f'data-nav-name="{active}"')
+
+
+def anchor_with_nav_name(markup: str, nav_name: str) -> str:
+    """Return the whole ``<a>`` element carrying ``data-nav-name``.
+
+    Slices from the opening tag to the closing one so a test can assert the
+    trigger's own attributes without the sidebar's other anchors leaking in.
+    """
+    marker = markup.index(f'data-nav-name="{nav_name}"')
+    start = markup.rindex("<a", 0, marker)
+    end = markup.index("</a>", marker) + len("</a>")
+    return markup[start:end]
 
 
 def page_head(markup: str) -> str:

@@ -67,9 +67,11 @@
             const isActive = a.getAttribute('data-nav-name') === activeNav;
 
             if (isActive) {
+              a.setAttribute('aria-current', 'true');
               a.classList.add('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
               a.classList.remove('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
             } else {
+              a.removeAttribute('aria-current');
               a.classList.remove('text-blue-600', 'bg-blue-50', 'border-l-2', 'border-blue-600');
               a.classList.add('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
             }

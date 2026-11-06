@@ -38,14 +38,18 @@ class NavItem:
             ``None`` for a role-gated entry: that item renders whenever its
             catalog was chosen for the user (and the catalog is chosen by
             role), so no revoke can ever remove it. "Dashboard" in
-            ``SIDEBAR_ADMIN_NAV`` is the only one - the hub link belongs to
-            the role, not to a permission (dashboard extension US 13).
+            ``SIDEBAR_ADMIN_NAV`` and "Inicio" in ``SIDEBAR_VENDOR_NAV`` are
+            the two - each hub link belongs to its role, not to a permission
+            (dashboard extension US 13; vendor-home ticket 02).
         label: The Spanish label shown to the user.
         url_name: Django URL name resolved with ``{% url %}`` in templates.
         icon: Heroicon name rendered as an inline SVG (static metadata, not
             a user preference).
         category: Sidebar group label, or ``None`` for ungrouped (Vendor)
             items.
+        description: The supporting sentence an action card renders under its
+            label. Empty for entries consumed only by the sidebar, which has
+            no room for it.
     """
 
     codename: str | None
@@ -53,6 +57,7 @@ class NavItem:
     url_name: str
     icon: str = "dot"
     category: str | None = None
+    description: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +74,25 @@ class SidebarGroup:
     items: tuple[NavItem, ...]
 
 
+# The Vendor Home's two action cards. Cartera de clientes and Productos stay
+# in the persistent sidebar; the day summary is data-bearing and renders from
+# its own context, so it is deliberately not a ``NavItem`` (vendor-home ticket
+# 02; the summary card lands in ticket 03).
 OPERATIONAL_NAV: tuple[NavItem, ...] = (
-    NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
-    NavItem("sales.view_own", "Mis ventas", "sales:my_sales", "shopping-bag"),
-    NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),
-    NavItem("products.view", "Productos", "products:list", "cube"),
+    NavItem(
+        "sales.create",
+        "Nueva venta",
+        "sales:create",
+        "plus",
+        description="Registrar una venta",
+    ),
+    NavItem(
+        "sales.view_own",
+        "Mis ventas",
+        "sales:my_sales",
+        "shopping-bag",
+        description="Historial y correcciones",
+    ),
 )
 
 # Module grid catalog for the Administrator dashboard. Every destination is a
@@ -139,7 +158,11 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
 )
 
 # Sidebar catalog for a Vendor: flat, no categories, vendor-flavoured URLs.
+# Inicio is the role-gated hub entry, the Vendor counterpart of the
+# Administrator's "Dashboard": it carries no codename, so no revoke can take
+# the way home away (vendor-home ticket 02).
 SIDEBAR_VENDOR_NAV: tuple[NavItem, ...] = (
+    NavItem(None, "Inicio", "accounts:dashboard", "home"),
     NavItem("sales.create", "Nueva venta", "sales:create", "plus"),
     NavItem("sales.view_own", "Mis ventas", "sales:my_sales", "shopping-bag"),
     NavItem("customers.view", "Cartera de clientes", "customers:list", "users"),

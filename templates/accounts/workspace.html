@@ -3,18 +3,59 @@
 {% block title %}Inicio - SnackSales{% endblock %}
 
 {% block content %}
-  <div class="max-w-md mx-auto">
-    <p class="text-gray-600 text-sm mb-4">Hola, {{ user.first_name }}. &iquest;Qu&eacute; vas a hacer hoy?</p>
-    <div class="space-y-3">
-      {% for item in operational_nav %}
-      <a href="{% url item.url_name %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
-        <span class="font-semibold text-gray-900">{{ item.label }}</span>
-      </a>
-      {% empty %}
-      <p class="text-center text-gray-500 bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-sm">
-        Tu cuenta est&aacute; sin permisos asignados. Contacta al administrador.
+  <div class="mx-auto max-w-2xl">
+    {# Full name, never abbreviated and never a link: Mi perfil stays in the shell. #}
+    <p class="mb-6 break-words text-lg font-semibold text-gray-900 lg:text-xl">
+      Hola, {{ user.get_full_name|default:user.email }}.
+    </p>
+
+    {% if not user.is_active %}
+      {% comment %}
+        An account deactivated while a session still reaches this view sees the
+        truth instead of an empty permission state: no action cards and no day
+        summary query (vendor-home UI spec, section 8).
+      {% endcomment %}
+      <p class="rounded-lg border border-gray-200 bg-white p-8 text-sm text-gray-600">
+        Tu cuenta está inactiva. Contacta a un administrador.
       </p>
-      {% endfor %}
-    </div>
+    {% elif operational_nav %}
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {% for item in operational_nav %}
+          {% if item.url_name == "sales:create" %}
+            {# Nueva venta is the primary action: full width and visually dominant. #}
+            <a href="{% url item.url_name %}"
+               data-home-action="{{ item.url_name }}"
+               class="flex min-h-[120px] items-center gap-4 rounded-lg border-2 border-blue-600 bg-white p-5 shadow-sm transition-colors hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:col-span-2">
+          {% else %}
+            <a href="{% url item.url_name %}"
+               data-home-action="{{ item.url_name }}"
+               class="flex min-h-[88px] items-center gap-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm transition-colors hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600{% if operational_nav|length == 1 %} sm:col-span-2{% endif %}">
+          {% endif %}
+            <span class="flex shrink-0 items-center justify-center rounded-full {% if item.url_name == "sales:create" %}h-12 w-12 bg-blue-600 text-white{% else %}h-11 w-11 bg-gray-100 text-gray-700{% endif %}"
+                  aria-hidden="true">
+              {% if item.icon == "plus" %}
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>
+                </svg>
+              {% else %}
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0ZM3.75 12h.007v.008H3.75V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm-.375 5.25h.007v.008H3.75v-.008Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"/>
+                </svg>
+              {% endif %}
+            </span>
+            <span class="min-w-0">
+              <span class="block text-lg font-bold text-gray-900">{{ item.label }}</span>
+              <span class="block text-sm text-gray-600">{{ item.description }}</span>
+            </span>
+          </a>
+        {% endfor %}
+
+        {# The day summary card joins this grid in ticket 03, beside Mis ventas. #}
+      </div>
+    {% else %}
+      <p class="rounded-lg border border-gray-200 bg-white p-8 text-sm text-gray-600">
+        Tu cuenta no tiene funciones habilitadas. Contacta a un administrador.
+      </p>
+    {% endif %}
   </div>
 {% endblock %}

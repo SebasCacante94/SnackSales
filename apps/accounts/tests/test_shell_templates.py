@@ -42,24 +42,9 @@ from apps.pricing.tests.factories import PriceListFactory
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
+from tests.markup import active_nav_state, anchor_with_nav_name
 
 pytestmark = pytest.mark.django_db
-
-_ACTIVE_NAV_RE = re.compile(r'<main id="main-content"[^>]*\sdata-active-nav="([^"]*)"')
-
-
-def _active_nav_state(html: str) -> tuple[str, int]:
-    """Return ``(active_nav, matching sidebar links)`` from rendered HTML.
-
-    The sidebar highlight is applied client-side by Alpine from the exact
-    ``data-nav-name``/``data-active-nav`` pair (ADR 0007), so the
-    server-rendered contract to assert is: ``<main>`` declares the active
-    nav and exactly one sidebar link carries that same name.
-    """
-    match = _ACTIVE_NAV_RE.search(html)
-    assert match is not None, "main#main-content must declare data-active-nav"
-    active = match.group(1)
-    return active, html.count(f'data-nav-name="{active}"')
 
 
 def _sidebar_html(html: str) -> str:
@@ -70,18 +55,6 @@ def _sidebar_html(html: str) -> str:
     sidebar's own entries scope to it rather than the whole page.
     """
     return html[html.index('id="shell-sidebar"') : html.index("</aside>")]
-
-
-def _anchor_with_nav_name(html: str, nav_name: str) -> str:
-    """Return the whole ``<a>`` element carrying ``data-nav-name``.
-
-    Slices from the opening tag to the closing one so a test can assert the
-    trigger's own attributes without the sidebar's other anchors leaking in.
-    """
-    marker = html.index(f'data-nav-name="{nav_name}"')
-    start = html.rindex("<a", 0, marker)
-    end = html.index("</a>", marker) + len("</a>")
-    return html[start:end]
 
 
 def _login(django_client: Client, user: User) -> None:
@@ -238,7 +211,13 @@ class TestSidebarNavItems:
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        for label in ("Nueva venta", "Mis ventas", "Cartera de clientes", "Productos"):
+        for label in (
+            "Inicio",
+            "Nueva venta",
+            "Mis ventas",
+            "Cartera de clientes",
+            "Productos",
+        ):
             assert label in html
 
     def test_admin_sees_grouped_categories(self, administrador: User) -> None:
@@ -270,6 +249,42 @@ class TestSidebarNavItems:
         assert "Mis ventas" not in html
 
 
+class TestSidebarBrand:
+    """The sidebar brand is the consistent way back to the hub."""
+
+    def test_brand_links_to_the_hub_for_both_roles(
+        self, usuario_general: User, administrador: User
+    ) -> None:
+        for user in (usuario_general, administrador):
+            client = Client()
+            _login(client, user)
+            html = client.get(reverse("accounts:dashboard")).content.decode()
+            sidebar = _sidebar_html(html)
+            marker = sidebar.index('aria-label="Ir al inicio"')
+            start = sidebar.rindex("<a", 0, marker)
+            end = sidebar.index("</a>", marker)
+            brand = sidebar[start:end]
+
+            assert f'href="{reverse("accounts:dashboard")}"' in brand
+            assert "SnackSales" in brand
+
+
+class TestAdminHasNoVendorHomeEntry:
+    """The Administrator keeps Dashboard; no vendor Inicio item is added."""
+
+    def test_administrator_sidebar_entry_stays_dashboard(
+        self, administrador: User
+    ) -> None:
+        client = Client()
+        _login(client, administrador)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        anchor = anchor_with_nav_name(html, "accounts:dashboard")
+
+        assert "Dashboard" in anchor
+        assert "Inicio" not in anchor
+
+
 class TestActiveNavHighlight:
     """Exactly one sidebar item matches the declared ``active_nav``.
 
@@ -286,17 +301,17 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        assert _active_nav_state(html) == ("accounts:dashboard", 1)
+        assert active_nav_state(html) == ("accounts:dashboard", 1)
 
-    def test_vendor_dashboard_highlights_no_item(self, usuario_general: User) -> None:
-        """The Vendor workspace is its own hub, present in no sidebar item."""
+    def test_vendor_dashboard_highlights_inicio_item(
+        self, usuario_general: User
+    ) -> None:
+        """The Vendor Home is Inicio, so its own sidebar entry is active."""
         client = Client()
         _login(client, usuario_general)
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
-        active_nav, matches = _active_nav_state(html)
-        assert active_nav == ""
-        assert matches == 0
+        assert active_nav_state(html) == ("accounts:dashboard", 1)
 
     def test_admin_sales_list_highlights_only_ventas_item(
         self, administrador: User
@@ -306,7 +321,7 @@ class TestActiveNavHighlight:
         _login(client, admin)
         html = client.get(reverse("sales:admin_sales_list")).content.decode()
 
-        assert _active_nav_state(html) == ("sales:admin_sales_list", 1)
+        assert active_nav_state(html) == ("sales:admin_sales_list", 1)
 
     def test_vendor_my_sales_highlights_mis_ventas_item(
         self, usuario_general: User
@@ -315,7 +330,7 @@ class TestActiveNavHighlight:
         _login(client, usuario_general)
         html = client.get(reverse("sales:my_sales")).content.decode()
 
-        assert _active_nav_state(html) == ("sales:my_sales", 1)
+        assert active_nav_state(html) == ("sales:my_sales", 1)
 
     def test_administrator_sidebar_has_no_mis_ventas_item(
         self, administrador: User
@@ -349,7 +364,7 @@ class TestActiveNavHighlight:
         _login(client, usuario_general)
         html = client.get(reverse("customers:list")).content.decode()
 
-        assert _active_nav_state(html) == ("customers:list", 1)
+        assert active_nav_state(html) == ("customers:list", 1)
 
     def test_admin_client_list_highlights_same_clientes_item(
         self, administrador: User
@@ -359,7 +374,7 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("customers:admin_list")).content.decode()
 
-        assert _active_nav_state(html) == ("customers:admin_list", 1)
+        assert active_nav_state(html) == ("customers:admin_list", 1)
 
     def test_admin_product_list_highlights_same_catalogo_item(
         self, administrador: User
@@ -369,7 +384,7 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("products:admin_list")).content.decode()
 
-        assert _active_nav_state(html) == ("products:admin_list", 1)
+        assert active_nav_state(html) == ("products:admin_list", 1)
 
     def test_admin_price_list_list_highlights_only_its_own_catalogo_item(
         self, administrador: User
@@ -380,7 +395,7 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("pricing:admin_list")).content.decode()
 
-        assert _active_nav_state(html) == ("pricing:admin_list", 1)
+        assert active_nav_state(html) == ("pricing:admin_list", 1)
 
     def test_admin_users_list_highlights_usuarios_item(
         self, administrador: User
@@ -391,7 +406,7 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("accounts:users_list")).content.decode()
 
-        assert _active_nav_state(html) == ("accounts:users_list", 1)
+        assert active_nav_state(html) == ("accounts:users_list", 1)
 
     def test_admin_audit_list_highlights_auditoria_item(
         self, administrador: User
@@ -402,7 +417,7 @@ class TestActiveNavHighlight:
         _login(client, administrador)
         html = client.get(reverse("audit:list")).content.decode()
 
-        assert _active_nav_state(html) == ("audit:list", 1)
+        assert active_nav_state(html) == ("audit:list", 1)
 
 
 class TestCollapsedSidebar:
@@ -556,7 +571,7 @@ class TestMyProfileNavigationEntry:
     def test_entry_should_close_the_mobile_drawer(self, usuario_general: User) -> None:
         html = self._dashboard_html(usuario_general)
 
-        anchor = _anchor_with_nav_name(html, self.NAV_NAME)
+        anchor = anchor_with_nav_name(html, self.NAV_NAME)
         assert '@click="mobileDrawerOpen = false"' in anchor
 
     def test_entry_should_carry_tooltip_and_aria_label(
@@ -564,7 +579,7 @@ class TestMyProfileNavigationEntry:
     ) -> None:
         html = self._dashboard_html(usuario_general)
 
-        anchor = _anchor_with_nav_name(html, self.NAV_NAME)
+        anchor = anchor_with_nav_name(html, self.NAV_NAME)
         assert 'title="Mi perfil"' in anchor
         assert 'aria-label="Mi perfil"' in anchor
 
@@ -575,7 +590,7 @@ class TestMyProfileNavigationEntry:
         _login(client, usuario_general)
         html = client.get(reverse("accounts:my_profile")).content.decode()
 
-        assert _active_nav_state(html) == ("accounts:my_profile", 1)
+        assert active_nav_state(html) == ("accounts:my_profile", 1)
         # The highlight runs on ``#shell-sidebar a[data-nav-name]``, so the
         # matched anchor must actually live inside the sidebar.
         assert 'data-nav-name="accounts:my_profile"' in _sidebar_html(html)

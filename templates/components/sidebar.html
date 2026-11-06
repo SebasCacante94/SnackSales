@@ -35,8 +35,15 @@
 >
 
   {# ── Logo / Brand ──────────────────────────────────────────────── #}
-  <div class="flex items-center h-16 px-4 border-b border-gray-200 shrink-0"
-       :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
+  {# The brand is the consistent way home for both business roles. It carries #}
+  {# no ``data-nav-name`` on purpose: the sidebar highlight matches exactly one #}
+  {# entry, and Inicio/Dashboard already own that name (vendor-home ticket 02). #}
+  <a href="{% url 'accounts:dashboard' %}"
+     aria-label="Ir al inicio"
+     title="Ir al inicio"
+     @click="mobileDrawerOpen = false"
+     class="flex items-center h-16 px-4 border-b border-gray-200 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600"
+     :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
     <span class="text-lg font-bold text-gray-900 whitespace-nowrap"
           x-show="!collapsed || windowWidth < 1024">
       SnackSales
@@ -44,7 +51,7 @@
     <span class="text-lg font-bold text-gray-900" x-show="collapsed && windowWidth >= 1024">
       SS
     </span>
-  </div>
+  </a>
 
   {# ── Navigation ──────────────────────────────────────────────── #}
   <nav class="flex-1 overflow-y-auto py-4 px-2 space-y-1">
@@ -63,6 +70,7 @@
            data-nav-name="{{ item.url_name }}"
            class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
+           {% if item.url_name == active_nav %}aria-current="true"{% endif %}
            title="{{ item.label }}"
            aria-label="{% if inventory_alerts and item.url_name == inventory_alerts.url_name %}{{ item.label }}, {{ inventory_alerts.label }}{% else %}{{ item.label }}{% endif %}"
            @click="mobileDrawerOpen = false"

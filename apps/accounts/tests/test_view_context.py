@@ -99,7 +99,7 @@ class TestDashboardViewShellContext:
 
         response = client.get(reverse("accounts:dashboard"))
 
-        assert response.context["active_nav"] == ""
+        assert response.context["active_nav"] == "accounts:dashboard"
 
     def test_admin_dashboard_passes_admin_nav(self) -> None:
         admin = AdministratorFactory()
