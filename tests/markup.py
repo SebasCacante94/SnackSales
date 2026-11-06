@@ -76,16 +76,34 @@ def active_nav_state(markup: str) -> tuple[str, int]:
     return active, markup.count(f'data-nav-name="{active}"')
 
 
+def anchor_with_attribute(markup: str, marker: str) -> str:
+    """Return the whole ``<a>`` element containing the literal ``marker``.
+
+    Slices from the opening tag to the closing one so a test can assert the
+    link's own attributes without the surrounding cards or sidebar leaking in.
+    Shared by the navigation parser below and any screen whose card is one
+    link, so the slicing rule exists once.
+
+    Args:
+        markup: The markup to search.
+        marker: A literal attribute fragment identifying the anchor.
+
+    Returns:
+        The complete ``<a>...</a>`` element.
+    """
+    index = markup.index(marker)
+    start = markup.rindex("<a", 0, index)
+    end = markup.index("</a>", index) + len("</a>")
+    return markup[start:end]
+
+
 def anchor_with_nav_name(markup: str, nav_name: str) -> str:
     """Return the whole ``<a>`` element carrying ``data-nav-name``.
 
     Slices from the opening tag to the closing one so a test can assert the
     trigger's own attributes without the sidebar's other anchors leaking in.
     """
-    marker = markup.index(f'data-nav-name="{nav_name}"')
-    start = markup.rindex("<a", 0, marker)
-    end = markup.index("</a>", marker) + len("</a>")
-    return markup[start:end]
+    return anchor_with_attribute(markup, f'data-nav-name="{nav_name}"')
 
 
 def page_head(markup: str) -> str:

@@ -73,3 +73,13 @@ def dashboard_response(user: User, query: str = "") -> HttpResponse:
     """
     http = signed_in_as(user)
     return cast("HttpResponse", http.get(f"{reverse('accounts:dashboard')}{query}"))
+
+
+def hub_body(user: User) -> str:
+    """Return the ``/panel/`` hub's own markup for ``user``.
+
+    The Vendor Home suites all need the same two-step read (sign in, GET the
+    hub, keep only ``#main-content``), so the wrapper lives here instead of
+    being copied per module - the same reason ``dashboard_response`` does.
+    """
+    return screen_markup(dashboard_response(user))

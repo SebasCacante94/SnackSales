@@ -76,8 +76,8 @@ class SidebarGroup:
 
 # The Vendor Home's two action cards. Cartera de clientes and Productos stay
 # in the persistent sidebar; the day summary is data-bearing and renders from
-# its own context, so it is deliberately not a ``NavItem`` (vendor-home ticket
-# 02; the summary card lands in ticket 03).
+# its own context, so it is deliberately not a ``NavItem`` (vendor-home
+# tickets 02-03).
 OPERATIONAL_NAV: tuple[NavItem, ...] = (
     NavItem(
         "sales.create",

@@ -93,7 +93,7 @@ from apps.reports.services import (
     dashboard_sections,
     resolve_period,
 )
-from apps.sales.services import blocking_confirmation_attempt
+from apps.sales.services import blocking_confirmation_attempt, vendor_day_summary
 
 SECTION_TITLES = {
     "sales": "Ventas",
@@ -1020,7 +1020,11 @@ class DashboardView(LoginRequiredMixin, View):
     gets the Vendor operational workspace. Both pages are driven entirely
     by the Ticket 12 permission state via ``nav_items_for`` - the global
     aggregates are computed only for the administrator branch, so a Vendor
-    never receives metrics they are not allowed to see.
+    never receives metrics they are not allowed to see. The Vendor branch's
+    one data read is its own personal day summary (``vendor_day_summary``),
+    gated by ``user.is_active`` plus ``sales.view_own``: it is a single-domain
+    ``sales`` read of the Vendor's own Sales, never a cross-company aggregate,
+    and it does not run at all without that permission.
 
     The Administrator branch also honours ``?periodo=hoy|7dias|mes``. The
     parameter is resolved here (the closed list lives in ``reports``) and
@@ -1088,6 +1092,13 @@ class DashboardView(LoginRequiredMixin, View):
         context["operational_nav"] = nav_items_for(
             user, OPERATIONAL_NAV, effective=effective
         )
+        # The summary's gate is explicit: ``get_effective_permissions`` does not
+        # empty an inactive account's set by itself, so the ``is_active`` check
+        # is required, and a missing ``sales.view_own`` must skip the query
+        # entirely - the card is absent, not an empty card with invented zeroes
+        # (vendor-home UI spec, section 9).
+        if user.is_active and "sales.view_own" in effective:
+            context["day_summary"] = vendor_day_summary(user)
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
 

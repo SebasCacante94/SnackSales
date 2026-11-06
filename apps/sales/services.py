@@ -1,8 +1,9 @@
 """Application services for the sales domain.
 
 Use cases for sale registration, modification, cancellation, and receipt
-generation live here. Services enforce business rules from docs/PRD.md and
-never import HTTP-layer code.
+generation live here, alongside the read-only queries the Vendor screens
+need - the personal day summary included (``vendor_day_summary``). Services
+enforce business rules from docs/PRD.md and never import HTTP-layer code.
 
 The registration use case (``register_sale``) is the canonical atomic
 multi-model write of the system (ADR 0003): confirming a Sale creates the
@@ -56,11 +57,11 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, TypedDict
 
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Q
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -112,6 +113,7 @@ from apps.sales.models import (
     SaleConfirmationAttempt,
     SaleItem,
 )
+from core.local_day import local_day_window
 
 SALE_ENTITY_TYPE = "sales.sale"
 
@@ -326,6 +328,71 @@ def sale_cart_summary_for(client: Client, items: dict[str, int]) -> SaleCartSumm
             }
         )
     return {"lines": lines, "total": total, "unavailable": unavailable}
+
+
+#: The Sale states that count as a valid sale in the Vendor's personal day
+#: summary (vendor-home UI spec, section 11.1). The set is declared once here
+#: so neither the view nor the template redefines "valid sale".
+VENDOR_DAY_STATUSES: tuple[str, ...] = (Sale.Status.ACTIVE, Sale.Status.MODIFIED)
+
+
+@dataclass(frozen=True, slots=True)
+class VendorDaySummary:
+    """The Vendor Home's personal summary of one local day.
+
+    Attributes:
+        count: Number of the Vendor's Sales created today whose current status
+            is ``active`` or ``modified``.
+        total: Sum of ``Sale.total`` over those valid Sales, in whole COP.
+        cancelled_count: Number of the Vendor's Sales created today whose
+            current status is ``cancelled``. They never enter ``count`` or
+            ``total``; they are the complementary note of the card.
+    """
+
+    count: int
+    total: int
+    cancelled_count: int
+
+
+def vendor_day_summary(
+    vendor: User,
+    *,
+    today: date | None = None,
+) -> VendorDaySummary:
+    """Aggregate the Vendor's own Sales created during one local day.
+
+    "Today" is the active business day (``America/Bogota`` in settings), with
+    the half-open window shared by every date filter (``core.local_day``): a
+    Sale at 23:59 belongs to the day and the next 00:00 does not. The
+    cancelled count is a conditional aggregate over the same base queryset as
+    the valid figures - never a filter applied before it, which would always
+    report zero - so the card can show the note without altering the numbers.
+
+    Args:
+        vendor: The Vendor whose personal day is summarized.
+        today: The local calendar day to resolve, or ``None`` for today's
+            local date. Tests pass it explicitly; production never does.
+
+    Returns:
+        The valid-sale count and total plus the separate cancelled count.
+    """
+    day = today or timezone.localdate()
+    start, end = local_day_window(day)
+    valid = Q(status__in=VENDOR_DAY_STATUSES)
+    row = Sale.objects.filter(
+        vendor=vendor,
+        created_at__gte=start,
+        created_at__lt=end,
+    ).aggregate(
+        count=Count("id", filter=valid),
+        total=Sum("total", filter=valid, default=0),
+        cancelled_count=Count("id", filter=Q(status=Sale.Status.CANCELLED)),
+    )
+    return VendorDaySummary(
+        count=int(row["count"] or 0),
+        total=int(row["total"] or 0),
+        cancelled_count=int(row["cancelled_count"] or 0),
+    )
 
 
 def require_active_client(client: Client) -> None:

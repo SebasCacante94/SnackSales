@@ -3,8 +3,8 @@
 The screen is the Vendor branch of ``/panel/``. This module owns the visible
 contract of that cut: the full-name greeting, the two permission-gated action
 cards and the Inicio entry. The shared sidebar brand is pinned by the shell
-suite. The day summary card arrives in ticket 03; the confirmation-attempt
-redirect is already pinned by the sales suite.
+suite. The day summary card is pinned by ``test_vendor_home_summary.py``; the
+confirmation-attempt redirect is already pinned by the sales suite.
 """
 
 from __future__ import annotations
@@ -21,16 +21,11 @@ from apps.accounts.permissions import set_user_permission
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
 from apps.accounts.views import DashboardView
 from tests.markup import active_nav_state, anchor_with_nav_name, page_body
-from tests.sessions import dashboard_response, screen_markup, signed_in_as
+from tests.sessions import dashboard_response, hub_body, signed_in_as
 
 pytestmark = pytest.mark.django_db
 
 GREETING_RE = re.compile(r"<p\b[^>]*>\s*Hola, ([^<]+)\.\s*</p>")
-
-
-def _hub_body(user: User) -> str:
-    """Return the ``/panel/`` hub's own markup for ``user``."""
-    return screen_markup(dashboard_response(user))
 
 
 class TestVendorHomeLayout:
@@ -41,7 +36,7 @@ class TestVendorHomeLayout:
     ) -> None:
         vendor = cast(User, VendorFactory(first_name="Ana", last_name="Pérez"))
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         assert GREETING_RE.search(body) is not None
         assert "Hola, Ana Pérez." in body
@@ -50,7 +45,7 @@ class TestVendorHomeLayout:
     def test_new_sale_should_be_the_primary_full_width_card(self) -> None:
         vendor = cast(User, VendorFactory())
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         assert 'data-home-action="sales:create"' in body
         assert f'href="{reverse("sales:create")}"' in body
@@ -62,7 +57,7 @@ class TestVendorHomeLayout:
     def test_my_sales_should_be_the_secondary_card(self) -> None:
         vendor = cast(User, VendorFactory())
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         assert 'data-home-action="sales:my_sales"' in body
         assert f'href="{reverse("sales:my_sales")}"' in body
@@ -73,7 +68,7 @@ class TestVendorHomeLayout:
     def test_home_should_not_render_cart_attempt_or_local_copy_cards(self) -> None:
         vendor = cast(User, VendorFactory())
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         for forbidden in (
             "Venta en curso",
@@ -93,7 +88,7 @@ class TestVendorHomePermissions:
         vendor = cast(User, VendorFactory())
         set_user_permission(vendor, "sales.create", grant=False, actor=AdminFactory())
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         assert 'data-home-action="sales:create"' not in body
         assert 'data-home-action="sales:my_sales"' in body
@@ -102,7 +97,7 @@ class TestVendorHomePermissions:
         vendor = cast(User, VendorFactory())
         set_user_permission(vendor, "sales.view_own", grant=False, actor=AdminFactory())
 
-        body = _hub_body(vendor)
+        body = hub_body(vendor)
 
         assert 'data-home-action="sales:my_sales"' not in body
         assert 'data-home-action="sales:create"' in body
@@ -110,7 +105,7 @@ class TestVendorHomePermissions:
     def test_account_without_permissions_should_see_the_empty_state(self) -> None:
         user = cast(User, UserFactory())
 
-        body = _hub_body(user)
+        body = hub_body(user)
 
         assert (
             "Tu cuenta no tiene funciones habilitadas. "
@@ -174,7 +169,7 @@ class TestVendorHomeNavigation:
     def test_administrator_dashboard_should_not_receive_the_vendor_home(
         self, administrador: User
     ) -> None:
-        body = _hub_body(administrador)
+        body = hub_body(administrador)
 
         assert "Hola, " not in body
         assert "data-home-action" not in body
