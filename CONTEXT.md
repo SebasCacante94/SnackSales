@@ -193,7 +193,7 @@ Página post-login del Administrator (`/panel/`). Es el hub por rol: la ruta y e
 _Avoid_: home, home del admin; «Inicio» es la etiqueta del Workspace del Vendedor, no del Dashboard
 
 **Workspace**:
-Página post-login de la rama no-Administrador (`/panel/`, `accounts:dashboard`), etiquetada «Inicio» en la interfaz. Muestra tres accesos principales resueltos por permisos efectivos: Nueva venta (`sales.create`), Mis ventas (`sales.view_own`) y Resumen de hoy (`sales.view_own`), más un saludo con el nombre completo. Cartera de clientes y Productos siguen en la navegación persistente (sidebar en escritorio, drawer en móvil). Un User sin permisos ve un mensaje de cuenta sin permisos; una cuenta inactiva con sesión ve un mensaje específico. Se mantiene como landing page; la sidebar complementa la navegación, no la reemplaza.
+Página post-login de la rama no-Administrador (`/panel/`, `accounts:dashboard`), etiquetada «Inicio» en la interfaz. Muestra tres accesos principales resueltos por permisos efectivos: Nueva venta (`sales.create`), Mis ventas (`sales.view_own`) y Resumen de hoy (`sales.view_own`), más un saludo con el nombre completo. Cartera de clientes y Productos siguen en la navegación persistente (sidebar en escritorio, drawer en móvil). Un User sin permisos ve un mensaje de cuenta sin permisos. Una cuenta inactiva se redirige al login en su siguiente petición; la vista conserva además un mensaje específico de cuenta inactiva como guarda de presentación. Se mantiene como landing page; la sidebar complementa la navegación, no la reemplaza.
 _Avoid_: home, escritorio del vendedor; «Inicio» es la etiqueta visible, no un término de dominio
 
 **Resumen personal del día**:

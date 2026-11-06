@@ -462,7 +462,11 @@ executable checks in services, not as comments:
   `Vendor` - no modification action should be reachable once cancelled.
 - A deactivated `Vendor` may finish a sale already in progress in an active
   session, but is blocked starting from their next login attempt - this is
-  an accepted, deliberate gap (see Section 10), not a bug.
+  an accepted, deliberate gap (see Section 10), not a bug. **Observed gap
+  (2026-11):** Django's `ModelBackend` stops authenticating an inactive account
+  on the next request, so the in-progress sale cannot actually be finished
+  through the HTTP views/services; closing that gap requires an authentication
+  decision and is out of scope. See Section 10.
 - A Product's stock balance equals the sum of its movement deltas at all
   times; the `inventory` ledger is append-only, and a divergent balance is
   repaired only by an explicit, audited recomputation - never automatically
@@ -833,16 +837,19 @@ For the custom (non-Admin) views, keep them disciplined:
   field, `field="password"` with null values for the password) inside one
   `transaction.atomic()`; no password, hash or token is ever stored or
   repopulated.
-- **Deactivating a `User` does not invalidate already-issued sessions.**
+- **Deactivating a `User` does not invalidate the already-issued session row.**
   This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
   of Scope: "Session invalidation on user deactivation"), not an oversight
-  to fix silently. The session remains authenticated, but the account is
-  inactive: `has_permission` returns `False`, so catalog-gated views and
-  services deny it, and it cannot authenticate again. In the current
-  implementation a deactivated Vendor cannot start or finish a Sale through
-  the HTTP views/services; it is blocked on the next gated request. Do not
-  add session-invalidation middleware without first confirming the scope
-  has changed.
+  to fix silently. Django's `ModelBackend` stops authenticating an inactive
+  account on the next request (`get_user` rejects it), so `LoginRequiredMixin`
+  redirects to the login page before any view runs: the session row and its
+  data survive, but the principal is no longer authenticated. `has_permission`
+  also returns `False`, so catalog-gated views and services deny the account,
+  and it cannot authenticate again. In the current implementation a deactivated
+  Vendor cannot start or finish a Sale. The Vendor Home keeps its "Tu cuenta
+  está inactiva..." presentation guard for a view invoked directly, but the
+  real HTTP path is the login redirect. Do not add session-invalidation
+  middleware without first confirming the scope has changed.
 
 ---
 

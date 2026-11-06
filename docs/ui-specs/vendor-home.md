@@ -1,12 +1,11 @@
 # UI Spec: Inicio del Vendedor (`/panel/`)
 
-Estado: **aprobada el 2026-11-06.** Este documento especifica la pantalla de
-Inicio del Vendedor, su navegación, su resumen personal del día y su relación
-con el carrito de venta y el intento de confirmación existentes. **No autoriza
-la implementación:** servicios, vistas, plantillas, URLconf, pruebas y
-migraciones quedan pendientes de una instrucción separada y explícita. El estado
-implementado se registra en `docs/spec-mvp.md`; esta especificación supera, solo
-para esta pantalla, la nota histórica "Vendor workspace: no new metrics".
+Estado: **aprobada el 2026-11-06, implementada y aceptada el 2026-11-06**
+(tickets 01-04 en `.scratch/vendor-home/issues/`). Este documento especifica la
+pantalla de Inicio del Vendedor, su navegación, su resumen personal del día y su
+relación con el carrito de venta y el intento de confirmación existentes. Esta
+especificación supera, solo para esta pantalla, la nota histórica "Vendor
+workspace: no new metrics".
 
 ## 1. Propósito y alcance
 
@@ -64,7 +63,7 @@ Fuera de alcance:
 | Q15 | Marca | La marca existente de la sidebar se convierte en enlace a `/panel/`. No se añade marca al header ni se convierte el título de la página en enlace. |
 | Q16 | Ruta de recuperación | Usar la ruta real `sales:resolve_confirmation` (`/registrar/recuperar/<uuid>/`). Sin alias ni ruta de colección. |
 | Q17 | Cuentas inactivas | Documentar el comportamiento observado en esta spec y en `AGENTS.md` §10. No cambiar autenticación, autorización ni continuidad de ventas. |
-| Q18 | Mensaje de cuenta inactiva | Mostrar "Tu cuenta está inactiva. Contacta a un administrador." en Inicio. Solo presentación. |
+| Q18 | Mensaje de cuenta inactiva | Mostrar "Tu cuenta está inactiva. Contacta a un administrador." en Inicio como guarda de presentación si la vista se invoca directamente. En el camino HTTP real, la siguiente petición se redirige al login. |
 | Q19 | Interacción del resumen | Toda la tarjeta enlaza a `sales:my_sales?period=today`; su nombre accesible incluye "Ver mis ventas de hoy". |
 | Q20 | Saludo | Nombre completo mediante `get_full_name()`, con el correo como respaldo. Sin regla de abreviatura. Texto, no enlace. |
 | Q21 | Después de reconocer un intento | Conservar el destino actual, `sales:create`. |
@@ -192,7 +191,7 @@ color de acento o un borde de acento. No se introduce un sistema de diseño nuev
 | Estado | Comportamiento |
 |---|---|
 | Sin permiso operativo | "Tu cuenta no tiene funciones habilitadas. Contacta a un administrador." La navegación sigue mostrando Mi perfil y Cerrar sesión. |
-| Cuenta inactiva con sesión | "Tu cuenta está inactiva. Contacta a un administrador." Sin tarjetas ni consulta del resumen. Si existe un intento bloqueante, la redirección existente a `sales:resolve_confirmation` tiene prioridad y no se renderiza Inicio. |
+| Cuenta inactiva | La siguiente petición HTTP se redirige al login: Django deja de autenticar la cuenta inactiva (`ModelBackend.get_user`). Si la vista se invoca directamente, muestra "Tu cuenta está inactiva. Contacta a un administrador.", sin tarjetas ni consulta del resumen; un intento bloqueante conserva la redirección existente a `sales:resolve_confirmation`. |
 | Solo `sales.create` | Nueva venta; sin Mis ventas ni resumen. |
 | Solo `sales.view_own` | Mis ventas + resumen; sin Nueva venta. |
 | Sin ventas válidas hoy | "Aún no has vendido hoy." Sin montos inventados. |
@@ -209,13 +208,14 @@ color de acento o un borde de acento. No se introduce un sistema de diseño nuev
 
 ### 8.1 Cuentas inactivas: nota precisa de autorización
 
-- `DashboardView` solo usa `LoginRequiredMixin`, así que una cuenta inactiva con
-  sesión abierta sigue recibiendo Inicio. Muestra el mensaje específico, sin
-  tarjetas y sin consultar el resumen.
-- Si `blocking_confirmation_attempt(user)` encuentra un intento, la redirección
-  existente a `sales:resolve_confirmation` ocurre antes de renderizar Inicio. Esa
-  vista conserva su control de autorización actual; esta especificación no lo
-  cambia.
+- `DashboardView` solo usa `LoginRequiredMixin`, pero Django deja de resolver la
+  sesión de una cuenta inactiva: `ModelBackend.get_user` la rechaza, así que la
+  siguiente petición HTTP se redirige al login antes de llegar a la vista. La
+  rama de presentación con el mensaje específico se conserva como guarda
+  defensiva para una invocación directa de la vista; no es el camino HTTP real.
+- Si la vista se invoca con un intento bloqueante, `blocking_confirmation_attempt`
+  redirige a `sales:resolve_confirmation` antes de renderizar Inicio. Esa vista
+  conserva su control de autorización actual; esta especificación no lo cambia.
 - Las vistas de venta están detrás de los decoradores `SALES_*_PERMISSION`
   existentes. Para una cuenta inactiva, `has_permission` devuelve `False`; el
   decorador deniega antes del cuerpo de la vista. Esta especificación no afirma
@@ -442,9 +442,10 @@ Lógica sugerida en la plantilla:
    actuales.
 5. Solo ventas canceladas: mensaje vacío más la nota de canceladas.
 6. Sin `sales.view_own`: sin tarjeta de resumen y sin consulta.
-7. Cuenta inactiva con sesión: mensaje específico, sin tarjetas y sin consulta
-   del resumen. Si existe un intento bloqueante, la redirección existente tiene
-   prioridad.
+7. Cuenta inactiva: la siguiente petición se redirige al login. La guarda de
+   presentación muestra el mensaje específico, sin tarjetas y sin consulta del
+   resumen, si la vista se invoca directamente; un intento bloqueante conserva
+   la redirección existente.
 8. Intento pendiente o confirmado sin reconocer: redirección; no se renderiza
    Inicio.
 9. Carrito del servidor vencido: el servidor lo descarta; Nueva venta abre el
@@ -502,9 +503,11 @@ Lógica sugerida en la plantilla:
 21. Las pruebas existentes de permisos, propiedad, intento, carrito y copia local
     siguen pasando.
 22. `docs/spec-mvp.md` no se modifica.
-23. Una cuenta inactiva con sesión ve el mensaje específico y no ejecuta la
-    consulta del resumen; sus vistas y servicios de venta conservan los controles
-    de autorización actuales.
+23. Una cuenta inactiva no recibe Inicio por HTTP: la siguiente petición se
+    redirige al login. La guarda de presentación de la vista muestra el mensaje
+    específico y no ejecuta la consulta del resumen si se invoca directamente;
+    sus vistas y servicios de venta conservan los controles de autorización
+    actuales.
 
 ## 18. Puntos de prueba
 
@@ -513,8 +516,9 @@ Lógica sugerida en la plantilla:
   creada hoy y cancelada hoy; cero ventas válidas con y sin canceladas;
   exactamente una consulta; sin datos de otro Vendedor.
 - **Vista:** `/panel/` para un Vendedor con `sales.view_own` renderiza el
-  resumen; sin el permiso no lo renderiza y no llama al servicio; una cuenta
-  inactiva renderiza el mensaje y no llama al servicio.
+  resumen; sin el permiso no lo renderiza y no llama al servicio. Una cuenta
+  inactiva se redirige al login en el camino HTTP; la guarda de presentación,
+  invocada directamente, renderiza el mensaje y no llama al servicio.
 - **Navegación:** `Inicio` está en el catálogo del Vendedor, no en el del
   Administrador; `active_nav` resalta solo Inicio; el enlace de la marca resuelve
   a `/panel/`.
@@ -545,8 +549,9 @@ Lógica sugerida en la plantilla:
 - **ADR 0014** sigue siendo la autoridad para la frontera del Superusuario
   técnico.
 - **`AGENTS.md` §10** contiene la corrección documental sobre cuentas
-  desactivadas: la sesión sobrevive, pero las vistas y servicios con gate de
-  catálogo deniegan a la cuenta inactiva. La corrección no cambia el
+  desactivadas: la fila de sesión sobrevive, pero Django deja de autenticar al
+  principal inactivo, la siguiente petición se redirige al login y las vistas y
+  servicios con gate de catálogo también la deniegan. La corrección no cambia el
   comportamiento.
 
 ## 20. Documentos relacionados

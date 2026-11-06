@@ -562,7 +562,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ## Estado actual
 
-✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada el 2026-11-06 y su implementación queda pendiente de una instrucción separada; este documento no autoriza cambios de código.
+✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada, implementada y aceptada el 2026-11-06 (tickets 01-04 en `.scratch/vendor-home/issues/`).
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).
