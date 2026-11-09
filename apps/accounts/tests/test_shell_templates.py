@@ -423,6 +423,16 @@ class TestActiveNavHighlight:
 class TestCollapsedSidebar:
     """Collapsed sidebar renders icons only with tooltip/aria-label."""
 
+    def test_sidebar_navigation_hides_horizontal_overflow(
+        self, usuario_general: User
+    ) -> None:
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        sidebar = html[html.index('id="shell-sidebar"') : html.index("</aside>")]
+        assert "overflow-y-auto overflow-x-hidden" in sidebar
+
     def test_nav_items_carry_aria_label(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)
@@ -498,9 +508,10 @@ class TestLogoutTrigger:
 
         assert f'data-confirm-url="{reverse("accounts:logout")}"' in html
         assert 'data-confirm-body="Se cerrará tu sesión en este dispositivo."' in html
-        # Signing out is incidental, so Cancel starts focused and the
-        # confirm button is not styled as destructive.
+        # Signing out is incidental, so Cancel starts focused while the
+        # confirm button uses the destructive tone.
         assert 'data-confirm-initial-focus="cancel"' in html
+        assert 'data-confirm-tone="danger"' in html
         assert "data-confirm-guard-submit" in html
 
     def test_logout_submit_opts_out_of_htmx_boost(self, usuario_general: User) -> None:

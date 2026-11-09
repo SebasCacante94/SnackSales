@@ -54,7 +54,7 @@
   </a>
 
   {# ── Navigation ──────────────────────────────────────────────── #}
-  <nav class="flex-1 overflow-y-auto py-4 px-2 space-y-1">
+  <nav class="flex-1 overflow-y-auto overflow-x-hidden py-4 px-2 space-y-1">
     {% for group in sidebar_nav %}
       {% if group.label %}
         {# Category label (Admin only) #}
@@ -149,6 +149,7 @@
             data-confirm-label="Cerrar sesión"
             data-confirm-cancel="Cancelar"
             data-confirm-initial-focus="cancel"
+            data-confirm-tone="danger"
             data-confirm-guard-submit
             data-confirm-mode="form"
             data-confirm-method="POST"
