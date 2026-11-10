@@ -8,6 +8,7 @@ filter semantics, sorting, pagination, the two empty states, and the
 permission-aware row actions. Client-side HTMX/Alpine behavior is not tested.
 """
 
+import re
 from typing import cast
 from uuid import uuid4
 
@@ -96,6 +97,25 @@ class TestAdminListPermissions:
 
 
 class TestSearch:
+    def test_live_search_should_swap_only_results_and_preserve_search_input(
+        self,
+    ) -> None:
+        """HTMX must not replace the input that owns the active focus."""
+        ClientFactory()
+        admin = _admin_with("customers.view")
+
+        response = _login(admin).get(reverse("customers:admin_list"))
+
+        content = response.content.decode()
+        assert 'id="client-results"' in content
+        assert 'hx-target="#client-results"' in content
+        assert 'hx-select="#client-results"' in content
+        assert 'hx-swap="outerHTML"' in content
+        assert 'hx-trigger="input changed delay:300ms"' in content
+        search_input = re.search(r'<input[^>]*type="search"[^>]*>', content)
+        assert search_input is not None
+        assert 'hx-target="#main-content"' not in search_input.group()
+
     def test_default_shows_all_active_clients(self) -> None:
         ClientFactory(business_name="Tienda Activa Uno")
         ClientFactory(business_name="Tienda Activa Dos")
