@@ -534,7 +534,7 @@ def _territory_context() -> dict[str, Any]:
     return {"municipalities_by_department": MUNICIPALITIES_BY_DEPARTMENT}
 
 
-def _attach_name_errors(form: ClientCreateForm, exc: ClientNameRequiredError) -> None:
+def _attach_name_errors(form: ClientCreateForm, _: ClientNameRequiredError) -> None:
     """Route the service's name error onto the name fields that are blank.
 
     ``create_client``/``update_client`` raise one ``ClientNameRequiredError``
@@ -543,8 +543,13 @@ def _attach_name_errors(form: ClientCreateForm, exc: ClientNameRequiredError) ->
     form reports which of its fields are blank; the rule itself lives in the
     service.
     """
+    messages = {
+        "business_name": "El nombre comercial es obligatorio.",
+        "first_name": "El primer nombre es obligatorio.",
+        "first_last_name": "El primer apellido es obligatorio.",
+    }
     for field in form.blank_name_fields():
-        form.add_error(field, str(exc))
+        form.add_error(field, messages[field])
 
 
 @method_decorator(CLIENT_UPDATE_PERMISSION, name="dispatch")

@@ -24,7 +24,7 @@ from apps.customers.tests.factories import ClientFactory
 from apps.customers.tests.test_admin_list_views import _admin_with, _login
 from apps.customers.tests.test_client_create_views import (
     _ACTIVE_NAV_RE,
-    NAME_ERROR_MESSAGE,
+    NAME_ERROR_MESSAGES,
     REQUIRED_NAME_FIELDS,
 )
 from apps.pricing.tests.factories import PriceListFactory
@@ -540,7 +540,7 @@ class TestPreserveStateOnRejection:
 
         assert response.status_code == 200
         assert 'value="3007654321"' in response.content.decode()
-        assert NAME_ERROR_MESSAGE in response.content.decode()
+        assert NAME_ERROR_MESSAGES["business_name"] in response.content.decode()
         assert "teléfono ingresado" not in response.content.decode()
 
 
@@ -557,7 +557,7 @@ class TestNameValidation:
         content = response.content.decode()
 
         assert response.status_code == 200
-        assert NAME_ERROR_MESSAGE in content
+        assert NAME_ERROR_MESSAGES[field] in content
         assert f'id="id_{field}"' in content
         assert "Traceback" not in content
         client.refresh_from_db()
@@ -574,7 +574,7 @@ class TestNameValidation:
         )
 
         assert response.status_code == 200
-        assert NAME_ERROR_MESSAGE in response.content.decode()
+        assert NAME_ERROR_MESSAGES[field] in response.content.decode()
 
     def test_phone_change_not_persisted_when_name_rejected(self) -> None:
         client = ClientFactory(phone="3001234567")

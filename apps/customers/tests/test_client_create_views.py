@@ -51,7 +51,11 @@ OPTIONAL_FIELDS = (
     "nit",
 )
 
-NAME_ERROR_MESSAGE = "El nombre del cliente es obligatorio."
+NAME_ERROR_MESSAGES = {
+    "business_name": "El nombre comercial es obligatorio.",
+    "first_name": "El primer nombre es obligatorio.",
+    "first_last_name": "El primer apellido es obligatorio.",
+}
 DEFAULT_LIST_ERROR_MESSAGE = "No se encontró una lista de precios predeterminada."
 
 
@@ -196,10 +200,27 @@ class TestRequiredNameValidation:
         content = response.content.decode()
 
         assert response.status_code == 200
-        assert NAME_ERROR_MESSAGE in content
+        assert NAME_ERROR_MESSAGES[field] in content
         assert f'id="id_{field}"' in content
         assert "Traceback" not in content
         assert not Client.objects.exists()
+
+    def test_blank_required_names_show_field_specific_messages(self) -> None:
+        response = _login(_admin_with("customers.create")).post(
+            _create_url(),
+            _create_data(
+                business_name="",
+                first_name="",
+                first_last_name="",
+            ),
+        )
+        content = response.content.decode()
+
+        assert response.status_code == 200
+        assert "El nombre comercial es obligatorio." in content
+        assert "El primer nombre es obligatorio." in content
+        assert "El primer apellido es obligatorio." in content
+        assert all(message in content for message in NAME_ERROR_MESSAGES.values())
 
     @pytest.mark.parametrize("field", REQUIRED_NAME_FIELDS)
     def test_whitespace_required_name_shows_service_error_inline(
@@ -212,7 +233,7 @@ class TestRequiredNameValidation:
         content = response.content.decode()
 
         assert response.status_code == 200
-        assert NAME_ERROR_MESSAGE in content
+        assert NAME_ERROR_MESSAGES[field] in content
         assert not Client.objects.exists()
 
     def test_blank_name_never_creates_a_client(self) -> None:
@@ -358,7 +379,7 @@ class TestDomainErrorMapping:
 
         assert response.status_code == 200
         assert "Traceback" not in content
-        assert NAME_ERROR_MESSAGE in content
+        assert NAME_ERROR_MESSAGES["business_name"] in content
 
 
 class TestPreserveStateOnRejection:
@@ -374,7 +395,7 @@ class TestPreserveStateOnRejection:
         assert response.status_code == 200
         assert 'value="CLI-777"' in content
         assert 'value="3001234567"' in content
-        assert NAME_ERROR_MESSAGE in content
+        assert NAME_ERROR_MESSAGES["business_name"] in content
         assert not Client.objects.exists()
 
     def test_price_list_selection_preserved_after_rejection(self) -> None:
