@@ -794,3 +794,67 @@ class TestAdjustmentRowActionsAreNotShownForUncontrolledProducts:
         assert "Sin control activo" in _detail_for(response.content.decode(), product)
         assert not StockLevel.objects.filter(product=product).exists()
         assert not StockMovement.objects.filter(product=product).exists()
+
+
+class TestAdjustmentNoteLimit:
+    """The optional note is a bounded justification with visible feedback (UIX-029)."""
+
+    @pytest.mark.parametrize("operation", OPERATIONS)
+    def test_each_panel_should_cap_the_note_and_render_its_counter(
+        self, operation: str
+    ) -> None:
+        administrator, product = _controlled_product()
+
+        detail = _detail_for(_open_panel(administrator, product, operation), product)
+
+        assert 'name="note"' in detail
+        assert 'maxlength="500"' in detail
+        assert 'data-char-counter="500"' in detail
+        assert "/ 500 caracteres" in detail
+        assert "charCount: 0" in detail
+
+    @pytest.mark.parametrize(
+        ("operation", "data"),
+        [
+            ("entry", {"quantity": "5", "note": "a" * 501}),
+            ("loss", {"quantity": "1", "note": "a" * 501}),
+            ("correction", {"delta": "1", "note": "a" * 501}),
+        ],
+    )
+    def test_a_note_over_the_limit_should_be_refused_inline_and_write_nothing(
+        self, operation: str, data: dict[str, str]
+    ) -> None:
+        administrator, product = _controlled_product()
+        before = _movements(product).count()
+
+        response = _submit(administrator, product, operation, data)
+        detail = _detail_for(response.content.decode(), product)
+
+        assert response.status_code == 200
+        assert detail != ""
+        assert (
+            "La nota no puede superar los 500 caracteres "
+            "(actualmente tiene 501 caracteres)." in detail
+        ), "the note refusal must carry the limit and the actual length"
+        assert "charCount: 501" in detail
+        assert _movements(product).count() == before
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    @pytest.mark.parametrize(
+        ("operation", "data"),
+        [
+            ("entry", {"quantity": "5", "note": "n" * 500}),
+            ("loss", {"quantity": "1", "note": "n" * 500}),
+            ("correction", {"delta": "1", "note": "n" * 500}),
+        ],
+    )
+    def test_a_note_at_the_limit_should_be_accepted(
+        self, operation: str, data: dict[str, str]
+    ) -> None:
+        administrator, product = _controlled_product()
+
+        _submit(administrator, product, operation, data)
+
+        movement = _movements(product).last()
+        assert movement is not None
+        assert movement.note == "n" * 500

@@ -5,9 +5,10 @@ hands the value to the service that owns the rule. No business decision is
 made here - the minimum is a threshold the domain validates, the quantity of
 an entry or a loss is a physical move the domain judges, a count is the
 physical truth the counting service registers, and a form's job ends at "this
-is not a whole number". That is why no field declares a ``min_value`` or a
-finite range: ``> 0``, ``>= 0`` and the available balance are business rules
-owned by ``register_entry``, ``register_loss``, ``register_correction``,
+is not a whole number" or "this note is longer than the operational ceiling".
+That is why no field declares a ``min_value`` or a finite range: ``> 0``,
+``>= 0`` and the available balance are business rules owned by
+``register_entry``, ``register_loss``, ``register_correction``,
 ``register_count``, ``set_minimum_level`` and ``activate_stock_control``, and
 the screen must show their sentence rather than a generic shape complaint.
 """
@@ -40,6 +41,40 @@ _NOTE_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
 _FILTER_INPUT_CLASS = (
     "mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
 )
+
+#: The note is a short operational justification, not a document. The ceiling
+#: matches the sale-cancellation note (``apps/sales/forms.py``) so the business
+#: reads one limit wherever it is asked for a written reason. It is a shape
+#: rule of the screen, not a storage limit: ``StockMovement.note`` stays a
+#: ``TextField`` because the ledger also carries service-generated notes.
+NOTE_MAX_LENGTH = 500
+
+
+def _note_field(*, placeholder: str) -> forms.CharField:
+    """Build the optional note shared by the three physical-operation panels.
+
+    ``max_length`` does double duty: Django renders the HTML ``maxlength``
+    attribute from it (the browser stops the excess before it is typed) and
+    the server rejects a crafted over-limit submission with the contextual
+    sentence below, so the ledger never receives an unbounded note. The
+    message repeats the actual length because that is what tells the
+    Administrator how much has to be cut.
+    """
+    return forms.CharField(
+        label="Nota (opcional)",
+        required=False,
+        max_length=NOTE_MAX_LENGTH,
+        error_messages={
+            "max_length": (
+                "La nota no puede superar los %(limit_value)s caracteres "
+                "(actualmente tiene %(show_value)s caracteres)."
+            )
+        },
+        widget=forms.Textarea(
+            attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": placeholder}
+        ),
+    )
+
 
 #: Prefix of the per-Product form field of the batch count. One field per
 #: Product is both what the screen renders and what makes a repeated product
@@ -132,13 +167,7 @@ class StockEntryForm(forms.Form):
         help_text="Unidades que ingresan al inventario. Debe ser mayor que cero.",
         widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
     )
-    note = forms.CharField(
-        label="Nota (opcional)",
-        required=False,
-        widget=forms.Textarea(
-            attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Motivo o detalle"}
-        ),
-    )
+    note = _note_field(placeholder="Motivo o detalle")
 
 
 class StockLossForm(forms.Form):
@@ -158,13 +187,7 @@ class StockLossForm(forms.Form):
         ),
         widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
     )
-    note = forms.CharField(
-        label="Nota (opcional)",
-        required=False,
-        widget=forms.Textarea(
-            attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Motivo de la merma"}
-        ),
-    )
+    note = _note_field(placeholder="Motivo de la merma")
 
 
 class StockCountForm(forms.Form):
@@ -223,13 +246,7 @@ class StockCorrectionForm(forms.Form):
         ),
         widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
     )
-    note = forms.CharField(
-        label="Nota (opcional)",
-        required=False,
-        widget=forms.Textarea(
-            attrs={"rows": 2, "class": _NOTE_CLASS, "placeholder": "Qué se encontró"}
-        ),
-    )
+    note = _note_field(placeholder="Qué se encontró")
 
 
 #: The movement kinds the filter may name, plus the neutral "all" option. The

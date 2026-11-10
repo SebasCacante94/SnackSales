@@ -250,6 +250,17 @@ Page title: **Existencias**.
   is stored and reported as a confirmed zero difference, never as a no-op.
   The three actions are offered only on a row with active control and only to
   a viewer holding `inventory.adjust`; the endpoint re-checks both.)*
+- *(Dated amendment 2026-11, UIX-029: the optional `note` of Entrada, Merma
+  and Corrección is a bounded justification of **500 characters**. The form
+  field's `max_length` renders the native `maxlength` attribute, so the
+  browser stops an excess before submission, and the server rejects a crafted
+  over-limit post with "La nota no puede superar los 500 caracteres
+  (actualmente tiene X caracteres)." attached inline to the field, writing no
+  movement. The shared field partial renders a live counter below the
+  textarea (`0 / 500 caracteres`), amber during the last 20 characters and red
+  at zero; the ceiling comes from the form field, never a second number in the
+  template. The `StockMovement.note` column stays a `TextField`, because the
+  ledger also carries service-generated notes.)*
 
 ## Conteo individual (`inventory.count`)
 

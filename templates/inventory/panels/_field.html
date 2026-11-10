@@ -3,10 +3,24 @@
   the server's complaint attached to this field. Kept in one place so every
   row panel and the activation page render the same inline-error contract
   (ticket 02's S3 seam).
+
+  A field that declares ``max_length`` also gets a live character counter
+  (UIX-029). The ceiling comes from the form field itself, never from a second
+  number written here, and the browser's native ``maxlength`` still stops the
+  excess before submission; this counter only makes the quota visible. The
+  server-rendered count is the fallback for a page opened without JavaScript.
 {% endcomment %}
-<div x-data="{ fieldErrorVisible: true }">
+<div x-data="{ fieldErrorVisible: true, charCount: {{ field.value|default_if_none:''|length }}, charMax: {{ field.field.max_length|default:0 }} }"
+     x-on:input="charCount = $event.target.value.length">
   <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ field.label }}</label>
   {{ field }}
+  {% if field.field.max_length %}
+    <p data-char-counter="{{ field.field.max_length }}"
+       class="mt-1 text-right text-xs"
+       :class="charMax - charCount <= 0 ? 'font-medium text-red-600' : (charMax - charCount <= 20 ? 'font-medium text-amber-600' : 'text-gray-500')">
+      <span x-text="charCount">{{ field.value|default_if_none:''|length }}</span> / {{ field.field.max_length }} caracteres
+    </p>
+  {% endif %}
   {% if field.help_text %}
     <p class="mt-1 text-xs text-gray-500">{{ field.help_text }}</p>
   {% endif %}
