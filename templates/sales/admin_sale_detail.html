@@ -10,9 +10,11 @@
       <h2 class="text-2xl font-bold">Venta #{{ sale.pk }}</h2>
     </div>
 
-    {# Frozen Data (ADR 0010): the Administrator reads the same snapshots the
-       Vendor's detail and the Receipt do, so the two surfaces can never
-       disagree about a sale's history after a rename or a deactivation. #}
+    {% comment %}
+      Frozen Data (ADR 0010): the Administrator reads the same snapshots the
+      Vendor's detail and the Receipt do, so the two surfaces can never
+      disagree about a sale's history after a rename or a deactivation.
+    {% endcomment %}
     <div class="bg-white rounded-lg shadow p-6 mb-6">
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
         <div>

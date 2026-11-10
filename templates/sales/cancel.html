@@ -27,9 +27,11 @@
       </div>
     </div>
 
-    {# The reason is required and the sale is irreversible, so this screen is
-       the confirmation, not a "yes/no" popup: the Vendor states what happened
-       and the record keeps it. #}
+    {% comment %}
+      The reason is required and the sale is irreversible, so this screen is
+      the confirmation, not a "yes/no" popup: the Vendor states what happened
+      and the record keeps it.
+    {% endcomment %}
     <form method="post" action="{% url 'sales:cancel' sale.pk %}" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
       {% csrf_token %}
 
