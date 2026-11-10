@@ -124,6 +124,7 @@ from apps.inventory.forms import (
     StockCountForm,
     StockEntryForm,
     StockLossForm,
+    batch_count_field_name,
 )
 from apps.inventory.models import (
     CountOutcome,
@@ -132,7 +133,9 @@ from apps.inventory.models import (
     StockMovement,
 )
 from apps.inventory.presentation import (
+    BatchRowResult,
     build_batch_count_rows,
+    build_batch_row_result,
     build_movement_rows,
     build_stock_rows,
     format_units,
@@ -409,6 +412,7 @@ def _query_string(
     q: str,
     page: int | None = None,
     notice: str | None = None,
+    result: str | None = None,
 ) -> str:
     """Build a query string for the list URL, dropping empty/default values.
 
@@ -417,7 +421,8 @@ def _query_string(
     and page links instead of silently truncating them. ``notice`` is the
     signed one-shot token of a redirect-after-post: it is read once by the
     list and never re-emitted into a link, so it cannot outlive the operation
-    that produced it.
+    that produced it. ``result`` is the batch count's session-bound handoff
+    token; it is consumed by the first GET and never propagated either.
     """
     params: list[tuple[str, str]] = []
     if state and state != "unknown":
@@ -428,6 +433,8 @@ def _query_string(
         params.append(("page", str(page)))
     if notice:
         params.append(("notice", notice))
+    if result:
+        params.append(("result", result))
     return f"?{urlencode(params)}" if params else ""
 
 
@@ -894,7 +901,6 @@ def _render_stocks(
         "can_configure": can_configure,
         "can_adjust": can_adjust,
         "count_draft_prefix": _count_draft_prefix(user),
-        "batch_count_draft_key": _batch_count_draft_key(user),
         "can_operate_panel": can_operate_panel,
         "adjustment_panels": ROW_ADJUSTMENT_PANELS,
         "panel_config": panel if open_row is not None else None,
@@ -1686,15 +1692,10 @@ def count(request: HttpRequest, product_id: UUID) -> HttpResponse:
 # Conteo masivo (ticket 05)
 # ---------------------------------------------------------------------------
 
-
-def _batch_count_draft_key(user: User) -> str:
-    """The sessionStorage key of one user's batch-count draft.
-
-    The same ``inventory.count.draft.<userId>.<scope>`` scheme as the
-    individual count, with ``batch`` as the whole-walk scope. Scoping by user
-    means two Administrators counting the same shelf never share a draft.
-    """
-    return f"{COUNT_DRAFT_PREFIX}.{user.pk}.batch"
+#: Session bucket for the one-shot result handoff of a batch count. The
+#: redirect URL carries only a token; the per-row payload never rides the URL
+#: because a shelf walk can report hundreds of Products.
+_BATCH_RESULT_SESSION_KEY = "inventory.batch_count.results"
 
 
 def _batch_count_queryset() -> QuerySet[Product]:
@@ -1713,28 +1714,131 @@ def _batch_count_queryset() -> QuerySet[Product]:
     )
 
 
+def _batch_result_payload(batch: BatchCountResult) -> list[dict[str, Any]]:
+    """Serialize the classified rows the redirect's GET will render once.
+
+    Only the facts the Resultado column and the conflict/error prefill need
+    travel: the Product, the submitted count, the outcome and its sentence.
+    The service's movement objects stay in the request that wrote them.
+    """
+    rows: list[dict[str, Any]] = []
+    for result in batch.rows:
+        rendered = build_batch_row_result(result)
+        rows.append(
+            {
+                "product": str(result.product.pk),
+                "count": rendered.count,
+                "outcome": rendered.outcome.value,
+                "message": rendered.message,
+                "full_message": rendered.full_message,
+            }
+        )
+    return rows
+
+
+def _store_batch_result(request: HttpRequest, batch: BatchCountResult) -> str:
+    """Stash the batch's per-row answer in the session and return its token.
+
+    The token is the only fact in the redirect URL. Keeping pending answers in
+    a token-keyed bucket lets concurrent tabs finish their own shelf walk; the
+    first GET for a token consumes it, so a browser refresh renders a clean
+    shelf walk instead of replaying the operation.
+    """
+    token = uuid4().hex
+    bucket = request.session.get(_BATCH_RESULT_SESSION_KEY)
+    if not isinstance(bucket, dict):
+        bucket = {}
+    bucket[token] = _batch_result_payload(batch)
+    request.session[_BATCH_RESULT_SESSION_KEY] = bucket
+    return token
+
+
+def _load_batch_result(
+    request: HttpRequest,
+) -> dict[UUID, BatchRowResult] | None:
+    """Consume the one-shot result the redirect token names, or return None.
+
+    A missing, stale or foreign token renders the clean shelf walk: the
+    payload lives in this user's session, never in the URL, and it is removed
+    on the first GET. The stored values are re-validated so a hand-edited
+    outcome can never reach the template.
+    """
+    token = request.GET.get("result", "")
+    if not token:
+        return None
+    bucket = request.session.get(_BATCH_RESULT_SESSION_KEY)
+    if not isinstance(bucket, dict):
+        return None
+    raw_rows = bucket.pop(token, None)
+    if bucket:
+        request.session[_BATCH_RESULT_SESSION_KEY] = bucket
+    else:
+        request.session.pop(_BATCH_RESULT_SESSION_KEY, None)
+    if not isinstance(raw_rows, list):
+        return None
+    results: dict[UUID, BatchRowResult] = {}
+    for item in raw_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_count = item.get("count")
+        message = item.get("message")
+        full_message = item.get("full_message", message)
+        if (
+            type(raw_count) is not int
+            or not isinstance(message, str)
+            or not isinstance(full_message, str)
+        ):
+            continue
+        try:
+            product_id = UUID(str(item["product"]))
+            outcome = CountOutcome(str(item["outcome"]))
+        except (KeyError, ValueError):
+            continue
+        results[product_id] = BatchRowResult(
+            outcome=outcome,
+            label=outcome.label,
+            count=raw_count,
+            message=message,
+            full_message=full_message,
+        )
+    return results or None
+
+
 def _render_batch_count(
     request: HttpRequest,
     state: StockListState,
     *,
     form: StockBatchCountForm | None = None,
-    batch: BatchCountResult | None = None,
+    results: dict[UUID, BatchRowResult] | None = None,
     status: int = 200,
 ) -> HttpResponse:
     """Render the Conteo masivo page - the one place its context is built.
 
-    A plain GET mints the operation key its form carries, so even a
-    JavaScript-free double submission replays the same operation. A POST
-    answer keeps the bound form (the typed values and the key that were just
-    sent) and hands the service's per-row answers to the presentation layer.
-    The rows always come from one classified read of the catalog; the
-    template never compares a quantity against a minimum nor decides whether
-    a row is countable.
+    A plain GET mints the operation key its form carries. A successful POST
+    never renders from the POST: it redirects to this same page with a
+    session-bound result token, which this function consumes once so the
+    result table and the summary appear over a clean GET. The rows always come
+    from one classified read of the catalog; the template never compares a
+    quantity against a minimum nor decides whether a row is countable.
+
+    Args:
+        request: The request being answered.
+        state: The Existencias list state both exits preserve.
+        form: A bound form for a shape refusal; None for a GET.
+        results: The classified rows carried by the redirect, or None for a
+            clean shelf walk. Applied rows leave their field empty and
+            editable again; conflicts and errors keep the submitted value for
+            correction.
+        status: The response status, 400 only for a shape refusal.
     """
     products = list(_batch_count_queryset())
     if form is None:
-        form = StockBatchCountForm(products=products, initial={"operation_id": uuid4()})
-    results = {row.product.pk: row for row in batch.rows} if batch else None
+        initial: dict[str, Any] = {"operation_id": uuid4()}
+        if results:
+            for product_id, row in results.items():
+                if row.outcome in (CountOutcome.CONFLICT, CountOutcome.ERROR):
+                    initial[batch_count_field_name(product_id)] = row.count
+        form = StockBatchCountForm(products=products, initial=initial)
     rows = build_batch_count_rows(products, form=form, results=results)
     # The summary counts the rows this screen actually renders: a crafted
     # duplicate collapses into its Product's one field, while the service
@@ -1764,7 +1868,6 @@ def _render_batch_count(
         if results is not None
         else None
     )
-    user = cast(User, request.user)
     list_query = _query_string(state=state.state, q=state.q, page=state.page)
     context: dict[str, Any] = {
         **_shell_context(request),
@@ -1772,8 +1875,6 @@ def _render_batch_count(
         "rows": rows,
         "form": form,
         "batch_counts": batch_counts,
-        "batch_submitted": request.method == "POST",
-        "draft_key": _batch_count_draft_key(user),
         "return_url": reverse("inventory:stocks") + list_query,
         "form_action": reverse("inventory:batch_count") + list_query,
     }
@@ -1796,8 +1897,10 @@ def batch_count(request: HttpRequest) -> HttpResponse:
     as ``applied``, ``already_applied``, ``conflict`` or ``error``, so one
     refusal never discards the rows that applied. Only the fields with a
     typed quantity are submitted, so an untouched Product keeps its balance
-    unchanged. The page also requires ``inventory.view`` because it reads
-    every balance and both of its exits return to Existencias.
+    unchanged. A successful POST redirects after the write (PRG): refreshing
+    the result page is a clean GET with no browser resubmission warning. The
+    page also requires ``inventory.view`` because it reads every balance and
+    both of its exits return to Existencias.
     """
     state = StockListState.from_request(request)
     if request.method == "POST":
@@ -1809,13 +1912,23 @@ def batch_count(request: HttpRequest) -> HttpResponse:
                 actor=cast(User, request.user),
                 operation_id=form.cleaned_data["operation_id"],
             )
-            return _render_batch_count(request, state, form=form, batch=batch)
+            token = _store_batch_result(request, batch)
+            return redirect(
+                reverse("inventory:batch_count")
+                + _query_string(
+                    state=state.state,
+                    q=state.q,
+                    page=state.page,
+                    result=token,
+                )
+            )
         # A shape error or an empty submission applied nothing: 400 tells the
-        # truth, and the page keeps the typed values (and the draft's key) for
-        # the Administrator to fix. Per-product refusals are a 200 answer
-        # classified in the Resultado column, never a batch-wide failure.
+        # truth, and the page keeps the typed values for the Administrator to
+        # fix. Per-product refusals arrive on the redirected GET, classified in
+        # the Resultado column, never as a batch-wide failure.
         return _render_batch_count(request, state, form=form, status=400)
-    return _render_batch_count(request, state)
+    results = _load_batch_result(request) if request.method == "GET" else None
+    return _render_batch_count(request, state, results=results)
 
 
 # ---------------------------------------------------------------------------

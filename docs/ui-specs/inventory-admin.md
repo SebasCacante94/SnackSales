@@ -298,13 +298,13 @@ Page title: **Existencias**.
   backend vocabulary - "Existencia actual registrada" and "Saldo al abrir esta
   pantalla" replace the server wording - and a definitive result offers
   **Volver a Existencias** as a primary button plus **Registrar otro conteo**
-  as its secondary action instead of a lone text link. On both count surfaces,
+  as its secondary action instead of a lone text link. On the individual count,
   the restore notice and the **Descartar borrador** action merge into one
   banner: "Se restauró un borrador guardado en este navegador. Revísalo antes
   de guardarlo." on a fresh page, and "Borrador de este conteo guardado en el
   navegador." when a submission answer keeps it. The Existencias row marks a
-  Product with a local draft - individual or batch - with a **Borrador** badge,
-  read from `sessionStorage` by the page's own Alpine component; the marker is
+  Product with a local individual draft with a **Borrador** badge, read from
+  `sessionStorage` by the page's own Alpine component; the marker is
   presentation only, adds no query and is rendered only for an
   `inventory.adjust` holder.)*
 
@@ -312,7 +312,10 @@ Page title: **Existencias**.
 
 - Its own page, reached from the Existencias header.
 - It lists **all** products as one shelf walk: `Producto`, `Existencia del
-  sistema`, `Conteo`, `Resultado`.
+  sistema`, `Conteo`, `Resultado`. The table uses a fixed layout with
+  `Producto` 35%, `Existencia` 20%, `Conteo` 20% and `Resultado` 25%, so a
+  long conflict or error sentence wraps inside its own column and never
+  redistributes the grid.
 - Products with control active are editable. Products **without** control are
   rendered disabled with the reason "Sin control activo: actívelo primero".
   Counting never activates control and never opens a generation; activation
@@ -320,11 +323,27 @@ Page title: **Existencias**.
 - Commercially inactive products appear with the **Producto inactivo** chip and
   are countable (physical reality), but do not count as alerts.
 - One submission carries one `operation_id`; each product is one transaction.
+- A successful submission follows **Post/Redirect/Get**: the POST writes and
+  answers `302` to a clean GET carrying a one-shot, session-bound result token.
+  Refreshing the result page is a transparent GET with no browser resubmission
+  warning and no second movement.
+- The summary is four compact counters - **Aplicados** (green), **Ya
+  aplicados** (blue), **Conflictos** (amber) and **Errores** (red) - not one
+  line of prose.
 - Results are per row, with the four BR-032 categories: **Aplicado**, **Ya
-  aplicado**, **Conflicto**, **Error**. An error row never discards the rows
-  that applied. Each applied row shows the count and the server's resulting
-  balance; a conflict row keeps its input and explains the conflict; an error
-  row shows the service's message.
+  aplicado**, **Conflicto**, **Error**, each rendered as a coloured badge with
+  its detail in secondary text. An error row never discards the rows that
+  applied. A negative count shows the compact sentence "Debe ser mayor o igual
+  a 0." and keeps the service's full explanation in the badge tooltip.
+- The count field is preventive: `type="number"`, `min="0"`, `step="1"`, and a
+  keydown guard refuses `-` and `+` before they reach the server. An invalid
+  value paints the field red (`border-red-500 bg-red-50`, `aria-invalid`),
+  while the server still re-validates every crafted submission.
+- An applied or already-applied row leaves its count field **empty and
+  editable**, so the next shelf walk starts without a manual reload. A conflict
+  or an error keeps the submitted value for correction. The screen keeps **no
+  browser draft**: its result table is the record, and leaving the page starts
+  a clean form.
 - A product repeated in one batch is refused for that product (every one of its
   rows is `conflict`); the screen prevents that by construction (one field per
   product).
@@ -333,22 +352,30 @@ Page title: **Existencias**.
   `inventory.adjust` and - like the individual count - `inventory.view` as
   well: it reads every Product's balance and both of its exits return to
   Existencias. One normal POST (opting out of the shell's `hx-boost`) carries
-  one operation key and renders the per-row classification in the full page;
+  one operation key and hands the per-row classification to the redirected GET;
   a form-shape error answers 400 and applies nothing, while a per-Product
-  domain refusal is a 200 row classified `error`. The draft lives in
-  `sessionStorage` under `inventory.count.draft.<userId>.batch`, stores only
-  `{quantities, operationId, savedAt}`, adopts the server-minted key on a
-  fresh page, and prunes applied/already-applied rows from the response's
-  `data-batch-outcome` marks - keeping conflict and error rows and clearing
-  only when no submitted quantity remains, at which point (and whenever the
-  form is emptied) a fresh key is minted so the next typed count is a new
-  operation. The Alpine config carries only the server-built storage key and
-  a boolean; the operation key is read from the hidden input's DOM value, so
-  a malformed submission can never break out of the JavaScript literal. An
-  uncontrolled row renders its field disabled with the activate-first note; a
-  crafted POST still reaches the service and becomes that row's `error`. The
-  Existencias header offers the link only with `inventory.adjust`, carrying
-  the list state back.)*
+  domain refusal is a 200 row classified `error`. The per-user batch draft
+  described in the original ticket is **superseded** by the UIX-026/BUG-027/
+  BUG-028 amendment below. An uncontrolled row renders its field disabled with
+  the activate-first note; a crafted POST still reaches the service and becomes
+  that row's `error`. The Existencias header offers the link only with
+  `inventory.adjust`, carrying the list state back.)*
+- *(Dated amendment 2026-11, UIX-026/BUG-027/BUG-028: the batch screen keeps
+  **no local browser draft** - no `sessionStorage` key, no restore banner, no
+  discard action. A successful POST redirects (PRG) with a one-shot
+  session-bound result token; the GET renders the summary and per-row badges
+  once, then a refresh shows a clean form. Applied and already-applied rows
+  return an empty editable field; conflict and error rows keep the submitted
+  value. The four summary counters are colour-coded cards. This supersedes the
+  `inventory.count.draft.<userId>.batch` clause of ticket 05.)*
+- *(Dated amendment 2026-11, UIX-055: the batch table is `table-fixed` with
+  `Producto` 35%, `Existencia` 20%, `Conteo` 20% and `Resultado` 25%, so a long
+  result sentence wraps without moving the other columns. A negative count
+  renders the short "Debe ser mayor o igual a 0." while the badge tooltip keeps
+  the service's full sentence; the affected input carries the red invalid
+  treatment. Each count input is `type="number"`, `min="0"`, `step="1"`, with a
+  keydown guard against `-` and `+`; native `:invalid` styling covers a pasted
+  value, and the server rule remains the authority.)*
 
 ## Activar control (`inventory.activate`)
 
@@ -711,27 +738,28 @@ Product's missing units. `products:list` is unchanged.
 ## Count draft (sessionStorage)
 
 Purpose: survive an accidental reload mid count without inventing server state.
+The individual count page is the only counting surface with this draft; Conteo
+masivo deliberately keeps none (see its UIX-026/BUG-027/BUG-028 amendment).
 
-- Keys are isolated per user and per form: `inventory.count.draft.<userId>.<scope>`,
-  where `scope` is `individual:<productId>` or `batch`.
-- Stored content: **the typed quantities and the operation key only**
+- Keys are isolated per user and per Product:
+  `inventory.count.draft.<userId>.individual:<productId>`.
+- Stored content: **the typed quantity and the operation key only**
   (`{quantities: {productId: int}, operationId: uuid, savedAt: ISO }`). The
   system balance is **never** stored as if it were current; it is re-read from
   the server on every render.
-- On the individual count and the batch shelf walk, one compact banner carries
-  the restore notice and its discard action: "Se restauró un borrador guardado
-  en este navegador. Revísalo antes de guardarlo." The same banner, without the
-  restore wording, says "Borrador de este conteo guardado en el navegador."
-  when a submission answer keeps it. The two notices are never stacked as
-  separate blocks above the form or the table.
+- On the individual count, one compact banner carries the restore notice and
+  its discard action: "Se restauró un borrador guardado en este navegador.
+  Revísalo antes de guardarlo." The same banner, without the restore wording,
+  says "Borrador de este conteo guardado en el navegador." when a submission
+  answer keeps it. The two notices are never stacked as separate blocks above
+  the form.
 - The Existencias row of a Product with a local draft carries a small
   **Borrador** badge (tooltip: "Hay un conteo sin enviar guardado en este
   navegador."). A page-level Alpine component scans only the acting user's
-  `inventory.count.draft.<userId>.individual:` keys and the quantities of the
-  `inventory.count.draft.<userId>.batch` draft in `sessionStorage`; the badge
-  is presentation only, never a server read, and it is rendered only for an
-  `inventory.adjust` holder - the same permission that can open either count
-  surface.
+  `inventory.count.draft.<userId>.individual:` keys in `sessionStorage`; the
+  badge is presentation only, never a server read, and it is rendered only for
+  an `inventory.adjust` holder - the same permission that can open the count
+  page.
 - The operation key is **reused** on restore and on every retry of that same
   draft. A new draft is a new key; the same draft never mints a second one.
   Because the key is deduplicated per `(operation_id, product)`, resending a
@@ -756,7 +784,9 @@ Ceilings to pin in tests when the screens are implemented:
 - **Movimientos / Historial**: one count plus one page with
   `select_related("product", "sale", "actor")`.
 - **Conteo masivo**: one read for the page (product plus balance), one
-  transaction per submitted product, results classified in the response.
+  transaction per submitted product, results classified once and carried to
+  the redirected GET through a one-shot session token. No browser draft and no
+  extra server query.
 - **Sale flow availability**: one extra read for the whole product set on the
   listing render, one for the cart summary render; never per product.
 - **Badge**: at most one count per full page load, and none for a viewer without
@@ -834,6 +864,9 @@ Interfaces never assume a role, only effective permissions.
 | Restored draft | "Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo." |
 | Kept draft | "Borrador de este conteo guardado en el navegador." |
 | Draft badge | **Borrador** |
+| Batch summary | **Aplicados**, **Ya aplicados**, **Conflictos**, **Errores** |
+| Batch result badges | **Aplicado**, **Ya aplicado**, **Conflicto**, **Error** |
+| Negative count error | **Error** badge + "Debe ser mayor o igual a 0." (full sentence in the tooltip) |
 | Post-count actions | **Volver a Existencias** (primary) / **Registrar otro conteo** |
 | No-op minimum | "El mínimo no cambió." |
 | Incident verdict | "El libro no cuadra consigo mismo. No se repara automáticamente; requiere revisión técnica." |
@@ -897,8 +930,8 @@ the remaining tickets.
    and Corrección expansions (`inventory:entry`, `inventory:loss`,
    `inventory:correction`), the individual count page (`inventory:count`)
    with its per-user draft contract, the Conteo masivo shelf walk
-   (`inventory:batch_count`) with its per-user batch draft, the control
-   lifecycle (`inventory:activate` and `inventory:deactivate`), the
+   (`inventory:batch_count`) with its Post/Redirect/Get result handoff, the
+   control lifecycle (`inventory:activate` and `inventory:deactivate`), the
    per-product integrity verdict (`inventory:integrity`) with its audited
    repair (`inventory:repair`), and the read-only ledger
    (`inventory:movements` and `inventory:history`). The sidebar alert badge
@@ -935,9 +968,16 @@ form that creates `sale_return` or a sale-linked `receipt`.
   preserved filters and page, the non-HTMX PRG fallback, and the deactivation
   confirmation through the shared dialog.
 - **S4 - counting**: individual count result reported against the server's
-  balance, zero delta kept, BR-032 `conflict` meaning only, batch disabled rows
-  for uncontrolled products, four categories, a repeated product refused, and
-  draft restore/key reuse/clearing rules.
+  balance, zero delta kept, BR-032 `conflict` meaning only, and its draft
+  restore/key reuse/clearing rules. Batch counting: disabled rows for
+  uncontrolled products, four categories as coloured badges, a repeated
+  product refused, the coloured summary counters, a successful POST answering
+  `302` with a one-shot session-bound result token, a refresh rendering a clean
+  GET with no second movement, no browser draft on the page, applied and
+  already-applied fields cleared and editable, conflict/error values kept, a
+  fixed four-column table, the compact negative-count error with its full
+  tooltip, the red invalid input, and the preventive `min`/`step`/keydown
+  attributes.
 - **S5 - activation**: new generation explained, `initial` bridging on
   reactivation, already-active state instead of a crash.
 - **S6 - minimum**: audit row on a real change, no audit and no write on a

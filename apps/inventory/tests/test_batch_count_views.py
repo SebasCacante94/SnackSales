@@ -6,13 +6,8 @@ submission and one transaction per submitted Product. This suite pins the
 screen's contract over HTTP - the Existencias entry point, the whole-catalog
 listing, the disabled uncontrolled rows, the four BR-032 categories rendered
 per row, the repeated-Product refusal, the untouched-Product silence, the
-idempotent retry under the same key and the server-observable half of the
-per-user batch draft.
-
-The draft itself is browser state (``sessionStorage``), so the deepest rules
-pinned here are the markup and script contract around it; the key-reuse
-guarantee is proven end to end through the service's ``(operation_id,
-product)`` idempotency.
+redirect-after-post that keeps a refresh clean, and the idempotent retry under
+the same key.
 """
 
 from __future__ import annotations
@@ -30,7 +25,6 @@ from django.utils.html import escape
 from apps.accounts.models import User
 from apps.accounts.tests.factories import (
     AdminFactory,
-    AdministratorFactory,
     VendorFactory,
 )
 from apps.inventory.models import StockLevel, StockMovement
@@ -63,7 +57,10 @@ INACTIVE_ERROR = "no tiene el control de existencias activo"
 UNCONTROLLED_NOTE = "Sin control activo: actívelo primero."
 
 _CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL)
-_INLINE_SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+_SUMMARY_RE = re.compile(
+    r'data-batch-summary-value="([^"]+)"[^>]*>\s*(\d+)\s*<', re.DOTALL
+)
 
 
 def _batch_url(params: dict[str, str] | None = None) -> str:
@@ -79,24 +76,42 @@ def _open_page(user: User, params: dict[str, str] | None = None) -> str:
     return _login(user).get(_batch_url(params)).content.decode()
 
 
+def _submit_raw(http: Client, data: Any, params: dict[str, str] | None = None) -> Any:
+    """POST one shelf walk without following the redirect."""
+    return http.post(_batch_url(params), data)
+
+
 def _submit(user: User, data: Any, params: dict[str, str] | None = None) -> Any:
-    """POST one shelf walk to the page, as its form does."""
-    return _login(user).post(_batch_url(params), data)
+    """POST one shelf walk and follow its PRG redirect on the same session.
+
+    A successful batch answers 302; the result table lives on the redirected
+    GET, so a test that inspects the confirmation must follow it exactly as
+    the browser does. A refusal answers 400 in place and is returned as is.
+    """
+    http = _login(user)
+    response = _submit_raw(http, data, params)
+    if response.status_code == 302:
+        return http.get(response["Location"])
+    return response
 
 
 def _submit_pairs(user: User, pairs: list[tuple[str, str]]) -> Any:
-    """POST a crafted, repeated-field body the multipart encoder cannot carry.
+    """POST a crafted, repeated-field body and follow the PRG redirect.
 
     A browser renders one field per Product, so a repeated Product is only
     reachable by a hand-built form body. The URL-encoded path keeps both
     values of the same key, which is exactly what this suite must prove the
     server refuses.
     """
-    return _login(user).post(
+    http = _login(user)
+    response = http.post(
         _batch_url(),
         data=urlencode(pairs),
         content_type="application/x-www-form-urlencoded",
     )
+    if response.status_code == 302:
+        return http.get(response["Location"])
+    return response
 
 
 def _payload(counts: dict[Product, str], *, key: str) -> dict[str, str]:
@@ -135,17 +150,14 @@ def _input_tag(row: str, product: Product) -> str:
     return match.group(0)
 
 
-def _batch_draft_script(markup: str) -> str:
-    """Return the inline script that defines the batch draft component."""
-    for block in _INLINE_SCRIPT_RE.findall(markup):
-        if "function batchCountDraft" in block:
-            return cast(str, block)
-    raise AssertionError("the batch page must ship its batchCountDraft component")
+def _summary_counts(markup: str) -> dict[str, int]:
+    """Return the four summary counters rendered as cards."""
+    return {key: int(count) for key, count in _SUMMARY_RE.findall(markup)}
 
 
-def _draft_key(user: User) -> str:
-    """The sessionStorage key the screen must scope a batch draft with."""
-    return f"inventory.count.draft.{user.pk}.batch"
+def _visible_text(markup: str) -> str:
+    """Return the visible text of a cell, ignoring attributes such as title."""
+    return re.sub(r"\s+", " ", _TAG_RE.sub(" ", markup)).strip()
 
 
 class TestBatchCountPermissions:
@@ -241,8 +253,26 @@ class TestOpeningTheBatchPage:
         row = _row_for(_open_page(administrator), "Papas Clásicas")
 
         tag = _input_tag(row, product)
-        assert "disabled" not in tag
-        assert f'data-batch-count="{product.pk}"' in tag
+        assert 'disabled="disabled"' not in tag
+        assert f'name="count_{product.pk}"' in tag
+        assert 'type="number"' in tag
+        assert 'min="0"' in tag
+        assert 'step="1"' in tag
+        assert "x-on:keydown" in tag
+        assert "$event.key === &#x27;-&#x27;" in tag
+        assert "$event.preventDefault()" in tag
+        assert "invalid:border-red-500" in tag
+        assert "invalid:bg-red-50" in tag
+
+    def test_the_table_should_use_fixed_column_widths(self) -> None:
+        administrator, _ = _controlled_product()
+
+        body = page_body(_open_page(administrator))
+
+        assert "table-fixed" in body
+        assert "w-[35%]" in body
+        assert body.count("w-[20%]") == 2
+        assert "w-[25%]" in body
 
     def test_an_uncontrolled_product_should_render_disabled_with_the_reason(
         self,
@@ -252,7 +282,10 @@ class TestOpeningTheBatchPage:
 
         row = _row_for(_open_page(administrator), "Yogur Natural")
 
-        assert "disabled" in _input_tag(row, product)
+        tag = _input_tag(row, product)
+        assert 'disabled="disabled"' in tag
+        assert "disabled:bg-gray-100" in tag
+        assert "disabled:cursor-not-allowed" in tag
         assert UNCONTROLLED_NOTE in row
         assert not StockLevel.objects.filter(product=product).exists()
 
@@ -275,7 +308,7 @@ class TestOpeningTheBatchPage:
         row = _row_for(_open_page(administrator), "Yogur Natural")
 
         assert "Producto inactivo" in row
-        assert "disabled" not in _input_tag(row, product)
+        assert 'disabled="disabled"' not in _input_tag(row, product)
 
     def test_the_page_should_render_one_field_per_product(self) -> None:
         administrator, first = _controlled_product()
@@ -301,6 +334,7 @@ class TestOpeningTheBatchPage:
             body,
         )
         assert 'hx-boost="false"' in body
+        assert 'x-data="{}"' in body
         assert "Registrar conteos" in body
 
     def test_the_page_should_extend_the_application_shell(self) -> None:
@@ -372,12 +406,19 @@ class TestBatchCountSubmission:
 
         response = _submit(administrator, _payload({product: "10"}, key=key))
         row = _row_for(response.content.decode(), "Papas Clásicas")
+        result = _cells(row)[3]
+        tag = _input_tag(row, product)
 
         assert 'data-batch-outcome="applied"' in row
-        assert "Aplicado" in _cells(row)[3]
-        assert "Conteo: 10" in _cells(row)[3]
-        assert "Existencia resultante: 10" in _cells(row)[3]
-        assert "disabled" in _input_tag(row, product)
+        assert 'data-batch-result-badge="applied"' in result
+        assert "bg-green-100" in result
+        assert "Aplicado" in result
+        assert "Conteo: 10" in result
+        assert "Existencia resultante: 10" in result
+        # A resolved row starts the next shelf walk from a clean, editable
+        # field instead of a frozen value that looks like a broken form.
+        assert 'disabled="disabled"' not in tag
+        assert 'value="10"' not in tag
         assert StockLevel.objects.get(product=product).quantity == 10
         assert StockLevel.objects.get(product=product).quantity == _sum_of_deltas(
             product
@@ -424,11 +465,21 @@ class TestBatchCountSubmission:
         assert response.status_code == 200
         assert 'data-batch-outcome="applied"' in _row_for(body, "Papas Clásicas")
         error_row = _row_for(body, "Galletas Dulces")
+        result = _cells(error_row)[3]
+        visible = _visible_text(result)
+        tag = _input_tag(error_row, second)
         assert 'data-batch-outcome="error"' in error_row
-        assert "Error" in _cells(error_row)[3]
-        assert "El conteo debe ser un número entero" in _cells(error_row)[3]
-        assert 'value="-1"' in _input_tag(error_row, second)
-        assert "disabled" not in _input_tag(error_row, second)
+        assert 'data-batch-result-badge="error"' in result
+        assert "bg-red-100" in result
+        assert "Error" in visible
+        assert "Debe ser mayor o igual a 0." in visible
+        assert "El conteo debe ser un número entero" not in visible
+        assert "El conteo debe ser un número entero" in result, "the badge tooltip"
+        assert 'value="-1"' in tag
+        assert 'disabled="disabled"' not in tag
+        assert " border-red-500" in tag
+        assert " bg-red-50" in tag
+        assert 'aria-invalid="true"' in tag
         assert StockLevel.objects.get(product=first).quantity == 8
         assert StockLevel.objects.get(product=second).quantity == 4
         assert _last_movement(second).kind == StockMovement.Kind.INITIAL
@@ -476,6 +527,10 @@ class TestBatchCountSubmission:
 
         assert response.status_code == 400
         assert FIELD_ERROR in body
+        tag = _input_tag(_row_for(response.content.decode(), "Papas Clásicas"), product)
+        assert " border-red-500" in tag
+        assert " bg-red-50" in tag
+        assert 'aria-invalid="true"' in tag
         assert StockLevel.objects.get(product=product).quantity == 10
         assert len(_movements(product)) == 1
 
@@ -530,10 +585,16 @@ class TestBatchCountSubmission:
         )
         summary = page_body(response.content.decode())
 
-        assert "Aplicados: 1." in summary
-        assert "Ya aplicados: 0." in summary
-        assert "Conflictos: 0." in summary
-        assert "Errores: 1." in summary
+        assert _summary_counts(summary) == {
+            "applied": 1,
+            "already_applied": 0,
+            "conflicts": 0,
+            "errors": 1,
+        }
+        assert "Aplicados" in summary
+        assert "Ya aplicados" in summary
+        assert "Conflictos" in summary
+        assert "Errores" in summary
 
     def test_a_duplicate_summary_should_match_the_one_row_the_screen_renders(
         self,
@@ -550,8 +611,8 @@ class TestBatchCountSubmission:
         response = _submit_pairs(administrator, data)
         summary = page_body(response.content.decode())
 
-        assert "Conflictos: 1." in summary
-        assert "Conflictos: 2." not in summary
+        assert _summary_counts(summary)["conflicts"] == 1
+        assert _summary_counts(summary)["applied"] == 0
 
 
 class TestBatchCountIdempotency:
@@ -567,11 +628,15 @@ class TestBatchCountIdempotency:
 
         response = _submit(administrator, _payload({product: "10"}, key=key))
         row = _row_for(response.content.decode(), "Papas Clásicas")
+        tag = _input_tag(row, product)
 
         assert response.status_code == 200
         assert 'data-batch-outcome="already_applied"' in row
+        assert 'data-batch-result-badge="already_applied"' in _cells(row)[3]
         assert "Ya aplicado" in _cells(row)[3]
         assert "no se agregó otro" in _cells(row)[3]
+        assert 'disabled="disabled"' not in tag
+        assert 'value="10"' not in tag
         assert len(_movements(product)) == before
         assert StockLevel.objects.get(product=product).quantity == 10
         assert _movements(product).filter(operation_id=uuid.UUID(key)).count() == 1
@@ -611,9 +676,13 @@ class TestBatchCountIdempotency:
 
         assert response.status_code == 200
         assert 'data-batch-outcome="conflict"' in row
+        assert 'data-batch-result-badge="conflict"' in _cells(row)[3]
+        assert "bg-amber-100" in _cells(row)[3]
         assert "Conflicto" in _cells(row)[3]
         assert "valores distintos a los enviados" in _cells(row)[3]
         assert 'value="9"' in _input_tag(row, product)
+        assert " border-red-500" not in _input_tag(row, product)
+        assert 'aria-invalid="true"' not in _input_tag(row, product)
         assert len(_movements(product)) == before
         assert StockLevel.objects.get(product=product).quantity == 10
 
@@ -653,170 +722,131 @@ class TestBatchCountIdempotency:
         )
 
 
-class TestBatchCountDraftContract:
-    """The draft is scoped, minimal, pruned by result and cleared only when done."""
+class TestBatchCountPostRedirect:
+    """A successful batch answers 302 and its result lives on a clean GET."""
 
-    def test_the_draft_should_be_keyed_per_user_and_to_the_whole_batch(self) -> None:
-        administrator, _ = _controlled_product()
+    def test_a_successful_batch_should_redirect_with_a_result_token(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        http = _login(administrator)
 
-        page = _open_page(administrator)
+        response = _submit_raw(http, _payload({product: "10"}, key=str(uuid.uuid4())))
 
-        assert _draft_key(administrator) in page
+        assert response.status_code == 302
+        assert response["Location"].startswith("/inventario/conteo-masivo/?")
+        assert "result=" in response["Location"]
+        page = http.get(response["Location"])
+        assert page.status_code == 200
+        assert 'data-batch-outcome="applied"' in page.content.decode()
 
-    def test_the_batch_and_individual_drafts_should_never_share_a_key(self) -> None:
-        administrator, product = _controlled_product()
+    def test_the_redirect_should_preserve_the_existencias_list_state(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        http = _login(administrator)
 
-        assert _draft_key(administrator) != (
-            f"inventory.count.draft.{administrator.pk}.individual:{product.pk}"
+        response = _submit_raw(
+            http,
+            _payload({product: "10"}, key=str(uuid.uuid4())),
+            {"state": "low", "q": "papas", "page": "2"},
         )
+        location = response["Location"]
 
-    def test_the_draft_should_store_only_the_quantities_and_the_operation_key(
-        self,
-    ) -> None:
-        administrator, _ = _controlled_product()
+        assert "state=low" in location
+        assert "q=papas" in location
+        assert "page=2" in location
+        assert "result=" in location
 
-        script = _batch_draft_script(_open_page(administrator))
-
-        assert "quantities" in script
-        assert "operationId" in script
-        assert "savedAt" in script
-        assert (
-            'quantities[input.getAttribute("data-batch-count")] = parseInt(raw, 10);'
-            in (script)
-        )
-        # The system balance is re-read on every render and never stored.
-        assert "balance" not in script.lower()
-        assert "existencia" not in script.lower()
-
-    def test_a_restored_draft_should_announce_itself_before_the_form(self) -> None:
-        administrator, _ = _controlled_product()
-
-        body = page_body(_open_page(administrator))
-        marker = body.index("data-batch-draft-banner")
-        banner = body[body.rindex("<div", 0, marker) : body.index("<form")]
-
-        assert (
-            "Se restauró un borrador guardado en este navegador. "
-            "Revísalo antes de guardarlo." in banner
-        )
-        assert "Descartar borrador" in banner, (
-            "the restore notice and its discard action share one banner"
-        )
-        assert 'x-show="restored"' in banner
-        assert "x-cloak" in banner
-        assert 'role="status"' in banner
-        assert "Se recuperó un conteo sin enviar." not in body
-        assert re.search(r"submitted:\s*false", body), "a fresh page may restore"
-
-    def test_a_submission_answer_should_not_restore_over_the_bound_values(
+    def test_refreshing_the_result_page_should_get_a_clean_form_without_reposting(
         self,
     ) -> None:
         administrator, product = _controlled_product(quantity=12)
+        http = _login(administrator)
+        response = _submit_raw(http, _payload({product: "10"}, key=str(uuid.uuid4())))
+        location = response["Location"]
+        http.get(location)
+        movements = len(_movements(product))
 
-        response = _submit(
-            administrator,
+        refreshed = http.get(location)
+        body = page_body(refreshed.content.decode())
+
+        assert refreshed.status_code == 200
+        assert "Resultado del conteo masivo" not in body
+        assert "data-batch-outcome=" not in body
+        assert 'name="count_' in body
+        assert len(_movements(product)) == movements, "a refresh never re-applies"
+        assert StockLevel.objects.get(product=product).quantity == 10
+
+    def test_the_result_page_should_carry_a_fresh_operation_key(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        submitted_key = str(uuid.uuid4())
+        http = _login(administrator)
+        response = _submit_raw(http, _payload({product: "10"}, key=submitted_key))
+
+        page = http.get(response["Location"])
+        body = page_body(page.content.decode())
+
+        assert submitted_key not in body
+        assert re.search(
+            r'name="operation_id"[^>]*value="[0-9a-f]{8}-[0-9a-f]{4}-'
+            r'[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"',
+            body,
+        )
+
+    def test_a_result_token_should_be_bound_to_the_session_that_produced_it(
+        self,
+    ) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        response = _submit_raw(
+            _login(administrator),
             _payload({product: "10"}, key=str(uuid.uuid4())),
         )
-        markup = response.content.decode()
-        body = page_body(markup)
-        script = _batch_draft_script(markup)
 
-        assert re.search(r"submitted:\s*true", body)
-        assert re.search(r"submitted:\s*false", body) is None
-        assert "if (this.submitted) {" in script, (
-            "the answer to a submission never overwrites its bound values"
-        )
-        assert "this.prune(draft);" in script
+        other = _login(_admin_with(VIEW, ADJUST))
+        page = other.get(response["Location"])
+        body = page_body(page.content.decode())
 
-    def test_the_key_should_be_minted_once_and_reused_on_restore_and_retry(
-        self,
-    ) -> None:
+        assert "data-batch-outcome=" not in body
+        assert "Resultado del conteo masivo" not in body
+        assert 'name="count_' in body
+
+    def test_a_stale_or_unknown_result_token_should_render_a_clean_form(self) -> None:
+        administrator, _ = _controlled_product(quantity=12)
+
+        page = _login(administrator).get(_batch_url({"result": "unknown"}))
+        body = page_body(page.content.decode())
+
+        assert "data-batch-outcome=" not in body
+        assert "Resultado del conteo masivo" not in body
+        assert 'name="count_' in body
+
+
+class TestBatchCountNoBrowserDraft:
+    """The batch page keeps no local draft; its result is the record."""
+
+    def test_the_page_should_ship_no_draft_component_or_storage_routine(self) -> None:
         administrator, _ = _controlled_product()
 
-        script = _batch_draft_script(_open_page(administrator))
+        body = page_body(_open_page(administrator))
 
-        assert (
-            "if (!this.operationId) this.operationId = this.newOperationId();" in script
-        )
-        assert "this.operationId = draft.operationId;" in script
+        assert "batchCountDraft" not in body
+        assert "sessionStorage" not in body
+        assert "Borrador de este conteo" not in body
+        assert "Descartar borrador" not in body
+        assert "persist()" not in body
 
-    def test_applied_rows_should_be_pruned_and_the_draft_cleared_when_empty(
-        self,
-    ) -> None:
-        administrator, _ = _controlled_product()
+    def test_a_submission_should_not_render_a_draft_banner(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        http = _login(administrator)
 
-        script = _batch_draft_script(_open_page(administrator))
+        response = _submit_raw(http, _payload({product: "10"}, key=str(uuid.uuid4())))
+        body = http.get(response["Location"]).content.decode()
 
-        assert "var resolved = { applied: true, already_applied: true };" in script
-        assert (
-            'delete draft.quantities[row.getAttribute("data-batch-product")];' in script
-        )
-        assert "if (Object.keys(draft.quantities).length === 0) {" in script
-        assert "window.sessionStorage.removeItem(this.storageKey);" in script
+        assert "Borrador de este conteo" not in body
+        assert "Se restauró un borrador" not in body
 
-    def test_conflict_and_error_rows_should_stay_in_the_draft(self) -> None:
-        administrator, _ = _controlled_product()
 
-        script = _batch_draft_script(_open_page(administrator))
+class TestBatchCountResultPresentation:
+    """The result page is scannable: cards for the summary, badges per row."""
 
-        # Only applied and already-applied rows are deleted; every other
-        # category falls through the guard and keeps its typed quantity.
-        assert 'if (!resolved[row.getAttribute("data-batch-outcome")]) return;' in (
-            script
-        )
-        assert "conflict: true" not in script
-        assert "error: true" not in script
-
-    def test_a_completed_batch_should_mint_a_new_key_for_the_next_draft(self) -> None:
-        """A cleared draft is a new operation, never the completed key."""
-        administrator, _ = _controlled_product()
-
-        script = _batch_draft_script(_open_page(administrator))
-        prune_block = script[
-            script.index("prune: function (draft) {") : script.index(
-                "discardDraft: function () {"
-            )
-        ]
-
-        assert "if (Object.keys(draft.quantities).length === 0) {" in prune_block
-        assert "this.operationId = this.newOperationId();" in prune_block
-
-    def test_an_emptied_form_should_mint_a_new_key_for_the_next_draft(self) -> None:
-        administrator, _ = _controlled_product()
-
-        script = _batch_draft_script(_open_page(administrator))
-        persist_block = script[
-            script.index("persist: function () {") : script.index(
-                "prune: function (draft) {"
-            )
-        ]
-
-        assert "if (Object.keys(quantities).length === 0) {" in persist_block
-        assert "this.operationId = this.newOperationId();" in persist_block
-
-    def test_a_malformed_operation_key_should_never_reach_the_js_literal(
-        self,
-    ) -> None:
-        """The key is bound input, never interpolated into Alpine's config."""
-        administrator, product = _controlled_product(quantity=10)
-        malformed = "x'); window.alert(1); //"
-
-        response = _submit(
-            administrator,
-            {
-                f"count_{product.pk}": "8",
-                "operation_id": malformed,
-            },
-        )
-        html = response.content.decode()
-        config = re.search(r'x-data="batchCountDraft\(\{(.*?)\}\)"', html, re.DOTALL)
-
-        assert response.status_code == 400
-        assert config is not None
-        assert "alert" not in config.group(1)
-        assert "operationId" not in config.group(1)
-
-    def test_the_result_rows_should_carry_the_marks_the_draft_reads(self) -> None:
+    def test_applied_and_error_rows_should_use_distinct_badge_colors(self) -> None:
         administrator, first = _controlled_product(quantity=10)
         second = cast(Product, ProductFactory(name="Galletas Dulces"))
         _controlled(second, 4, actor=administrator)
@@ -825,40 +855,33 @@ class TestBatchCountDraftContract:
             administrator,
             _payload({first: "8", second: "-1"}, key=str(uuid.uuid4())),
         )
+        body = response.content.decode()
 
-        assert f'data-batch-product="{first.pk}"' in response.content.decode()
-        assert f'data-batch-product="{second.pk}"' in response.content.decode()
-        assert 'data-batch-outcome="applied"' in response.content.decode()
-        assert 'data-batch-outcome="error"' in response.content.decode()
+        assert "bg-green-100" in _cells(_row_for(body, "Papas Clásicas"))[3]
+        assert "bg-red-100" in _cells(_row_for(body, "Galletas Dulces"))[3]
 
-    def test_the_discard_control_should_remove_the_draft_without_sending(self) -> None:
-        administrator, _ = _controlled_product()
+    def test_a_conflict_row_should_use_the_amber_badge(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        key = str(uuid.uuid4())
+        _submit(administrator, _payload({product: "10"}, key=key))
 
-        body = page_body(_open_page(administrator))
-        script = _batch_draft_script(_open_page(administrator))
+        response = _submit(administrator, _payload({product: "9"}, key=key))
+        result = _cells(_row_for(response.content.decode(), "Papas Clásicas"))[3]
 
-        assert "Descartar borrador" in body
-        assert "discardDraft" in body
-        assert "window.sessionStorage.removeItem(this.storageKey);" in script
-        assert "this.operationId = this.newOperationId();" in script
-        assert 'input.value = "";' in script
+        assert "bg-amber-100" in result
+        assert "Conflicto" in result
 
-    def test_a_connection_error_should_keep_the_draft_and_its_key(self) -> None:
-        """The form persists before navigating; nothing clears on a failure."""
-        administrator, _ = _controlled_product()
+    def test_the_summary_should_render_four_coloured_counters(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
 
-        body = page_body(_open_page(administrator))
+        response = _submit(
+            administrator,
+            _payload({product: "10"}, key=str(uuid.uuid4())),
+        )
+        body = page_body(response.content.decode())
 
-        assert 'x-on:submit="persist()"' in body
-        assert 'x-on:input.debounce.300ms="persist()"' in body
-        script = _batch_draft_script(_open_page(administrator))
-        assert "this.readDraft()" in script
-        assert "window.sessionStorage.setItem(this.storageKey" in script
-
-    def test_the_draft_should_never_be_written_for_a_different_users_batch(
-        self,
-    ) -> None:
-        administrator, _ = _controlled_product()
-        other = AdministratorFactory()
-
-        assert _draft_key(administrator) != _draft_key(other)
+        assert 'data-batch-summary="applied"' in body
+        assert 'data-batch-summary="already_applied"' in body
+        assert 'data-batch-summary="conflicts"' in body
+        assert 'data-batch-summary="errors"' in body
+        assert _summary_counts(body)["applied"] == 1

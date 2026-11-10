@@ -318,25 +318,22 @@ class BatchRowResult:
         outcome: The BR-032 category the row came back as.
         label: The Spanish category label, taken from ``CountOutcome`` itself
             so a screen never re-translates the vocabulary.
-        message: The category's sentence. Applied rows name the counted
-            quantity and the resulting balance; already-applied rows say the
-            movement was already recorded; conflict and error rows carry the
-            service's own explanation verbatim.
+        count: The submitted physical count, kept so an unresolved row can be
+            offered back for correction after the redirect.
+        message: The compact sentence the Resultado cell shows. Applied rows
+            name the counted quantity and the resulting balance;
+            already-applied rows say the movement was already recorded; a
+            negative count gets the short rule sentence; conflict and other
+            errors carry the service's own explanation.
+        full_message: The complete service sentence, used as the badge's
+            tooltip so the compact cell never hides the reason.
     """
 
     outcome: CountOutcome
     label: str
+    count: int
     message: str
-
-    @property
-    def is_resolved(self) -> bool:
-        """Whether this row's operation is done and must leave the draft.
-
-        ``applied`` and ``already_applied`` are definitive; a ``conflict`` or
-        an ``error`` is unresolved and keeps its typed quantity and the batch
-        key for a retry.
-        """
-        return self.outcome in (CountOutcome.APPLIED, CountOutcome.ALREADY_APPLIED)
+    full_message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,8 +346,9 @@ class BatchCountRow:
             is uncontrolled - an unknown stock is never rendered as zero.
         is_controlled: Whether the row accepts a count. Derived from the one
             classification, never from a second read of the control flag.
-        field: The bound count field for this Product. It is disabled by the
-            builder for an uncontrolled row and for a resolved outcome.
+        field: The bound count field for this Product. It is disabled only for
+            an uncontrolled row; a resolved outcome leaves it empty and
+            editable for the next shelf walk.
         result: The submitted row's classification, or None on a plain GET
             and for Products that were not part of the submission.
     """
@@ -362,7 +360,7 @@ class BatchCountRow:
     result: BatchRowResult | None = None
 
 
-def _batch_row_result(result: CountResult) -> BatchRowResult:
+def build_batch_row_result(result: CountResult) -> BatchRowResult:
     """Translate one classified count into the Resultado column's sentence.
 
     The resulting balance of an applied row is the movement's own
@@ -370,7 +368,9 @@ def _batch_row_result(result: CountResult) -> BatchRowResult:
     could race the write. An already-applied row reports the original
     movement as recorded; a conflict and an error carry the service's
     sentence unchanged, because BR-032's meaning and every refusal are the
-    domain's to word.
+    domain's to word. A negative count is the one error whose full sentence
+    repeats the rule and the rejected value; the cell shows the short rule and
+    keeps the service sentence in the badge tooltip.
     """
     if result.outcome == CountOutcome.APPLIED:
         movement = result.movement
@@ -379,17 +379,25 @@ def _batch_row_result(result: CountResult) -> BatchRowResult:
             f"Conteo: {format_units(result.count)}. "
             f"Existencia resultante: {format_units(balance)}."
         )
+        full_message = message
     elif result.outcome == CountOutcome.ALREADY_APPLIED:
         message = (
             f"Conteo: {format_units(result.count)}. "
             "El movimiento ya estaba registrado; no se agregó otro."
         )
+        full_message = message
+    elif result.outcome == CountOutcome.ERROR and result.count < 0:
+        message = "Debe ser mayor o igual a 0."
+        full_message = result.message
     else:
         message = result.message
+        full_message = message
     return BatchRowResult(
         outcome=result.outcome,
         label=result.outcome.label,
+        count=result.count,
         message=message,
+        full_message=full_message,
     )
 
 
@@ -397,24 +405,24 @@ def build_batch_count_rows(
     products: Iterable[Product],
     *,
     form: StockBatchCountForm,
-    results: Mapping[UUID, CountResult] | None = None,
+    results: Mapping[UUID, BatchRowResult] | None = None,
 ) -> list[BatchCountRow]:
     """Return one shelf-walk row per annotated Product.
 
     The queryset must carry the ``stock_state`` annotation and select the
     balance row, the same contract the Existencias list uses, so the page
-    classifies and reads every Product without a query per row. An
-    uncontrolled Product and an already resolved outcome render their field
-    disabled: counting never activates control, and an applied row is not
-    offered again, while a conflict or an error keeps its field editable.
+    classifies and reads every Product without a query per row. Only an
+    uncontrolled Product renders its field disabled: counting never activates
+    control, while a resolved row is cleared by the view so the next shelf
+    walk can start immediately.
 
     Args:
         products: The annotated Products, in render order.
         form: The batch form whose per-Product fields the rows bind to.
-        results: The service's classifications keyed by Product, or None on
-            a plain GET. A duplicated Product keeps the last classification
-            for display; the service has already refused every one of its
-            rows, and the screen never invents a second field for it.
+        results: The classified rows keyed by Product, or None on a plain
+            GET. A duplicated Product keeps the last classification for
+            display; the service has already refused every one of its rows,
+            and the screen never invents a second field for it.
 
     Returns:
         The display rows, in that same order.
@@ -430,16 +438,18 @@ def build_batch_count_rows(
         if not is_controlled:
             form.disable(product.pk)
         result = classified.get(product.pk)
-        row_result = _batch_row_result(result) if result is not None else None
-        if row_result is not None and row_result.is_resolved:
-            form.disable(product.pk)
+        field = form[batch_count_field_name(product.pk)]
+        if field.errors or (
+            result is not None and result.outcome == CountOutcome.ERROR
+        ):
+            form.mark_invalid(product.pk)
         rows.append(
             BatchCountRow(
                 product=product,
                 balance=product.stock_level.quantity if is_controlled else None,
                 is_controlled=is_controlled,
-                field=form[batch_count_field_name(product.pk)],
-                result=row_result,
+                field=field,
+                result=result,
             )
         )
     return rows

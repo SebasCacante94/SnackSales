@@ -339,8 +339,9 @@ class StockBatchCountForm(forms.Form):
     collected here in submission order and handed to ``register_batch_counts``
     as the two independent rows it is, so the service classifies both as a
     conflict for that Product. ``operation_id`` is the one key shared by the
-    whole walk, minted by the page render and carried by the draft, so a retry
-    is idempotent row by row.
+    whole walk, minted by the page render, so a lost response can be replayed
+    idempotently. The page keeps no browser draft: a successful POST redirects
+    to a clean GET and the result rows are the record.
 
     Wholeness is the field's shape only. A negative count is a whole number
     and reaches the service, which classifies it as an ``error`` row with its
@@ -348,9 +349,7 @@ class StockBatchCountForm(forms.Form):
     An empty field is an untouched Product: it is not submitted at all.
     """
 
-    operation_id = forms.UUIDField(
-        widget=forms.HiddenInput(attrs={"x-ref": "operationId"}),
-    )
+    operation_id = forms.UUIDField(widget=forms.HiddenInput())
 
     def __init__(self, *args: Any, products: Iterable[Product], **kwargs: Any) -> None:
         """Build one count field per Product, in the order given.
@@ -372,11 +371,23 @@ class StockBatchCountForm(forms.Form):
                 required=False,
                 widget=forms.NumberInput(
                     attrs={
-                        "class": _FIELD_CLASS,
+                        "class": (
+                            "w-full max-w-[10rem] rounded border border-gray-300 "
+                            "px-3 py-2 text-sm invalid:border-red-500 "
+                            "invalid:bg-red-50 disabled:cursor-not-allowed "
+                            "disabled:bg-gray-100 disabled:text-gray-500"
+                        ),
                         "inputmode": "numeric",
+                        "min": "0",
+                        "step": "1",
                         "aria-label": f"Conteo de {product.name}",
-                        "data-batch-count": str(product.pk),
-                        "x-on:input.debounce.300ms": "persist()",
+                        # The browser stops the minus sign before it reaches
+                        # the service; min/step and the server rule still guard
+                        # a paste or a JavaScript-free submission.
+                        "x-on:keydown": (
+                            "if ($event.key === '-' || $event.key === '+') "
+                            "$event.preventDefault()"
+                        ),
                     }
                 ),
             )
@@ -392,6 +403,23 @@ class StockBatchCountForm(forms.Form):
         field = self.fields.get(batch_count_field_name(product_id))
         if field is not None:
             field.widget.attrs["disabled"] = "disabled"
+
+    def mark_invalid(self, product_id: UUID) -> None:
+        """Paint one count field as the row the operator has to correct.
+
+        A negative count is refused by the service, not by the form, so the
+        widget has no Django error to style. The same red treatment is also
+        applied to a shape error (a fractional value, for example): one visual
+        rule for every invalid count, while the server remains the authority.
+        """
+        field = self.fields.get(batch_count_field_name(product_id))
+        if field is None:
+            return
+        css = str(field.widget.attrs.get("class", ""))
+        if " border-red-500" not in css:
+            css = css.replace("border-gray-300", "border-red-500")
+            field.widget.attrs["class"] = f"{css} bg-red-50"
+        field.widget.attrs["aria-invalid"] = "true"
 
     def clean(self) -> dict[str, Any]:
         """Collect every submitted count, duplicates included.

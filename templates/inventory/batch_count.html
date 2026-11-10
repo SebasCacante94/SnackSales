@@ -16,30 +16,21 @@
   typed quantity are submitted; an untouched Product keeps its balance
   unchanged.
 
-  The draft lives in sessionStorage, scoped per user and to the whole batch.
-  It keeps the typed quantities and the operation key only - the system
-  existence is re-read by the server on every render and is never persisted.
-  A restored draft announces itself before the form; a response drops the
-  applied rows, keeps conflict and error rows, and clears the draft only when
-  every submitted row is applied or already applied. A connection error
-  leaves draft and key in place, so retrying is idempotent instead of a
-  second set of movements.
+  A successful POST redirects to a clean GET (PRG). The per-row result is
+  consumed once from the session, so refreshing the page neither re-posts the
+  operation nor shows a browser resubmission warning. The screen keeps no
+  browser draft: an applied row returns to an empty, editable field for the
+  next shelf walk, while a conflict or an error keeps the submitted value for
+  correction.
 
   The form opts out of the shell's hx-boost: this is a page-level POST whose
-  per-row results belong in the full page, exactly as the individual count
-  page's refusal does.
+  redirect must be the browser's normal navigation.
 {% endcomment %}
 
 {% block title %}Conteo masivo - SnackSales{% endblock %}
 
 {% block content %}
-  {# The config carries only the server-built storage key and a boolean #}
-  {# literal, so no submitted text ever reaches this JS literal.          #}
-  <div class="max-w-6xl mx-auto space-y-4"
-       x-data="batchCountDraft({
-         storageKey: '{{ draft_key }}',
-         submitted: {{ batch_submitted|yesno:"true,false" }}
-       })">
+  <div class="max-w-6xl mx-auto space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="text-xl font-semibold text-gray-900">Conteo masivo</h2>
@@ -56,50 +47,50 @@
 
     {% if batch_counts %}
       {% comment %}
-        A page-level summary of the classification, announced as one status
-        region. The row's own Resultado column carries the detail; this
-        region is what a screen reader hears when the page answers a
-        submission.
+        The classification summary as four compact pills: colour and number
+        make the batch auditable at a glance, while the row's own Resultado
+        column carries the per-Product detail. The section is one status
+        region, so a screen reader hears the balance of the operation.
       {% endcomment %}
       <section id="batch-result-summary"
                role="status"
-               class="rounded border border-gray-200 bg-white px-4 py-3 text-sm text-gray-700">
-        <p class="font-medium">Resultado del conteo masivo</p>
-        <p class="mt-1">
-          Aplicados: {{ batch_counts.applied }}.
-          Ya aplicados: {{ batch_counts.already_applied }}.
-          Conflictos: {{ batch_counts.conflicts }}.
-          Errores: {{ batch_counts.errors }}.
-        </p>
+               class="space-y-2">
+        <p class="text-sm font-medium text-gray-900">Resultado del conteo masivo</p>
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div data-batch-summary="applied"
+               class="rounded-lg border border-green-200 bg-green-50 px-3 py-2">
+            <p class="text-xs font-medium text-green-800">Aplicados</p>
+            <p data-batch-summary-value="applied"
+               class="text-2xl font-semibold text-green-900">{{ batch_counts.applied }}</p>
+          </div>
+          <div data-batch-summary="already_applied"
+               class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2">
+            <p class="text-xs font-medium text-blue-800">Ya aplicados</p>
+            <p data-batch-summary-value="already_applied"
+               class="text-2xl font-semibold text-blue-900">{{ batch_counts.already_applied }}</p>
+          </div>
+          <div data-batch-summary="conflicts"
+               class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+            <p class="text-xs font-medium text-amber-800">Conflictos</p>
+            <p data-batch-summary-value="conflicts"
+               class="text-2xl font-semibold text-amber-900">{{ batch_counts.conflicts }}</p>
+          </div>
+          <div data-batch-summary="errors"
+               class="rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+            <p class="text-xs font-medium text-red-800">Errores</p>
+            <p data-batch-summary-value="errors"
+               class="text-2xl font-semibold text-red-900">{{ batch_counts.errors }}</p>
+          </div>
+        </div>
       </section>
     {% endif %}
 
     {% if rows %}
-      {% comment %}
-        One banner for the local batch draft, the same compact pattern as the
-        individual count: the restore notice and its discard action belong to
-        the same fact, so they never stack as two blocks above the table.
-      {% endcomment %}
-      <div x-show="hasDraft"
-           x-cloak
-           role="status"
-           data-batch-draft-banner
-           class="flex flex-wrap items-center justify-between gap-3 rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-        <p>
-          <span x-show="restored">Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo.</span>
-          <span x-show="!restored">Borrador de este conteo guardado en el navegador.</span>
-        </p>
-        <button type="button"
-                x-on:click="discardDraft()"
-                class="rounded border border-blue-300 bg-white px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100">
-          Descartar borrador
-        </button>
-      </div>
 
       <form method="post"
             action="{{ form_action }}"
             hx-boost="false"
-            x-on:submit="persist()"
+            x-data="{}"
             class="space-y-3">
         {% csrf_token %}
         {{ form.operation_id }}
@@ -111,7 +102,18 @@
         {% endfor %}
 
         <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-          <table class="min-w-full text-sm">
+          {% comment %}
+            Fixed column widths: a long conflict or error sentence wraps
+            inside Resultado instead of letting the table redistribute the
+            other three columns and shift the whole grid.
+          {% endcomment %}
+          <table class="w-full table-fixed text-sm">
+            <colgroup>
+              <col class="w-[35%]">
+              <col class="w-[20%]">
+              <col class="w-[20%]">
+              <col class="w-[25%]">
+            </colgroup>
             <thead>
               <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
@@ -122,10 +124,9 @@
             </thead>
             <tbody>
               {% for row in rows %}
-                <tr data-batch-product="{{ row.product.pk }}"
-                    {% if row.result %}data-batch-outcome="{{ row.result.outcome }}"{% endif %}
+                <tr {% if row.result %}data-batch-outcome="{{ row.result.outcome }}"{% endif %}
                     class="border-b border-gray-100 last:border-0{% if not row.product.is_active %} opacity-60{% endif %}">
-                  <td class="px-3 py-2 text-gray-900">
+                  <td class="px-3 py-2 text-gray-900 break-words">
                     <span class="font-medium">{{ row.product.name }}</span>
                     {% if row.product.code %}
                       <span class="block text-xs text-gray-500">{{ row.product.code }}</span>
@@ -150,12 +151,14 @@
                       <p class="mt-1 text-sm text-red-600">{{ error }}</p>
                     {% endfor %}
                   </td>
-                  <td class="px-3 py-2">
+                  <td class="px-3 py-2 align-top break-words">
                     {% if row.result %}
-                      <p class="text-sm{% if row.result.outcome == 'error' %} text-red-700{% elif row.result.outcome == 'conflict' %} text-amber-800{% else %} text-green-800{% endif %}">
-                        <span class="font-medium">{{ row.result.label }}</span>.
-                        {{ row.result.message }}
-                      </p>
+                      <div data-batch-result-badge="{{ row.result.outcome }}"
+                           title="{{ row.result.full_message }}"
+                           class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium{% if row.result.outcome == 'error' %} bg-red-100 text-red-800{% elif row.result.outcome == 'conflict' %} bg-amber-100 text-amber-800{% elif row.result.outcome == 'already_applied' %} bg-blue-100 text-blue-800{% else %} bg-green-100 text-green-800{% endif %}">
+                        {{ row.result.label }}
+                      </div>
+                      <p class="mt-1 text-xs text-gray-600">{{ row.result.message }}</p>
                     {% else %}
                       <span class="text-gray-400">—</span>
                     {% endif %}
@@ -183,162 +186,4 @@
       </div>
     {% endif %}
   </div>
-
-  {% comment %}
-    The batch draft component ships with the markup, following the count
-    page's pattern: the shell navigates with hx-select="#main-content", so a
-    script declared in the page head would never run when the page is reached
-    from a sidebar link. The draft stores typed quantities and one operation
-    key only; the system existence is always the server's fresh read.
-  {% endcomment %}
-  <script>
-    // The per-user shelf-walk draft. It stores the typed quantities and the
-    // one operation key only - never a system existence, which the server
-    // re-reads on every render. A fresh page adopts the draft's key and
-    // values; the answer to a submission keeps its bound values and prunes
-    // the applied and already-applied rows from the draft. Conflict and
-    // error rows stay for the human, and the draft is removed only when
-    // every submitted row was resolved. A failed or uncertain response
-    // leaves both in place, so a retry is idempotent row by row.
-    function batchCountDraft(config) {
-      return {
-        storageKey: config.storageKey,
-        // The key is read from the hidden input's value, never interpolated
-        // into this script: a malformed submission still reaches the server
-        // as a bound value, but it can never break out of a JS literal.
-        operationId: "",
-        submitted: !!config.submitted,
-        restored: false,
-        hasDraft: false,
-        init: function () {
-          var bound = this.$refs.operationId ? this.$refs.operationId.value : "";
-          if (bound) this.operationId = bound;
-          var draft = this.readDraft();
-          if (this.submitted) {
-            // The POST answer: the fields already carry what was submitted,
-            // so they are never overwritten from storage. Only the rows the
-            // service resolved are removed from the draft.
-            this.prune(draft);
-            return;
-          }
-          if (draft) {
-            if (draft.operationId) this.operationId = draft.operationId;
-            this.restore(draft);
-            this.restored = true;
-            this.hasDraft = true;
-          }
-          this.writeOperationId();
-        },
-        inputs: function () {
-          return Array.prototype.slice.call(
-            this.$el.querySelectorAll("[data-batch-count]")
-          );
-        },
-        restore: function (draft) {
-          var quantities = draft.quantities || {};
-          this.inputs().forEach(function (input) {
-            if (input.disabled) return;
-            var value = quantities[input.getAttribute("data-batch-count")];
-            if (typeof value === "number") {
-              input.value = String(value);
-            }
-          });
-        },
-        readDraft: function () {
-          try {
-            var raw = window.sessionStorage.getItem(this.storageKey);
-            if (!raw) return null;
-            var draft = JSON.parse(raw);
-            if (!draft || typeof draft.operationId !== "string") return null;
-            return draft;
-          } catch (error) {
-            return null;
-          }
-        },
-        newOperationId: function () {
-          if (window.crypto && window.crypto.randomUUID) {
-            return window.crypto.randomUUID();
-          }
-          return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (character) {
-            var random = (Math.random() * 16) | 0;
-            var value = character === "x" ? random : (random & 0x3) | 0x8;
-            return value.toString(16);
-          });
-        },
-        writeOperationId: function () {
-          if (this.$refs.operationId) {
-            this.$refs.operationId.value = this.operationId;
-          }
-        },
-        collect: function () {
-          var quantities = {};
-          this.inputs().forEach(function (input) {
-            if (input.disabled) return;
-            var raw = input.value.trim();
-            if (!/^-?\d+$/.test(raw)) return;
-            quantities[input.getAttribute("data-batch-count")] = parseInt(raw, 10);
-          });
-          return quantities;
-        },
-        persist: function () {
-          var quantities = this.collect();
-          if (Object.keys(quantities).length === 0) {
-            // No typed value is no draft: the next one starts with a new
-            // key, so a cleared form can never inherit a completed
-            // operation's idempotency tag.
-            window.sessionStorage.removeItem(this.storageKey);
-            this.hasDraft = false;
-            this.operationId = this.newOperationId();
-            this.writeOperationId();
-            return;
-          }
-          if (!this.operationId) this.operationId = this.newOperationId();
-          var draft = {
-            quantities: quantities,
-            operationId: this.operationId,
-            savedAt: new Date().toISOString()
-          };
-          window.sessionStorage.setItem(this.storageKey, JSON.stringify(draft));
-          this.hasDraft = true;
-          this.writeOperationId();
-        },
-        prune: function (draft) {
-          if (!draft || !draft.quantities) return;
-          if (draft.operationId !== this.operationId) return;
-          var resolved = { applied: true, already_applied: true };
-          var rows = Array.prototype.slice.call(
-            this.$el.querySelectorAll("[data-batch-outcome]")
-          );
-          rows.forEach(function (row) {
-            if (!resolved[row.getAttribute("data-batch-outcome")]) return;
-            delete draft.quantities[row.getAttribute("data-batch-product")];
-          });
-          if (Object.keys(draft.quantities).length === 0) {
-            // Every submitted row is resolved, so this draft is complete.
-            // The next typed count is a new operation and must not inherit
-            // the completed key: a different quantity under that key would
-            // come back as a conflict instead of applying.
-            window.sessionStorage.removeItem(this.storageKey);
-            this.hasDraft = false;
-            this.operationId = this.newOperationId();
-            this.writeOperationId();
-            return;
-          }
-          draft.savedAt = new Date().toISOString();
-          window.sessionStorage.setItem(this.storageKey, JSON.stringify(draft));
-          this.hasDraft = true;
-        },
-        discardDraft: function () {
-          window.sessionStorage.removeItem(this.storageKey);
-          this.operationId = this.newOperationId();
-          this.restored = false;
-          this.hasDraft = false;
-          this.writeOperationId();
-          this.inputs().forEach(function (input) {
-            if (!input.disabled) input.value = "";
-          });
-        }
-      };
-    }
-  </script>
 {% endblock %}

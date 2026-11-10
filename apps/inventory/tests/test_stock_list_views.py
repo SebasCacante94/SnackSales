@@ -357,17 +357,12 @@ class TestCountDraftMarker:
         row = _row_for(html, "Papas Limón")
 
         prefix = f"inventory.count.draft.{administrator.pk}.individual:"
-        batch_key = f"inventory.count.draft.{administrator.pk}.batch"
-        assert (
-            f"""x-data="stockDrafts({{prefix: '{prefix}', batchKey: '{batch_key}'}})"""
-            in body
-        )
+        assert f"""x-data="stockDrafts({{prefix: '{prefix}'}})""" in body
         assert "function stockDrafts" in body
         assert "data-count-draft-badge" in row
         assert f"hasDraft('{product.pk}')" in row
         assert "Borrador" in row
         assert "sessionStorage" in body
-        assert "draft.quantities" in body, "batch drafts mark their Products too"
 
     def test_view_only_holder_should_not_pay_for_the_draft_marker(self) -> None:
         administrator = _admin_with("inventory.view")

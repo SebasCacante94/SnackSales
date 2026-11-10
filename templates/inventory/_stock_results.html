@@ -19,7 +19,7 @@
       <section id="stock-results"
                aria-live="polite"
                class="space-y-4"
-               {% if can_adjust %}x-data="stockDrafts({prefix: '{{ count_draft_prefix }}', batchKey: '{{ batch_count_draft_key }}'})"{% endif %}>
+               {% if can_adjust %}x-data="stockDrafts({prefix: '{{ count_draft_prefix }}'})"{% endif %}>
         {% if notice %}
           {% comment %}
             The operation message of the save just performed: server-rendered
@@ -271,37 +271,22 @@
     function stockDrafts(config) {
       return {
         prefix: config.prefix,
-        batchKey: config.batchKey,
         draftIds: [],
         init: function () {
           this.refresh();
         },
         refresh: function () {
-          var ids = [];
+          this.draftIds = [];
           try {
             for (var index = 0; index < window.sessionStorage.length; index += 1) {
               var key = window.sessionStorage.key(index);
               if (typeof key === "string" && key.indexOf(this.prefix) === 0) {
-                ids.push(key.slice(this.prefix.length));
+                this.draftIds.push(key.slice(this.prefix.length));
               }
             }
           } catch (error) {
-            ids = [];
+            this.draftIds = [];
           }
-          try {
-            var raw = window.sessionStorage.getItem(this.batchKey);
-            if (raw) {
-              var draft = JSON.parse(raw);
-              if (draft && draft.quantities && typeof draft.quantities === "object") {
-                Object.keys(draft.quantities).forEach(function (productId) {
-                  if (ids.indexOf(productId) === -1) ids.push(productId);
-                });
-              }
-            }
-          } catch (error) {
-            // A malformed batch draft marks nothing; the individual scan stands.
-          }
-          this.draftIds = ids;
         },
         hasDraft: function (productId) {
           return this.draftIds.indexOf(String(productId)) !== -1;
