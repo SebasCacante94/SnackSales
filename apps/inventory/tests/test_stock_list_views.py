@@ -139,6 +139,29 @@ class TestShellIntegration:
 class TestRowRendering:
     """One row per Product, including the inactive and the uncontrolled."""
 
+    def test_inactive_product_should_stack_catalog_and_stock_badges_in_state_cell(
+        self,
+    ) -> None:
+        administrator = cast(User, AdministratorFactory())
+        product = ProductFactory(name="Papas Inactivas", is_active=False)
+        _controlled(product, 20, actor=administrator)
+
+        html = _html(administrator)
+        state_cell = _cells(_row_for(html, "Papas Inactivas"))[3]
+
+        assert 'data-stock-state="normal"' in state_cell
+        assert "Producto inactivo" in state_cell
+        assert "flex-col" in state_cell
+        assert "gap-1" in state_cell
+
+    def test_stock_table_should_constrain_the_state_column(self) -> None:
+        ProductFactory(name="Papas")
+        html = _html(cast(User, AdministratorFactory()))
+
+        assert re.search(
+            r'<th scope="col" class="[^"]*\bw-32\b[^"]*">Estado</th>', html
+        )
+
     def test_every_product_gets_a_row(self) -> None:
         ProductFactory(name="Papas Clásicas")
         ProductFactory(name="Galletas Saladas", is_active=False)

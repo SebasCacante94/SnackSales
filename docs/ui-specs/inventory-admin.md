@@ -161,7 +161,10 @@ Page title: **Existencias**.
 - **All products appear**, including those without control (`Sin control`, empty
   balance) and commercially inactive ones. A commercial inactive product is
   dimmed and carries the chip **Producto inactivo** in addition to its state
-  chip; its physical stock stays fully visible.
+  chip; its physical stock stays fully visible. When both chips are present,
+  the Estado cell stacks them vertically in a compact, controlled-width
+  column so the catalog status cannot widen the Último movimiento or Acciones
+  columns.
 - Order: `out_of_stock` first, then `low`, then `normal`, then `uncontrolled`,
   and by name inside each group. The order is the order of attention.
 - Filters (chips with counters): **Todos**, **Agotado**, **Existencia baja**,

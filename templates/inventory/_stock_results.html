@@ -67,7 +67,7 @@
                   <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Existencia</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Mínimo</th>
-                  <th scope="col" class="px-3 py-2 font-semibold">Estado</th>
+                  <th scope="col" class="w-32 px-3 py-2 font-semibold">Estado</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Último movimiento</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Acciones</th>
                 </tr>
@@ -85,19 +85,21 @@
                     {# ``units`` renders the em dash where the domain has no number #}
                     <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.balance|units }}</td>
                     <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.min_level|units }}</td>
-                    <td class="px-3 py-2 whitespace-nowrap">
-                      {% if row.state == "out_of_stock" %}
-                        <span class="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ row.state_label }}</span>
-                      {% elif row.state == "low" %}
-                        <span class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ row.state_label }}</span>
-                      {% elif row.state == "normal" %}
-                        <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ row.state_label }}</span>
-                      {% else %}
-                        <span class="inline-flex rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">{{ row.state_label }}</span>
-                      {% endif %}
+                    <td class="w-32 px-3 py-2 align-top">
+                      <div class="flex flex-col items-start gap-1">
+                        {% if row.state == "out_of_stock" %}
+                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ row.state_label }}</span>
+                        {% elif row.state == "low" %}
+                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ row.state_label }}</span>
+                        {% elif row.state == "normal" %}
+                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ row.state_label }}</span>
+                        {% else %}
+                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">{{ row.state_label }}</span>
+                        {% endif %}
                       {% if not row.product.is_active %}
-                        <span class="ml-1 inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Producto inactivo</span>
+                        <span data-catalog-state="inactive" class="inline-flex max-w-full rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Producto inactivo</span>
                       {% endif %}
+                      </div>
                     </td>
                     <td class="px-3 py-2 whitespace-nowrap text-gray-700">
                       {% if row.last_movement %}
