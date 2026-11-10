@@ -105,10 +105,9 @@ class NonIntegerPriceError(SnackSalesError):
     """
 
     def __init__(self, price: object) -> None:
-        """Initialize with the offending value for context."""
-        super().__init__(
-            f"El precio debe ser un número entero de pesos (COP). Se recibió: {price}."
-        )
+        """Initialize without echoing untrusted, arbitrarily long input."""
+        del price
+        super().__init__("El precio debe ser un número entero de pesos (COP).")
 
 
 class PriceListMaxActiveError(SnackSalesError):

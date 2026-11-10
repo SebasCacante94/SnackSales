@@ -189,7 +189,8 @@ PRICE_ITEM_ACTIONS: tuple[str, ...] = (
 # Per-row outcome copy, rendered inside the row that caused it and hidden by
 # Alpine after a moment. A grid POST answers with one row, never a page, so a
 # global ``messages`` flash would be invisible to the swap.
-PRICE_SAVED_FLASH = "✓ Precio actualizado"
+PRICE_CREATED_FLASH = "✓ Precio asignado"
+PRICE_UPDATED_FLASH = "✓ Precio actualizado"
 PRICE_REMOVED_FLASH = "✓ Precio eliminado"
 
 # A row that names no product, or one of these actions, is not a price edit at
@@ -413,6 +414,7 @@ class PriceListAdminListView(View):
         can_update = has_permission(user, "price_lists.update")
         can_toggle = has_permission(user, "price_lists.deactivate")
         can_set_default = has_permission(user, "price_lists.set_default")
+        current_default = PriceList.objects.filter(is_default=True).only("name").first()
         context = {
             **_shell_context(request, "Gestión de listas de precios"),
             "q": state.q,
@@ -440,6 +442,9 @@ class PriceListAdminListView(View):
             "can_update": can_update,
             "can_toggle": can_toggle,
             "can_set_default": can_set_default,
+            "current_default_name": (
+                current_default.name if current_default is not None else ""
+            ),
             "toggle_scope": TOGGLE_SCOPE_LIST,
         }
         return render(request, "pricing/admin_price_list.html", context)
@@ -501,6 +506,13 @@ class PriceListDetailView(View):
                 "can_toggle": can_toggle,
                 "can_manage_items": can_manage_items,
                 "can_set_default": can_set_default,
+                "current_default_name": (
+                    PriceList.objects.filter(is_default=True)
+                    .exclude(pk=price_list.pk)
+                    .values_list("name", flat=True)
+                    .first()
+                    or ""
+                ),
                 "toggle_scope": TOGGLE_SCOPE_DETAIL,
             },
         )
@@ -792,6 +804,7 @@ class PriceRow:
     price_value: str = ""
     error: str = ""
     price_flash: str = ""
+    price_flash_kind: str = ""
 
 
 def _price_grid_rows(
@@ -959,7 +972,11 @@ class PriceListManageItemsView(View):
                 request, price_list, product, price_value=price, error=str(exc)
             )
         return self._row_response(
-            request, price_list, product, price_flash=PRICE_SAVED_FLASH
+            request,
+            price_list,
+            product,
+            price_flash=(PRICE_CREATED_FLASH if item is None else PRICE_UPDATED_FLASH),
+            price_flash_kind="created" if item is None else "updated",
         )
 
     def _remove(
@@ -988,6 +1005,7 @@ class PriceListManageItemsView(View):
         price_value: str | None = None,
         error: str = "",
         price_flash: str = "",
+        price_flash_kind: str = "",
     ) -> HttpResponse:
         """Render one grid row from its committed state plus row-local feedback.
 
@@ -1005,6 +1023,7 @@ class PriceListManageItemsView(View):
             price_value=price_value,
             error=error,
             price_flash=price_flash,
+            price_flash_kind=price_flash_kind,
         )
         return render(request, "pricing/_price_list_item_row.html", {"row": row})
 

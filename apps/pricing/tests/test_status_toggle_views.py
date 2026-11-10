@@ -449,12 +449,9 @@ class TestToggleDomainRejections:
             == 0
         )
 
-    @pytest.mark.parametrize(
-        ("client_count", "expected_reason"),
-        [(1, "En uso por 1 cliente"), (2, "En uso por 2 clientes")],
-    )
+    @pytest.mark.parametrize("client_count", [1, 2])
     def test_deactivating_an_assigned_list_reports_the_client_count(
-        self, client_count: int, expected_reason: str
+        self, client_count: int
     ) -> None:
         admin = _admin_with("price_lists.deactivate")
         price_list = PriceListFactory()
@@ -467,7 +464,7 @@ class TestToggleDomainRejections:
         content = response.content.decode()
 
         assert response.status_code == 200
-        assert expected_reason in content
+        assert f"asignada a {client_count} cliente" in content
         # "asignada a N clientes" is the domain's own wording; the preventive
         # copy in the entry says "En uso por N clientes" instead. Asserting the
         # domain phrasing is what pins the flash, not just the rendered reason.
@@ -732,7 +729,7 @@ class TestToggleFragments:
             .content.decode()
         )
 
-        assert "En uso por 3 clientes" in content
+        assert "asignada a 3 clientes" in content
         assert '<td class="px-3 py-2 text-gray-600">2</td>' in content
 
 

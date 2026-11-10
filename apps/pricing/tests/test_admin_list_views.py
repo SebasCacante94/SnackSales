@@ -680,7 +680,7 @@ class TestBlockingReasons:
             price_list,
         )
 
-        assert "En uso por 2 clientes" in row
+        assert "En uso por 2 clientes" not in row
         assert ">Desactivar</button>" not in _compact(row)
 
     def test_single_assigned_client_uses_the_singular_reason(self) -> None:
@@ -694,7 +694,7 @@ class TestBlockingReasons:
             price_list,
         )
 
-        assert "En uso por 1 cliente<" in row
+        assert "En uso por 1 cliente<" not in row
         assert "En uso por 1 clientes" not in row
 
     def test_assigned_non_default_list_can_still_be_promoted(self) -> None:
@@ -730,7 +730,7 @@ class TestBlockingReasons:
         )
 
         assert "La lista predeterminada no puede desactivarse" in row
-        assert "En uso por 2 clientes" in row
+        assert "En uso por 2 clientes" not in row
         assert ">Desactivar</button>" not in _compact(row)
         assert "Marcar como predeterminada" not in row
 
@@ -791,6 +791,36 @@ class TestBlockingReasons:
         assert ' title="' not in row
         assert "aria-describedby" not in row
         assert "<abbr" not in row
+
+    def test_actions_are_grouped_without_repeating_client_usage_count(self) -> None:
+        price_list = _with_clients(PriceListFactory(name="Lista Compartida"), 2)
+        _without_seeded_default()
+
+        row = _row(
+            _login(_admin_with("price_lists.view", "price_lists.deactivate"))
+            .get(reverse(LIST_URL))
+            .content.decode(),
+            price_list,
+        )
+
+        assert "items-center gap-2" in row
+        assert "En uso por" not in row
+
+    def test_promotion_confirmation_names_current_and_target_lists(self) -> None:
+        _without_seeded_default()
+        PriceListFactory(name="Lista vigente", is_default=True)
+        target = PriceListFactory(name="Lista nueva")
+
+        content = (
+            _login(_admin_with("price_lists.view", "price_lists.set_default"))
+            .get(reverse(LIST_URL))
+            .content.decode()
+        )
+        row = _row(content, target)
+
+        body = _attribute(row, "data-confirm-body")
+        assert "Lista vigente" in body
+        assert "Lista nueva" in body
 
 
 class TestRowEntriesByPermission:
@@ -1067,7 +1097,7 @@ class TestTriggerContract:
 
         body = _attribute(row, "data-confirm-body")
         assert body is not None
-        assert "dejará de serlo" in body
+        assert "dejará de ser predeterminada" in body
         assert "no se modificarán" in body
 
     def test_rendered_scope_is_a_value_the_endpoint_accepts(self) -> None:

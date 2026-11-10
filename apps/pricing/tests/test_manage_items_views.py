@@ -42,6 +42,7 @@ pytestmark = pytest.mark.django_db
 
 NO_PRICE_NOTICE = "Sin precio en esta lista"
 SAVED_FLASH = "✓ Precio actualizado"
+CREATED_FLASH = "✓ Precio asignado"
 REMOVED_FLASH = "✓ Precio eliminado"
 PAGE_TITLE = "Gestionar precios"
 REMOVE_FIELD = 'data-confirm-field-action="remove_price"'
@@ -535,7 +536,7 @@ class TestRowSemantics:
         row = _row_markup(response.content.decode(), product)
         assert NO_PRICE_NOTICE in row
         assert 'value=""' in row
-        assert "$" not in row
+        assert "COP" not in row
 
     def test_row_without_price_says_nothing_about_the_default_list(self) -> None:
         """The grid never resolves or explains a fallback price."""
@@ -648,7 +649,73 @@ class TestSaveThroughServices:
 
         row = response.content.decode()
         assert 'value="2450"' in row
-        assert SAVED_FLASH in row
+        assert CREATED_FLASH in row
+
+    def test_new_price_should_show_creation_feedback_distinct_from_update(self) -> None:
+        price_list = PriceListFactory()
+        product = ProductFactory()
+
+        row = _post_row(
+            _admin_http(), price_list, product=product, price="2450"
+        ).content.decode()
+
+        assert "Precio asignado" in row
+        assert "Precio actualizado" not in row
+        assert 'data-price-feedback-kind="created"' in row
+
+    def test_updated_price_should_mark_feedback_as_update(self) -> None:
+        price_list = PriceListFactory()
+        product = ProductFactory()
+        PriceListItemFactory(price_list=price_list, product=product, price=2000)
+
+        row = _post_row(
+            _admin_http(), price_list, product=product, price="2450"
+        ).content.decode()
+
+        assert "Precio actualizado" in row
+        assert 'data-price-feedback-kind="updated"' in row
+
+    def test_price_input_supports_visual_thousands_format_without_sending_separators(
+        self,
+    ) -> None:
+        price_list = PriceListFactory()
+        product = ProductFactory()
+
+        row = _post_row(
+            _admin_http(), price_list, product=product, price="2450"
+        ).content.decode()
+
+        assert "formattedPrice: '2450'" in row
+        assert '@input="formatPrice($event.target.value)"' in row
+        assert 'name="price"' in row
+        assert "data-price-submit-clean" in row
+        assert 'inputmode="numeric"' in row
+
+    def test_price_grid_uses_stable_columns_and_wraps_feedback(self) -> None:
+        price_list = PriceListFactory()
+        ProductFactory(name="Producto de prueba")
+
+        content = (
+            _admin_http()
+            .get(reverse("pricing:manage_items", args=[price_list.pk]))
+            .content.decode()
+        )
+
+        assert "table-fixed" in content
+        assert "<colgroup>" in content
+        assert "break-words" in content
+
+    def test_non_integer_error_does_not_echo_an_arbitrary_submitted_value(self) -> None:
+        price_list = PriceListFactory()
+        product = ProductFactory()
+        submitted = "x" * 300
+
+        row = _post_row(
+            _admin_http(), price_list, product=product, price=submitted
+        ).content.decode()
+
+        assert "El precio debe ser un número entero de pesos (COP)." in row
+        assert f"Se recibió: {submitted}" not in row
 
     def test_saved_row_keeps_a_removal_trigger(self) -> None:
         price_list = PriceListFactory()

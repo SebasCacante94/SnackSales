@@ -17,7 +17,8 @@
 {# from a button that does nothing.                                          #}
 <tr id="price-list-row-{{ price_list.pk }}" class="border-b border-gray-100 hover:bg-gray-50">
   <td class="px-3 py-2">
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-col gap-1">
+      <div class="flex flex-wrap items-center gap-2">
       <a href="{% url 'pricing:detail' price_list.pk %}"
          class="font-medium text-gray-900 hover:text-blue-600">
         {{ price_list.name }}
@@ -60,6 +61,7 @@
         {% include "pricing/_price_list_state_entry.html" with scope=toggle_scope swap_target_id="price-list-row-"|add:row_pk %}
       {% endwith %}
       {% include "pricing/_price_list_promote_trigger.html" %}
+      </div>
       {% if status_flash %}
         <span class="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">{{ status_flash }}</span>
       {% endif %}

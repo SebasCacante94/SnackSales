@@ -32,9 +32,6 @@
     {% if price_list.is_default %}
       <span class="text-xs text-gray-500">La lista predeterminada no puede desactivarse</span>
     {% endif %}
-    {% if price_list.clients_count %}
-      <span class="text-xs text-gray-500">En uso por {{ price_list.clients_count }} cliente{{ price_list.clients_count|pluralize:"s" }}</span>
-    {% endif %}
     {% if not price_list.is_default and not price_list.clients_count %}
       <button type="button"
               data-confirm-open

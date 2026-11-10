@@ -681,7 +681,9 @@ class TestStateEntryRules:
         assert "La lista predeterminada no puede desactivarse" in area
         assert not _button_labelled(area, "Desactivar")
 
-    def test_assigned_list_shows_the_client_reason_and_no_deactivate(self) -> None:
+    def test_assigned_list_keeps_deactivate_unavailable_without_redundant_reason(
+        self,
+    ) -> None:
         price_list = PriceListFactory()
         _with_clients(price_list, 2)
 
@@ -690,10 +692,10 @@ class TestStateEntryRules:
         )
 
         area = _status_area(content)
-        assert "En uso por 2 clientes" in area
+        assert "En uso por 2 clientes" not in area
         assert not _button_labelled(area, "Desactivar")
 
-    def test_single_assigned_client_uses_the_singular_reason(self) -> None:
+    def test_single_assigned_client_does_not_repeat_usage_in_actions(self) -> None:
         price_list = PriceListFactory()
         _with_clients(price_list, 1)
 
@@ -701,7 +703,7 @@ class TestStateEntryRules:
             "price_lists.view", "price_lists.deactivate", price_list=price_list
         )
 
-        assert "En uso por 1 cliente<" in _status_area(content)
+        assert "En uso por 1 cliente<" not in _status_area(content)
         assert "En uso por 1 clientes" not in content
 
     def test_default_and_assigned_list_shows_both_reasons(self) -> None:
@@ -715,7 +717,7 @@ class TestStateEntryRules:
 
         area = _status_area(content)
         assert "La lista predeterminada no puede desactivarse" in area
-        assert "En uso por 2 clientes" in area
+        assert "En uso por 2 clientes" not in area
         assert not _button_labelled(area, "Desactivar")
 
     def test_an_inactive_list_keeps_its_full_administration(self) -> None:
@@ -886,7 +888,7 @@ class TestTriggerContract:
 
         trigger = _trigger(content, "¿Deseas marcar esta lista como predeterminada?")
 
-        assert "dejará de serlo" in trigger
+        assert "dejará de ser predeterminada" in trigger
         assert "no se modificarán" in trigger
 
     def test_rendered_scope_is_a_value_the_endpoint_accepts(self) -> None:

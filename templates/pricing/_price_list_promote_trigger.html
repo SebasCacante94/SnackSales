@@ -9,7 +9,7 @@
           data-confirm-open
           data-confirm-title="¿Deseas marcar esta lista como predeterminada?"
           data-confirm-entity="{{ price_list.name }}"
-          data-confirm-body="La lista predeterminada actual dejará de serlo. Sus precios y estado no se modificarán."
+          data-confirm-body="«{{ current_default_name }}» dejará de ser predeterminada y «{{ price_list.name }}» ocupará ese lugar. Los precios y estados de ambas listas no se modificarán."
           data-confirm-label="Sí, marcar como predeterminada"
           data-confirm-mode="form"
           data-confirm-url="{% url 'pricing:set_default' price_list.pk %}"

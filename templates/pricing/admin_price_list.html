@@ -68,7 +68,15 @@
       <section id="price-list-results" aria-live="polite">
         {% if price_lists %}
           <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-            <table class="min-w-full text-sm">
+            <table class="min-w-full table-fixed text-sm">
+              <colgroup>
+                <col class="w-[25%]">
+                <col class="w-[14%]">
+                <col class="w-[12%]">
+                <col class="w-[10%]">
+                <col class="w-[10%]">
+                <col class="w-[29%]">
+              </colgroup>
               <thead>
                 {# Fixed ordering by name: no sortable columns in v1, so the #}
                 {# header never claims an order it cannot change.          #}

@@ -18,7 +18,7 @@
   <td class="px-3 py-2">
     <span class="font-medium text-gray-900">{{ row.product.name }}</span>
   </td>
-  <td class="px-3 py-2 text-gray-600">{{ row.product.code|default:"-" }}</td>
+  <td class="break-words px-3 py-2 text-gray-600">{{ row.product.code|default:"-" }}</td>
   <td class="px-3 py-2">
     {% if row.product.is_active %}
       <span class="inline-flex rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Activo</span>
@@ -42,7 +42,10 @@
           {# alike. ``unset`` keeps the whole fragment, which is the row.      #}
           {# Same reason ``components/status_modal.html`` disinherits it.       #}
           hx-select="unset"
-          class="flex flex-col gap-1">
+          class="flex flex-col gap-1"
+          x-data="{ formattedPrice: '{{ row.price_value }}', formatPrice(value) { this.formattedPrice = value.replace(/\D/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, '.') }, cleanPrice(event) { event.target.price.value = this.formattedPrice.replace(/\D/g, '') } }"
+          x-init="formatPrice(formattedPrice)"
+          @submit="cleanPrice">
       {% csrf_token %}
       <input type="hidden" name="action" value="save">
       <input type="hidden" name="product_id" value="{{ row.product.pk }}">
@@ -50,6 +53,10 @@
         <input type="text"
                name="price"
                value="{{ row.price_value }}"
+               x-model="formattedPrice"
+               @input="formatPrice($event.target.value)"
+               data-price-submit-clean
+               pattern="[0-9.]*"
                inputmode="numeric"
                autocomplete="off"
                aria-label="Precio en pesos de {{ row.product.name }}"
@@ -66,7 +73,7 @@
         <p class="text-xs text-gray-500">Sin precio en esta lista</p>
       {% endif %}
       {% if row.error %}
-        <p role="alert" class="text-xs text-red-600">{{ row.error }}</p>
+        <p role="alert" class="break-words text-xs text-red-600">{{ row.error }}</p>
       {% endif %}
       {% if row.price_flash %}
         {# Self-hiding outcome of this submission: the next save or removal  #}
@@ -74,6 +81,7 @@
         <p x-data="{ shown: true }"
            x-show="shown"
            x-init="setTimeout(() => shown = false, 2000)"
+           data-price-feedback-kind="{{ row.price_flash_kind }}"
            class="text-xs text-green-700">{{ row.price_flash }}</p>
       {% endif %}
     </form>
