@@ -46,7 +46,7 @@
                 data-confirm-target="#product-card-{{ product.pk }}"
                 data-confirm-field-action="deactivate"
                 data-confirm-field-scope="list"
-                class="w-full rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                class="w-full rounded border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">
           Desactivar
         </button>
       {% else %}
@@ -60,7 +60,7 @@
                 data-confirm-target="#product-card-{{ product.pk }}"
                 data-confirm-field-action="activate"
                 data-confirm-field-scope="list"
-                class="w-full rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                class="w-full rounded border border-green-200 px-3 py-1.5 text-xs font-medium text-green-700 hover:bg-green-50">
           Activar
         </button>
       {% endif %}

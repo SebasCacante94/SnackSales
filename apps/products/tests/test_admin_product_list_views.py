@@ -441,6 +441,32 @@ class TestCardActions:
         assert f'data-confirm-url="{toggle_url}"' in content
         assert f'data-confirm-target="#product-card-{product.pk}"' in content
 
+    def test_deactivate_card_action_should_use_danger_semantic_styles(self) -> None:
+        ProductFactory(name="Producto Activo")
+        admin = _admin_with("products.view", "products.deactivate")
+
+        content = _login(admin).get(reverse("products:admin_list")).content.decode()
+
+        assert (
+            "border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 "
+            "hover:bg-red-50"
+        ) in content
+
+    def test_activate_card_action_should_use_positive_semantic_styles(self) -> None:
+        ProductFactory(name="Producto Inactivo", is_active=False)
+        admin = _admin_with("products.view", "products.deactivate")
+
+        content = (
+            _login(admin)
+            .get(reverse("products:admin_list"), {"status": "todos"})
+            .content.decode()
+        )
+
+        assert (
+            "border-green-200 px-3 py-1.5 text-xs font-medium text-green-700 "
+            "hover:bg-green-50"
+        ) in content
+
     def test_card_links_to_detail_and_has_no_edit_action(self) -> None:
         product = ProductFactory(name="Producto Detalle")
 
