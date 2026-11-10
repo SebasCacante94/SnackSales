@@ -62,7 +62,7 @@
     {# in: their prices stay editable, they are simply no longer offered  #}
     {# in new sales.                                                         #}
     <form method="get" action="{% url 'pricing:manage_items' price_list.pk %}"
-          class="flex flex-wrap items-end gap-3">
+          class="flex flex-wrap items-center gap-3">
       <input type="hidden" name="q" value="{{ q }}">
       <label class="flex items-center gap-2 text-sm font-medium text-gray-700">
         <input type="checkbox" name="include_inactive" value="1"
@@ -70,14 +70,16 @@
                class="rounded border-gray-300">
         Incluir productos inactivos
       </label>
-      <button type="submit"
-              class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
-        Filtrar
-      </button>
-      <a href="{{ clear_url }}"
-         class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-        Limpiar filtros
-      </a>
+      <div class="ml-auto flex items-center gap-2">
+        <button type="submit"
+                class="rounded bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">
+          Filtrar
+        </button>
+        <a href="{{ clear_url }}"
+           class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          Limpiar filtros
+        </a>
+      </div>
     </form>
 
     {# ── Results region (surgical HTMX swap target) ─────────────────── #}

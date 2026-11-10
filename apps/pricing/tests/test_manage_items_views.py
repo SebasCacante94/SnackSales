@@ -392,6 +392,20 @@ class TestProductFilters:
         assert '<input type="hidden" name="include_inactive" value="1">' in content
         assert 'name="page"' not in content
 
+    def test_filter_controls_should_share_center_alignment_and_action_group(
+        self,
+    ) -> None:
+        price_list = PriceListFactory()
+
+        content = _grid_page(price_list, "price_lists.manage_items")
+
+        assert 'class="flex flex-wrap items-center gap-3"' in content
+        assert (
+            '<label class="flex items-center gap-2 text-sm font-medium text-gray-700">'
+            in content
+        )
+        assert '<div class="ml-auto flex items-center gap-2">' in content
+
     def test_empty_catalog_reports_no_products(self) -> None:
         content = _grid("price_lists.manage_items")
 
