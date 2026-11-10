@@ -238,33 +238,42 @@
           </table>
         </div>
 
-        {# ── Numbered pagination (preserves filters and search) ─────── #}
-        {# Every link comes from the view carrying the full active state,  #}
-        {# so paging never drops a filter. Each link also swaps only       #}
-        {# #audit-results (Ticket 07) while keeping a real ``href`` for a  #}
-        {# JavaScript-less or middle-click reader. No page-size selector:  #}
-        {# one fixed size keeps the state small, and this is the list's    #}
-        {# own markup, not a shared pagination component (Ticket 06).      #}
-        {% if page_obj.paginator.num_pages > 1 %}
-          <nav aria-label="Paginación" class="flex items-center justify-between">
-            {% if previous_url %}
-              <a href="{{ previous_url }}"
-                 hx-get="{{ previous_url }}"
-                 hx-target="#audit-results"
-                 hx-select="#audit-results"
-                 hx-swap="outerHTML"
-                 hx-push-url="true"
-                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                Anterior
-              </a>
-            {% else %}
-              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
-            {% endif %}
+        {# ── Footer: summary plus one consolidated pagination block ─── #}
+        {# UIX-030: the summary fills the left side with information,     #}
+        {# never with an interactive control, and the whole pagination    #}
+        {# block sits together on the right instead of splitting          #}
+        {# Anterior and Siguiente to the table's two edges. On a narrow    #}
+        {# screen the two rows stack and center.                          #}
+        {# Every link comes from the view carrying the full active state, #}
+        {# so paging never drops a filter. Each link also swaps only      #}
+        {# #audit-results (Ticket 07) while keeping a real ``href`` for a #}
+        {# JavaScript-less or middle-click reader. No page-size selector: #}
+        {# one fixed size keeps the state small, and this is the list's   #}
+        {# own markup, not a shared pagination component (Ticket 06).     #}
+        <div class="flex flex-col items-center gap-3 sm:flex-row sm:justify-between">
+          <p class="text-sm text-gray-600">
+            Mostrando registros {{ page_obj.start_index }}-{{ page_obj.end_index }} de {{ page_obj.paginator.count }}
+          </p>
+          {% if page_obj.paginator.num_pages > 1 %}
+            <nav aria-label="Paginación" class="flex flex-wrap items-center justify-center gap-1">
+              {% if previous_url %}
+                <a href="{{ previous_url }}"
+                   hx-get="{{ previous_url }}"
+                   hx-target="#audit-results"
+                   hx-select="#audit-results"
+                   hx-swap="outerHTML"
+                   hx-push-url="true"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Anterior
+                </a>
+              {% else %}
+                <span aria-disabled="true"
+                      class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
+              {% endif %}
 
-            <div class="flex items-center gap-1">
               {% for link in page_links %}
                 {% if link.is_ellipsis %}
-                  <span class="px-2 text-gray-400">...</span>
+                  <span aria-hidden="true" class="select-none px-1 text-gray-400">…</span>
                 {% elif link.is_current %}
                   <span aria-current="page"
                         class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
@@ -278,23 +287,24 @@
                      class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
                 {% endif %}
               {% endfor %}
-            </div>
 
-            {% if next_url %}
-              <a href="{{ next_url }}"
-                 hx-get="{{ next_url }}"
-                 hx-target="#audit-results"
-                 hx-select="#audit-results"
-                 hx-swap="outerHTML"
-                 hx-push-url="true"
-                 class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                Siguiente
-              </a>
-            {% else %}
-              <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
-            {% endif %}
-          </nav>
-        {% endif %}
+              {% if next_url %}
+                <a href="{{ next_url }}"
+                   hx-get="{{ next_url }}"
+                   hx-target="#audit-results"
+                   hx-select="#audit-results"
+                   hx-swap="outerHTML"
+                   hx-push-url="true"
+                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                  Siguiente
+                </a>
+              {% else %}
+                <span aria-disabled="true"
+                      class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
+              {% endif %}
+            </nav>
+          {% endif %}
+        </div>
       {% else %}
         {# ── Empty states ─────────────────────────────────────────────── #}
         {# Two empties, two replies: a fresh install gets a neutral note   #}

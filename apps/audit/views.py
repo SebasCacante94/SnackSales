@@ -63,6 +63,14 @@ AUDIT_LIST_PERMISSION: list[ViewDecorator] = [
 #: query-string state small and the screen predictable.
 AUDIT_LIST_PAGE_SIZE = 25
 
+#: The sliding window of the numbered pagination (UIX-030). Two neighbours on
+#: each side of the current page and one page pinned to each end keep the
+#: footer bounded as the audit history grows: a 100-page list renders at most
+#: ``1 … 48 49 50 51 52 … 100`` (nine slots, seven of them numbers) and never
+#: one button per page. The window follows the actor's current page.
+PAGE_LINKS_ON_EACH_SIDE = 2
+PAGE_LINKS_ON_ENDS = 1
+
 #: The accepted ``action`` values in the query string: the real enum catalog,
 #: nothing invented. An unknown value is treated as "no action filter".
 _AUDIT_ACTION_VALUES: frozenset[str] = frozenset(
@@ -308,10 +316,16 @@ def _page_links(
     instead of rendered, because a disabled ellipsis is a dead control. This
     is the list's own markup, not a shared pagination component (Ticket 06):
     the shape is per-screen and the sibling screens each own their copy.
+
+    The window is the bounded one from UIX-030 (two neighbours per side, one
+    page per end), so the number of rendered links depends on the current
+    page, never on the total volume of audit events.
     """
     links: list[dict[str, Any]] = []
     for item in paginator.get_elided_page_range(
-        current_page, on_each_side=1, on_ends=1
+        current_page,
+        on_each_side=PAGE_LINKS_ON_EACH_SIDE,
+        on_ends=PAGE_LINKS_ON_ENDS,
     ):
         if str(item) == str(paginator.ELLIPSIS):
             links.append(

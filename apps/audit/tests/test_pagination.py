@@ -23,6 +23,13 @@ Ordering is pinned too, because it is what makes pagination safe at all: with
 two events in the same instant and no tie-breaker, "the first event" differs
 between two loads of the same URL and rows repeat or vanish across pages.
 
+UIX-030 refines the footer: an informative visible-range summary sits on the
+left, every control shares one compact block on the right, and the numbered
+window is bounded (two neighbours per side, one page per end) so a hundred
+pages never render a hundred buttons. The window is exercised against a
+synthetic ``Paginator`` for the 100-page cases and against rendered markup for
+the ellipsis and the consolidated block.
+
 The seeds are anchored to the first day of the current month, so every row
 lands inside the default (current-month) range no matter which day the suite
 runs on.
@@ -30,11 +37,14 @@ runs on.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import timedelta
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.core.paginator import Paginator
 from django.urls import reverse
 from django.utils import timezone
 
@@ -44,7 +54,7 @@ from apps.audit.models import AuditLog
 from apps.audit.tests.http_auth import _login, audit_list_html
 from apps.audit.tests.list_helpers import row_ids, seed_many
 from apps.audit.tests.time_helpers import log_at
-from apps.audit.views import AUDIT_LIST_PAGE_SIZE
+from apps.audit.views import AUDIT_LIST_PAGE_SIZE, AuditListState, _page_links
 from tests.markup import page_body
 
 pytestmark = pytest.mark.django_db
@@ -73,6 +83,29 @@ def _empty_state(body: str) -> str:
     marker = 'id="audit-empty-state"'
     start = body.index(marker)
     return body[start:]
+
+
+def _pagination_nav(body: str) -> str:
+    """Return the pagination landmark of a rendered audit list.
+
+    The footer keeps the informative summary outside the ``<nav>``, so this
+    slice isolates the interactive block UIX-030 asks to consolidate.
+    """
+    start = body.index('<nav aria-label="Paginación"')
+    end = body.index("</nav>", start) + len("</nav>")
+    return body[start:end]
+
+
+def _links_for(page: int, *, num_pages: int = 100) -> list[dict[str, Any]]:
+    """Return ``_page_links`` for a synthetic history of ``num_pages`` pages."""
+    paginator = Paginator(range(num_pages * AUDIT_LIST_PAGE_SIZE), AUDIT_LIST_PAGE_SIZE)
+    state = AuditListState(date_from=None, date_to=None, page=str(page))
+    return _page_links(paginator, page, state)
+
+
+def _window(links: list[dict[str, Any]]) -> list[int | str]:
+    """Return the rendered page window, with ``…`` standing in for ellipses."""
+    return ["…" if link["is_ellipsis"] else link["number"] for link in links]
 
 
 class TestPageSize:
@@ -214,6 +247,86 @@ class TestPaginationLinks:
             link for link in response.context["page_links"] if link["number"] == 2
         )
         assert _query(page_two["href"])["module"] == "sales"
+
+
+class TestConsolidatedFooter:
+    """UIX-030: the summary sits left and every control shares one block."""
+
+    def test_footer_reports_the_visible_range_and_total(
+        self, administrador: User
+    ) -> None:
+        seed_many(30)
+
+        body = page_body(audit_list_html(administrador))
+
+        assert "Mostrando registros 1-25 de 30" in body
+
+    def test_second_page_reports_its_own_range(self, administrador: User) -> None:
+        seed_many(30)
+
+        body = page_body(audit_list_html(administrador, {"page": "2"}))
+
+        assert "Mostrando registros 26-30 de 30" in body
+
+    def test_previous_next_and_numbers_share_one_block(
+        self, administrador: User
+    ) -> None:
+        seed_many(30)
+
+        nav = _pagination_nav(page_body(audit_list_html(administrador)))
+
+        assert "Anterior" in nav
+        assert ">2</a>" in nav
+        assert "Siguiente" in nav
+        # The block itself must not spread its children: only the footer
+        # wrapper separates the summary from the controls.
+        assert "justify-between" not in nav
+
+    def test_summary_sits_outside_the_pagination_landmark(
+        self, administrador: User
+    ) -> None:
+        seed_many(30)
+
+        body = page_body(audit_list_html(administrador))
+        nav = _pagination_nav(body)
+
+        assert body.index("Mostrando registros") < body.index(nav)
+
+    def test_wide_history_renders_a_non_interactive_ellipsis(
+        self, administrador: User, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("apps.audit.views.AUDIT_LIST_PAGE_SIZE", 1)
+        seed_many(10)
+
+        nav = _pagination_nav(page_body(audit_list_html(administrador)))
+
+        assert re.search(r'<span[^>]*aria-hidden="true"[^>]*>…</span>', nav)
+        assert "…</a>" not in nav
+
+
+class TestSlidingWindow:
+    """UIX-030: a bounded window follows the current page, never all of it."""
+
+    def test_short_history_renders_every_page_without_ellipsis(self) -> None:
+        assert _window(_links_for(4, num_pages=7)) == [1, 2, 3, 4, 5, 6, 7]
+
+    def test_first_page_keeps_the_start_and_the_last_page(self) -> None:
+        assert _window(_links_for(1)) == [1, 2, 3, "…", 100]
+
+    def test_middle_page_keeps_two_neighbours_and_both_ends(self) -> None:
+        assert _window(_links_for(50)) == [1, "…", 48, 49, 50, 51, 52, "…", 100]
+
+    def test_last_page_keeps_the_end_and_the_first_page(self) -> None:
+        assert _window(_links_for(100)) == [1, "…", 98, 99, 100]
+
+    def test_no_page_renders_more_than_nine_slots(self) -> None:
+        assert max(len(_links_for(page)) for page in range(1, 101)) <= 9
+
+    def test_ellipsis_markers_are_not_links(self) -> None:
+        ellipses = [link for link in _links_for(50) if link["is_ellipsis"]]
+
+        assert ellipses
+        assert all(link["number"] is None and link["href"] == "" for link in ellipses)
 
 
 class TestEmptyStates:
