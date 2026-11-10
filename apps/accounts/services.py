@@ -172,6 +172,7 @@ def create_user(
 
     user = instance or User()
     user.email = email.strip().lower()
+    user.username = user.email
     user.first_name = stripped_first_name
     user.last_name = stripped_last_name
     user.is_active = is_active
@@ -224,6 +225,7 @@ def create_general_user(
 
     user = User()
     user.email = email.strip().lower()
+    user.username = user.email
     user.first_name = stripped_first_name
     user.last_name = stripped_last_name
     user.is_active = True

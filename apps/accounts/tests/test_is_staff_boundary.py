@@ -62,3 +62,18 @@ class TestGeneralUserCreationBoundary:
 
         assert user.is_staff is False
         assert user.is_superuser is False
+
+    def test_create_general_user_twice_should_keep_usernames_unique(self) -> None:
+        first = create_general_user(
+            email="primera@example.com",
+            first_name="Primera",
+            last_name="Vendedora",
+        )
+        second = create_general_user(
+            email="segunda@example.com",
+            first_name="Segunda",
+            last_name="Vendedora",
+        )
+
+        assert first.username == first.email
+        assert second.username == second.email
