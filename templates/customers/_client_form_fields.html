@@ -129,11 +129,15 @@
        },
 
        toggleFromPointer(role) {
-         // Watch pointerdown, not click. A first click focuses the input,
-         // focus opens the menu, and a click handler would then immediately
-         // close what focus had just opened. pointerdown runs first, so
-         // whether the list was already open is still the real question.
+         // Watch pointerdown, not click, so opening happens before focus and
+         // a browser-restored focus cannot reopen a list after a rejected POST.
+         if (this.openMenu === role) {
+           this.dismissFromOutside(role);
+           return;
+         }
          this.dismissFromOutside(role);
+         this.openMenu = role;
+         this.highlight = 0;
        },
 
        chooseHighlighted() {

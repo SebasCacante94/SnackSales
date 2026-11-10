@@ -640,6 +640,11 @@ class TestLocationCascadeFromCreateScreen:
         # Typing in the department drops a municipality picked for the old one.
         assert "this.municipality = ''" in html
 
+    def test_location_listboxes_are_closed_until_alpine_opens_them(self) -> None:
+        html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
+
+        assert html.count('style="display: none"') == 2
+
     def test_municipality_is_unavailable_until_a_department_is_chosen(self) -> None:
         html = _page_html(_login(_admin_with("customers.create")).get(_create_url()))
 
@@ -653,6 +658,8 @@ class TestLocationCascadeFromCreateScreen:
         assert "x-bind:disabled=\"isDisabled('municipality')\"" in _location_input(
             html, "municipality"
         )
+        assert "cursor-pointer" in _location_input(html, "department")
+        assert "disabled:cursor-not-allowed" in _location_input(html, "municipality")
 
     def test_department_is_offered_before_municipality(self) -> None:
         """A cascade that lists the dependent field first is not a cascade."""
@@ -845,17 +852,16 @@ class TestLocationComboboxAffordance:
         # than repeating it.
         assert "this.dismissFromOutside(role);" in html
 
-    def test_a_click_on_an_open_input_closes_it(self) -> None:
-        """Focus opens the list, so the same field has to be able to close it
-        again or the click does nothing."""
+    def test_a_click_on_an_open_input_toggles_it_without_focus_opening(self) -> None:
+        """A restored browser focus must not reopen a list after a rejected POST."""
         html = self._screen()
 
         assert "@pointerdown=\"toggleFromPointer('department')\"" in html
         assert "@pointerdown=\"toggleFromPointer('municipality')\"" in html
-        # pointerdown, not click: a first click focuses the input, focus opens
-        # the list, and a click handler would close what focus just opened.
+        assert '@focus="openMenu =' not in html
+        # pointerdown runs before focus and owns both opening and closing.
         assert "toggleFromPointer(role) {" in html
-        assert "if (this.openMenu !== role)" in html
+        assert "this.openMenu = role;" in html
         assert 'click="toggleFromPointer' not in html
 
     def test_escape_closes_the_list_on_both_fields(self) -> None:

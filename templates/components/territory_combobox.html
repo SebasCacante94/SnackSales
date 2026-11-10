@@ -64,13 +64,12 @@
            x-bind:aria-activedescendant="openMenu === '{{ role }}' && options.length ? '{{ field.auto_id }}-option-' + highlight : null"
            x-bind:placeholder="isDisabled('{{ role }}') ? 'Selecciona primero el departamento' : '{{ field.field.widget.attrs.placeholder|default:'' }}'"
            @input="type('{{ role }}')"
-           @focus="openMenu = '{{ role }}'; highlight = 0"
            @pointerdown="toggleFromPointer('{{ role }}')"
            @keydown.arrow-down.prevent="navigate('{{ role }}', 1)"
            @keydown.arrow-up.prevent="navigate('{{ role }}', -1)"
            @keydown.escape.stop="close()"
            @keydown.enter="if (openMenu === '{{ role }}' && options.length) { $event.preventDefault(); chooseHighlighted() }"
-           class="block w-full rounded border border-gray-300 py-2 pl-3 pr-9 text-sm disabled:bg-gray-100 disabled:text-gray-400">
+           class="block w-full cursor-pointer rounded border border-gray-300 py-2 pl-3 pr-9 text-sm disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400">
 
     {# The affordance saying "this opens a list". Without it the two inputs  #}
     {# read as plain text fields, which is exactly how they looked before.   #}
@@ -96,7 +95,8 @@
 
   <ul id="{{ field.auto_id }}-listbox"
       x-show="openMenu === '{{ role }}'"
-      x-cloak
+    x-cloak
+    style="display: none"
       role="listbox"
       aria-label="{{ field.label }}"
       class="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded border border-gray-300 bg-white py-1 shadow-lg">
