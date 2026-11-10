@@ -151,6 +151,14 @@ class TestCreateFormRender:
 
         assert f'<option value="{default_pricelist.pk}" selected>' in content
 
+    def test_price_list_has_no_ambiguous_empty_option(self) -> None:
+        admin = _admin_with("customers.create")
+
+        response = _login(admin).get(_create_url())
+        content = response.content.decode()
+
+        assert "- Select an option -" not in content
+
     def test_all_creation_fields_present(self) -> None:
         admin = _admin_with("customers.create")
 

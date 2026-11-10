@@ -13,6 +13,7 @@ from apps.customers.validators import validate_nit, validate_phone
 from apps.pricing.models import PriceList
 
 _INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
+_SELECT_CLASS = f"{_INPUT_CLASS} cursor-pointer"
 
 _REQUIRED_NAME_FIELDS = ("business_name", "first_name", "first_last_name")
 
@@ -201,7 +202,8 @@ class ClientCreateForm(forms.Form):
         label="Lista de precios",
         queryset=PriceList.objects.filter(is_active=True).order_by("name"),
         required=False,
-        widget=forms.Select(attrs={"class": _INPUT_CLASS}),
+        empty_label=None,
+        widget=forms.Select(attrs={"class": _SELECT_CLASS}),
     )
 
 
@@ -233,5 +235,6 @@ class ClientUpdateForm(ClientCreateForm):
         label="Lista de precios",
         queryset=PriceList.objects.all().order_by("name"),
         required=True,
-        widget=forms.Select(attrs={"class": _INPUT_CLASS}),
+        empty_label=None,
+        widget=forms.Select(attrs={"class": _SELECT_CLASS}),
     )
