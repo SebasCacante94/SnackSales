@@ -312,6 +312,28 @@ class TestProductDetailNoPrices:
 class TestProductDetailActions:
     """Action buttons visibility based on permissions."""
 
+    def test_detail_should_group_edit_and_status_actions_in_right_toolbar(self) -> None:
+        admin = _admin_with("products.view", "products.update", "products.deactivate")
+        product = ProductFactory()
+
+        content = _login(admin).get(_detail_url(product.pk)).content.decode()
+
+        toolbar_start = content.index('data-product-actions="toolbar"')
+        toolbar_end = content.index("</div>", toolbar_start)
+        toolbar = content[toolbar_start:toolbar_end]
+        title_start = content.index(
+            f'<h1 class="text-xl font-semibold text-gray-900">{product.name}'
+        )
+        title_block = content[title_start:toolbar_start]
+
+        assert "Activo" in title_block
+        assert "Activo" not in toolbar
+        assert toolbar.index("Editar") < toolbar.index("Desactivar")
+        assert "gap-3" in toolbar
+        assert "bg-blue-600" in toolbar
+        assert "text-red-700" in toolbar
+        assert "data-confirm-open" in toolbar
+
     def test_edit_button_visible_with_products_update(self) -> None:
         admin = _admin_with("products.view", "products.update")
         product = ProductFactory()

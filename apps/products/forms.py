@@ -16,8 +16,8 @@ from apps.products.validators import validate_product_photo
 _INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
 
 _PHOTO_INPUT_CLASS = (
-    "block w-full text-sm text-gray-700 "
-    "file:mr-3 file:rounded file:border-0 file:bg-gray-100 "
+    "block w-full text-sm text-blue-700 "
+    "file:mr-3 file:rounded file:border-r file:border-gray-300 file:bg-gray-100 "
     "file:px-3 file:py-1.5 file:text-sm file:text-gray-700"
 )
 

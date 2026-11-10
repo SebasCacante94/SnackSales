@@ -174,6 +174,20 @@ class TestCreateFormRender:
 class TestCreatePhotoPartial:
     """The photo field is served by the product-specific partial (ADR 0008)."""
 
+    def test_photo_dropzone_should_make_the_whole_card_a_file_picker(self) -> None:
+        admin = _admin_with("products.create")
+
+        content = _login(admin).get(_create_url()).content.decode()
+
+        dropzones = re.findall(r'<label\s+for="id_photo"\s+class="([^"]*)"', content)
+        assert any(
+            {"group", "flex", "cursor-pointer", "select-none"} <= set(classes.split())
+            for classes in dropzones
+        )
+        assert "hover:border-blue-400" in content
+        assert "focus-within:ring-2" in content
+        assert content.count("cursor-pointer") >= 2
+
     def test_photo_input_renders_select_preview_and_remove(self) -> None:
         admin = _admin_with("products.create")
 
@@ -185,6 +199,30 @@ class TestCreatePhotoPartial:
         assert "Quitar imagen" in content
         assert "Vista previa de la foto" in content
         assert 'class="h-16 w-16 text-gray-300"' in content
+
+    def test_photo_input_should_distinguish_picker_button_and_filename(self) -> None:
+        admin = _admin_with("products.create")
+
+        content = _login(admin).get(_create_url()).content.decode()
+
+        assert "file:bg-gray-100" in content
+        assert "file:text-gray-700" in content
+        assert "file:border-r" in content
+        assert "file:border-gray-300" in content
+        assert "text-blue-700" in content
+
+    def test_photo_errors_should_hide_after_selecting_a_new_file(self) -> None:
+        admin = _admin_with("products.create")
+        invalid_photo = SimpleUploadedFile("falso.jpg", b"esto no es una imagen")
+
+        content = (
+            _login(admin)
+            .post(_create_url(), _create_data(photo=invalid_photo))
+            .content.decode()
+        )
+
+        assert 'x-show="!hasSelection"' in content
+        assert "onFileSelected(event)" in content
 
 
 class TestRequiredNameValidation:

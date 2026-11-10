@@ -20,19 +20,22 @@
             {% endif %}
           </div>
           <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-3">
               <h1 class="text-xl font-semibold text-gray-900">{{ product.name }}</h1>
-              {% include "products/_product_detail_status.html" %}
+              {% include "products/_product_status_badge.html" %}
             </div>
             <p class="mt-1 text-sm text-gray-500">Creado el {{ product.created_at|date:"d/m/Y" }}</p>
           </div>
         </div>
-        {% if can_edit %}
-          <div class="flex flex-wrap items-center gap-2">
-            <a href="{% url 'products:update' product.pk %}"
-               class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-              Editar
-            </a>
+        {% if can_edit or can_toggle %}
+          <div data-product-actions="toolbar" class="flex flex-wrap items-center justify-end gap-3">
+            {% if can_edit %}
+              <a href="{% url 'products:update' product.pk %}"
+                 class="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
+                Editar
+              </a>
+            {% endif %}
+            {% include "products/_product_detail_actions.html" %}
           </div>
         {% endif %}
       </div>
