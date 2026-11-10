@@ -476,6 +476,25 @@ class TestPlaceholderRoutes:
         assert 'placeholder="Apellido del usuario"' in content
         assert 'placeholder="usuario@ejemplo.com"' in content
 
+    def test_create_form_when_valid_should_create_user_and_redirect(self) -> None:
+        admin = _admin_with("users.create")
+        http = _login(admin)
+
+        response = http.post(
+            reverse("accounts:users_create"),
+            data={
+                "first_name": "Ana",
+                "last_name": "Gómez",
+                "email": "ana.gomez@example.com",
+            },
+        )
+
+        assert response.status_code == 302
+        created = User.objects.get(email="ana.gomez@example.com")
+        assert response["Location"] == reverse(
+            "accounts:users_detail", args=[created.pk]
+        )
+
     def test_detail_renders_for_general_user(self) -> None:
         vendor = cast(User, VendorFactory())
         admin = _admin_with("users.view")
