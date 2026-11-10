@@ -95,6 +95,26 @@ class StockActivationForm(forms.Form):
         ),
         widget=forms.NumberInput(attrs={"class": _FIELD_CLASS, "inputmode": "numeric"}),
     )
+    min_level = forms.IntegerField(
+        label="Stock mínimo",
+        required=False,
+        help_text=(
+            "Umbral de alerta opcional. Debe ser un número entero mayor o igual a cero."
+        ),
+        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS, "inputmode": "numeric"}),
+    )
+
+    def add_error(self, field: str | None, error: Any) -> None:
+        """Mark invalid activation inputs for the shared field partial."""
+        super().add_error(field, error)
+        if field in self.fields:
+            widget = self.fields[field].widget
+            classes = widget.attrs.get("class", "")
+            if "border-red-500" not in classes:
+                widget.attrs["class"] = (
+                    f"{classes} border-red-500 focus:border-red-500 focus:ring-red-500"
+                )
+            widget.attrs["aria-invalid"] = "true"
 
 
 class StockEntryForm(forms.Form):

@@ -767,7 +767,11 @@ def _is_stock_level_product_uniqueness_violation(exc: IntegrityError) -> bool:
 
 
 def activate_stock_control(
-    product: Product, *, count: int, actor: User | None = None
+    product: Product,
+    *,
+    count: int,
+    min_level: int | None = None,
+    actor: User | None = None,
 ) -> StockLevel:
     """Open (or reopen) stock control for a Product with a physical count.
 
@@ -785,6 +789,8 @@ def activate_stock_control(
     Args:
         product: The Product whose control is being activated.
         count: The physical count in whole units, never negative.
+        min_level: Optional alert threshold. A missing value starts a first
+            generation at zero and preserves a frozen value on reactivation.
         actor: The Administrator performing the activation (audit and
             permission).
 
@@ -805,6 +811,8 @@ def activate_stock_control(
     """
     _require_inventory_permission(actor, INVENTORY_CONFIGURE_CODENAME)
     _validate_count(count)
+    if min_level is not None:
+        _validate_minimum_level(min_level)
     with transaction.atomic():
         # Lock the balance row so a concurrent reactivation or movement
         # writer cannot interleave between the state read and the commit
@@ -817,14 +825,26 @@ def activate_stock_control(
                 raise StockControlAlreadyActiveError(product.name)
             frozen_balance = existing.quantity
             generation = existing.control_generation + 1
+            previous_minimum = existing.min_level
+            effective_minimum = previous_minimum if min_level is None else min_level
             existing.quantity = count
+            existing.min_level = effective_minimum
             existing.control_generation = generation
             existing.is_active = True
-            existing.save(update_fields=["quantity", "control_generation", "is_active"])
+            existing.save(
+                update_fields=[
+                    "quantity",
+                    "min_level",
+                    "control_generation",
+                    "is_active",
+                ]
+            )
             level = existing
         else:
             frozen_balance = 0
             generation = 1
+            previous_minimum = 0
+            effective_minimum = 0 if min_level is None else min_level
             # No row exists to lock, so a concurrent first activation is
             # resolved by the one-to-one uniqueness instead.
             try:
@@ -832,6 +852,7 @@ def activate_stock_control(
                     level = StockLevel.objects.create(
                         product=product,
                         quantity=count,
+                        min_level=effective_minimum,
                         control_generation=generation,
                         is_active=True,
                     )
@@ -857,6 +878,16 @@ def activate_stock_control(
             old_value=False,
             new_value=True,
         )
+        if effective_minimum != previous_minimum:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.STOCK_MINIMUM_LEVEL_CHANGED,
+                entity_type=PRODUCT_ENTITY_TYPE,
+                entity_id=product.pk,
+                field=STOCK_MINIMUM_FIELD,
+                old_value=previous_minimum,
+                new_value=effective_minimum,
+            )
     return level
 
 

@@ -323,10 +323,11 @@ Page title: **Existencias**.
   balance starts; and, on reactivation, that the frozen balance will be bridged
   by an `initial` movement (`delta = count - frozen balance`) and that the
   previous movement history is kept untouched.
-- Field: `count` (whole, `>= 0`). Then a normal form POST (no confirmation
-  dialog: the dialog confirms an operation without input, this form has an
-  input).
-- On reactivation the page shows the frozen balance next to the field.
+- Fields: `count` (whole, `>= 0`) and optional `min_level` (whole, `>= 0`).
+  An omitted minimum uses `0` on a first activation and preserves the frozen
+  minimum on reactivation. Then a normal form POST (no confirmation dialog:
+  the dialog confirms an operation without input, this form has inputs).
+- On reactivation the page shows the frozen balance next to the fields.
 - If control is already active (including a lost race), the page states "El
   control ya está activo" and offers no form; `StockControlAlreadyActiveError`
   maps to that state, never to a 500.
@@ -344,7 +345,9 @@ Page title: **Existencias**.
   configured minimum that is kept (including a configured `0`, which is
   configuration rather than an absent value), and the fact that the `initial`
   movement bridges the frozen balance while the previous history stays
-  untouched; the arithmetic belongs to `activate_stock_control`. An
+  untouched; the optional minimum is saved in that same transaction and an
+  explicit change emits `STOCK_MINIMUM_LEVEL_CHANGED`; the arithmetic belongs
+  to `activate_stock_control`. An
   already-active Product - a fresh page, a stale tab whose race was lost, or a
   second submit - renders "El control ya está activo" with no form, answers
   `200` (the control state is consulted before the submitted values, so even

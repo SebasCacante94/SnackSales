@@ -62,7 +62,7 @@ ADJUST = "inventory.adjust"
 CONFIGURE = "inventory.configure"
 
 #: The house style for a form error rendered next to its field.
-FIELD_ERROR = 'class="mt-1 text-sm text-red-600"'
+FIELD_ERROR = 'class="mt-2 text-sm text-red-600"'
 
 #: The exact sentence the domain uses for a non-negative whole count, so a
 #: test can prove the count rule (not a generic shape complaint) refused it.
@@ -296,7 +296,20 @@ class TestActivationPage:
         assert "verdad física" in body.lower()
         assert "movimiento inicial" in body.lower()
         assert 'name="count"' in body
+        assert 'name="min_level"' in body
         assert "Activar control" in body
+
+    def test_activation_form_should_render_numeric_fields_in_a_balanced_grid(
+        self,
+    ) -> None:
+        product = ProductFactory(name="Yogur Natural")
+
+        form = _activation_form(_open_activation(self._administrator(), product))
+
+        assert "grid-cols-1" in form
+        assert "md:grid-cols-2" in form
+        assert 'name="count"' in form
+        assert 'name="min_level"' in form
 
     def test_first_activation_should_not_show_a_frozen_balance(self) -> None:
         product = ProductFactory(name="Yogur Natural")
@@ -379,6 +392,38 @@ class TestActivationPage:
 
         assert StockLevel.objects.get(product=product).is_active is False
         assert _movements(product).count() == movements_before
+
+    def test_activation_should_save_the_optional_minimum_in_the_same_submission(
+        self,
+    ) -> None:
+        administrator = self._administrator()
+        product = ProductFactory(name="Yogur Natural")
+
+        response = _submit_activation(
+            administrator, product, {"count": "9", "min_level": "3"}
+        )
+
+        assert response.status_code == 302
+        assert StockLevel.objects.get(product=product).min_level == 3
+
+    def test_negative_minimum_should_render_a_separated_error_and_write_nothing(
+        self,
+    ) -> None:
+        administrator = self._administrator()
+        product = ProductFactory(name="Yogur Natural")
+
+        response = _submit_activation(
+            administrator, product, {"count": "9", "min_level": "-1"}
+        )
+        body = page_body(response.content.decode())
+
+        assert response.status_code == 400
+        assert (
+            "El mínimo de existencias debe ser un número entero mayor o igual "
+            "a cero. Se recibió: -1."
+        ) in body
+        assert 'class="mt-2 text-sm text-red-600"' in body
+        assert StockLevel.objects.filter(product=product).exists() is False
 
     def test_reactivation_should_state_that_a_zero_minimum_is_kept(self) -> None:
         """0 is a configured threshold too, not an absent value to hide."""

@@ -1054,10 +1054,15 @@ def _save_activation(
     if form.is_valid():
         try:
             level = activate_stock_control(
-                product, count=form.cleaned_data["count"], actor=user
+                product,
+                count=form.cleaned_data["count"],
+                min_level=form.cleaned_data["min_level"],
+                actor=user,
             )
         except InvalidStockCountError as exc:
             form.add_error("count", str(exc))
+        except InvalidMinimumLevelError as exc:
+            form.add_error("min_level", str(exc))
         except StockControlAlreadyActiveError:
             # The page was stale: another activation (or a second submit)
             # landed first. The state is explained, never surfaced as a 500.

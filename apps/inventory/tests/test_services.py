@@ -271,6 +271,28 @@ class TestActivateStockControl:
         assert level.is_active is True
         assert level.product_id == product.pk
 
+    def test_activate_when_minimum_is_omitted_should_start_without_alert_threshold(
+        self,
+    ) -> None:
+        product = ProductFactory()
+
+        level = activate_stock_control(
+            product, count=40, min_level=None, actor=_administrator()
+        )
+
+        assert level.min_level == 0
+
+    def test_activate_when_minimum_is_supplied_should_store_it_with_activation(
+        self,
+    ) -> None:
+        product = ProductFactory()
+
+        level = activate_stock_control(
+            product, count=40, min_level=8, actor=_administrator()
+        )
+
+        assert level.min_level == 8
+
     def test_activate_when_never_controlled_should_record_the_initial_bridge(
         self,
     ) -> None:
@@ -324,6 +346,19 @@ class TestActivateStockControl:
         product = ProductFactory()
         with pytest.raises(InvalidStockCountError):
             activate_stock_control(product, count=-3, actor=_administrator())
+        assert not StockLevel.objects.filter(product=product).exists()
+        assert not StockMovement.objects.filter(product=product).exists()
+
+    def test_activate_when_minimum_is_negative_should_raise_and_write_nothing(
+        self,
+    ) -> None:
+        product = ProductFactory()
+
+        with pytest.raises(InvalidMinimumLevelError):
+            activate_stock_control(
+                product, count=40, min_level=-1, actor=_administrator()
+            )
+
         assert not StockLevel.objects.filter(product=product).exists()
         assert not StockMovement.objects.filter(product=product).exists()
 
@@ -577,6 +612,30 @@ class TestReactivateStockControl:
         assert level.control_generation == 2
         assert level.quantity == 37
         assert level.is_active is True
+
+    def test_reactivate_when_minimum_is_omitted_should_preserve_the_frozen_minimum(
+        self,
+    ) -> None:
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=40, min_level=8, actor=actor)
+        deactivate_stock_control(product, actor=actor)
+
+        level = activate_stock_control(product, count=37, min_level=None, actor=actor)
+
+        assert level.min_level == 8
+
+    def test_reactivate_when_minimum_is_supplied_should_replace_the_frozen_minimum(
+        self,
+    ) -> None:
+        product = ProductFactory()
+        actor = _administrator()
+        activate_stock_control(product, count=40, min_level=8, actor=actor)
+        deactivate_stock_control(product, actor=actor)
+
+        level = activate_stock_control(product, count=37, min_level=3, actor=actor)
+
+        assert level.min_level == 3
 
     def test_reactivate_when_a_frozen_balance_exists_should_bridge_the_ledger(
         self,
