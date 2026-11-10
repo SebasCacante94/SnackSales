@@ -1320,6 +1320,12 @@ floor, and nothing more.
   `sidebar_groups_for()` (the flat `nav_items_for()` feeds the dashboard
   card grids, not the sidebar). Login and password reset are standalone (outside the
   shell).
+- **Boosted navigation scrolls clear the sticky header (UIX-031):**
+  HTMX scrolls the boosted swap target (`#main-content`) to the top of
+  the viewport. The header is `sticky top-0` and 4rem tall, so
+  `#main-content` carries `scroll-mt-16` to stop below it. Keep the two
+  4rem values in sync; without the margin the first card's top padding
+  and its heading are clipped underneath the header.
 - **Local Sale Cart recovery copy (ADR 0017).** The Sale Cart remains
   server-authoritative in the Django session. A device-local mirror in
   `localStorage` may store only the last server-confirmed snapshot:

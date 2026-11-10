@@ -134,6 +134,28 @@ class TestBaseHtmlStructure:
 
         assert '<main id="main-content"' in html
 
+    def test_main_scroll_margin_clears_sticky_header(
+        self, usuario_general: User
+    ) -> None:
+        """UIX-031: a boosted swap must not slide main under the header.
+
+        ``hx-boost`` makes HTMX scroll the swap target (``#main-content``)
+        to the viewport top with ``block: 'start'``. The header is sticky
+        and 4rem tall, so main must carry the matching ``scroll-mt-16``;
+        without it the first card loses its top padding and its heading is
+        clipped by the header.
+        """
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        main_tag = re.search(r'<main id="main-content"[^>]*>', html)
+        assert main_tag is not None
+        assert "scroll-mt-16" in main_tag.group(0)
+
+        header = html[html.index('id="shell-header"') : html.index("</header>")]
+        assert "h-16" in header
+
     def test_body_has_hx_boost(self, usuario_general: User) -> None:
         client = Client()
         _login(client, usuario_general)
