@@ -457,6 +457,25 @@ class TestPlaceholderRoutes:
         assert response.status_code == 200
         assert 'class="shell-sidebar' in response.content.decode()
 
+    def test_create_form_should_render_standard_input_styles_and_placeholders(
+        self,
+    ) -> None:
+        admin = _admin_with("users.create")
+
+        content = _login(admin).get(reverse("accounts:users_create")).content.decode()
+
+        standard_classes = (
+            "w-full rounded border border-gray-300 px-3 py-2 text-sm",
+            "focus:border-black focus:outline-none focus:ring-1 focus:ring-black",
+        )
+        for field_name in ("first_name", "last_name", "email"):
+            field = content.split(f'name="{field_name}"', 1)[1].split(">", 1)[0]
+            assert all(style in field for style in standard_classes), field_name
+
+        assert 'placeholder="Nombre del usuario"' in content
+        assert 'placeholder="Apellido del usuario"' in content
+        assert 'placeholder="usuario@ejemplo.com"' in content
+
     def test_detail_renders_for_general_user(self) -> None:
         vendor = cast(User, VendorFactory())
         admin = _admin_with("users.view")

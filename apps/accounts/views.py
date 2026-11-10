@@ -50,7 +50,12 @@ from apps.accounts.exceptions import (
     PermissionNotEligibleForGroupError,
     PermissionNotInCatalogError,
 )
-from apps.accounts.forms import LoginForm, PermissionActionForm, ProfileIdentityForm
+from apps.accounts.forms import (
+    INPUT_CLASS,
+    LoginForm,
+    PermissionActionForm,
+    ProfileIdentityForm,
+)
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import (
     ADMIN_MODULE_NAV,
@@ -685,17 +690,37 @@ class UserCreateForm(forms.Form):
         label="Nombre",
         max_length=150,
         required=True,
-        widget=forms.TextInput(attrs={"autofocus": True}),
+        widget=forms.TextInput(
+            attrs={
+                "class": INPUT_CLASS,
+                "autofocus": True,
+                "autocomplete": "given-name",
+                "placeholder": "Nombre del usuario",
+            }
+        ),
     )
     last_name = forms.CharField(
         label="Apellido",
         max_length=150,
         required=True,
+        widget=forms.TextInput(
+            attrs={
+                "class": INPUT_CLASS,
+                "autocomplete": "family-name",
+                "placeholder": "Apellido del usuario",
+            }
+        ),
     )
     email = forms.EmailField(
         label="Correo electrónico",
         required=True,
-        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
+        widget=forms.EmailInput(
+            attrs={
+                "class": INPUT_CLASS,
+                "autocomplete": "email",
+                "placeholder": "usuario@ejemplo.com",
+            }
+        ),
     )
 
     def clean_email(self) -> str:

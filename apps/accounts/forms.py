@@ -5,7 +5,10 @@ from __future__ import annotations
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm
 
-_INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
+INPUT_CLASS = (
+    "w-full rounded border border-gray-300 px-3 py-2 text-sm "
+    "focus:border-black focus:outline-none focus:ring-1 focus:ring-black"
+)
 
 
 class LoginForm(AuthenticationForm):
@@ -49,7 +52,7 @@ class ProfileIdentityForm(forms.Form):
         max_length=150,
         strip=True,
         widget=forms.TextInput(
-            attrs={"class": _INPUT_CLASS, "autocomplete": "given-name"}
+            attrs={"class": INPUT_CLASS, "autocomplete": "given-name"}
         ),
     )
     last_name = forms.CharField(
@@ -57,7 +60,7 @@ class ProfileIdentityForm(forms.Form):
         max_length=150,
         strip=True,
         widget=forms.TextInput(
-            attrs={"class": _INPUT_CLASS, "autocomplete": "family-name"}
+            attrs={"class": INPUT_CLASS, "autocomplete": "family-name"}
         ),
     )
 
