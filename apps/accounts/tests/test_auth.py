@@ -908,6 +908,42 @@ class TestPasswordReset:
         assert response.status_code in (200, 302)
 
     @pytest.mark.django_db
+    def test_password_reset_confirm_should_render_visibility_toggles_for_both_fields(
+        self,
+    ) -> None:
+        user = User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+        from django.contrib.auth.tokens import default_token_generator
+
+        token = default_token_generator.make_token(user)
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        url = reverse(
+            "accounts:password_reset_confirm",
+            kwargs={
+                "uidb64": urlsafe_base64_encode(force_bytes(user.pk)),
+                "token": token,
+            },
+        )
+
+        response = django_client.get(url, follow=True)
+        html = response.content.decode()
+
+        assert response.status_code == 200
+        assert "alpinejs@3.x.x" in html
+        assert html.count('type="button"') == 2
+        assert 'name="new_password1"' in html
+        assert 'name="new_password2"' in html
+        assert html.count('@click="show = !show"') == 2
+        assert html.count('autocomplete="new-password"') == 2
+
+    @pytest.mark.django_db
     def test_password_reset_complete_should_render(self) -> None:
         django_client = Client()
         response = django_client.get(reverse("accounts:password_reset_complete"))
