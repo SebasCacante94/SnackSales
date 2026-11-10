@@ -75,20 +75,23 @@
     {% endif %}
 
     {% if rows %}
-      <p x-show="restored"
-         x-cloak
-         role="status"
-         class="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-        Se recuperó un conteo sin enviar.
-      </p>
-
+      {% comment %}
+        One banner for the local batch draft, the same compact pattern as the
+        individual count: the restore notice and its discard action belong to
+        the same fact, so they never stack as two blocks above the table.
+      {% endcomment %}
       <div x-show="hasDraft"
            x-cloak
-           class="flex flex-wrap items-center justify-between gap-3 rounded border border-gray-200 bg-white px-4 py-3">
-        <p class="text-sm text-gray-600">Borrador de este conteo guardado en el navegador.</p>
+           role="status"
+           data-batch-draft-banner
+           class="flex flex-wrap items-center justify-between gap-3 rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+        <p>
+          <span x-show="restored">Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo.</span>
+          <span x-show="!restored">Borrador de este conteo guardado en el navegador.</span>
+        </p>
         <button type="button"
                 x-on:click="discardDraft()"
-                class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                class="rounded border border-blue-300 bg-white px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100">
           Descartar borrador
         </button>
       </div>

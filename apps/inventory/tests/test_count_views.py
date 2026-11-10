@@ -87,6 +87,17 @@ def _page_url(product: Product, params: dict[str, str] | None = None) -> str:
     return url
 
 
+def _text(markup: str) -> str:
+    """The page's visible text with runs of whitespace collapsed.
+
+    The server-rendered result sentences wrap across template lines; a copy
+    assertion is about the words the operator reads, not about the indentation
+    between them or the ``<strong>`` markup around a figure.
+    """
+    body = re.sub(r"<script\b.*?</script>", " ", page_body(markup), flags=re.DOTALL)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()
+
+
 def _open_page(
     user: User, product: Product, params: dict[str, str] | None = None
 ) -> str:
@@ -234,7 +245,7 @@ class TestCountPermissions:
         response = _login(_admin_with(VIEW, ADJUST)).get(_page_url(product))
 
         assert response.status_code == 200
-        assert "Existencia del sistema" in response.content.decode()
+        assert "Existencia actual registrada" in response.content.decode()
 
     def test_usuario_general_should_be_forbidden(self) -> None:
         _, product = _controlled_product()
@@ -268,12 +279,20 @@ class TestOpeningTheCountPage:
         administrator, product = _controlled_product(quantity=1250)
 
         body = page_body(_open_page(administrator, product))
+        text = _text(_open_page(administrator, product))
 
         assert "Papas Clásicas" in body
-        assert re.search(r"Existencia del sistema:\s*<span[^>]*>1\.250</span>", body), (
-            "the system balance must render grouped, as the table does"
+        assert re.search(
+            r"Existencia actual registrada:\s*<span[^>]*>1\.250</span>\s*unidades",
+            body,
+        ), "the current balance must render grouped and with its unit label"
+        assert (
+            "Saldo al abrir esta pantalla; el conteo que registres lo reemplazará."
+            in text
         )
-        assert "Leída por el servidor al abrir esta página." in body
+        assert "servidor" not in text.lower(), (
+            "the screen speaks of inventory, never of backend architecture"
+        )
 
     def test_the_page_should_have_no_expected_quantity_field(self) -> None:
         """The count is authoritative at registration: no optimistic guard."""
@@ -355,14 +374,18 @@ class TestSavingTheCount:
             administrator, product, {"count": "10", "operation_id": str(key)}
         )
         body = page_body(page.content.decode())
+        text = _text(page.content.decode())
 
         assert response.status_code == 302
-        assert "Conteo aplicado: 10." in body
-        assert "Existencia anterior en el servidor: 12." in body
-        assert "Diferencia: -2." in body
+        assert (
+            "Conteo registrado con éxito. Nueva existencia: 10 "
+            "(Anterior: 12 | Ajuste: -2 unidades)." in text
+        )
         # The page re-reads the balance at the result page's own open, so the
         # header shows the balance the operation actually left behind.
-        assert re.search(r"Existencia del sistema:\s*<span[^>]*>10</span>", body)
+        assert re.search(
+            r"Existencia actual registrada:\s*<span[^>]*>10</span>\s*unidades", body
+        )
         level = StockLevel.objects.get(product=product)
         assert level.quantity == 10
         assert level.quantity == _sum_of_deltas(product)
@@ -384,11 +407,14 @@ class TestSavingTheCount:
         administrator, product = _controlled_product(quantity=40)
 
         response, page = _submit_and_follow(administrator, product, {"count": "40"})
-        body = page_body(page.content.decode())
+        text = _text(page.content.decode())
 
         assert response.status_code == 302
-        assert "Sin diferencia." in body
-        assert "Diferencia: 0" not in body
+        assert (
+            "Conteo registrado con éxito. Nueva existencia: 40 "
+            "(Anterior: 40 | Sin ajuste)." in text
+        )
+        assert "Diferencia: 0" not in text
         movement = _last_movement(product)
         assert movement.kind == StockMovement.Kind.COUNT_ADJUSTMENT
         assert movement.delta == 0
@@ -400,7 +426,9 @@ class TestSavingTheCount:
         """The physical count is authoritative: there is no expected-quantity guard."""
         administrator, product = _controlled_product(quantity=12)
         opened = page_body(_open_page(administrator, product))
-        assert re.search(r"Existencia del sistema:\s*<span[^>]*>12</span>", opened)
+        assert re.search(
+            r"Existencia actual registrada:\s*<span[^>]*>12</span>\s*unidades", opened
+        )
         register_entry(
             product,
             quantity=3,
@@ -409,12 +437,13 @@ class TestSavingTheCount:
         )
 
         response, page = _submit_and_follow(administrator, product, {"count": "10"})
-        body = page_body(page.content.decode())
+        text = _text(page.content.decode())
 
         assert response.status_code == 302
-        assert "Conteo aplicado: 10." in body
-        assert "Existencia anterior en el servidor: 15." in body
-        assert "Diferencia: -5." in body
+        assert (
+            "Conteo registrado con éxito. Nueva existencia: 10 "
+            "(Anterior: 15 | Ajuste: -5 unidades)." in text
+        )
         assert StockLevel.objects.get(product=product).quantity == 10
 
     def test_a_large_negative_difference_should_render_grouped_and_signed(self) -> None:
@@ -422,7 +451,7 @@ class TestSavingTheCount:
 
         _, page = _submit_and_follow(administrator, product, {"count": "1000"})
 
-        assert "Diferencia: -1.000." in page_body(page.content.decode())
+        assert "Ajuste: -1.000 unidades" in _text(page.content.decode())
 
     def test_a_count_of_zero_should_be_applied_like_any_other_count(self) -> None:
         administrator, product = _controlled_product(quantity=12)
@@ -430,7 +459,10 @@ class TestSavingTheCount:
         response, page = _submit_and_follow(administrator, product, {"count": "0"})
 
         assert response.status_code == 302
-        assert "Conteo aplicado: 0." in page_body(page.content.decode())
+        assert (
+            "Conteo registrado con éxito. Nueva existencia: 0 "
+            "(Anterior: 12 | Ajuste: -12 unidades)." in _text(page.content.decode())
+        )
         assert StockLevel.objects.get(product=product).quantity == 0
         assert _last_movement(product).delta == -12
 
@@ -441,7 +473,7 @@ class TestSavingTheCount:
 
         _, page = _submit_and_follow(administrator, product, {"count": "1012"})
 
-        assert "Diferencia: +1.000." in page_body(page.content.decode())
+        assert "Ajuste: +1.000 unidades" in _text(page.content.decode())
         assert StockLevel.objects.get(product=product).quantity == 1012
 
     def test_a_negative_count_should_render_the_domain_error_and_write_nothing(
@@ -509,6 +541,66 @@ class TestSavingTheCount:
         assert len(_movements(product)) == 1
 
 
+class TestCountPostAction:
+    """A definitive result leaves useful actions, never a terminal page."""
+
+    def test_an_applied_result_should_offer_another_count_and_the_list(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+
+        _, page = _submit_and_follow(
+            administrator,
+            product,
+            {"count": "10"},
+            {"q": "papas", "state": "low"},
+        )
+        body = page_body(page.content.decode())
+
+        assert f'href="/inventario/{product.pk}/conteo/?state=low&amp;q=papas"' in body
+        assert "Registrar otro conteo" in body
+        assert "Volver a Existencias" in body
+        # The next count starts from a clean page: the result token must not
+        # ride the link and re-announce the operation that already finished.
+        action_row = body[body.index('id="count-actions"') :]
+        assert "notice=" not in action_row
+
+    def test_another_count_should_open_a_fresh_form_with_a_new_key(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        old_key = str(uuid.uuid4())
+
+        _submit_and_follow(
+            administrator, product, {"count": "10", "operation_id": old_key}
+        )
+
+        fresh = page_body(
+            _login(administrator).get(_page_url(product)).content.decode()
+        )
+
+        assert 'name="count"' in fresh
+        assert old_key not in fresh, "a new form must not inherit the resolved key"
+
+    def test_a_conflict_should_keep_the_form_and_not_offer_another_count(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+        key = str(uuid.uuid4())
+        _submit_and_follow(administrator, product, {"count": "9", "operation_id": key})
+
+        _, page = _submit_and_follow(
+            administrator, product, {"count": "11", "operation_id": key}
+        )
+        body = page_body(page.content.decode())
+
+        assert 'name="count"' in body
+        assert "Registrar otro conteo" not in body
+
+    def test_an_uncontrolled_product_should_offer_a_clear_exit(self) -> None:
+        product = ProductFactory(name="Yogur Natural")
+        administrator = _admin_with(VIEW, ADJUST)
+
+        body = page_body(_open_page(administrator, product))
+
+        assert "Volver a Existencias" in body
+        assert "Registrar otro conteo" not in body
+
+
 class TestCountIdempotency:
     """One operation key guards exactly one count, even across retries."""
 
@@ -526,7 +618,10 @@ class TestCountIdempotency:
         body = page_body(page.content.decode())
 
         assert response.status_code == 302
-        assert "Conteo ya aplicado: 10." in body
+        assert (
+            "Este conteo ya estaba registrado: 10. "
+            "La existencia actual no se modificó." in _text(page.content.decode())
+        )
         assert 'data-count-outcome="already_applied"' in body
         assert len(_movements(product)) == before
         assert StockLevel.objects.get(product=product).quantity == 10
@@ -631,14 +726,20 @@ class TestCountDraftContract:
         administrator, product = _controlled_product()
 
         body = page_body(_open_page(administrator, product))
+        marker = body.index("data-count-draft-banner")
+        banner = body[body.rindex("<div", 0, marker) : body.index('name="count"')]
 
-        assert "Se recuperó un conteo sin enviar." in body
-        notice_at = body.index("Se recuperó un conteo sin enviar.")
-        form_at = body.index('name="count"')
-        assert notice_at < form_at
-        assert 'x-show="restored"' in body
-        assert "x-cloak" in body
-        assert 'role="status"' in body
+        assert (
+            "Se restauró un borrador guardado en este navegador. "
+            "Revísalo antes de guardarlo." in banner
+        )
+        assert "Descartar borrador" in banner, (
+            "the restore notice and its discard action share one banner"
+        )
+        assert 'x-show="restored"' in banner
+        assert "x-cloak" in banner
+        assert 'role="status"' in banner
+        assert "Se recuperó un conteo sin enviar." not in body
         assert re.search(r"submitted:\s*false", body), "a fresh page may restore"
 
     def test_a_refused_submission_should_not_claim_the_draft_was_never_sent(
@@ -726,7 +827,7 @@ class TestCountResultToken:
         page = _login(administrator).get(_page_url(product, {"notice": "crafted"}))
         body = page_body(page.content.decode())
 
-        assert "Conteo aplicado" not in body
+        assert "Conteo registrado con éxito" not in body
         assert "data-count-outcome=" not in body
 
     def test_a_tampered_result_should_render_nothing(self) -> None:
@@ -738,7 +839,7 @@ class TestCountResultToken:
         page = _login(administrator).get(tampered)
         body = page_body(page.content.decode())
 
-        assert "Conteo aplicado" not in body
+        assert "Conteo registrado con éxito" not in body
 
     def test_another_users_result_should_render_nothing(self) -> None:
         administrator, product = _controlled_product(quantity=12)
@@ -748,7 +849,7 @@ class TestCountResultToken:
         page = _login(other).get(response["Location"])
         body = page_body(page.content.decode())
 
-        assert "Conteo aplicado" not in body
+        assert "Conteo registrado con éxito" not in body
 
     def test_a_result_for_another_product_should_render_nothing(self) -> None:
         administrator, product = _controlled_product(quantity=12)
@@ -760,7 +861,7 @@ class TestCountResultToken:
         page = _login(administrator).get(moved)
         body = page_body(page.content.decode())
 
-        assert "Conteo aplicado" not in body
+        assert "Conteo registrado con éxito" not in body
 
 
 class TestCountControlCycle:
@@ -786,7 +887,7 @@ class TestCountControlCycle:
         self,
     ) -> None:
         administrator, product = _controlled_product(quantity=12)
-        assert "Existencia del sistema" in _open_page(administrator, product)
+        assert "Existencia actual registrada" in _open_page(administrator, product)
         deactivate_stock_control(product, actor=administrator)
 
         response, page = _submit_and_follow(administrator, product, {"count": "10"})
@@ -806,7 +907,10 @@ class TestCountControlCycle:
         response, page = _submit_and_follow(administrator, product, {"count": "5"})
 
         assert response.status_code == 302
-        assert "Conteo aplicado: 5." in page_body(page.content.decode())
+        assert (
+            "Conteo registrado con éxito. Nueva existencia: 5 "
+            "(Anterior: 8 | Ajuste: -3 unidades)." in _text(page.content.decode())
+        )
         assert StockLevel.objects.get(product=product).quantity == 5
 
     def test_a_conflict_after_a_freeze_should_still_show_the_submitted_count(
@@ -853,6 +957,7 @@ class TestCountPageListState:
         assert response["Location"].startswith(f"/inventario/{product.pk}/conteo/?")
         assert "notice=" in response["Location"]
         assert (
-            "Conteo aplicado: 10."
-            in _login(administrator).get(response["Location"]).content.decode()
+            "Conteo registrado con éxito. Nueva existencia: 10 "
+            "(Anterior: 12 | Ajuste: -2 unidades)."
+            in _text(_login(administrator).get(response["Location"]).content.decode())
         )

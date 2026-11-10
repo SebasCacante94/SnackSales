@@ -692,14 +692,20 @@ class TestBatchCountDraftContract:
         administrator, _ = _controlled_product()
 
         body = page_body(_open_page(administrator))
+        marker = body.index("data-batch-draft-banner")
+        banner = body[body.rindex("<div", 0, marker) : body.index("<form")]
 
-        assert "Se recuperó un conteo sin enviar." in body
-        notice_at = body.index("Se recuperó un conteo sin enviar.")
-        form_at = body.index("<form")
-        assert notice_at < form_at
-        assert 'x-show="restored"' in body
-        assert "x-cloak" in body
-        assert 'role="status"' in body
+        assert (
+            "Se restauró un borrador guardado en este navegador. "
+            "Revísalo antes de guardarlo." in banner
+        )
+        assert "Descartar borrador" in banner, (
+            "the restore notice and its discard action share one banner"
+        )
+        assert 'x-show="restored"' in banner
+        assert "x-cloak" in banner
+        assert 'role="status"' in banner
+        assert "Se recuperó un conteo sin enviar." not in body
         assert re.search(r"submitted:\s*false", body), "a fresh page may restore"
 
     def test_a_submission_answer_should_not_restore_over_the_bound_values(

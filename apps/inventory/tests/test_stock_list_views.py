@@ -344,6 +344,44 @@ class TestRowRendering:
         assert confirm_trigger_count(_html(administrator)) == 0
 
 
+class TestCountDraftMarker:
+    """An unsent count is browser state; the list marks its row client-side."""
+
+    def test_adjust_holder_should_get_the_local_draft_marker_contract(self) -> None:
+        administrator = _admin_with("inventory.view", "inventory.adjust")
+        product = ProductFactory(name="Papas Limón")
+        _controlled(product, 10, actor=AdministratorFactory())
+
+        html = _html(administrator)
+        body = page_body(html)
+        row = _row_for(html, "Papas Limón")
+
+        prefix = f"inventory.count.draft.{administrator.pk}.individual:"
+        batch_key = f"inventory.count.draft.{administrator.pk}.batch"
+        assert (
+            f"""x-data="stockDrafts({{prefix: '{prefix}', batchKey: '{batch_key}'}})"""
+            in body
+        )
+        assert "function stockDrafts" in body
+        assert "data-count-draft-badge" in row
+        assert f"hasDraft('{product.pk}')" in row
+        assert "Borrador" in row
+        assert "sessionStorage" in body
+        assert "draft.quantities" in body, "batch drafts mark their Products too"
+
+    def test_view_only_holder_should_not_pay_for_the_draft_marker(self) -> None:
+        administrator = _admin_with("inventory.view")
+        product = ProductFactory(name="Papas Limón")
+        _controlled(product, 10, actor=AdministratorFactory())
+
+        html = _html(administrator)
+        body = page_body(html)
+
+        assert "stockDrafts" not in body
+        assert "data-count-draft-badge" not in body
+        assert "sessionStorage" not in body
+
+
 class TestOrdering:
     """Attention first, name inside each state: the order is the order of work."""
 

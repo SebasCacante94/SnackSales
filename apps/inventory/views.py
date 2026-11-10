@@ -893,6 +893,8 @@ def _render_stocks(
         "list_query": _query_string(state=state.state, q=state.q, page=page_obj.number),
         "can_configure": can_configure,
         "can_adjust": can_adjust,
+        "count_draft_prefix": _count_draft_prefix(user),
+        "batch_count_draft_key": _batch_count_draft_key(user),
         "can_operate_panel": can_operate_panel,
         "adjustment_panels": ROW_ADJUSTMENT_PANELS,
         "panel_config": panel if open_row is not None else None,
@@ -1409,9 +1411,20 @@ class CountPageResult:
         )
 
 
+def _count_draft_prefix(user: User) -> str:
+    """The sessionStorage key prefix of one user's individual count drafts.
+
+    The Existencias screen needs the same prefix to mark the rows whose
+    browser carries an unsent count, so the scope is composed here once - a
+    second literal in the list or its script could silently drift from the
+    key the count page writes.
+    """
+    return f"{COUNT_DRAFT_PREFIX}.{user.pk}.individual:"
+
+
 def _count_draft_key(user: User, product: Product) -> str:
     """The sessionStorage key of one user's draft for one Product's count."""
-    return f"{COUNT_DRAFT_PREFIX}.{user.pk}.individual:{product.pk}"
+    return f"{_count_draft_prefix(user)}{product.pk}"
 
 
 def _count_page_result(

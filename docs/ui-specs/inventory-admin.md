@@ -255,15 +255,22 @@ Page title: **Existencias**.
 
 - Its own page: it is the operation that rewrites the balance, and it deserves
   the reading space.
-- Opening shows: product, **"Existencia del sistema: N"** and the count field
-  (`count`, whole, `>= 0`).
+- Opening shows: product, **"Existencia actual registrada: N unidades"** and
+  the count field (`count`, whole, `>= 0`). The balance is the one recorded
+  when the screen opened, and the page says so in business terms; it never
+  speaks of a backend or a "server".
 - **The physical count is authoritative at registration.** There is no
   `expected_quantity` and no optimistic guard; the screen never promises to
   detect a balance that changed while the Administrator was typing.
-- After saving, the page reports the result **against the balance the server
-  actually had**: "Conteo aplicado: 10. Existencia anterior en el servidor: 12.
-  Diferencia: -2." A zero difference is reported as "sin diferencia" and the
-  movement is kept as evidence.
+- After saving, the page reports the result **against the balance the system
+  actually had**: "Conteo registrado con éxito. Nueva existencia: 10
+  (Anterior: 12 | Ajuste: -2 unidades)." A zero difference is reported as
+  "Sin ajuste" and the movement is kept as evidence.
+- A definitive result is not a terminal page: it offers **Volver a
+  Existencias** as the primary action and **Registrar otro conteo** (a fresh
+  form with a new operation key, preserving the list state) as the secondary
+  one. An uncontrolled Product, which has no form, offers the list exit as its
+  clear primary action.
 - A `conflict` result is shown with the BR-032 meaning only: the same operation
   key was already recorded for that product **with different content**. It is
   never used to represent a concurrent balance change.
@@ -287,6 +294,19 @@ Page title: **Existencias**.
   explicit discard; a connection error or an uncertain response keeps both
   the draft and its key. The "sin enviar" notice belongs to a page opened
   fresh from storage, never to the answer to a submission.)*
+- *(Dated amendment 2026-11, UIX-024/UIX-025: the count screen stops exposing
+  backend vocabulary - "Existencia actual registrada" and "Saldo al abrir esta
+  pantalla" replace the server wording - and a definitive result offers
+  **Volver a Existencias** as a primary button plus **Registrar otro conteo**
+  as its secondary action instead of a lone text link. On both count surfaces,
+  the restore notice and the **Descartar borrador** action merge into one
+  banner: "Se restauró un borrador guardado en este navegador. Revísalo antes
+  de guardarlo." on a fresh page, and "Borrador de este conteo guardado en el
+  navegador." when a submission answer keeps it. The Existencias row marks a
+  Product with a local draft - individual or batch - with a **Borrador** badge,
+  read from `sessionStorage` by the page's own Alpine component; the marker is
+  presentation only, adds no query and is rendered only for an
+  `inventory.adjust` holder.)*
 
 ## Conteo masivo (`inventory.batch_count`)
 
@@ -698,7 +718,20 @@ Purpose: survive an accidental reload mid count without inventing server state.
   (`{quantities: {productId: int}, operationId: uuid, savedAt: ISO }`). The
   system balance is **never** stored as if it were current; it is re-read from
   the server on every render.
-- On restore, a clear notice is shown: "Se recuperó un conteo sin enviar."
+- On the individual count and the batch shelf walk, one compact banner carries
+  the restore notice and its discard action: "Se restauró un borrador guardado
+  en este navegador. Revísalo antes de guardarlo." The same banner, without the
+  restore wording, says "Borrador de este conteo guardado en el navegador."
+  when a submission answer keeps it. The two notices are never stacked as
+  separate blocks above the form or the table.
+- The Existencias row of a Product with a local draft carries a small
+  **Borrador** badge (tooltip: "Hay un conteo sin enviar guardado en este
+  navegador."). A page-level Alpine component scans only the acting user's
+  `inventory.count.draft.<userId>.individual:` keys and the quantities of the
+  `inventory.count.draft.<userId>.batch` draft in `sessionStorage`; the badge
+  is presentation only, never a server read, and it is rendered only for an
+  `inventory.adjust` holder - the same permission that can open either count
+  surface.
 - The operation key is **reused** on restore and on every retry of that same
   draft. A new draft is a new key; the same draft never mints a second one.
   Because the key is deduplicated per `(operation_id, product)`, resending a
@@ -791,12 +824,17 @@ Interfaces never assume a role, only effective permissions.
 | Product chip | **Producto inactivo** |
 | Balance noun | **Existencia** (never "stock" on screen) |
 | Actions | **Entrada**, **Merma**, **Corrección**, **Conteo**, **Conteo masivo**, **Configurar**, **Activar control**, **Desactivar control**, **Verificar integridad**, **Reparar saldo** |
+| Count balance | **Existencia actual registrada: N unidades** / "Saldo al abrir esta pantalla; el conteo que registres lo reemplazará." |
+| Count result | "Conteo registrado con éxito. Nueva existencia: N (Anterior: M \| Ajuste: ±K unidades)." / "Sin ajuste." |
 | Minimum field | **Mínimo**, help: "Si la existencia es igual o menor que este valor, el producto se marca como existencia baja. Un mínimo de 0 desactiva el aviso." |
 | Empty values | `—` |
 | Empty list | "Todavía no hay productos registrados." / "No hay productos que coincidan con el filtro." |
 | Empty history | "Este producto no tiene movimientos." |
 | Uncontrolled row | "Sin control activo: actívelo primero." |
-| Restored draft | "Se recuperó un conteo sin enviar." |
+| Restored draft | "Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo." |
+| Kept draft | "Borrador de este conteo guardado en el navegador." |
+| Draft badge | **Borrador** |
+| Post-count actions | **Volver a Existencias** (primary) / **Registrar otro conteo** |
 | No-op minimum | "El mínimo no cambió." |
 | Incident verdict | "El libro no cuadra consigo mismo. No se repara automáticamente; requiere revisión técnica." |
 

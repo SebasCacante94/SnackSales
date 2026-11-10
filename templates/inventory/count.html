@@ -62,10 +62,15 @@
         {% endif %}
       </div>
       <p class="text-sm text-gray-700">
-        Existencia del sistema:
+        Existencia actual registrada:
         <span class="font-semibold text-gray-900">{{ system_balance|units }}</span>
+        {% if is_controlled %}{% if system_balance == 1 %}unidad{% else %}unidades{% endif %}{% endif %}
       </p>
-      <p class="text-xs text-gray-500">Leída por el servidor al abrir esta página.</p>
+      {% if is_controlled %}
+        <p class="text-xs text-gray-500">
+          Saldo al abrir esta pantalla; el conteo que registres lo reemplazará.
+        </p>
+      {% endif %}
     </div>
 
     {% if count_result %}
@@ -83,9 +88,19 @@
             this attempt's previous balance: the header's system existence is
             the only current figure on the page.
           {% endcomment %}
-          <p>Conteo ya aplicado: {{ count_result.count|units }}. El movimiento ya estaba registrado; la existencia actual no se modificó.</p>
+          <p>Este conteo ya estaba registrado: {{ count_result.count|units }}. La existencia actual no se modificó.</p>
         {% else %}
-          <p>Conteo aplicado: {{ count_result.count|units }}. Existencia anterior en el servidor: {{ count_result.previous|units }}. {% if count_result.difference == 0 %}Sin diferencia.{% else %}Diferencia: {{ count_result.difference|signed_units }}.{% endif %}</p>
+          <p>
+            Conteo registrado con éxito. Nueva existencia:
+            <strong>{{ count_result.count|units }}</strong>
+            (Anterior: {{ count_result.previous|units }} |
+            {% if count_result.difference == 0 %}
+              Sin ajuste).
+            {% else %}
+              Ajuste: {{ count_result.difference|signed_units }}
+              {% if count_result.difference == 1 or count_result.difference == -1 %}unidad{% else %}unidades{% endif %}).
+            {% endif %}
+          </p>
         {% endif %}
       </section>
     {% endif %}
@@ -112,20 +127,25 @@
       {% endfor %}
     {% endif %}
 
-    <p x-show="restored"
-       x-cloak
-       role="status"
-       class="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-      Se recuperó un conteo sin enviar.
-    </p>
-
-    <div x-show="hasDraft || outcome === 'conflict'"
+    {% comment %}
+      One banner for the local draft: the restore notice and the discard
+      action belong to the same fact, so they share a single container instead
+      of stacking two blocks above the form. The sentence distinguishes a
+      draft restored on a fresh page from one kept after a conflict/refusal
+      answer, where "se restauró" would falsely imply a reload.
+    {% endcomment %}
+    <div x-show="hasDraft"
          x-cloak
-         class="flex flex-wrap items-center justify-between gap-3 rounded border border-gray-200 bg-white px-4 py-3">
-      <p class="text-sm text-gray-600">Borrador de este conteo guardado en el navegador.</p>
+         role="status"
+         data-count-draft-banner
+         class="flex flex-wrap items-center justify-between gap-3 rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+      <p>
+        <span x-show="restored">Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo.</span>
+        <span x-show="!restored">Borrador de este conteo guardado en el navegador.</span>
+      </p>
       <button type="button"
               x-on:click="discardDraft()"
-              class="rounded border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              class="rounded border border-blue-300 bg-white px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100">
         Descartar borrador
       </button>
     </div>
@@ -169,12 +189,34 @@
       </form>
     {% endif %}
 
-    <div>
-      <a href="{{ return_url }}"
-         class="text-sm font-medium text-blue-600 hover:text-blue-800">
-        Volver a Existencias
-      </a>
-    </div>
+    {% comment %}
+      The post-action row: the completed count returns to the list as its
+      primary action, while a recount of this same Product stays one click
+      away. The same exit is the only action on an uncontrolled Product,
+      whose page has no form to submit. A conflict/refusal keeps its own
+      Cancelar because the form is still open above.
+    {% endcomment %}
+    {% if count_result.is_definitive %}
+      <div id="count-actions" class="flex flex-wrap items-center gap-2">
+        <a href="{{ return_url }}"
+           class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+          Volver a Existencias
+        </a>
+        {% if is_controlled %}
+          <a href="{% url 'inventory:count' product.pk %}{{ list_query }}"
+             class="rounded border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Registrar otro conteo
+          </a>
+        {% endif %}
+      </div>
+    {% elif not show_form %}
+      <div id="count-actions">
+        <a href="{{ return_url }}"
+           class="inline-block rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+          Volver a Existencias
+        </a>
+      </div>
+    {% endif %}
   </div>
 
   {% comment %}
