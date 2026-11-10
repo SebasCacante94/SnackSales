@@ -7,10 +7,9 @@
 {# them.                                                                      #}
 {#                                                                           #}
 {# Included ONCE by the one screen that needs it                             #}
-{# (sales/admin_sales_list.html), OUTSIDE ``#main-content``: the shell's      #}
-{# boosted ``hx-select="#main-content"`` navigation would filter a modal      #}
-{# inside that element out of the response and destroy it on every            #}
-{# navigation. It is not in base.html because no other screen needs it.       #}
+{# (sales/admin_sales_list.html), INSIDE ``#main-content``: the shell's       #}
+{# boosted navigation replaces that region, so the dialog arrives and Alpine #}
+{# initializes it when the screen is entered without a full page load.       #}
 {#                                                                           #}
 {# Trigger contract (presence-based data-export-open marks the trigger):      #}
 {# - data-export-title:           dialog heading (default "Exportar ventas")  #}

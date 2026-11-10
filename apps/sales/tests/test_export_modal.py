@@ -64,10 +64,20 @@ def render_list(user: User, query: str = "") -> str:
 
 
 def export_dialog(markup: str) -> str:
-    """Return the export dialog's markup, from its id to the end of the page."""
+    """Return only the export dialog's markup from the rendered sales page."""
     start = markup.find(MODAL_ID)
     assert start != -1, "the export dialog is not rendered on this page"
-    return markup[start:]
+    opening = markup.rfind("<div", 0, start)
+    assert opening != -1, "the export dialog opening tag is not rendered"
+    depth = 0
+    for tag in re.finditer(r"</?div\b[^>]*>", markup[opening:]):
+        if tag.group().startswith("</"):
+            depth -= 1
+            if depth == 0:
+                return markup[start : opening + tag.end()]
+        else:
+            depth += 1
+    raise AssertionError("the export dialog is not closed before the page ends")
 
 
 def scope_summary(markup: str) -> str:
@@ -224,7 +234,7 @@ class TestExportTriggerContract:
 
 
 class TestExportDialogPlacement:
-    """One dialog per page, outside the element a boosted navigation replaces."""
+    """One dialog per page, inside the content HTMX replaces with the screen."""
 
     def test_dialog_should_render_once(self) -> None:
         """Two copies would open two dialogs stacked from a single click."""
@@ -234,28 +244,26 @@ class TestExportDialogPlacement:
         """Gated on the dialog, not only the trigger: nothing to open."""
         assert MODAL_ID not in render_list(administrator_with("sales.view_all"))
 
-    def test_dialog_should_live_outside_main_content(self) -> None:
-        """The shell's ``hx-select="#main-content"`` would replace it inside.
+    def test_dialog_should_travel_with_main_content_on_boosted_navigation(self) -> None:
+        """Entering the screen through HTMX must initialize its Alpine dialog.
 
-        Asserted as absence *within* the swapped region, not presence
-        somewhere on the page: that is the reason for the ``page_modals``
-        block in ``base.html``.
+        The shell replaces only ``#main-content``. Keeping this screen-specific
+        dialog inside that region ensures it is present both after a full load
+        and after a boosted navigation.
         """
         markup = render_list(AdministratorFactory())
         assert MODAL_ID in markup
-        assert MODAL_ID not in page_body(markup)
+        assert MODAL_ID in page_body(markup)
 
-    def test_the_shell_should_provide_only_the_slot(self) -> None:
-        """``base.html`` must not include the dialog itself.
+    def test_the_shell_should_not_include_the_dialog(self) -> None:
+        """The sales screen owns its dialog and other screens do not pay for it.
 
-        The export is a ``sales`` concern: a Vendor landing on their own
-        workspace should not pay for markup they can never open.
+        The dialog is rendered in the swapped sales content, not by the shell.
         """
         from pathlib import Path
 
         base = Path("templates/base.html").read_text(encoding="utf-8")
         assert '{% include "components/export_modal.html" %}' not in base
-        assert "{% block page_modals %}" in base
         # The confirmation dialog is still included by the shell, untouched.
         assert '{% include "components/status_modal.html" %}' in base
 

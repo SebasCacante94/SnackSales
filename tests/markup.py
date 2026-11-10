@@ -217,9 +217,10 @@ def control_opening_tag(markup: str, label: str) -> str:
 def export_trigger_count(markup: str) -> int:
     """Count the sales-export triggers a screen itself renders.
 
-    Counted within ``#main-content``, like ``confirm_trigger_count``: the export
-    dialog is rendered by the shell's ``page_modals`` slot and its own script
-    mentions the marker attribute, so neither the slot nor the script may be
-    mistaken for the button a user clicks.
+    Counted within ``#main-content``, like ``confirm_trigger_count``, so only
+    the screen's own button is counted. The dialog travels inside that region
+    too and its ``@click.document`` handler names the marker attribute, but
+    that mention sits inside a quoted JS string (``'[data-export-open]'``),
+    which the tag-shaped pattern cannot match.
     """
     return len(_EXPORT_TRIGGER_RE.findall(page_body(markup)))

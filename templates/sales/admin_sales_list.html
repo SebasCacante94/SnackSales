@@ -3,16 +3,6 @@
 
 {% block title %}Ventas - SnackSales{% endblock %}
 
-{# The dialog for the sales export. Rendered through base.html's page_modals  #}
-{# block rather than here, because it must live OUTSIDE #main-content: the    #}
-{# shell's boosted navigation would otherwise filter it out and replace it on #}
-{# every jump. See base.html for the reasoning.                               #}
-{% block page_modals %}
-  {% if can_export %}
-    {% include "components/export_modal.html" %}
-  {% endif %}
-{% endblock %}
-
 {% block content %}
   <div class="max-w-7xl mx-auto">
     {# The list and the export dialog state the same two date rules in the     #}
@@ -170,5 +160,14 @@
         </tbody>
       </table>
     </div>
+
+    {% comment %}
+      This screen-specific dialog stays inside #main-content so HTMX includes
+      it when the screen is entered through boosted navigation. Alpine then
+      initializes it together with the swapped sales screen.
+    {% endcomment %}
+    {% if can_export %}
+      {% include "components/export_modal.html" %}
+    {% endif %}
   </div>
 {% endblock %}
