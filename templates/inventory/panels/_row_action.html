@@ -1,8 +1,39 @@
-<a href="{{ panel_url }}{{ list_query }}"
-   hx-target="#stock-results"
-   hx-select="unset"
-   hx-swap="outerHTML"
-   hx-push-url="false"
-   class="mr-3 text-sm font-medium text-blue-600 hover:text-blue-800">
-  {{ label }}
-</a>
+{% if row.is_open and open_panel == panel_kind %}
+  <span x-data="{ open: true }" class="mr-3 inline-flex">
+    <button type="button"
+            x-show="open"
+            data-inline-toggle="close"
+            aria-expanded="true"
+            aria-controls="stock-detail-{{ row.product.pk }}"
+            title="{{ tooltip }}"
+            x-on:click="open = false; document.getElementById('stock-detail-{{ row.product.pk }}')?.remove()"
+            class="inline-flex items-center rounded bg-blue-50 px-1 text-sm font-semibold text-blue-800">
+      {{ label }}
+    </button>
+    <a x-cloak
+       x-show="!open"
+       href="{{ panel_url }}{{ list_query }}"
+       hx-target="#stock-results"
+       hx-select="unset"
+       hx-swap="outerHTML"
+       hx-push-url="false"
+       aria-expanded="false"
+       aria-controls="stock-detail-{{ row.product.pk }}"
+       title="{{ tooltip }}"
+       class="inline-flex items-center rounded px-1 text-sm font-medium text-blue-600 hover:text-blue-800">
+      {{ label }}
+    </a>
+  </span>
+{% else %}
+  <a href="{{ panel_url }}{{ list_query }}"
+     hx-target="#stock-results"
+     hx-select="unset"
+     hx-swap="outerHTML"
+     hx-push-url="false"
+     aria-expanded="false"
+     aria-controls="stock-detail-{{ row.product.pk }}"
+     title="{{ tooltip }}"
+     class="mr-3 inline-flex items-center rounded px-1 text-sm font-medium text-blue-600 hover:text-blue-800">
+    {{ label }}
+  </a>
+{% endif %}

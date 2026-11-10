@@ -210,8 +210,18 @@ Page title: **Existencias**.
   fragment response, so the filters, the search, the page and the surrounding
   table survive the interaction.
 - Only one row is open at a time; opening another closes the previous one.
+- Re-clicking the currently open action toggles its detail row closed without
+  requiring Cancelar. The open action exposes `aria-expanded="true"`, a
+  subtle active treatment and an operation-specific `title`; changing to
+  another action replaces the open row and its active treatment.
+- The active close trigger is local-only and does not retain HTMX request
+  attributes, preventing a close click from immediately reopening the panel.
 - Each form shows the **balance at the moment of opening** ("Existencia actual:
   12") and never claims it is live.
+- Entry, loss and correction forms show a client-side projected balance while
+  typing, including its projected stock state. A negative projection is
+  marked invalid immediately, but the server remains authoritative for all
+  writes and domain validation.
 - Field contract, mirroring the services exactly:
   - **Entrada**: `quantity` (whole, `> 0`), `note` (optional). Creates a
     `receipt` with `origin="general"`.
@@ -225,7 +235,9 @@ Page title: **Existencias**.
 - On success: the row returns collapsed, re-rendered with the new balance, state
   and "Último movimiento", and the operation message appears (see "Alerts").
 - On a domain error: the expansion stays open with the service's message inline
-  and no write happened. On a form error: the message is attached to the field.
+  and no write happened. On a form error: the message is attached to the field
+  and is dismissed when the user starts correcting that field; the next
+  submission remains server-validated.
 - Forms are HTMX posts; a non-HTMX submission falls back to a normal POST plus
   PRG redirect, so the screen works without the fragment path.
 - *(Dated amendment 2026-11, ticket 03 of `.scratch/inventory-admin-ui`: the
@@ -596,7 +608,9 @@ Three surfaces, one rule, no polling.
 3. **Operation message**: an inline `role="status"` region inside
    `#main-content`, filled by the response of the operation the user just
    performed ("Entrada registrada. Existencia: 12. Estado: Existencia baja."),
-   dismissed on navigation or by the user. It is server-rendered markup, not a
+   dismissed automatically after three seconds (with pause on hover/focus), or
+   by the user. It identifies the affected Product by name and optional code.
+   It is server-rendered markup, not a
    client-side toast library, and there is no such thing as a spontaneous alert:
    without polling there is no moment in which "another product ran out" could
    be raised. When the operation ends in a redirect-after-post, the message

@@ -196,6 +196,7 @@ class StockPanel:
             form's cleaned data. It is the only place the panel kind selects
             a service, so the registry - not a view if-cascade - owns it.
         row_label: The visible label of the row trigger.
+        tooltip: The concise operational explanation shown on hover.
         notice_code: The code of the success sentence this panel announces.
         zero_delta_code: The alternative code for a zero correction, whose
             movement is real evidence and must not be called a no-op.
@@ -220,6 +221,7 @@ class StockPanel:
     field_name: str
     apply: Callable[[Product, Form, User], StockMovement] | None
     row_label: str
+    tooltip: str
     notice_code: str
     zero_delta_code: str
     initial_field: str
@@ -272,6 +274,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         field_name="min_level",
         apply=None,
         row_label="Configurar",
+        tooltip="Configurar el mínimo y el control de existencias",
         notice_code="",
         zero_delta_code="",
         initial_field="min_level",
@@ -288,6 +291,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         field_name="quantity",
         apply=_record_entry,
         row_label="Entrada",
+        tooltip="Entrada: registrar unidades que ingresan al inventario",
         notice_code="entry_registered",
         zero_delta_code="",
         initial_field="",
@@ -302,6 +306,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         field_name="quantity",
         apply=_record_loss,
         row_label="Merma",
+        tooltip="Merma: registrar salida por daño, vencimiento o pérdida",
         notice_code="loss_registered",
         zero_delta_code="",
         initial_field="",
@@ -316,6 +321,7 @@ STOCK_PANELS: dict[str, StockPanel] = {
         field_name="delta",
         apply=_record_correction,
         row_label="Corrección",
+        tooltip="Corrección: ajustar el saldo por un error de registro previo",
         notice_code="correction_registered",
         zero_delta_code="correction_zero",
         initial_field="",
@@ -435,7 +441,13 @@ def _is_htmx(request: HttpRequest) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
-def _notice_for(code: str, *, balance: int, state: StockState) -> str:
+def _notice_for(
+    code: str,
+    *,
+    balance: int,
+    state: StockState,
+    product: Product | None = None,
+) -> str:
     """Compose the announced sentence of a successful stock operation.
 
     The balance and the state label are the facts the service just produced;
@@ -445,7 +457,15 @@ def _notice_for(code: str, *, balance: int, state: StockState) -> str:
     validated query string), so the two shapes cannot word the same success
     differently.
     """
-    return _STOCK_NOTICES[code].format(balance=format_units(balance), state=state.label)
+    message = _STOCK_NOTICES[code].format(
+        balance=format_units(balance), state=state.label
+    )
+    if product is not None and code in _STOCK_FACT_NOTICES:
+        identity = product.name
+        if product.code:
+            identity = f"{identity} ({product.code})"
+        message = f"{message} Producto: {identity}."
+    return message
 
 
 def _integrity_notice(result: ConsistencyCheckResult) -> str:
@@ -470,6 +490,7 @@ def _notice_token(
     user_id: UUID,
     balance: int | None = None,
     state: StockState | None = None,
+    product: Product | None = None,
 ) -> str:
     """Sign the facts of a successful operation for the redirect-after-post.
 
@@ -483,6 +504,10 @@ def _notice_token(
     if balance is not None and state is not None:
         payload["balance"] = balance
         payload["state"] = state.value
+    if product is not None:
+        payload["product_name"] = product.name
+        if product.code:
+            payload["product_code"] = product.code
     return signing.dumps(payload, salt=_NOTICE_SALT, compress=True)
 
 
@@ -526,7 +551,12 @@ def _notice_text(request: HttpRequest) -> str:
         state = StockState(state_value)
     except ValueError:
         return ""
-    return _notice_for(code, balance=balance, state=state)
+    product_name = payload.get("product_name")
+    product_code = payload.get("product_code")
+    if not isinstance(product_name, str):
+        return ""
+    product = Product(name=product_name, code=product_code or "")
+    return _notice_for(code, balance=balance, state=state, product=product)
 
 
 def _redirect_url(
@@ -536,10 +566,15 @@ def _redirect_url(
     user_id: UUID,
     notice_balance: int | None = None,
     notice_state: StockState | None = None,
+    notice_product: Product | None = None,
 ) -> str:
     """The list URL a save redirects to, carrying its signed one-shot message."""
     token = _notice_token(
-        notice, user_id=user_id, balance=notice_balance, state=notice_state
+        notice,
+        user_id=user_id,
+        balance=notice_balance,
+        state=notice_state,
+        product=notice_product,
     )
     return reverse("inventory:stocks") + _query_string(
         state=state.state,
@@ -819,6 +854,16 @@ def _render_stocks(
             {panel.initial_field: open_row.min_level} if panel.initial_field else None
         )
         open_form = panel.form_class(initial=initial)
+    if (
+        open_form is not None
+        and panel is not None
+        and panel.kind != PANEL_CONFIGURE
+        and panel.field_name in open_form.fields
+    ):
+        open_form.fields[panel.field_name].widget.attrs["x-model"] = "value"
+    if open_form is not None:
+        for field in open_form.fields.values():
+            field.widget.attrs["x-on:input"] = "fieldErrorVisible = false"
     notice_tone = "success"
     if open_row is None and open_form is not None and open_form.errors:
         # The row left this page while its form was open - a filter, a
@@ -851,6 +896,7 @@ def _render_stocks(
         "can_operate_panel": can_operate_panel,
         "adjustment_panels": ROW_ADJUSTMENT_PANELS,
         "panel_config": panel if open_row is not None else None,
+        "open_panel": open_panel,
         "open_form": open_form,
         "integrity_result": integrity_result,
         "integrity_error": integrity_error,
@@ -1078,6 +1124,7 @@ def _save_activation(
                     user_id=user.pk,
                     notice_balance=level.quantity,
                     notice_state=resulting_state,
+                    notice_product=product,
                 )
             )
     # A refusal renders the page in place; 400 tells the truth about the
@@ -1197,7 +1244,12 @@ def _save_adjustment(
                 return _render_stocks(
                     request,
                     state,
-                    notice=_notice_for(code, balance=balance, state=resulting_state),
+                    notice=_notice_for(
+                        code,
+                        balance=balance,
+                        state=resulting_state,
+                        product=product,
+                    ),
                     fragment=True,
                 )
             return redirect(
@@ -1207,6 +1259,7 @@ def _save_adjustment(
                     user_id=user.pk,
                     notice_balance=balance,
                     notice_state=resulting_state,
+                    notice_product=product,
                 )
             )
     # A rejection keeps the row open with the complaint on its field. A plain
@@ -1854,7 +1907,10 @@ def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
             request,
             state,
             notice=_notice_for(
-                "balance_repaired", balance=level.quantity, state=resulting_state
+                "balance_repaired",
+                balance=level.quantity,
+                state=resulting_state,
+                product=product,
             ),
             fragment=True,
         )
@@ -1865,6 +1921,7 @@ def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
             user_id=user.pk,
             notice_balance=level.quantity,
             notice_state=resulting_state,
+            notice_product=product,
         )
     )
 

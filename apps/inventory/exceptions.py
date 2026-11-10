@@ -433,7 +433,7 @@ class StockBalanceWouldGoNegativeError(SnackSalesError):
         self.delta = delta
         super().__init__(
             f"La operación dejaría el saldo de '{product_name}' en "
-            f"{balance + delta} unidades, por debajo de cero. El saldo actual "
+            f"{balance + delta} unidades. El saldo actual "
             f"es {balance} unidades y el cambio solicitado es {delta:+d}."
         )
 

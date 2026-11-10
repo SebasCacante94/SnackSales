@@ -26,7 +26,9 @@
             it is announced rather than dropped. The close control dismisses
             it without a request, as the spec's "by the user" requires.
           {% endcomment %}
-          <div class="flex items-start justify-between gap-4 rounded border px-4 py-3 text-sm font-medium{% if notice_tone == 'error' %} border-red-200 bg-red-50 text-red-700{% else %} border-green-200 bg-green-50 text-green-800{% endif %}">
+          <div
+            {% if notice_tone != "error" %}x-data="stockNotice()" x-init="start()" x-show="visible" x-transition x-on:mouseenter="pause()" x-on:mouseleave="resume()" x-on:focusin="pause()" x-on:focusout="resume()"{% endif %}
+            class="flex items-start justify-between gap-4 rounded border px-4 py-3 text-sm font-medium{% if notice_tone == 'error' %} border-red-200 bg-red-50 text-red-700{% else %} border-green-200 bg-green-50 text-green-800{% endif %}">
             <p role="status">{{ notice }}</p>
             <button type="button"
                     aria-label="Descartar mensaje"
@@ -120,7 +122,7 @@
                         {% endcomment %}
                         {% for panel in adjustment_panels %}
                           {% url panel.url_name row.product.pk as panel_url %}
-                          {% include "inventory/panels/_row_action.html" with panel_url=panel_url label=panel.row_label %}
+                          {% include "inventory/panels/_row_action.html" with panel_url=panel_url label=panel.row_label panel_kind=panel.kind tooltip=panel.tooltip %}
                         {% endfor %}
                         {% comment %}
                           Conteo is a page, not a fragment: it rewrites the
@@ -159,7 +161,7 @@
                           </a>
                         {% else %}
                           {% url 'inventory:configure' row.product.pk as configure_url %}
-                          {% include "inventory/panels/_row_action.html" with panel_url=configure_url label="Configurar" %}
+                          {% include "inventory/panels/_row_action.html" with panel_url=configure_url label="Configurar" panel_kind="configure" tooltip="Configurar el mínimo y el control de existencias" %}
                         {% endif %}
                       {% endif %}
                     </td>
@@ -238,3 +240,22 @@
           </div>
         {% endif %}
       </section>
+{% if notice and notice_tone != "error" %}
+  <script>
+    function stockNotice() {
+      return {
+        visible: true,
+        timer: null,
+        start() {
+          this.timer = window.setTimeout(() => { this.visible = false; }, 3000);
+        },
+        pause() {
+          if (this.timer !== null) window.clearTimeout(this.timer);
+        },
+        resume() {
+          if (this.visible) this.start();
+        }
+      };
+    }
+  </script>
+{% endif %}

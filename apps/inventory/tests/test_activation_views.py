@@ -491,7 +491,21 @@ class TestActivating:
         assert movement.seq == 1
         assert _cells(_row_for(html, "Yogur Natural"))[1] == "7"
         assert "Normal" in _cells(_row_for(html, "Yogur Natural"))[3]
-        assert "Control activado. Existencia: 7. Estado: Normal." in html
+        assert (
+            "Control activado. Existencia: 7. Estado: Normal. "
+            "Producto: Yogur Natural." in html
+        )
+
+    def test_success_notice_should_auto_dismiss_and_identify_product(self) -> None:
+        administrator = self._administrator()
+        product = ProductFactory(name="Papas Naturales", code="PS-001")
+
+        response = _submit_activation(administrator, product, {"count": "6"})
+        html = _login(administrator).get(response["Location"]).content.decode()
+
+        assert "Papas Naturales (PS-001)" in html
+        assert 'x-data="stockNotice()"' in html
+        assert "3000" in html
 
     def test_activation_should_write_its_audit_row_with_the_actor(self) -> None:
         administrator = self._administrator()
@@ -528,7 +542,10 @@ class TestActivating:
         assert movement.balance_after == 20
         assert _cells(_row_for(html, "Papas Clásicas"))[1] == "20"
         assert _cells(_row_for(html, "Papas Clásicas"))[2] == "4"
-        assert "Control activado. Existencia: 20." in html
+        assert (
+            "Control activado. Existencia: 20. Estado: Normal. "
+            "Producto: Papas Clásicas." in html
+        )
 
     def test_reactivation_should_keep_the_minimum_after_the_new_count(self) -> None:
         administrator, product = _controlled_product(

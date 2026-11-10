@@ -18,6 +18,7 @@
 {% if can_operate_panel %}
   {% if row.state != "uncontrolled" and open_form %}
     <form method="post"
+          {% if panel_config.kind != "configure" %}x-data="stockProjection({{ row.balance }}, {{ row.min_level }}, '{{ panel_config.kind }}')"{% endif %}
           action="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
           hx-post="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
           hx-target="#stock-results"
@@ -28,6 +29,20 @@
       {% for field in open_form %}
         {% include "inventory/panels/_field.html" with field=field %}
       {% endfor %}
+      {% if panel_config.kind != "configure" %}
+        <div x-show="value !== ''" x-cloak data-stock-projection="true"
+             class="rounded border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          <p>Existencia proyectada:
+            <span class="font-semibold" x-text="projected"></span>
+          </p>
+          <p x-show="invalid" class="mt-1 font-medium text-red-700">
+            Saldo no válido: la existencia no puede ser negativa.
+          </p>
+          <p x-show="!invalid" class="mt-1 text-blue-800">
+            Estado proyectado: <span data-stock-state="projected" x-text="projectedState"></span>
+          </p>
+        </div>
+      {% endif %}
       {% for error in open_form.non_field_errors %}
         <p class="mt-1 text-sm text-red-600">{{ error }}</p>
       {% endfor %}
@@ -60,4 +75,33 @@
 {% endcomment %}
 {% if panel_config.has_control_actions and can_operate_panel and row.state != "uncontrolled" %}
   {% include "inventory/panels/_control_actions.html" %}
+{% endif %}
+{% if panel_config and panel_config.kind != "configure" %}
+  <script>
+    function stockProjection(base, minimum, mode) {
+      return {
+        base,
+        minimum,
+        mode,
+        value: "",
+        get parsed() {
+          return this.value === "" ? null : Number(this.value);
+        },
+        get projected() {
+          if (this.parsed === null || !Number.isInteger(this.parsed)) return "";
+          return mode === "loss" ? base - this.parsed : base + this.parsed;
+        },
+        get invalid() {
+          if (this.parsed === null || !Number.isInteger(this.parsed)) return false;
+          if ((mode === "entry" || mode === "loss") && this.parsed <= 0) return true;
+          return this.projected < 0;
+        },
+        get projectedState() {
+          if (this.projected === 0) return "Agotado";
+          if (this.projected > 0 && this.projected <= minimum) return "Existencia baja";
+          return "Normal";
+        }
+      };
+    }
+  </script>
 {% endif %}

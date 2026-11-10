@@ -4,13 +4,15 @@
   row panel and the activation page render the same inline-error contract
   (ticket 02's S3 seam).
 {% endcomment %}
-<div>
+<div x-data="{ fieldErrorVisible: true }">
   <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ field.label }}</label>
   {{ field }}
   {% if field.help_text %}
     <p class="mt-1 text-xs text-gray-500">{{ field.help_text }}</p>
   {% endif %}
   {% for error in field.errors %}
-    <p class="{% if error_spacing %}mt-2{% else %}mt-1{% endif %} text-sm text-red-600">{{ error }}</p>
+    <p data-field-error="true"
+       x-show="fieldErrorVisible"
+       class="{% if error_spacing %}mt-2{% else %}mt-1{% endif %} text-sm text-red-600">{{ error }}</p>
   {% endfor %}
 </div>

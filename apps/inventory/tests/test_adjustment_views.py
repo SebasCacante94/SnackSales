@@ -225,6 +225,52 @@ class TestOpeningAnAdjustmentPanel:
         assert "en vivo" not in detail.lower()
         assert "tiempo real" not in detail.lower()
 
+    def test_action_links_should_toggle_with_active_state_and_contextual_help(
+        self,
+    ) -> None:
+        administrator, product = _controlled_product(quantity=12)
+
+        html = _open_panel(administrator, product, "loss")
+        actions = _cells(_row_for(html, product.name))[5]
+
+        assert 'aria-expanded="true"' in actions
+        assert 'aria-controls="stock-detail-' in actions
+        assert "Merma: registrar salida por daño, vencimiento o pérdida" in actions
+        assert "x-on:click" in actions
+        assert "flex items-center" in actions
+        assert 'data-inline-toggle="close"' in actions
+        active_action = actions.split("<button", 1)[1].split("</button>", 1)[0]
+        assert 'x-show="open"' in active_action
+        assert 'data-inline-toggle="close"' in active_action
+        assert 'hx-target="#stock-results"' not in active_action
+        assert 'x-data="{ open: true }"' in actions
+        assert 'x-show="!open"' in actions
+
+    def test_adjustment_panel_should_preview_projected_balance(self) -> None:
+        administrator, product = _controlled_product(quantity=12, min_level=5)
+
+        detail = _detail_for(_open_panel(administrator, product, "loss"), product)
+
+        assert 'x-data="stockProjection' in detail
+        assert 'x-model="value"' in detail
+        assert "Existencia proyectada" in detail
+        assert 'data-stock-state="projected"' in detail
+        assert "Saldo no válido" in detail
+
+    def test_invalid_field_error_should_be_marked_for_dismissal_on_retry(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+
+        response = _submit(
+            administrator,
+            product,
+            "loss",
+            {"quantity": "99", "note": ""},
+        )
+        detail = _detail_for(response.content.decode(), product)
+
+        assert 'data-field-error="true"' in detail
+        assert "x-on:input" in detail
+
     def test_the_panel_form_should_post_to_its_endpoint_with_list_state(
         self,
     ) -> None:
@@ -672,7 +718,7 @@ class TestRejectedAdjustments:
 
         assert response.status_code == 200
         assert detail != ""
-        assert "por debajo de cero" in detail
+        assert "El saldo actual es 10 unidades y el cambio solicitado es -11." in detail
         assert _movements(product).count() == before
         assert StockLevel.objects.get(product=product).quantity == 10
 

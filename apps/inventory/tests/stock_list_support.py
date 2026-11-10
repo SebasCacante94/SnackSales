@@ -124,7 +124,7 @@ def _row_for(html: str, name: str) -> str:
     rows = [
         row
         for row in _tbody(html).split("<tr")
-        if name in row and DETAIL_ID_PREFIX not in row
+        if name in row and not row.lstrip().startswith(f'id="{DETAIL_ID_PREFIX}')
     ]
     assert len(rows) == 1, f"expected exactly one row for {name!r}, got {len(rows)}"
     return rows[0]
