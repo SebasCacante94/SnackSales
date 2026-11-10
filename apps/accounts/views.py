@@ -925,7 +925,7 @@ class LoginView(auth_views.LoginView):
         destination = login_destination(cast(User, self.request.user))
         return reverse_lazy(destination)  # type: ignore[return-value]
 
-    def form_invalid(self, form: AuthenticationForm) -> HttpResponse:
+    def form_invalid(self, _form: AuthenticationForm) -> HttpResponse:
         """Report every authentication failure identically.
 
         One message for all failure modes on purpose. Django's
@@ -934,7 +934,7 @@ class LoginView(auth_views.LoginView):
         add a way to enumerate which addresses are registered.
         """
         messages.error(self.request, "Correo o contraseña incorrectos.")
-        return super().form_invalid(form)
+        return redirect("accounts:login")
 
 
 class LogoutView(auth_views.LogoutView):

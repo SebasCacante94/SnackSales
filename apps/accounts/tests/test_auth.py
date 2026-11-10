@@ -152,8 +152,37 @@ class TestLoginView:
             reverse("accounts:login"),
             {"username": "vendor@example.com", "password": "wrongpass"},
         )
-        assert response.status_code == 200
-        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
+        assert response.status_code == 302
+        page = django_client.get(response["Location"])
+        assert page.status_code == 200
+        assert _message_texts(page) == [GENERIC_LOGIN_ERROR]
+
+    @pytest.mark.django_db
+    def test_login_when_invalid_password_should_redirect_before_showing_error(
+        self,
+    ) -> None:
+        User.objects.create_user(
+            email="vendor@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Pérez",
+        )
+        django_client = Client()
+
+        response = django_client.post(
+            reverse("accounts:login"),
+            {"username": "vendor@example.com", "password": "wrongpass"},
+        )
+
+        assert response.status_code == 302
+        assert response["Location"] == reverse("accounts:login")
+
+        clean_page = django_client.get(response["Location"])
+        assert clean_page.status_code == 200
+        assert _message_texts(clean_page) == [GENERIC_LOGIN_ERROR]
+
+        refreshed_page = django_client.get(reverse("accounts:login"))
+        assert _message_texts(refreshed_page) == []
 
     @pytest.mark.django_db
     def test_login_when_nonexistent_email_should_show_generic_error(self) -> None:
@@ -163,8 +192,10 @@ class TestLoginView:
             reverse("accounts:login"),
             {"username": "nobody@example.com", "password": "testpass123"},
         )
-        assert response.status_code == 200
-        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
+        assert response.status_code == 302
+        page = django_client.get(response["Location"])
+        assert page.status_code == 200
+        assert _message_texts(page) == [GENERIC_LOGIN_ERROR]
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +233,10 @@ class TestDeactivatedUserBlocking:
             reverse("accounts:login"),
             {"username": "inactive@example.com", "password": "testpass123"},
         )
-        assert response.status_code == 200
-        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
+        assert response.status_code == 302
+        page = django_client.get(response["Location"])
+        assert page.status_code == 200
+        assert _message_texts(page) == [GENERIC_LOGIN_ERROR]
 
     @pytest.mark.django_db
     def test_login_when_user_inactive_wrong_password_should_show_generic_message(
@@ -216,8 +249,10 @@ class TestDeactivatedUserBlocking:
             reverse("accounts:login"),
             {"username": "inactive@example.com", "password": "wrongpass"},
         )
-        assert response.status_code == 200
-        assert _message_texts(response) == [GENERIC_LOGIN_ERROR]
+        assert response.status_code == 302
+        page = django_client.get(response["Location"])
+        assert page.status_code == 200
+        assert _message_texts(page) == [GENERIC_LOGIN_ERROR]
 
     @pytest.mark.django_db
     def test_login_when_user_inactive_should_not_authenticate(self) -> None:
@@ -228,7 +263,7 @@ class TestDeactivatedUserBlocking:
             {"username": "inactive@example.com", "password": "testpass123"},
         )
         assert "_auth_user_id" not in django_client.session
-        assert response.status_code == 200
+        assert response.status_code == 302
 
     @pytest.mark.django_db
     def test_login_failure_never_mentions_account_state(self) -> None:
@@ -243,7 +278,8 @@ class TestDeactivatedUserBlocking:
 
         for payload in payloads:
             response = django_client.post(reverse("accounts:login"), payload)
-            text = " ".join(_message_texts(response)).lower()
+            page = django_client.get(response["Location"])
+            text = " ".join(_message_texts(page)).lower()
 
             assert "inactiv" not in text, payload
             assert text == GENERIC_LOGIN_ERROR.lower(), payload
@@ -774,9 +810,9 @@ class TestLoginPagePasswordField:
             reverse("accounts:login"),
             {"username": "vendor@example.com", "password": "wrongpass-secret"},
         )
-        html = response.content.decode()
+        assert response.status_code == 302
+        html = django_client.get(response["Location"]).content.decode()
 
-        assert response.status_code == 200
         assert "wrongpass-secret" not in html
         # The field comes back empty and hidden: no value attribute, and the
         # visibility state is Alpine's per-page-load default.
@@ -800,7 +836,8 @@ class TestLoginPagePasswordField:
             reverse("accounts:login"),
             {"username": "vendor@example.com", "password": "wrongpass"},
         )
-        html = response.content.decode()
+        assert response.status_code == 302
+        html = django_client.get(response["Location"]).content.decode()
 
         # The email input is hardcoded markup with no value binding, so the
         # browser (not the server) may restore it. What matters is that the
