@@ -23,15 +23,14 @@
 ></div>
 
 {# ── Sidebar ────────────────────────────────────────────────────── #}
+{# Width, offsets and collapsed-state visibility are driven by the root  #}
+{# ``data-sidebar-*`` attributes and the shell CSS, never by Alpine: the  #}
+{# head script resolves the stored state before the first paint (BUG-058). #}
+{# The collapsed state hides [data-sidebar-label] and centers              #}
+{# [data-sidebar-center]; do not reintroduce x-show/:class for them.       #}
 <aside
   id="shell-sidebar"
   class="shell-sidebar fixed top-0 left-0 z-50 h-screen bg-white border-r border-gray-200 flex flex-col transition-all duration-200"
-  :class="{
-    'w-[250px]': !collapsed && windowWidth >= 1024,
-    'w-[72px]': collapsed && windowWidth >= 1024,
-    'w-[280px]': mobileDrawerOpen && windowWidth < 1024,
-    'w-0 overflow-hidden': !mobileDrawerOpen && windowWidth < 1024,
-  }"
 >
 
   {# ── Logo / Brand ──────────────────────────────────────────────── #}
@@ -43,12 +42,11 @@
      title="Ir al inicio"
      @click="mobileDrawerOpen = false"
      class="flex items-center h-16 px-4 border-b border-gray-200 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600"
-     :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
-    <span class="text-lg font-bold text-gray-900 whitespace-nowrap"
-          x-show="!collapsed || windowWidth < 1024">
+     data-sidebar-center>
+    <span class="text-lg font-bold text-gray-900 whitespace-nowrap" data-sidebar-label>
       SnackSales
     </span>
-    <span class="text-lg font-bold text-gray-900" x-show="collapsed && windowWidth >= 1024">
+    <span id="sidebar-brand-short" class="text-lg font-bold text-gray-900">
       SS
     </span>
   </a>
@@ -59,7 +57,7 @@
       {% if group.label %}
         {# Category label (Admin only) #}
         <p class="px-3 pt-4 pb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wider whitespace-nowrap"
-           x-show="!collapsed || windowWidth < 1024"
+           data-sidebar-label
            aria-hidden="true">
           {{ group.label }}
         </p>
@@ -107,7 +105,7 @@
                     aria-hidden="true">{{ inventory_alerts.count|units }}</span>
             {% endif %}
           </span>
-          <span x-show="!collapsed || windowWidth < 1024">{{ item.label }}</span>
+          <span data-sidebar-label>{{ item.label }}</span>
         </a>
       {% endfor %}
     {% endfor %}
@@ -131,7 +129,7 @@
       <span class="shrink-0">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M17.982 18.725A7.488 7.488 0 0 0 12 15.75a7.488 7.488 0 0 0-5.982 2.975m11.963 0a9 9 0 1 0-11.963 0m11.963 0A8.966 8.966 0 0 1 12 21a8.966 8.966 0 0 1-5.982-2.275M15 9.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>
       </span>
-      <span x-show="!collapsed || windowWidth < 1024">Mi perfil</span>
+      <span data-sidebar-label>Mi perfil</span>
     </a>
 
     {# Logout #}
@@ -157,24 +155,24 @@
             title="Cerrar sesión"
             aria-label="Cerrar sesión"
             class="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors whitespace-nowrap"
-            :class="collapsed && windowWidth >= 1024 ? 'justify-center' : ''">
+            data-sidebar-center>
       <span class="shrink-0">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9"/></svg>
       </span>
-      <span x-show="!collapsed || windowWidth < 1024">Cerrar sesión</span>
+      <span data-sidebar-label>Cerrar sesión</span>
     </button>
 
     {# Desktop toggle #}
     <button
       @click="toggleSidebar()"
       class="hidden lg:flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-gray-500 hover:bg-gray-100 transition-colors whitespace-nowrap"
-      :class="collapsed ? 'justify-center' : ''"
+      data-sidebar-center
       :aria-label="collapsed ? 'Expandir menú' : 'Contraer menú'"
     >
       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5 shrink-0">
         <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12"/>
       </svg>
-      <span x-show="!collapsed">Contraer</span>
+      <span data-sidebar-label>Contraer</span>
     </button>
   </div>
 </aside>

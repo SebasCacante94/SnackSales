@@ -1362,6 +1362,20 @@ floor, and nothing more.
   (`mobileDrawerOpen`), independent from desktop state. Drawer closes
   immediately on item selection. Active item: left border accent +
   text/icon in accent color.
+- **Sidebar state is restored before the first paint (BUG-058):**
+  `localStorage` is not readable by Django, so a synchronous `<head>` script
+  copies the stored collapse preference onto
+  `<html data-sidebar-collapsed="true|false">` before the body is parsed;
+  `data-sidebar-drawer="open|closed"` mirrors the mobile drawer. The shell's
+  `<style>` block drives the 250px/72px desktop width, the `.shell-content`
+  offset, the drawer's 280px width and the visibility of
+  `[data-sidebar-label]` / `[data-sidebar-center]` from those two
+  attributes. Alpine only flips the attributes and persists the preference;
+  it never owns the layout. Never move those widths, offsets or label
+  visibility back to `:class`/`x-show`: Alpine boots after the first paint,
+  so that reintroduces the expanded-then-collapse flash on every reload.
+  Keep the 1024px breakpoint and the 250/72/280px values in the shell CSS in
+  sync with Tailwind's `lg` breakpoint.
 - **Sidebar navigation:** Admin sidebar has categorized groups
   (GENERAL, VENTAS, CATÁLOGO, CLIENTES, ADMINISTRACIÓN) as static
   labels. Vendor sidebar is flat. Categories only render when they have

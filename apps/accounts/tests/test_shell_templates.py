@@ -43,7 +43,7 @@ from apps.pricing.tests.factories import PriceListFactory
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
-from tests.markup import active_nav_state, anchor_with_nav_name
+from tests.markup import active_nav_state, anchor_with_nav_name, page_head
 
 pytestmark = pytest.mark.django_db
 
@@ -504,12 +504,150 @@ class TestCollapsedSidebar:
 
         assert 'aria-label="Cerrar sesión"' in html
 
-    def test_category_labels_have_x_show(self, administrador: User) -> None:
+    def test_category_labels_should_be_hidden_without_alpine(
+        self, administrador: User
+    ) -> None:
+        """The category labels paint hidden, not hidden-after-boot (BUG-058)."""
         client = Client()
         _login(client, administrador)
         html = client.get(reverse("accounts:dashboard")).content.decode()
+        general_label = re.search(r"<p[^>]*>\s*GENERAL", _sidebar_html(html))
 
-        assert "x-show=" in html
+        assert general_label is not None
+        assert "data-sidebar-label" in general_label.group(0)
+        assert "x-show" not in general_label.group(0)
+
+
+class TestSidebarInitialState:
+    """BUG-058: the stored sidebar state must be painted on the first frame.
+
+    ``sidebar-collapsed`` lives in localStorage, which the server cannot
+    read. The shell resolves it in a synchronous head script, writes it to
+    ``<html data-sidebar-collapsed>``, and drives the widths, the content
+    offset and the label visibility from that attribute in CSS. Alpine only
+    flips the attribute afterwards, so a reload never paints the expanded
+    sidebar and then animates it closed. These assert the markup/CSS
+    contract; the suite has no browser to observe the first paint.
+    """
+
+    def _dashboard_html(self, user: User) -> str:
+        client = Client()
+        _login(client, user)
+        return client.get(reverse("accounts:dashboard")).content.decode()
+
+    @staticmethod
+    def _assert_rule(css: str, selector: str, declaration: str) -> None:
+        """Assert that ``css`` declares ``declaration`` under ``selector``."""
+        pattern = rf"{re.escape(selector)}\s*\{{\s*{re.escape(declaration)}\s*;"
+        assert re.search(pattern, css), (
+            f"missing CSS rule: {selector} {{ {declaration}; }}"
+        )
+
+    def test_head_should_seed_the_stored_state_before_the_body_is_parsed(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+        head = page_head(html)
+
+        assert "localStorage.getItem('sidebar-collapsed')" in head
+        assert "data-sidebar-collapsed" in head
+        assert head.index("localStorage.getItem('sidebar-collapsed')") < html.index(
+            "<body"
+        )
+
+    def test_root_should_declare_a_javascript_free_default(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+        html_tag = html[html.index("<html") : html.index(">", html.index("<html")) + 1]
+
+        assert 'data-sidebar-collapsed="false"' in html_tag
+        assert 'data-sidebar-drawer="closed"' in html_tag
+
+    def test_sidebar_widths_should_paint_without_alpine(
+        self, usuario_general: User
+    ) -> None:
+        css = page_head(self._dashboard_html(usuario_general))
+
+        self._assert_rule(css, "#shell-sidebar", "width: 250px")
+        self._assert_rule(
+            css,
+            'html[data-sidebar-collapsed="true"] #shell-sidebar',
+            "width: 72px",
+        )
+        self._assert_rule(
+            css,
+            'html[data-sidebar-drawer="open"] #shell-sidebar',
+            "width: 280px",
+        )
+
+    def test_content_offset_should_paint_without_alpine(
+        self, usuario_general: User
+    ) -> None:
+        css = page_head(self._dashboard_html(usuario_general))
+
+        self._assert_rule(css, ".shell-content", "margin-left: 250px")
+        self._assert_rule(
+            css,
+            'html[data-sidebar-collapsed="true"] .shell-content',
+            "margin-left: 72px",
+        )
+        self._assert_rule(css, ".shell-content", "margin-left: 0")
+
+    def test_collapsed_labels_and_actions_should_be_styled_from_the_root_attribute(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+        css = page_head(html)
+        sidebar = _sidebar_html(html)
+
+        self._assert_rule(
+            css,
+            'html[data-sidebar-collapsed="true"] #shell-sidebar [data-sidebar-label]',
+            "display: none",
+        )
+        self._assert_rule(
+            css,
+            'html[data-sidebar-collapsed="true"] #shell-sidebar [data-sidebar-center]',
+            "justify-content: center",
+        )
+        assert "data-sidebar-label" in sidebar
+        assert "data-sidebar-center" in sidebar
+        assert 'x-show="!collapsed' not in sidebar
+        assert 'x-show="collapsed' not in sidebar
+
+    def test_collapsed_brand_should_switch_before_alpine_boots(
+        self, usuario_general: User
+    ) -> None:
+        css = page_head(self._dashboard_html(usuario_general))
+
+        self._assert_rule(css, "#sidebar-brand-short", "display: none")
+        self._assert_rule(
+            css,
+            'html[data-sidebar-collapsed="true"] #sidebar-brand-short',
+            "display: inline",
+        )
+
+    def test_layout_should_not_wait_for_alpine_class_bindings(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+        sidebar = _sidebar_html(html)
+
+        assert "w-[250px]" not in sidebar
+        assert "w-[72px]" not in sidebar
+        assert "w-[280px]" not in sidebar
+        assert "windowWidth" not in html
+
+    def test_toggle_should_sync_the_root_attribute_and_persist_the_preference(
+        self, usuario_general: User
+    ) -> None:
+        html = self._dashboard_html(usuario_general)
+
+        assert "document.documentElement.getAttribute('data-sidebar-collapsed')" in html
+        assert "document.documentElement.setAttribute('data-sidebar-collapsed'" in html
+        assert "localStorage.setItem('sidebar-collapsed'" in html
+        assert "document.documentElement.setAttribute('data-sidebar-drawer'" in html
 
 
 class TestIconFallback:
