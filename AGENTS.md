@@ -1329,6 +1329,14 @@ floor, and nothing more.
   `#main-content` carries `scroll-mt-16` to stop below it. Keep the two
   4rem values in sync; without the margin the first card's top padding
   and its heading are clipped underneath the header.
+- **An intra-page fragment trigger opts out of the shell's page select (BUG-057):**
+  `hx-select="#main-content"` on `<body>` is inherited by every explicit
+  `hx-get`/`hx-post` trigger, not only by boosted navigation. A response that
+  is a bare fragment has no `#main-content`, so htmx filters it to nothing and
+  blanks the target. Such a trigger declares `hx-select="unset"` (or selects
+  its own fragment region explicitly), and any new fragment interaction must
+  do the same. Boosted links and whole-page forms keep inheriting the shell's
+  select.
 - **Local Sale Cart recovery copy (ADR 0017).** The Sale Cart remains
   server-authoritative in the Django session. A device-local mirror in
   `localStorage` may store only the last server-confirmed snapshot:

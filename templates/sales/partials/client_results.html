@@ -1,10 +1,13 @@
 {% if clients %}
   {% if not query %}<h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">Clientes recientes</h3>{% endif %}
   {% for client in clients %}
+  {# The response is the workspace fragment, not a shell page: opt out of the #}
+  {# inherited hx-select="#main-content" or the swap receives nothing.        #}
   <button type="button"
           hx-post="{% url 'sales:select_client' client.pk %}"
           hx-target="#sale-workspace"
           hx-swap="innerHTML"
+          hx-select="unset"
           class="w-full text-left bg-white rounded-lg shadow-sm border border-gray-200 p-4 active:bg-blue-50">
     <span class="block font-semibold text-gray-900">{{ client.business_name }}</span>
     {% if client.full_name %}<span class="block text-sm text-gray-600">{{ client.full_name }}</span>{% endif %}

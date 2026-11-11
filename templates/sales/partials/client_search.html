@@ -4,10 +4,13 @@
   <h2 class="text-lg font-semibold mb-3">Selecciona un cliente</h2>
   <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial, propietario, código, dirección o municipio.</p>
 
+  {# The shell's hx-select="#main-content" is inherited; a results fragment #}
+  {# has no such element, so the trigger must opt out or the list blanks.   #}
   <form hx-get="{% url 'sales:client_search' %}"
         hx-target="#client-results"
         hx-trigger="input changed delay:300ms, search"
-        hx-swap="innerHTML">
+        hx-swap="innerHTML"
+        hx-select="unset">
     <input type="search" name="search"
            placeholder="Nombre, propietario, código, dirección o municipio..."
            autocomplete="off"

@@ -18,6 +18,7 @@ Three contracts are exercised here:
   still yields a 403 on direct URL access.
 """
 
+import json
 import re
 from typing import cast
 from urllib.parse import urlsplit
@@ -170,6 +171,30 @@ class TestBaseHtmlStructure:
         html = client.get(reverse("accounts:dashboard")).content.decode()
 
         assert 'hx-select="#main-content"' in html
+
+    def test_body_supplies_the_csrf_header_every_htmx_request_needs(
+        self, usuario_general: User
+    ) -> None:
+        """HTMX posts outside a form carry no CSRF field, so the shell must.
+
+        A trigger like the Vendor flow's client card is a button, not a form:
+        its request has no ``csrfmiddlewaretoken`` body field and Django
+        answered 403 (BUG-035). ``hx-headers`` on ``<body>`` is inherited by
+        every trigger, so the token is supplied once for the whole shell and
+        no screen has to remember it. Asserted as parsed JSON with a
+        non-empty token, not as a bare substring: the attribute must stay a
+        header object htmx can read, carrying a token the middleware accepts.
+        """
+        client = Client()
+        _login(client, usuario_general)
+        html = client.get(reverse("accounts:dashboard")).content.decode()
+
+        body_tag = re.search(r"<body\b[^>]*>", html)
+        assert body_tag is not None, "the shell has no opening body tag"
+        header_attribute = re.search(r"hx-headers='([^']+)'", body_tag.group(0))
+        assert header_attribute is not None, "the shell body must declare hx-headers"
+        headers = json.loads(header_attribute.group(1))
+        assert headers.get("X-CSRFToken")
 
     def test_htmx_script_loaded_once(self, usuario_general: User) -> None:
         client = Client()

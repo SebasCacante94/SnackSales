@@ -104,6 +104,17 @@ def _product_row(markup: str, product: Product) -> str:
     return markup[start:end]
 
 
+def _opening_tag_with(markup: str, marker: str) -> str:
+    """Return the opening tag carrying ``marker``, attributes included.
+
+    Fragment triggers are identified by the URL they post or get, so slicing
+    their own tag keeps an assertion on the trigger that owns that URL rather
+    than on whatever form or button happens to be nearby.
+    """
+    index = markup.index(marker)
+    return markup[markup.rindex("<", 0, index) : markup.index(">", index) + 1]
+
+
 def _inventory_reads(captured: CaptureQueriesContext) -> list[str]:
     """Return the captured statements that read a stock balance.
 
@@ -1377,6 +1388,156 @@ class TestChangeClient:
         create_page = client.get(response["Location"])
         content = create_page.content.decode()
         assert "Selecciona un cliente" in content
+
+    def test_when_a_client_is_selected_should_the_whole_card_be_the_change_trigger(
+        self,
+    ) -> None:
+        """The card is one large touch target, not a tiny text link (BUG-035).
+
+        A Vendor works one-handed on a phone, so the whole client card is the
+        control (well above the 44x44 px minimum), with the "Cambiar" label
+        and a chevron as its affordance. It is a single button, so a tap
+        anywhere in the card starts the same request.
+        """
+        client_obj = ClientFactory(
+            price_list=_default_pricelist(), business_name="BitGames"
+        )
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        body = page_body(client.get(reverse("sales:create")).content.decode())
+
+        change_url = reverse("sales:change_client")
+        assert body.count(f'hx-post="{change_url}"') == 1
+        card_start = body.index(f'hx-post="{change_url}"')
+        opening_start = body.rindex("<button", 0, card_start)
+        card = body[opening_start : body.index("</button>", card_start)]
+        opening_tag = card[: card.index(">") + 1]
+
+        assert "w-full" in opening_tag
+        assert "min-h-[44px]" in opening_tag
+        assert "active:bg-" in opening_tag
+        assert 'aria-label="Cambiar cliente: BitGames"' in opening_tag
+        assert 'hx-select="unset"' in opening_tag
+        assert "Cambiar" in card
+        assert "<svg" in card
+
+    def test_when_htmx_sends_the_shell_csrf_header_should_changing_the_client_succeed(
+        self,
+    ) -> None:
+        """The header the shell renders is the one Django accepts (BUG-035).
+
+        Django's test client skips CSRF verification by default, which is why
+        the broken trigger passed the suite. This client enforces it: the same
+        request is refused without the header and accepted with the cookie's
+        token in it, exactly as the shell's ``hx-headers`` supplies it on
+        every request.
+        """
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        _vendor_with_create_permission()
+        http = HttpClient(enforce_csrf_checks=True)
+        assert http.login(email=VENDOR_EMAIL, password=VENDOR_PASSWORD)
+        http.get(reverse("sales:create"))
+        token = http.cookies["csrftoken"].value
+        assert token
+        assert (
+            http.post(
+                reverse("sales:select_client", args=[client_obj.pk]),
+                HTTP_HX_REQUEST="true",
+                HTTP_X_CSRFTOKEN=token,
+            ).status_code
+            == 200
+        )
+
+        change_url = reverse("sales:change_client")
+        assert http.post(change_url, HTTP_HX_REQUEST="true").status_code == 403
+
+        response = http.post(
+            change_url,
+            HTTP_HX_REQUEST="true",
+            HTTP_X_CSRFTOKEN=token,
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Selecciona un cliente" in content
+        assert "<!DOCTYPE html>" not in content
+
+
+class TestFragmentTriggersOptOutOfShellSelect:
+    """The flow's intra-page requests must ignore the shell's page select.
+
+    The shell declares ``hx-select="#main-content"`` on ``<body>`` so a boosted
+    navigation swaps only that region. HTMX inherits the attribute into
+    explicit ``hx-get``/``hx-post`` triggers too; a fragment response has no
+    ``#main-content``, so without ``hx-select="unset"`` the selection is empty
+    and the target is blanked (BUG-057). These are the flow's fragment
+    triggers, rendered by the real views.
+    """
+
+    def test_when_the_client_step_is_rendered_should_its_triggers_unset_the_select(
+        self,
+    ) -> None:
+        """The search form and every Client card opt out of the shell select."""
+        client_obj = ClientFactory(
+            price_list=_default_pricelist(), business_name="BitGames"
+        )
+        http = _login_vendor()
+
+        body = page_body(http.get(reverse("sales:create")).content.decode())
+        search_tag = _opening_tag_with(
+            body, f'hx-get="{reverse("sales:client_search")}"'
+        )
+        assert 'hx-select="unset"' in search_tag
+
+        results = http.get(
+            reverse("sales:client_search"),
+            {"search": "BitGames"},
+            HTTP_HX_REQUEST="true",
+        ).content.decode()
+        select_tag = _opening_tag_with(
+            results,
+            f'hx-post="{reverse("sales:select_client", args=[client_obj.pk])}"',
+        )
+        assert 'hx-select="unset"' in select_tag
+
+    def test_when_the_workspace_is_rendered_should_its_triggers_unset_the_select(
+        self,
+    ) -> None:
+        """Change, product search and catalog add all opt out of the select."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        http = _login_vendor()
+        http.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        body = page_body(http.get(reverse("sales:create")).content.decode())
+        for marker in (
+            f'hx-post="{reverse("sales:change_client")}"',
+            f'hx-get="{reverse("sales:products")}"',
+            f'hx-post="{reverse("sales:add_item")}"',
+        ):
+            tag = _opening_tag_with(body, marker)
+            assert 'hx-select="unset"' in tag, marker
+
+    def test_when_the_cart_is_rendered_should_its_forms_unset_the_select(
+        self,
+    ) -> None:
+        """Every cart-editing form targets a fragment, so none inherits select."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        http = _login_vendor()
+        http.post(reverse("sales:select_client", args=[client_obj.pk]))
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1"},
+        )
+
+        body = page_body(http.get(reverse("sales:create")).content.decode())
+        cart_forms = re.findall(r'<form\b[^>]*hx-target="#cart"[^>]*>', body, re.DOTALL)
+        assert len(cart_forms) >= 3
+        assert all('hx-select="unset"' in tag for tag in cart_forms)
 
 
 class TestHybridQuantityEditing:

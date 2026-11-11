@@ -133,10 +133,13 @@
 
     {% if client_can_add_products %}
     <h3 class="text-sm font-semibold text-gray-700 mb-2">Agregar productos</h3>
+    {# The shell's hx-select="#main-content" would filter this fragment to  #}
+    {# nothing; the product results are not a shell page.                  #}
     <form hx-get="{% url 'sales:modify_products' sale.pk %}"
           hx-target="#available-products"
           hx-trigger="input changed delay:300ms, search"
           hx-swap="innerHTML"
+          hx-select="unset"
           class="mb-3">
       <input type="search" name="search" value="{{ search }}"
              placeholder="Buscar producto..."

@@ -72,9 +72,12 @@
           {% endif %}
           <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
         </div>
+        {# The cart fragment carries no #main-content: the trigger opts out  #}
+        {# of the shell's inherited select so the response is not filtered.  #}
         <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
               hx-target="#cart"
-              hx-swap="innerHTML">
+              hx-swap="innerHTML"
+              hx-select="unset">
           {% csrf_token %}
           {# The click stamps the shared counter into this field, so the    #}
           {# removal outranks every quantity edit already in flight for     #}
@@ -93,6 +96,7 @@
       <form hx-post="{% url 'sales:add_item' %}"
             hx-target="#cart"
             hx-swap="innerHTML"
+            hx-select="unset"
             hx-sync="this:replace"
             class="flex items-center justify-end gap-2">
         {% csrf_token %}

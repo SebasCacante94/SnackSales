@@ -37,6 +37,11 @@
   hx-target="#main-content"
   hx-swap="outerHTML"
   hx-indicator="#loading-bar"
+  {# HTMX cannot read Django's CSRF cookie, so a trigger outside a form has no #}
+  {# token to send and CsrfViewMiddleware answers 403 (BUG-035). Declared once #}
+  {# on the inherited host, every request carries it; a form that also renders #}
+  {# its own csrf token keeps working unchanged.                              #}
+  hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
   data-sale-cart-owner="{{ user.pk }}"
   data-logout-url="{% url 'accounts:logout' %}"
   class="bg-gray-100 min-h-screen"

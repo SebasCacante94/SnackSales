@@ -1226,6 +1226,33 @@ class TestModifyProductListContent:
         assert "+ Agregar" not in content
 
 
+class TestModifyProductSearchOptsOutOfShellSelect:
+    """The addable-products search answers a fragment, not a shell page."""
+
+    def test_when_the_modify_page_is_rendered_should_the_search_opt_out_of_the_select(
+        self,
+    ) -> None:
+        """The shell's inherited hx-select would filter the fragment to nothing.
+
+        The trigger targets ``#available-products``, while the response
+        (``modify_products.html``) has no ``#main-content`` to select; without
+        the override the search would blank the region (BUG-057).
+        """
+        vendor = _vendor_with_create_and_view_permission()
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _registered_sale(vendor, client_obj, product)
+
+        body = page_body(
+            _content(_login_http_client().get(reverse("sales:modify", args=[sale.pk])))
+        )
+        marker = f'hx-get="{reverse("sales:modify_products", args=[sale.pk])}"'
+        index = body.index(marker)
+        tag = body[body.rindex("<", 0, index) : body.index(">", index) + 1]
+        assert 'hx-select="unset"' in tag
+
+
 class TestModifyScreenScriptPlacement:
     """The modify screen ships its script inside the region HTMX swaps.
 

@@ -39,6 +39,7 @@
     <form hx-post="{% url 'sales:add_item' %}"
           hx-target="#cart"
           hx-swap="innerHTML"
+          hx-select="unset"
           hx-sync="this:queue all">
       {% csrf_token %}
       <input type="hidden" name="product" value="{{ row.product.pk }}">
