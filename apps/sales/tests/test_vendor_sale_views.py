@@ -942,7 +942,7 @@ class TestVendorAvailability:
         assert len(five_line_reads) == 1
 
     def test_the_read_only_catalog_should_show_no_availability(self) -> None:
-        """``products:list`` is untouched: it names Products and nothing else."""
+        """``products:list`` is independent: it names Products and nothing else."""
         http, product, _ = _vendor_selling_one_product(stock=12)
 
         screen = page_body(http.get(reverse("products:list")).content.decode())

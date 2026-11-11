@@ -251,7 +251,7 @@ class AdminProductListView(View):
     and ``products.deactivate``. The grid is a card shelf (not a table, per ADR
     0008 - Products carry a ``photo``), and live search swaps only
     ``#product-grid`` so the query input keeps focus. The Vendor catalog
-    (``products:list``) is a separate, untouched surface.
+    (``products:list``) is a separate surface.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
@@ -611,17 +611,19 @@ class ProductStatusToggleView(View):
 class ProductCatalogView(View):
     """Read-only catalog of active Products for any ``products.view`` holder.
 
-    A plain reference list (name, optional code and description) that never
-    renders prices: per-Client price resolution is exclusively a pricing +
-    sales concern (BR-006 / resolve_price), so showing a Client-less price
-    here would be wrong.
+    A plain reference list (photo, name, optional code and description) that
+    never renders prices: per-Client price resolution is exclusively a pricing
+    + sales concern (BR-006 / resolve_price), so showing a Client-less price
+    here would be wrong. The photo is part of the ``only`` projection: the
+    thumbnail is read for every row, and deferring it would cost one extra
+    query per Product.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
         """Render the active-only product catalog."""
         user = cast(User, request.user)
         products = Product.objects.filter(is_active=True).only(
-            "name", "code", "description"
+            "name", "code", "description", "photo"
         )
         return render(
             request,

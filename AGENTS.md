@@ -52,7 +52,10 @@ explains how to build the system correctly.
   `products:toggle_status` endpoint, and the shared confirmation component
   generalized out of the Clients-only modal) is built with **custom
   Django Templates + HTMX** inside the Application Shell (ADR 0008). The
-  Vendor read-only catalog (`products:list`) is a separate, untouched surface.
+  Vendor read-only catalog (`products:list`) is a separate surface: since
+  UIX-034 (2026-11) each row is a compact media object with the Product
+  photo or the shared inline SVG placeholder, name, optional code and
+  description, and still never renders prices.
 - **Administrator CRUD for Price Lists** (the "Gestión de listas de precios"
   module: `pricing:admin_list`, `pricing:detail`, `pricing:create`,
   `pricing:update`, `pricing:manage_items`, and the `pricing:toggle_status`

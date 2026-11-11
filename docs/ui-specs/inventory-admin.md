@@ -719,7 +719,8 @@ the Existencias page header always shows its own freshly computed counters.
     truth the Vendor has to see.
 - Uncontrolled products show nothing: there is no number to show and none is
   invented.
-- `products:list` (the Vendor's read-only catalog) is untouched.
+- `products:list` (the Vendor's read-only catalog) shows no availability
+  figure; it remains a reference list of Products.
 - **Informational, never a reservation.** There is no cart hold and no soft
   commitment: the number may change after it is shown, and the definitive
   validation happens in the sale service at confirmation, which rejects the

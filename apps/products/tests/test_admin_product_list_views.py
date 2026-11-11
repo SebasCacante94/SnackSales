@@ -8,7 +8,7 @@ These integration tests assert over the HTTP seam: permission gating, search
 and filter semantics, sorting, pagination, query-string round-trip, the two
 empty states, the surgical HTMX swap contract, and the placeholder
 detail/create routes. Client-side HTMX/Alpine behavior is not tested. The
-Vendor catalog (``products:list``) is intentionally untouched.
+Vendor catalog (``products:list``) is an independent surface.
 """
 
 from typing import cast

@@ -5,12 +5,26 @@
 {% block content %}
   <div class="max-w-md mx-auto space-y-3">
     {% for product in products %}
-    <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-      <p class="font-semibold text-gray-900">{{ product.name }}</p>
-      {% if product.description %}
-      <p class="text-sm text-gray-500 mt-1">{{ product.description }}</p>
-      {% endif %}
-    </div>
+    {# UIX-034: compact media object - packaging photo, then the name, #}
+    {# optional code and optional short description.                   #}
+    <article class="flex items-center gap-4 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+      <div class="flex w-16 h-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-gray-100">
+        {% if product.photo %}
+        <img src="{{ product.photo.url }}" alt="{{ product.name }}" class="w-full h-full object-cover">
+        {% else %}
+        {% include "components/product_placeholder.html" %}
+        {% endif %}
+      </div>
+      <div class="flex-1 min-w-0">
+        <p class="font-semibold text-gray-900 truncate">{{ product.name }}</p>
+        {% if product.code %}
+        <p class="mt-0.5 text-xs font-medium text-gray-500 truncate">Código: {{ product.code }}</p>
+        {% endif %}
+        {% if product.description %}
+        <p class="mt-1 text-sm text-gray-500 line-clamp-2">{{ product.description }}</p>
+        {% endif %}
+      </div>
+    </article>
     {% empty %}
     <p class="text-center text-gray-500 bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-sm">
       No hay productos disponibles.
