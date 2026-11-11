@@ -16,11 +16,46 @@
     <h1 class="text-2xl font-bold text-center mb-6">SnackSales</h1>
 
     {% if messages %}
-      {% for message in messages %}
-        <div class="bg-{% if message.tags == 'error' %}red{% else %}green{% endif %}-50 border border-{% if message.tags == 'error' %}red{% else %}green{% endif %}-300 text-{% if message.tags == 'error' %}red{% else %}green{% endif %}-700 px-4 py-3 rounded mb-4">
-          {{ message }}
-        </div>
-      {% endfor %}
+      {% comment %}
+        UIX-059: the banner belongs to the attempt that produced it, not to
+        the screen. The first input in either credential field dismisses it,
+        the close control dismisses it, and only a success/info banner also
+        expires on its own (5500 ms) - an authentication error waits for the
+        user so it cannot vanish while being read. ``input`` rather than
+        ``focus`` is deliberate: the email field carries autofocus on load,
+        so a focus-driven dismissal would hide the banner before it was read.
+        The wrapper animates opacity and max-height before x-show removes the
+        node, so the form never jumps upward.
+      {% endcomment %}
+      <div id="login-messages">
+        {% for message in messages %}
+          <div x-data="loginFlashMessage({ autoDismissMs: {% if message.tags == 'error' %}0{% else %}5500{% endif %} })"
+               x-init="start()"
+               x-show="visible"
+               x-bind:class="dismissing ? 'max-h-0 opacity-0' : 'max-h-40 opacity-100'"
+               @input.document="dismiss()"
+               @mouseenter="pause()"
+               @mouseleave="resume()"
+               @focusin="pause()"
+               @focusout="resume()"
+               data-flash-tone="{{ message.tags }}"
+               class="overflow-hidden transition-all duration-200 ease-out">
+            <div role="{% if message.tags == 'error' %}alert{% else %}status{% endif %}"
+                 class="mb-4 flex items-start justify-between gap-3 rounded border px-4 py-3 text-sm
+                   {% if message.tags == 'error' %}bg-red-50 border-red-300 text-red-700
+                   {% else %}bg-green-50 border-green-300 text-green-700{% endif %}">
+              <p>{{ message }}</p>
+              <button type="button"
+                      @click="dismiss()"
+                      aria-label="Descartar mensaje"
+                      title="Descartar mensaje"
+                      class="-mr-1 shrink-0 rounded px-1 text-lg leading-none opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-current">
+                &times;
+              </button>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
     {% endif %}
 
     <form method="post" class="space-y-4">
@@ -48,5 +83,40 @@
       </a>
     </div>
   </div>
+
+  {% if messages %}
+  {# Defined here, at the end of the body: Alpine's script is deferred, so it #}
+  {# initializes only after this non-deferred declaration has run. The        #}
+  {# component exists per banner, which lets severity decide the lifetime     #}
+  {# without a second source of truth in the template.                       #}
+  <script>
+    function loginFlashMessage({ autoDismissMs = 0 } = {}) {
+      return {
+        visible: true,
+        dismissing: false,
+        timer: null,
+        start() {
+          if (autoDismissMs <= 0) return;
+          this.timer = window.setTimeout(() => this.dismiss(), autoDismissMs);
+        },
+        pause() {
+          if (this.timer === null) return;
+          window.clearTimeout(this.timer);
+          this.timer = null;
+        },
+        resume() {
+          if (this.visible && !this.dismissing) this.start();
+        },
+        dismiss() {
+          if (!this.visible || this.dismissing) return;
+          this.pause();
+          this.dismissing = true;
+          // x-show removes the node only after the 200 ms CSS transition.
+          window.setTimeout(() => { this.visible = false; }, 200);
+        },
+      };
+    }
+  </script>
+  {% endif %}
 </body>
 </html>
