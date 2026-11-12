@@ -1,0 +1,209 @@
+{% comment %}
+  All Alpine behavior of the mobile sale workspace is defined here, in the
+  fragment that uses it, and not in the page's ``extra_head``: HTMX does not
+  merge the response's ``<head>`` on a boosted navigation, and neither does it
+  run a script declared there when only ``#cart`` is swapped after a quantity
+  edit. HTMX does evaluate ``<script>`` tags found in swapped content
+  (``htmx.config.allowScriptTags``), so shipping the behavior with the markup
+  is what keeps it defined on every path that can render the cart.
+{% endcomment %}
+<script>
+  // The bottom sheet is a UI state of the order workspace, not of any single
+  // line: its root sits outside the ``#cart`` swap target so a quantity edit
+  // inside it never tears the drawer down (UIX-039). The server can ask for it
+  // to open when a render carries a warning the Vendor must read.
+  function saleCartSheet() {
+    return {
+      open: false,
+      touchStartY: null,
+      openCart: function () {
+        this.open = true;
+      },
+      closeCart: function () {
+        this.open = false;
+      },
+      startSwipe: function (event) {
+        this.touchStartY = event.touches[0].clientY;
+      },
+      endSwipe: function (event) {
+        if (
+          this.touchStartY !== null &&
+          this.touchStartY - event.changedTouches[0].clientY > 30
+        ) {
+          this.openCart();
+        }
+        this.touchStartY = null;
+      }
+    };
+  }
+
+  // One integer-quantity stepper shared by the order line and the catalog row
+  // (UIX-063 / UIX-064). The input is always authoritative while the Vendor
+  // types: non-digit characters are rejected on keydown and stripped on paste,
+  // a 350 ms debounce posts the absolute quantity, and the response swaps only
+  // the totals/notices, never the focused input.
+  //
+  // ``maxQuantity`` is the real stock ceiling for BOTH surfaces (or 999 for
+  // an uncontrolled Product). It is never derived from the previous DOM value:
+  // an already over-stock line still sees the actual balance, so the next edit
+  // clamps to it instead of preserving the inherited overflow.
+  function quantityStepper(initialQuantity, initialSequence, maxQuantity) {
+    var MAX_QUANTITY = 999;
+    var hardLimit = Math.min(MAX_QUANTITY, Math.max(1, maxQuantity));
+    return {
+      qty: initialQuantity,
+      seq: initialSequence,
+      limit: hardLimit,
+      max: hardLimit,
+      overflowed: false,
+      timer: null,
+      destroy: function () {
+        clearTimeout(this.timer);
+      },
+      setLimitNote: function (visible) {
+        // The note lives in the same Alpine scope, outside the input form, and
+        // carries its server-composed text even while hidden.
+        var note = this.$refs.limitNote;
+        if (!note) return;
+        note.classList.toggle("hidden", !visible);
+      },
+      onKeydown: function (event) {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key.length === 1 && !/[0-9]/.test(event.key)) {
+          event.preventDefault();
+        }
+      },
+      onInput: function () {
+        var input = this.$refs.quantity;
+        if (!input) return;
+        // A pasted decimal, sign or exponent is read up to the first non-digit
+        // ("2,5" -> "2", "1e2" -> "1"), so the field never keeps a dot,
+        // comma, sign or exponent and never silently turns "2.5" into "25".
+        var leading = input.value.match(/^[0-9]*/);
+        var digits = leading ? leading[0] : "";
+        if (digits !== input.value) input.value = digits;
+        // UIX-064: an empty field is a legitimate intermediate state while the
+        // Vendor clears and retypes. Do not restore the previous digit, do not
+        // schedule a request; blur will normalize it to 1.
+        if (digits === "") {
+          clearTimeout(this.timer);
+          this.timer = null;
+          this.overflowed = false;
+          this.setLimitNote(false);
+          return;
+        }
+        var parsed = parseInt(digits, 10);
+        if (parsed < 1) {
+          // The same holds for a lone 0: keep the zero while focused so "05"
+          // can become 5, and normalize on blur.
+          clearTimeout(this.timer);
+          this.timer = null;
+          this.overflowed = false;
+          this.setLimitNote(false);
+          return;
+        }
+        if (parsed > this.limit) {
+          // UIX-064: clamp in the act against the real stock, not against the
+          // quantity already shown. The note appears now; a later valid value
+          // hides it immediately.
+          input.value = String(this.limit);
+          this.qty = this.limit;
+          this.overflowed = true;
+          this.setLimitNote(true);
+        } else {
+          this.qty = parsed;
+          if (parsed < this.limit) this.overflowed = false;
+          this.setLimitNote(this.overflowed);
+        }
+        clearTimeout(this.timer);
+        this.timer = setTimeout(function () { this.commitNow(); }.bind(this), 350);
+      },
+      commitNow: function () {
+        clearTimeout(this.timer);
+        this.timer = null;
+        var input = this.$refs.quantity;
+        if (!input || !this.$refs.seq) return;
+        var leading = input.value.match(/^[0-9]*/);
+        var digits = leading ? leading[0] : "";
+        var wasEmpty = digits === "";
+        var value = wasEmpty ? 1 : parseInt(digits, 10);
+        if (isNaN(value) || value < 1) value = 1;
+        var overflowed = wasEmpty ? false : value > this.limit || this.overflowed;
+        value = Math.max(1, Math.min(this.limit, value));
+        if (value < this.limit) overflowed = false;
+        this.overflowed = overflowed;
+        this.qty = value;
+        input.value = String(value);
+        this.setLimitNote(this.overflowed);
+        this.seq += 1;
+        this.$refs.seq.value = String(this.seq);
+        input.form.requestSubmit();
+      },
+      step: function (delta) {
+        if (!this.$refs.quantity) return;
+        if (delta > 0 && this.qty >= this.limit) return;
+        var next;
+        if (delta < 0 && this.qty > this.limit) {
+          // An inherited over-stock value collapses straight to the real
+          // ceiling instead of preserving the overflow one decrement at a time.
+          next = this.limit;
+        } else {
+          next = this.qty + delta;
+        }
+        next = Math.max(1, Math.min(this.limit, next));
+        if (next === this.qty) return;
+        if (delta < 0) this.overflowed = false;
+        this.qty = next;
+        this.$refs.quantity.value = String(next);
+        this.commitNow();
+      },
+      stampRemoval: function () {
+        this.seq += 1;
+        this.$refs.removeSeq.value = String(this.seq);
+      }
+    };
+  }
+
+  function cartLineQuantity(initialQuantity, initialSequence, maxQuantity) {
+    return quantityStepper(initialQuantity, initialSequence, maxQuantity);
+  }
+
+  // The catalog stepper is a full integer field between its controls and is
+  // bounded by the same real stock, so typing 40 on a 58-unit shelf is one
+  // input instead of forty taps and 158 clamps to 58.
+  function catalogLineQuantity(initialQuantity, initialSequence, maxQuantity) {
+    return quantityStepper(initialQuantity, initialSequence, maxQuantity);
+  }
+
+  // The confirmation is a plain form POST, so nothing in the markup stops
+  // a second tap while the first request is still travelling. This guard
+  // is UX only (US 57): the duplicate is prevented server-side by the
+  // cart's idempotency key (US 59), which is why swallowing a repeat here
+  // can never lose a sale - the server answers a replay with the very same
+  // Sale anyway. It marks the control as in flight on submit and releases
+  // it again when the page comes back into view or is restored from the
+  // back/forward cache: those are the two signals that the request did not
+  // end in a navigation, and leaving the control dead after that would
+  // trap the Vendor with no way to retry (US 58).
+  //
+  // ``blocked`` carries a screen rule the server already enforces (an empty
+  // cart, an unavailable line, a pending price difference) into the
+  // binding: an Alpine ``:disabled`` initializing to "enabled" would
+  // otherwise erase the ``disabled`` state the server rendered, so the rule
+  // is stated here instead of in the markup.
+  function confirmSubmitGuard(blocked) {
+    return {
+      sent: false,
+      blocked: !!blocked,
+      init: function () {
+        var release = function () {
+          this.sent = false;
+        }.bind(this);
+        document.addEventListener("visibilitychange", function () {
+          if (!document.hidden) release();
+        });
+        window.addEventListener("pageshow", release);
+      }
+    };
+  }
+</script>

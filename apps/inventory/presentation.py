@@ -105,12 +105,15 @@ def format_signed_units(value: int) -> str:
 class VendorAvailability:
     """The informational stock figures a Vendor sees in the sale flow (S10).
 
-    Both figures are computed here, once, and the screen renders the labels
+    The figures are computed here, once, and the screen renders the labels
     verbatim - no template compares a quantity or re-translates a state. The
     product row shows the balance ("Disponible: N", or "Agotado" at zero);
-    the cart line shows the same balance next to what *that* line can still
-    take. Nothing is reserved: the figures are the last read, the line may
-    exceed the balance, and the confirmation remains the authority.
+    the cart line uses ``addable`` only to disable its ``+`` control. The short
+    "Máximo disponible: N" note (UIX-039 / UIX-064) is transient: the input
+    controller shows it after an over-stock attempt and hides it as soon as
+    the value is valid, never exposing the internal arithmetic. The quantity
+    is clamped to that same balance in the input, but nothing is reserved: the
+    figures are the last read, and the confirmation remains the authority.
 
     Attributes:
         balance: The Product's physical balance, in whole units.
@@ -143,20 +146,29 @@ class VendorAvailability:
         return f"Disponible: {format_units(self.balance)}"
 
     @property
-    def line_label(self) -> str:
-        """The cart line's second figure, next to the physical existence.
+    def line_limit_reached(self) -> bool:
+        """Whether this cart line can no longer take another unit.
 
-        A zero balance reads ``Agotado``; a line that already holds the
-        whole balance (or exceeds it) reads ``Sin unidades adicionales``
-        rather than a zero, so the Vendor sees that nothing more fits
-        without the quantity being rewritten; otherwise it names the units
-        still addable.
+        UIX-039 replaced the two internal stock figures the cart line used to
+        print ("Existencia" and "Disponible para esta línea") with the compact
+        stepper: the ``+`` control is disabled at the limit. UIX-064 made the
+        limit note name the real ceiling instead of exposing the arithmetic;
+        a zero balance and a line that already holds the whole balance both
+        read as reached.
         """
-        if self.is_out_of_stock:
+        return self.addable == 0
+
+    @property
+    def line_limit_label(self) -> str:
+        """The cart line's warning when it has reached the known stock.
+
+        The Vendor sees the actual ceiling ("Máximo disponible: 58") and the
+        note disappears as soon as the line goes back below it. A zero balance
+        reads "Agotado" rather than naming a ceiling of zero.
+        """
+        if self.balance <= 0:
             return "Agotado"
-        if self.addable == 0:
-            return "Sin unidades adicionales"
-        return f"Disponible para esta línea: {format_units(self.addable)}"
+        return f"Máximo disponible: {format_units(self.balance)}"
 
 
 def vendor_availability(

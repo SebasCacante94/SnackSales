@@ -1,0 +1,29 @@
+{% comment %}
+  A live quantity edit (UIX-063) answers with OOB swaps only, so one response
+  can update the totals, the notices and the other surface without replacing
+  the input the Vendor is typing in.
+
+  - ``live_mode == "line"``: the edit came from the order sheet. The focused
+    cart input stays; the line subtotal/limit, the notices, the catalog row
+    (behind the drawer) and the two summaries are refreshed.
+  - ``live_mode == "cart"``: the edit came from the catalog, or the request
+    had to fall back to a full body. The catalog input stays; the whole
+    ``#cart`` body is swapped out of band so the hidden order stays true.
+{% endcomment %}
+{% if live_mode == "cart" %}
+<div hx-swap-oob="innerHTML:#cart">
+  {% include "sales/partials/cart_body.html" %}
+</div>
+{% else %}
+{% include "sales/partials/cart_recovery_snapshot.html" with oob=True %}
+{% include "sales/partials/cart_warnings.html" with oob=True %}
+{% if live_line %}
+{% include "sales/partials/cart_line_live.html" with line=live_line %}
+{% endif %}
+{% include "sales/partials/price_difference.html" with oob=True %}
+{% endif %}
+{% if catalog_row %}
+  {% include "sales/partials/product_row.html" with row=catalog_row oob=True %}
+{% endif %}
+{% include "sales/partials/cart_bar.html" with oob=True %}
+{% include "sales/partials/cart_sheet_summary.html" with oob=True %}

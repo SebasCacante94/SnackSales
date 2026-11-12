@@ -1,0 +1,7 @@
+{% load money %}
+{# The per-line figure a live quantity edit changes. The limit note is        #}
+{# deliberately client-managed: it is transient (UIX-064), so the server      #}
+{# never re-renders it on a live swap and cannot revive a stale warning.      #}
+<p id="line-subtotal-{{ line.product.pk }}"
+   hx-swap-oob="outerHTML"
+   class="shrink-0 text-base font-bold text-gray-900">{{ line.subtotal|money }}</p>

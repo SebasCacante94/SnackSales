@@ -1,0 +1,10 @@
+{% load money %}
+{# The sheet's own count/total line. It is a separate partial because a cart  #}
+{# mutation swaps it out of band while the sheet stays open; without this the #}
+{# header would keep showing the count and total from the moment it opened    #}
+{# (UIX-039).                                                                 #}
+<p id="cart-sheet-summary"
+   {% if oob %}hx-swap-oob="outerHTML"{% endif %}
+   class="truncate text-xs text-gray-500">
+  {{ summary.item_count }} producto{{ summary.item_count|pluralize }} &middot; {{ summary.total|money }}
+</p>

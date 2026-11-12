@@ -1,0 +1,14 @@
+{% comment %}
+  The response body of every cart mutation. It is swapped into ``#cart``
+  (inside the bottom sheet), carries the fresh bottom bar and, when the
+  mutation named one Product, the fresh catalog row as out-of-band swaps.
+  Keeping the main payload free of the sheet shell is what preserves an open
+  drawer across an edit (UIX-039).
+{% endcomment %}
+{% include "sales/partials/cart_body.html" %}
+{% include "sales/partials/cart_bar.html" with oob=True %}
+{% include "sales/partials/cart_sheet_summary.html" with oob=True %}
+{% if catalog_row %}
+  {% include "sales/partials/product_row.html" with row=catalog_row oob=True %}
+{% endif %}
+{% include "sales/partials/cart_scripts.html" %}

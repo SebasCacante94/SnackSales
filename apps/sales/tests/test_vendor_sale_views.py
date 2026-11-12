@@ -104,6 +104,21 @@ def _product_row(markup: str, product: Product) -> str:
     return markup[start:end]
 
 
+def _full_product_row(markup: str, product: Product) -> str:
+    """Return the whole catalog row, including the note that follows its form.
+
+    ``_product_row`` stops at the first ``</form>`` because most assertions
+    only need the availability/action area. The UIX-064 limit note lives below
+    the form, so it needs the next row boundary (or the fragment end).
+    """
+    start = markup.index(f'id="product-{product.pk}"')
+    next_row = markup.find('<div id="product-', start + 1)
+    next_bar = markup.find('<div id="cart-bar"', start + 1)
+    boundaries = [index for index in (next_row, next_bar) if index != -1]
+    end = min(boundaries) if boundaries else len(markup)
+    return markup[start:end]
+
+
 def _opening_tag_with(markup: str, marker: str) -> str:
     """Return the opening tag carrying ``marker``, attributes included.
 
@@ -916,10 +931,13 @@ class TestVendorAvailability:
         assert "Agotado" not in row
         assert re.search(r"\sdisabled(?=[\s>])", add_button) is None
 
-    def test_cart_line_should_show_the_balance_and_the_units_still_addable(
-        self,
-    ) -> None:
-        """The line distinguishes physical existence from what this line can take."""
+    def test_cart_line_should_omit_the_internal_stock_arithmetic(self) -> None:
+        """UIX-039 removed the two raw stock figures from the order line.
+
+        The physical balance and the units still addable are internal
+        arithmetic; the Vendor gets the compact stepper instead, and the
+        catalog row keeps the one "Disponible" figure that is useful.
+        """
         http, product, _ = _vendor_selling_one_product(stock=12)
 
         content = http.post(
@@ -927,13 +945,16 @@ class TestVendorAvailability:
             {"product": str(product.pk), "quantity": "5"},
         ).content.decode()
 
-        assert "Existencia: 12" in content
-        assert "Disponible para esta línea: 7" in content
+        assert "Existencia:" not in content
+        assert "Disponible para esta línea" not in content
+        note_tag = _opening_tag_with(content, f'id="line-limit-{product.pk}"')
+        assert "hidden" in note_tag
+        assert "Disponible: 12" in _product_row(content, product)
 
     def test_cart_line_when_the_balance_reaches_zero_should_read_agotado(
         self,
     ) -> None:
-        """A consumed balance is re-read as Agotado, never shown as a stale number."""
+        """A consumed balance is re-read and the line warns it is exhausted."""
         http, product, _ = _vendor_selling_one_product(stock=2)
         http.post(
             reverse("sales:add_item"),
@@ -946,29 +967,29 @@ class TestVendorAvailability:
             {"product": str(product.pk), "quantity": "1", "seq": "2"},
         ).content.decode()
 
-        assert "Existencia: 0" in content
         assert "Agotado" in content
+        assert "Máximo disponible: 2" not in content
+        assert "Existencia:" not in content
         assert "Disponible para esta línea" not in content
 
-    def test_both_figures_should_refresh_on_every_server_render(self) -> None:
-        """Adding, retyping and removing all re-read the two numbers server-side."""
+    def test_the_catalog_row_should_refresh_on_every_server_render(self) -> None:
+        """Adding, retyping and removing all send the row back with fresh state."""
         http, product, client_obj = _vendor_selling_one_product(stock=12)
 
         tapped = http.post(
             reverse("sales:add_item"), {"product": str(product.pk), "delta": "1"}
         ).content.decode()
-        assert "Existencia: 12" in tapped
-        assert "Disponible para esta línea: 11" in tapped
+        assert 'hx-swap-oob="outerHTML"' in _product_row(tapped, product)
+        assert "catalogLineQuantity(1, 0, 12)" in tapped
 
         retyped = http.post(
             reverse("sales:add_item"),
             {"product": str(product.pk), "quantity": "9", "seq": "2"},
         ).content.decode()
-        assert "Existencia: 12" in retyped
-        assert "Disponible para esta línea: 3" in retyped
+        assert "catalogLineQuantity(9, 2, 12)" in retyped
 
-        # A second line stays in the cart, so the removal proves the surviving
-        # line is re-read rather than merely disappearing with the whole cart.
+        # A second line stays in the cart, so the removal proves the removed
+        # Product's catalog row is the one re-read, not a whole-list companion.
         survivor = ProductFactory(name="Gaseosa 400ml")
         activate_stock_control(
             survivor, count=8, actor=cast(User, AdministratorFactory())
@@ -982,14 +1003,15 @@ class TestVendorAvailability:
             reverse("sales:remove_item", args=[product.pk]), {"seq": "3"}
         ).content.decode()
 
-        assert "Papas Limón" not in removed
-        assert "Existencia: 8" in removed
-        assert "Disponible para esta línea: 6" in removed
+        assert 'name="quantity" value="9"' not in removed
+        assert "catalogLineQuantity(" not in _product_row(removed, product)
+        assert "Disponible: 12" in _product_row(removed, product)
+        assert "+ Agregar" in _product_row(removed, product)
 
-    def test_cart_line_holding_the_whole_balance_should_say_nothing_more_is_addable(
+    def test_cart_line_at_the_whole_balance_should_disable_the_plus(
         self,
     ) -> None:
-        """At the balance the line reads "Sin unidades adicionales"."""
+        """At the balance the stepper reaches its limit and says so briefly."""
         http, product, _ = _vendor_selling_one_product(stock=12)
 
         content = http.post(
@@ -997,14 +1019,20 @@ class TestVendorAvailability:
             {"product": str(product.pk), "quantity": "12"},
         ).content.decode()
 
-        assert "Existencia: 12" in content
-        assert "Sin unidades adicionales" in content
+        assert "Máximo disponible: 12" in content
+        assert "cartLineQuantity(12, 0, 12)" in content
+        assert "catalogLineQuantity(12, 0, 12)" in content
         assert "Disponible para esta línea" not in content
 
-    def test_cart_line_above_the_balance_should_read_zero_without_rewriting(
+    def test_a_stale_line_above_the_balance_should_still_use_the_real_stock(
         self,
     ) -> None:
-        """A line may exceed the balance; the quantity is never clamped back."""
+        """An inherited overflow never becomes the ceiling of the next edit.
+
+        The direct POST bypasses the browser clamp on purpose: the server still
+        renders the persisted 15, but both components are bounded by the real
+        balance (10), so the next typed value clamps to 10.
+        """
         http, product, _ = _vendor_selling_one_product(stock=10)
 
         content = http.post(
@@ -1012,13 +1040,14 @@ class TestVendorAvailability:
             {"product": str(product.pk), "quantity": "15"},
         ).content.decode()
 
-        assert "Existencia: 10" in content
-        assert "Sin unidades adicionales" in content
-        assert "Disponible para esta línea" not in content
+        assert "Máximo disponible: 10" in content
+        assert "cartLineQuantity(15, 0, 10)" in content
+        assert "catalogLineQuantity(15, 0, 10)" in content
         assert 'name="quantity" value="15"' in content
+        assert "Disponible para esta línea" not in content
 
-    def test_cart_line_when_uncontrolled_should_show_no_figure(self) -> None:
-        """No control means no balance, so neither figure is rendered."""
+    def test_cart_line_when_uncontrolled_should_show_no_limit(self) -> None:
+        """No control means no balance, so no limit note is invented."""
         http, product, _ = _vendor_selling_one_product(stock=None)
 
         content = http.post(
@@ -1028,6 +1057,8 @@ class TestVendorAvailability:
 
         assert "Existencia:" not in content
         assert "Disponible para esta línea" not in content
+        assert "Máximo disponible:" not in content
+        assert "catalogLineQuantity(2, 0, 999)" in content
 
     def test_availability_should_reserve_nothing_for_a_second_cart(self) -> None:
         """The balance stays visible to another Vendor: no hold, no decrement."""
@@ -1083,12 +1114,13 @@ class TestVendorAvailability:
         assert len(large_reads) == 1
 
     def test_the_cart_summary_should_read_the_whole_set_once(self) -> None:
-        """The cart's two figures never cost a query per line.
+        """The stock snapshot never costs a query per line.
 
         The cart summary already resolves prices line by line (a shipped
         pricing concern this ticket does not touch), so the proof is scoped to
         the inventory read: one statement per cart render, whatever the number
-        of cart lines, and never one per Product.
+        of cart lines, and never one per Product. The catalog row UIX-039 sends
+        back with each response reuses the same snapshot, so it adds none.
         """
         http, first, client_obj = _vendor_selling_one_product(stock=5)
         extras = [ProductFactory(name=f"Papas {index}") for index in range(4)]
@@ -1160,7 +1192,7 @@ class TestAddItemAndCart:
 
         content = response.content.decode()
         assert "Papas Limón" in content
-        assert "3 x $ 1.500" in content
+        assert 'name="quantity" value="3"' in content
         assert "$ 4.500" in content
         assert "Confirmar venta" in content
 
@@ -1749,7 +1781,7 @@ class TestHybridQuantityEditing:
 
         assert self._cart_items(client) == {str(product.pk): 1}
         content = response.content.decode()
-        assert "1 x $ 1.500" in content
+        assert 'name="quantity" value="1"' in content
         assert "$ 1.500" in content
 
     def test_when_a_line_is_already_carted_should_a_catalog_tap_add_one_unit_to_it(
@@ -1811,7 +1843,7 @@ class TestHybridQuantityEditing:
         )
 
         assert self._cart_items(client) == {str(product.pk): 999}
-        assert "999 x $ 1.500" in response.content.decode()
+        assert 'name="quantity" value="999"' in response.content.decode()
 
     def test_when_the_quantity_control_submits_should_set_the_line_quantity(
         self,
@@ -1834,7 +1866,7 @@ class TestHybridQuantityEditing:
 
         assert self._cart_items(client) == {str(product.pk): 4}
         content = response.content.decode()
-        assert "4 x $ 1.500" in content
+        assert 'name="quantity" value="4"' in content
         assert "$ 6.000" in content
 
     def test_when_a_rapid_sequence_arrives_should_resolve_to_the_last_quantity(
@@ -1857,8 +1889,8 @@ class TestHybridQuantityEditing:
         assert self._cart_items(client) == {str(product.pk): 4}
         assert response is not None
         content = response.content.decode()
-        assert "4 x $ 1.500" in content
-        assert "3 x $ 1.500" not in content
+        assert 'name="quantity" value="4"' in content
+        assert 'name="quantity" value="3"' not in content
 
     def test_when_an_older_request_arrives_after_a_newer_one_should_keep_the_newer(
         self,
@@ -1881,8 +1913,8 @@ class TestHybridQuantityEditing:
 
         assert self._cart_items(client) == {str(product.pk): 5}
         content = response.content.decode()
-        assert "5 x $ 1.500" in content
-        assert "3 x $ 1.500" not in content
+        assert 'name="quantity" value="5"' in content
+        assert 'name="quantity" value="3"' not in content
 
     def test_when_requests_touch_different_lines_should_sequences_stay_independent(
         self,
@@ -1927,7 +1959,7 @@ class TestHybridQuantityEditing:
         )
 
         assert self._cart_items(client) == {str(product.pk): 6}
-        assert "6 x $ 1.500" in response.content.decode()
+        assert 'name="quantity" value="6"' in response.content.decode()
 
     def test_when_a_line_is_removed_should_a_stale_edit_not_resurrect_it(
         self,
@@ -2097,10 +2129,10 @@ class TestQuantityEditingSurface:
             'x-ref="removeSeq"'
         )
 
-    def test_when_the_catalog_renders_should_a_tap_add_one_unit_without_an_update(
+    def test_when_the_catalog_renders_a_carted_product_should_offer_a_stepper(
         self,
     ) -> None:
-        """The catalog offers a single tap-to-add control, never an Update one."""
+        """The tap-to-add control becomes the in-catalog quantity stepper."""
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
@@ -2109,15 +2141,18 @@ class TestQuantityEditingSurface:
 
         response = client.get(reverse("sales:products"))
 
-        content = response.content.decode()
-        assert 'name="delta" value="1"' in content
-        assert "Actualizar" not in content
-        assert "En carrito" in content
+        row = _product_row(response.content.decode(), product)
+        assert "catalogLineQuantity(1, 1, 999)" in row
+        assert 'name="quantity" value="1"' in row
+        assert 'name="delta" value="1"' not in row
+        assert "Actualizar" not in row
+        assert "En carrito" not in row
+        assert "+ Agregar" not in row
 
-    def test_when_a_product_is_not_carted_should_the_catalog_not_claim_it(
+    def test_when_a_product_is_not_carted_should_the_catalog_keep_the_tap(
         self,
     ) -> None:
-        """The in-cart badge appears only for products already in the cart."""
+        """A Product outside the order still gets the one-tap + Agregar control."""
         client_obj = ClientFactory(price_list=_default_pricelist())
         product = ProductFactory(name="Papas Limón")
         add_pricelist_item(client_obj.price_list, product, 1500)
@@ -2126,4 +2161,429 @@ class TestQuantityEditingSurface:
 
         response = client.get(reverse("sales:products"))
 
-        assert "En carrito" not in response.content.decode()
+        row = _product_row(response.content.decode(), product)
+        assert 'name="delta" value="1"' in row
+        assert "+ Agregar" in row
+        assert "catalogLineQuantity(" not in row
+        assert "En carrito" not in row
+
+
+class TestMobileOrderSheet:
+    """UIX-039: catalog-first layout, persistent bar and bottom-sheet order."""
+
+    def test_the_workspace_should_offer_the_order_bar_and_its_drawer(self) -> None:
+        """The bar announces count and total, and opens the order sheet."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        first = ProductFactory(name="Papas Limón")
+        second = ProductFactory(name="Papas Naturales")
+        add_pricelist_item(client_obj.price_list, first, 1200)
+        add_pricelist_item(client_obj.price_list, second, 500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"), {"product": str(first.pk), "quantity": "2"}
+        )
+        client.post(
+            reverse("sales:add_item"), {"product": str(second.pk), "quantity": "1"}
+        )
+
+        body = page_body(client.get(reverse("sales:create")).content.decode())
+        bar_start = body.index('id="cart-bar"')
+        sheet_start = body.index('id="cart-sheet"')
+        bar = body[bar_start:sheet_start]
+        sheet = body[sheet_start:]
+
+        assert 'aria-label="Ver el pedido: 2 productos, total $ 2.900"' in bar
+        assert "2 productos" in bar
+        assert "$ 2.900" in bar
+        assert "Ver pedido" in bar
+        assert '@click="openCart()"' in bar
+        assert "Confirmar venta" in bar
+        sheet_tag = _opening_tag_with(body, 'id="cart-sheet"')
+        assert 'x-show="open"' in sheet_tag
+        assert 'role="dialog"' in sheet
+        assert 'aria-modal="true"' in sheet
+        assert 'x-trap.inert.noscroll.noautofocus="open"' in sheet
+        assert 'id="cart"' in sheet
+        assert "Venta actual" in sheet
+        assert "Seguir comprando" in sheet
+
+    def test_adding_should_refresh_the_bar_and_catalog_row_out_of_band(self) -> None:
+        """One add updates the bar and the Product's stepper without a reload."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+
+        content = client.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "delta": "1"}
+        ).content.decode()
+
+        bar_tag = _opening_tag_with(content, 'id="cart-bar"')
+        row_tag = _opening_tag_with(content, f'id="product-{product.pk}"')
+        summary_tag = _opening_tag_with(content, 'id="cart-sheet-summary"')
+        assert 'hx-swap-oob="outerHTML"' in bar_tag
+        assert 'hx-swap-oob="outerHTML"' in row_tag
+        assert 'hx-swap-oob="outerHTML"' in summary_tag
+        assert "1 producto" in content
+        assert "catalogLineQuantity(1, 0, 999)" in content
+        assert "Agrega productos a la venta." not in content
+
+    def test_a_cart_line_should_put_name_and_subtotal_before_the_controls(self) -> None:
+        """The line is two compact levels, with no unit-price or stock arithmetic."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1200)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "quantity": "2"}
+        )
+
+        body = page_body(client.get(reverse("sales:create")).content.decode())
+        line_start = body.index("cartLineQuantity(2, 0, 999)")
+        line = body[line_start : body.index("Seguir comprando", line_start)]
+
+        assert "Papas Limón" in line
+        assert line.index("Papas Limón") < line.index("$ 2.400")
+        assert line.index("$ 2.400") < line.index('name="quantity"')
+        assert 'aria-label="Quitar Papas Limón de la venta"' in line
+        assert 'aria-label="Restar una unidad de Papas Limón"' in line
+        assert 'aria-label="Sumar una unidad de Papas Limón"' in line
+        assert "2 x $ 1.200" not in line
+        assert "Existencia:" not in line
+        assert "Disponible para esta línea" not in line
+        assert "Máximo disponible:" not in line
+
+    def test_the_catalog_stepper_should_stop_at_the_known_balance(self) -> None:
+        """At the balance the catalog's + is disabled and the cart says so."""
+        http, product, _ = _vendor_selling_one_product(stock=2)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "seq": "1"},
+        ).content.decode()
+        row = _product_row(content, product)
+        plus_start = row.index('@click="step(1)"')
+        plus = row[
+            row.rindex("<button", 0, plus_start) : row.index("</button>", plus_start)
+        ]
+
+        assert "catalogLineQuantity(2, 1, 2)" in row
+        assert re.search(r"\sdisabled(?=[\s>])", plus) is not None
+        assert "Máximo disponible: 2" in content
+
+
+class TestLiveQuantityEditing:
+    """UIX-063: direct integer input and reactive totals without a full swap."""
+
+    def test_the_catalog_stepper_should_render_an_editable_integer_field(
+        self,
+    ) -> None:
+        """The catalog's central number is an input, not static text."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        )
+
+        row = _product_row(
+            http.get(reverse("sales:products")).content.decode(), product
+        )
+
+        assert '<input type="text" name="quantity" value="1"' in row
+        assert 'inputmode="numeric"' in row
+        assert 'pattern="[0-9]*"' in row
+        assert 'maxlength="3"' in row
+        assert '@input="onInput()"' in row
+        assert '@keydown="onKeydown($event)"' in row
+        assert '@blur="commitNow()"' in row
+        assert 'x-text="qty"' not in row
+
+    def test_the_cart_input_should_be_live_and_integer_only(self) -> None:
+        """The order sheet field debounces, never waits for blur, and blocks dots."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1", "seq": "1"},
+        )
+
+        body = page_body(client.get(reverse("sales:create")).content.decode())
+        line_start = body.index("cartLineQuantity(1, 1, 999)")
+        line = body[line_start : body.index("Seguir comprando", line_start)]
+
+        assert 'hx-swap="none"' in line
+        assert 'name="live" value="1"' in line
+        assert 'name="source" value="cart"' in line
+        assert 'type="text" name="quantity" value="1"' in line
+        assert 'inputmode="numeric"' in line
+        assert 'pattern="[0-9]*"' in line
+        assert 'maxlength="3"' in line
+        assert '@input="onInput()"' in line
+        assert '@keydown="onKeydown($event)"' in line
+        assert '@keydown.enter.prevent="commitNow()"' in line
+        assert '@blur="commitNow()"' in line
+        assert '@change="commit()"' not in line
+
+    def test_a_live_catalog_edit_should_keep_the_catalog_input_in_place(
+        self,
+    ) -> None:
+        """Typing in the catalog refreshes the hidden cart, never its own row."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        )
+
+        response = http.post(
+            reverse("sales:add_item"),
+            {
+                "product": str(product.pk),
+                "quantity": "5",
+                "seq": "2",
+                "live": "1",
+                "source": "catalog",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+
+        content = response.content.decode()
+        assert response.status_code == 200
+        assert 'hx-swap-oob="innerHTML:#cart"' in content
+        assert 'name="quantity" value="5"' in content
+        assert f'id="product-{product.pk}"' not in content
+        assert http.session[SESSION_CART_KEY]["items"][str(product.pk)] == 5
+
+    def test_a_live_cart_edit_should_refresh_totals_without_replacing_the_input(
+        self,
+    ) -> None:
+        """The focused order input survives; only the figures and notices swap."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "1", "seq": "1"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {
+                "product": str(product.pk),
+                "quantity": "3",
+                "seq": "2",
+                "live": "1",
+                "source": "cart",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+
+        content = response.content.decode()
+        assert response.status_code == 200
+        assert 'hx-swap-oob="innerHTML:#cart"' not in content
+        assert 'id="cart"' not in content
+        subtotal_tag = _opening_tag_with(content, f'id="line-subtotal-{product.pk}"')
+        assert 'hx-swap-oob="outerHTML"' in subtotal_tag
+        assert f'id="line-limit-{product.pk}"' not in content
+        assert "$ 4.500" in content
+        assert 'name="quantity" value="3"' in content
+        assert f'id="product-{product.pk}"' in content
+        assert client.session[SESSION_CART_KEY]["items"][str(product.pk)] == 3
+
+    def test_a_live_stale_sequence_should_write_nothing(self) -> None:
+        """A superseded live request returns no fragment and keeps the cart."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "4", "seq": "2"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {
+                "product": str(product.pk),
+                "quantity": "2",
+                "seq": "1",
+                "live": "1",
+                "source": "cart",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert response.content.decode() == ""
+        assert client.session[SESSION_CART_KEY]["items"][str(product.pk)] == 4
+
+    def test_a_live_decimal_quantity_should_be_refused_by_the_server(self) -> None:
+        """The field blocks the dot and the form still rejects a crafted decimal."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "seq": "1"},
+        )
+
+        response = client.post(
+            reverse("sales:add_item"),
+            {
+                "product": str(product.pk),
+                "quantity": "2.5",
+                "seq": "2",
+                "live": "1",
+                "source": "cart",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+
+        content = response.content.decode()
+        assert response.status_code == 200
+        assert 'hx-swap-oob="innerHTML:#cart"' in content
+        assert "número entero" in content
+        assert client.session[SESSION_CART_KEY]["items"][str(product.pk)] == 2
+
+    def test_the_oob_product_row_should_keep_the_card_classes(self) -> None:
+        """The swapped row is the same white card as the initial listing."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "delta": "1"},
+        ).content.decode()
+        row_tag = _opening_tag_with(content, f'id="product-{product.pk}"')
+
+        assert "bg-white" in row_tag
+        assert "rounded-xl" in row_tag
+        assert "border" in row_tag
+        assert "border-gray-200" in row_tag
+        assert "p-3.5" in row_tag
+        assert "shadow-sm" in row_tag
+
+    def test_the_minus_controls_should_have_a_visible_border(self) -> None:
+        """The decrement control is not a faint gray block."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+        content = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "2", "seq": "1"},
+        ).content.decode()
+        cart_minus = _opening_tag_with(content, '@click="step(-1)"')
+        # The same response carries the catalog row's stepper too; both must
+        # be visible, so the assertion is repeated against the row slice.
+        row = _product_row(content, product)
+        row_start = row.index('@click="step(-1)"')
+        row_minus = row[
+            row.rindex("<button", 0, row_start) : row.index("</button>", row_start)
+        ]
+
+        for tag in (cart_minus, row_minus):
+            assert "border border-gray-300" in tag
+            assert "bg-white" in tag
+            assert "text-gray-700" in tag
+
+    def test_ver_pedido_should_read_as_a_primary_action(self) -> None:
+        """The bar's access is blue, medium-weight and carries a chevron."""
+        client_obj = ClientFactory(price_list=_default_pricelist())
+        product = ProductFactory(name="Papas Limón")
+        add_pricelist_item(client_obj.price_list, product, 1200)
+        client = _login_vendor()
+        client.post(reverse("sales:select_client", args=[client_obj.pk]))
+        client.post(
+            reverse("sales:add_item"), {"product": str(product.pk), "quantity": "1"}
+        )
+
+        body = page_body(client.get(reverse("sales:create")).content.decode())
+        bar = body[body.index('id="cart-bar"') : body.index('id="cart-sheet"')]
+
+        assert "Ver pedido" in bar
+        assert "text-blue-600" in bar
+        assert "font-medium" in bar
+        assert "<svg" in bar
+
+
+class TestUnifiedStockCeiling:
+    """BUG-064 / UIX-064: one real stock ceiling, and a note that clears."""
+
+    def test_cart_and_catalog_should_share_the_real_stock_ceiling(self) -> None:
+        """Both surfaces are bounded by 58, never by the typed value."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "5"},
+        )
+
+        body = page_body(http.get(reverse("sales:create")).content.decode())
+        row = _full_product_row(body, product)
+
+        assert "cartLineQuantity(5, 0, 58)" in body
+        assert "catalogLineQuantity(5, 0, 58)" in row
+        assert 'name="quantity" value="5"' in row
+
+    def test_an_inherited_overflow_should_not_become_the_catalog_ceiling(
+        self,
+    ) -> None:
+        """A 158 left in the session still renders a ceiling of 58."""
+        http, product, _ = _vendor_selling_one_product(stock=58)
+        http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "158"},
+        )
+
+        row = _full_product_row(
+            http.get(reverse("sales:products")).content.decode(), product
+        )
+
+        assert "catalogLineQuantity(158, 0, 58)" in row
+        assert "Máximo disponible: 58" in row
+        assert 'name="quantity" value="158"' in row
+
+    def test_the_limit_note_should_be_transient_and_never_revived_by_oob(
+        self,
+    ) -> None:
+        """The note starts hidden, and a live swap never re-renders it.
+
+        Its visibility is the input controller's job (an over-stock attempt
+        shows it, a valid value hides it immediately). Keeping it out of the
+        live OOB response is what prevents a server re-render from reviving a
+        warning the Vendor already corrected.
+        """
+        http, product, _ = _vendor_selling_one_product(stock=12)
+        at_limit = http.post(
+            reverse("sales:add_item"),
+            {"product": str(product.pk), "quantity": "12"},
+        ).content.decode()
+        note_tag = _opening_tag_with(at_limit, f'id="line-limit-{product.pk}"')
+        assert "hidden" in note_tag
+        assert "Máximo disponible: 12" in at_limit
+
+        response = http.post(
+            reverse("sales:add_item"),
+            {
+                "product": str(product.pk),
+                "quantity": "5",
+                "seq": "1",
+                "live": "1",
+                "source": "cart",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+        content = response.content.decode()
+        catalog_row = _full_product_row(content, product)
+        catalog_note_tag = _opening_tag_with(catalog_row, "data-limit-note")
+
+        assert f'id="line-limit-{product.pk}"' not in content
+        assert "hidden" in catalog_note_tag
+        assert "line-subtotal-" + str(product.pk) in content
+        assert "$ 7.500" in content

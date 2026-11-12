@@ -1108,11 +1108,10 @@ treat these as non-negotiable coverage, not aspirational:
     page pays one inventory read - shipped with ticket 10; the operation
     message as the only toast; Vendor availability for controlled products
     only ("Disponible: N", "Agotado" at zero with adding disabled, no figure
-    for an uncontrolled Product), the cart line distinguishing the physical
-    existence from the units still addable to that line on every server
-    render, one read for the whole set, the quantity never clamped, and the
-    confirmation still rejecting a shortfall server-side - shipped with
-    ticket 11; dashboard section ceiling 8 and full GET 13 (the
+    for an uncontrolled Product), the cart line and catalog sharing the real
+    stock ceiling (UIX-064), the transient limit note, one read for the whole
+    set, and the confirmation still rejecting a shortfall server-side -
+    shipped with ticket 11; dashboard section ceiling 8 and full GET 13 (the
     badge shares the section read) pinned by the extended budget test,
     including the non-growth proof and the no-inventory-query proof for a
     viewer without the permission.
@@ -1544,6 +1543,48 @@ floor, and nothing more.
   Home specification: `docs/ui-specs/vendor-home.md`). All custom screens share
   the Application Shell; the sidebar complements the landing pages, it does not
   replace them.
+- **The mobile sale workspace is catalog-first (UIX-039).** `/registrar/` is
+  not a single continuous column of catalog plus order. The catalog owns the
+  scroll; the order lives in a bottom sheet opened from the persistent bar.
+  The bar carries the item count, the running total and the confirm action; the
+  sheet shell (`templates/sales/partials/cart.html`) sits outside the `#cart`
+  swap target, so an edit inside an open sheet never closes it. Each cart
+  mutation swaps only `cart_body.html` and sends the affected catalog row and
+  the bar back as `hx-swap-oob` swaps. A carted catalog row renders the compact
+  `-`/quantity/`+` stepper instead of `+ Agregar`; its `+` stops at the known
+  balance (or 999 when stock is unknown). The cart line is two compact levels
+  (name plus subtotal, then quantity controls plus a trash control) and never
+  prints the internal stock arithmetic. UIX-064 later added the transient
+  "Máximo disponible: N" note and the unified stock clamp; the confirmation
+  remains the authority. Any new sale-flow fragment must keep the bar and
+  catalog row in sync rather than relying on a page reload.
+- **Quantity fields are live and integer-only (UIX-063).** Both the cart line
+  and the carted catalog row use a `type="text"` field with
+  `inputmode="numeric"`, `pattern="[0-9]*"` and `maxlength="3"`; keydown
+  rejects `.` `,` `+` `-` and letters, paste is sanitized, and a 350 ms
+  debounce posts the absolute quantity while the Vendor types. The live form
+  uses `hx-swap="none"`: the server answers with OOB swaps only, never a
+  replacement of the focused input. A cart-sheet edit OOBs the line
+  subtotal/limit note, the notices, the catalog row and both summaries; a
+  catalog edit OOBs the hidden `#cart` body and the summaries and leaves its
+  own row alone. Only an invalid or unavailable submission falls back to a full
+  cart-body swap. Keep the OOB catalog row's card classes identical to the
+  initial row (`bg-white rounded-xl border border-gray-200 shadow-sm p-3.5`),
+  the decrement control visibly bordered, and "Ver pedido" a blue
+  medium-weight action with an up chevron. The focus-preserving split is
+  load-bearing; do not "simplify" it back to a full cart swap on every input.
+- **The quantity ceiling is one real stock value (BUG-064 / UIX-064).** Both
+  the cart line and the catalog row derive their `maxQuantity` from the
+  product's real balance (or 999 when uncontrolled), never from the previous
+  DOM value or the existing over-stock line. An input above the ceiling clamps
+  in the act; `+` is disabled at the ceiling; an inherited over-stock value
+  still renders that real ceiling so the next edit corrects it. An empty field
+  is a legitimate focused state: `onInput` must not restore the previous digit
+  or submit anything; `blur` normalizes empty/zero to 1 and syncs. The limit
+  note carries the real label from `VendorAvailability.line_limit_label`
+  ("Máximo disponible: N", "Agotado" at zero) and is hidden immediately when
+  the value returns to the valid range, including through the live OOB note.
+  The confirmation remains the authority if stock moved after the read.
 - The `Receipt` template needs a `@media print` stylesheet in addition to
   its normal responsive layout, since it must render usably both on screen
   and via browser print (`docs/spec-mvp.md` user story 52).

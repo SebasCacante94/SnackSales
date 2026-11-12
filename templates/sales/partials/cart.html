@@ -1,286 +1,76 @@
-{% load money units %}
-<div class="mb-24">
-  {% if cart_recovery_snapshot %}
-  {# The last server-confirmed state the browser mirrors into localStorage. #}
-  {# It is built from the persisted cart, never from the DOM, so an edit     #}
-  {# whose response never arrived is never presented as recoverable.        #}
-  <div data-sale-cart-recovery-key="{{ cart_recovery_storage_key }}" hidden>
-    {{ cart_recovery_snapshot|json_script:"sale-cart-recovery-snapshot" }}
-  </div>
-  {% endif %}
-  {% if form and form.errors %}
-  <div class="mb-4">
-    {% for field, errors in form.errors.items %}
-      {% for error in errors %}
-        <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700">{{ error }}</div>
-      {% endfor %}
-    {% endfor %}
-  </div>
-  {% endif %}
-  {% if not summary.client.is_active %}
-  {# A restored cart may name a Client deactivated since the copy was saved. #}
-  {# The lines are kept (they are still the work the Vendor did) but the     #}
-  {# confirmation is blocked; changing Client keeps the existing rule of     #}
-  {# clearing the lines.                                                     #}
-  <div role="alert" class="bg-white rounded-lg shadow-sm border border-amber-300 mb-4">
-    <div class="px-4 py-3 bg-amber-50">
-      <h3 class="text-sm font-semibold text-amber-800">El cliente está inactivo</h3>
-      <p class="text-sm text-amber-700 mt-1">
-        No puedes confirmar la venta de este cliente. Cambia de cliente para continuar;
-        al hacerlo se vaciarán las líneas.
-      </p>
-    </div>
-  </div>
-  {% endif %}
-  {% if summary.unavailable %}
-  <div class="bg-white rounded-lg shadow-sm border border-red-200 divide-y divide-red-100 mb-4">
-    <div class="px-4 py-3 bg-red-50">
-      <h3 class="text-sm font-semibold text-red-700">Productos que ya no están disponibles</h3>
-    </div>
-    {% for product in summary.unavailable %}
-    <div class="flex items-center gap-2 px-4 py-3">
-      <div class="flex-1 min-w-0">
-        <p class="font-semibold text-red-900 truncate">{{ product.name }}</p>
-        <p class="text-sm text-red-600">Este producto debe quitarse de la venta</p>
-      </div>
-    </div>
-    {% endfor %}
-    <div class="px-4 py-3 bg-red-50 text-sm text-red-700">
-      Debes quitar estos productos del carrito para confirmar la venta.
-    </div>
-  </div>
-  {% endif %}
-  <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
-    <div class="px-4 py-3">
-      <h3 class="text-sm font-semibold text-gray-700">Venta actual</h3>
-    </div>
-    {% for line in summary.lines %}
-    {# One Alpine scope per line owns the shared edit counter, so both     #}
-    {# the quantity controls and the removal stamp their requests from the  #}
-    {# same monotonic sequence (US 24-28).                                 #}
-    <div class="px-4 py-3 space-y-2"
-         x-data="cartLineQuantity({{ line.quantity }}, {{ line.seq }})">
-      <div class="flex items-start gap-2">
-        <div class="flex-1 min-w-0">
-          <p class="font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
-          <p class="text-sm text-gray-500">{{ line.quantity }} x {{ line.unit_price|money }}</p>
-          {# Two distinct figures, both from the last server read (S10): the  #}
-          {# physical existence and what this very line can still take. An    #}
-          {# uncontrolled Product shows neither, because no balance is known. #}
-          {% if line.availability %}
-          <p class="text-sm text-gray-600">Existencia: {{ line.availability.balance|units }} &middot; {{ line.availability.line_label }}</p>
-          {% endif %}
-          <p class="text-sm text-gray-500">= {{ line.subtotal|money }}</p>
+{% load money %}
+{# The mobile order workspace (UIX-039): the catalog owns the page, the      #}
+{# persistent bar carries the running total, and the order itself lives in a #}
+{# bottom sheet that opens from that bar. The sheet shell is declared once   #}
+{# here, outside the ``#cart`` swap target, so quantity edits made inside it #}
+{# update the lines without closing the drawer.                              #}
+<div x-data="saleCartSheet()"
+     @open-cart-sheet.window="openCart()"
+     @keydown.escape.window="if (open) closeCart()">
+
+  {% include "sales/partials/cart_bar.html" %}
+
+  <div id="cart-sheet"
+       x-show="open"
+       x-cloak
+       class="fixed inset-0 z-[60]">
+    <div x-show="open"
+         x-cloak
+         x-transition:enter="transition-opacity ease-out duration-200"
+         x-transition:enter-start="opacity-0"
+         x-transition:enter-end="opacity-100"
+         x-transition:leave="transition-opacity ease-in duration-150"
+         x-transition:leave-start="opacity-100"
+         x-transition:leave-end="opacity-0"
+         class="fixed inset-0 bg-black/50 backdrop-blur-sm"
+         @click="closeCart()"
+         aria-hidden="true"></div>
+
+    {# x-trap keeps Tab inside the sheet, returns focus to the bar when it  #}
+    {# closes, and stops the catalog behind it from scrolling or being      #}
+    {# announced. The trap belongs on the panel only.                       #}
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="cart-sheet-title"
+         x-show="open"
+         x-cloak
+         x-trap.inert.noscroll.noautofocus="open"
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="translate-y-full"
+         x-transition:enter-end="translate-y-0"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="translate-y-0"
+         x-transition:leave-end="translate-y-full"
+         class="fixed inset-x-0 bottom-0 z-10 mx-auto flex max-h-[85vh] w-full max-w-md flex-col rounded-t-2xl bg-white shadow-xl">
+      <div class="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-gray-300" aria-hidden="true"></div>
+      <header class="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
+        <div class="min-w-0">
+          <h2 id="cart-sheet-title" class="text-base font-semibold text-gray-900">Venta actual</h2>
+          {% include "sales/partials/cart_sheet_summary.html" %}
         </div>
-        {# The cart fragment carries no #main-content: the trigger opts out  #}
-        {# of the shell's inherited select so the response is not filtered.  #}
-        <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
-              hx-target="#cart"
-              hx-swap="innerHTML"
-              hx-select="unset">
-          {% csrf_token %}
-          {# The click stamps the shared counter into this field, so the    #}
-          {# removal outranks every quantity edit already in flight for     #}
-          {# this line and a slower request cannot resurrect it.            #}
-          <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="removeSeq">
-          <button type="submit" @click="stampRemoval"
-                  class="text-sm text-red-600 hover:underline py-2 px-2">Quitar</button>
-        </form>
-      </div>
-      {# -/+ controls plus direct numeric entry, and no per-line Update     #}
-      {# button (US 24-26). Every edit submits the absolute quantity the    #}
-      {# Vendor is asking for, stamped with the line's sequence;            #}
-      {# ``hx-sync="this:replace"`` makes HTMX abort this line's in-flight  #}
-      {# edit when a newer one starts, so the response that lands last is   #}
-      {# always the newest request's.                                       #}
-      <form hx-post="{% url 'sales:add_item' %}"
-            hx-target="#cart"
-            hx-swap="innerHTML"
-            hx-select="unset"
-            hx-sync="this:replace"
-            class="flex items-center justify-end gap-2">
-        {% csrf_token %}
-        <input type="hidden" name="product" value="{{ line.product.pk }}">
-        <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="seq">
-        <button type="button" @click="step(-1)"
-                aria-label="Restar una unidad de {{ line.product.name }}"
-                class="w-11 h-11 shrink-0 text-xl font-semibold text-gray-700 bg-gray-100 rounded-lg active:bg-gray-200">&minus;</button>
-        <input type="number" name="quantity" value="{{ line.quantity }}"
-               min="1" max="999" inputmode="numeric"
-               x-ref="quantity" @change="commit()"
-               aria-label="Cantidad de {{ line.product.name }}"
-               class="w-16 h-11 px-1 text-center border border-gray-300 rounded-lg text-base">
-        <button type="button" @click="step(1)"
-                aria-label="Sumar una unidad de {{ line.product.name }}"
-                class="w-11 h-11 shrink-0 text-xl font-semibold text-white bg-blue-600 rounded-lg active:bg-blue-700">+</button>
-      </form>
-    </div>
-    {% empty %}
-    <p class="px-4 py-6 text-center text-sm text-gray-500">Agrega productos a la venta.</p>
-    {% endfor %}
-  </div>
-
-  {# Shown only while a line's price differs from the one the Vendor last   #}
-  {# saw. It states the change as text (never as colour alone), lists every  #}
-  {# previous -> current pair with the total they now produce, and carries   #}
-  {# the single explicit action that accepts them and registers             #}
-  {# (ticket 06 US 39-47).                                                  #}
-  {% if price_differences %}
-  <div role="status" aria-live="polite"
-       class="bg-amber-50 rounded-lg shadow-sm border border-amber-300 mb-4">
-    <div class="px-4 py-3">
-      <h3 class="text-sm font-semibold text-amber-800">Algunos precios cambiaron</h3>
-      <p class="text-sm text-amber-700 mt-1">
-        Estos productos ya no cuestan lo que viste al armar la venta:
-      </p>
-    </div>
-    <ul class="divide-y divide-amber-200 border-t border-amber-200">
-      {% for difference in price_differences %}
-      <li class="flex items-center justify-between gap-3 px-4 py-3">
-        <span class="text-sm font-medium text-gray-900 truncate">{{ difference.product.name }}</span>
-        <span class="text-sm whitespace-nowrap">
-          <span class="text-gray-500 line-through">{{ difference.previous|money }}</span>
-          <span class="text-gray-400">&rarr;</span>
-          <span class="font-semibold text-amber-800">{{ difference.current|money }}</span>
-        </span>
-      </li>
-      {% endfor %}
-    </ul>
-    <div class="flex items-center justify-between gap-3 px-4 py-3 border-t border-amber-200">
-      <span class="text-sm font-semibold text-amber-800">Total actualizado</span>
-      <span class="text-lg font-bold text-gray-900">{{ summary.total|money }}</span>
-    </div>
-    <div class="px-4 pb-4">
-      {# The acceptance carries no amount at all: the endpoint re-resolves    #}
-      {# every price it registers, so this flag only says "yes, those ones".  #}
-      {# The in-flight guard is the same one the plain confirmation carries   #}
-      {# (US 57): it is a visual courtesy over the idempotency the server     #}
-      {# already guarantees (US 59), and it releases itself if the request    #}
-      {# never ended in a navigation (US 58).                                 #}
-      <form method="post" action="{% url 'sales:confirm' %}"
-            x-data="confirmSubmitGuard()">
-        {% csrf_token %}
-        <input type="hidden" name="accept_prices" value="1">
-        <button type="submit" :disabled="sent"
-                class="w-full bg-amber-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-amber-700 disabled:opacity-50">
-          Registrar con estos precios
+        <button type="button"
+                @click="closeCart()"
+                aria-label="Cerrar pedido"
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 active:bg-gray-200">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+          </svg>
         </button>
-      </form>
-    </div>
-  </div>
-  {% endif %}
+      </header>
 
-  <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4">
-    <div class="max-w-md mx-auto flex items-center justify-between gap-4">
-      <div>
-        <span class="block text-xs uppercase text-gray-500">Total</span>
-        <span class="block text-2xl font-bold text-gray-900">{{ summary.total|money }}</span>
+      <div id="cart" class="flex-1 overflow-y-auto py-3">
+        {% include "sales/partials/cart_body.html" %}
       </div>
-      {# ``blocked`` carries the screen's own rule (no lines, an unavailable #}
-      {# line, or a pending price difference) into the guard's binding: the #}
-      {# endpoint refuses that confirmation either way, and the rule must   #}
-      {# survive the binding instead of being erased by it on init.         #}
-      <form method="post" action="{% url 'sales:confirm' %}"
-            x-data="confirmSubmitGuard({% if not summary.lines or summary.unavailable or price_differences or not summary.client.is_active %}true{% else %}false{% endif %})">
-        {% csrf_token %}
-        <button type="submit" :disabled="sent || blocked"
-                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
-          Confirmar venta
+
+      <footer class="shrink-0 border-t border-gray-200 p-3">
+        <button type="button"
+                @click="closeCart()"
+                class="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm font-semibold text-gray-700 active:bg-gray-100">
+          Seguir comprando
         </button>
-      </form>
+      </footer>
     </div>
   </div>
 </div>
 
-{% comment %}
-  Both Alpine components this fragment declares are defined here, in the
-  fragment that uses them, and not in the page's ``extra_head``: HTMX does
-  not merge the response's ``<head>`` on a boosted navigation (that is the
-  head-support extension, which this shell does not load), so a script
-  declared there never runs when the Vendor reaches this screen from a
-  sidebar link - and neither does it run when only this fragment is swapped
-  back in after a quantity edit. HTMX does evaluate ``<script>`` tags found
-  in swapped content (``htmx.config.allowScriptTags``), so shipping the
-  behavior with the markup is what keeps it defined on every path that can
-  render this cart.
-{% endcomment %}
-<script>
-  // The cart's quantity controls resolve every edit to the *absolute*
-  // number of units the Vendor is asking for, and stamp the request with
-  // the line's sequence. The absolute target makes a superseded request
-  // harmless - a later tap already contains the earlier one - and the
-  // sequence lets the server reject a slower request that arrives after a
-  // newer one, so rapid taps and out-of-order responses always settle on
-  // the last quantity requested. The clamp is the 1..999 rule of BR-022:
-  // an emptied field snaps back instead of sending a surprise, and the
-  // controls do nothing when they are already at a bound.
-  //
-  // Values are written straight to the DOM before submitting, so the
-  // serialized form can never lag behind a batched Alpine update.
-  // The same counter also stamps the line's removal: it is bumped once
-  // more and written to the removal's own field, so a removal always
-  // outranks any edit already in flight for that line and the server
-  // never lets a slower edit resurrect a removed line.
-  function cartLineQuantity(initialQuantity, initialSequence) {
-    var MAX_QUANTITY = 999;
-    return {
-      qty: initialQuantity,
-      seq: initialSequence,
-      send: function (value) {
-        this.qty = Math.min(MAX_QUANTITY, Math.max(1, value));
-        this.seq += 1;
-        this.$refs.quantity.value = String(this.qty);
-        this.$refs.seq.value = String(this.seq);
-        this.$refs.quantity.form.requestSubmit();
-      },
-      step: function (delta) {
-        var next = Math.min(MAX_QUANTITY, Math.max(1, this.qty + delta));
-        if (next !== this.qty) this.send(next);
-      },
-      commit: function () {
-        var typed = parseInt(this.$refs.quantity.value, 10);
-        if (isNaN(typed)) {
-          this.$refs.quantity.value = String(this.qty);
-          return;
-        }
-        this.send(typed);
-      },
-      stampRemoval: function () {
-        this.seq += 1;
-        this.$refs.removeSeq.value = String(this.seq);
-      }
-    };
-  }
-
-  // The confirmation is a plain form POST, so nothing in the markup stops
-  // a second tap while the first request is still travelling. This guard
-  // is UX only (US 57): the duplicate is prevented server-side by the
-  // cart's idempotency key (US 59), which is why swallowing a repeat here
-  // can never lose a sale - the server answers a replay with the very same
-  // Sale anyway. It marks the control as in flight on submit and releases
-  // it again when the page comes back into view or is restored from the
-  // back/forward cache: those are the two signals that the request did not
-  // end in a navigation, and leaving the control dead after that would
-  // trap the Vendor with no way to retry (US 58).
-  //
-  // ``blocked`` carries a screen rule the server already enforces (an empty
-  // cart, an unavailable line, a pending price difference) into the
-  // binding: an Alpine ``:disabled`` initializing to "enabled" would
-  // otherwise erase the ``disabled`` state the server rendered, so the rule
-  // is stated here instead of in the markup.
-  function confirmSubmitGuard(blocked) {
-    return {
-      sent: false,
-      blocked: !!blocked,
-      init: function () {
-        var release = function () {
-          this.sent = false;
-        }.bind(this);
-        document.addEventListener("visibilitychange", function () {
-          if (!document.hidden) release();
-        });
-        window.addEventListener("pageshow", release);
-      }
-    };
-  }
-</script>
+{% include "sales/partials/cart_scripts.html" %}

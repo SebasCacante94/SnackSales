@@ -1,0 +1,97 @@
+{% load money %}
+{# One sellable Product (UIX-034 / UIX-039). The row is its own partial so a  #}
+{# cart mutation can send it back as an out-of-band swap: the catalog's       #}
+{# ``+ Agregar`` becomes a compact stepper once the Product is carted, and    #}
+{# only the server knows the resulting quantity, sequence and stock limit.    #}
+<div id="product-{{ row.product.pk }}"
+     {% if oob %}hx-swap-oob="outerHTML"{% endif %}
+     class="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+  {% if row.product.photo %}
+  <img src="{{ row.product.photo.url }}" alt="{{ row.product.name }}" class="w-16 h-16 object-cover rounded">
+  {% else %}
+  <div class="w-16 h-16 bg-gray-100 rounded flex items-center justify-center text-gray-400 text-xs">
+    sin foto
+  </div>
+  {% endif %}
+  <div class="flex-1 min-w-0">
+    <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
+    <p class="text-sm text-gray-500">{{ row.price|money }}</p>
+    {# Informational only (S10): a controlled Product shows its balance, #}
+    {# zero reads "Agotado", and an uncontrolled one shows no number at   #}
+    {# all because the system does not know its stock. The label and the  #}
+    {# classification live in the inventory presentation layer.          #}
+    {% if row.availability %}
+    <p class="text-xs {% if row.availability.is_out_of_stock %}font-semibold text-red-600{% else %}text-gray-600{% endif %}">{{ row.availability.product_label }}</p>
+    {% endif %}
+  </div>
+  {% if row.in_cart %}
+  {# Already in the order: the single tap control becomes the quantity    #}
+  {# stepper, so the Vendor can keep selling from the catalog without    #}
+  {# hunting the line in another section (UIX-039). The ``+`` stops at   #}
+  {# the known balance; an uncontrolled Product is bounded only by the   #}
+  {# domain ceiling.                                                     #}
+  <div x-data="catalogLineQuantity({{ row.in_cart }}, {{ row.seq }}, {{ row.max_quantity }})"
+       class="flex shrink-0 flex-col items-end gap-1">
+    <form hx-post="{% url 'sales:add_item' %}"
+          hx-target="#cart"
+          hx-swap="none"
+          hx-select="unset"
+          hx-sync="this:replace"
+          class="flex items-center gap-1">
+      {% csrf_token %}
+      <input type="hidden" name="product" value="{{ row.product.pk }}">
+      <input type="hidden" name="live" value="1">
+      <input type="hidden" name="source" value="catalog">
+      <input type="hidden" name="seq" value="{{ row.seq }}" x-ref="seq">
+      <button type="button"
+              @click="step(-1)"
+              :disabled="qty <= 1"
+              {% if row.in_cart <= 1 %}disabled{% endif %}
+              aria-label="Restar una unidad de {{ row.product.name }}"
+              class="h-11 w-11 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed">&minus;</button>
+      <input type="text" name="quantity" value="{{ row.in_cart }}"
+             inputmode="numeric" pattern="[0-9]*" maxlength="3"
+             autocomplete="off"
+             x-ref="quantity"
+             @input="onInput()"
+             @keydown="onKeydown($event)"
+             @keydown.enter.prevent="commitNow()"
+             @blur="commitNow()"
+             aria-label="Cantidad de {{ row.product.name }}"
+             class="h-11 w-12 rounded-lg border border-gray-300 bg-white px-1 text-center text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500">
+      <button type="button"
+              @click="step(1)"
+              :disabled="qty >= limit"
+              {% if row.in_cart >= row.max_quantity %}disabled{% endif %}
+              aria-label="Sumar una unidad de {{ row.product.name }}"
+              class="h-11 w-11 shrink-0 rounded-lg bg-blue-600 text-lg font-semibold text-white active:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">+</button>
+    </form>
+    {% if row.availability %}
+    <p x-ref="limitNote" data-limit-note
+       class="hidden text-[11px] font-medium text-amber-700">
+      {{ row.availability.line_limit_label }}
+    </p>
+    {% endif %}
+  </div>
+  {% else %}
+  {# One tap adds one unit to the line (US 23), so the catalog sends a    #}
+  {# relative ``delta``: increments add up in any arrival order, which    #}
+  {# keeps a tap from ever overwriting a quantity the Vendor already      #}
+  {# typed in the cart. ``queue all`` makes HTMX keep every tap of a      #}
+  {# rapid burst - its default queue keeps only the last one - and the    #}
+  {# row survives a cart update, so a queued tap is never dropped.        #}
+  {# At zero the control is disabled visually only: availability is       #}
+  {# information, and the confirmation remains the authority.             #}
+  <form hx-post="{% url 'sales:add_item' %}"
+        hx-target="#cart"
+        hx-swap="innerHTML"
+        hx-select="unset"
+        hx-sync="this:queue all">
+    {% csrf_token %}
+    <input type="hidden" name="product" value="{{ row.product.pk }}">
+    <input type="hidden" name="delta" value="1">
+    <button type="submit"{% if row.availability.is_out_of_stock %} disabled{% endif %}
+            class="bg-blue-600 text-white px-4 py-3 rounded-lg active:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">+ Agregar</button>
+  </form>
+  {% endif %}
+</div>

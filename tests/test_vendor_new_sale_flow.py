@@ -160,8 +160,10 @@ class TestTheWholeJourney:
             {"product": str(gaseosa.pk), "quantity": "3", "seq": "1"},
             HTTP_HX_REQUEST="true",
         ).content.decode()
-        assert f"2 x {_money(PAPAS_PRICE)}" in cart
-        assert f"3 x {_money(GASEOSA_PRICE)}" in cart
+        assert 'name="quantity" value="2"' in cart
+        assert 'name="quantity" value="3"' in cart
+        assert _money(2 * PAPAS_PRICE) in cart
+        assert _money(3 * GASEOSA_PRICE) in cart
         assert _money(2 * PAPAS_PRICE + 3 * GASEOSA_PRICE) in cart
 
         # The ``-`` control settles the line on the intended quantity.
@@ -170,7 +172,8 @@ class TestTheWholeJourney:
             {"product": str(gaseosa.pk), "quantity": "2", "seq": "2"},
             HTTP_HX_REQUEST="true",
         ).content.decode()
-        assert f"2 x {_money(GASEOSA_PRICE)}" in cart
+        assert 'name="quantity" value="3"' not in cart
+        assert _money(2 * GASEOSA_PRICE) in cart
         total_before = 2 * PAPAS_PRICE + 2 * GASEOSA_PRICE
         assert _money(total_before) in cart
 
@@ -490,9 +493,9 @@ class TestTheJourneyWithControlledStock:
         assert "Disponible: 5" in workspace
         assert "Disponible: 2" in workspace
 
-        # The lines take the whole balance: both read "Sin unidades
-        # adicionales", and the gaseosa line deliberately exceeds the physical
-        # existence - the quantity is never clamped.
+        # The lines take the whole balance: both read the short limit note,
+        # and the gaseosa line deliberately exceeds the physical existence -
+        # the quantity is never clamped.
         http.post(
             reverse("sales:add_item"),
             {"product": str(papas.pk), "quantity": "5"},
@@ -503,9 +506,12 @@ class TestTheJourneyWithControlledStock:
             {"product": str(gaseosa.pk), "quantity": "3", "seq": "2"},
             HTTP_HX_REQUEST="true",
         ).content.decode()
-        assert "Existencia: 5" in cart
-        assert "Existencia: 2" in cart
+        assert "Máximo disponible: 5" in cart
+        assert "Máximo disponible: 2" in cart
+        assert "cartLineQuantity(5, 0, 5)" in cart
+        assert "cartLineQuantity(3, 2, 2)" in cart
         assert 'name="quantity" value="3"' in cart
+        assert "Existencia:" not in cart
 
         # The confirmation is the authority: it registers nothing and names
         # the missing units per product.

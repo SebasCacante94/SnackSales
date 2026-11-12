@@ -1,0 +1,11 @@
+{# The last server-confirmed state the browser mirrors into localStorage. #}
+{# It is built from the persisted cart, never from the DOM, so an edit     #}
+{# whose response never arrived is never presented as recoverable.        #}
+{% if cart_recovery_snapshot %}
+<div id="cart-recovery-snapshot"
+     data-sale-cart-recovery-key="{{ cart_recovery_storage_key }}"
+     {% if oob %}hx-swap-oob="outerHTML"{% endif %}
+     hidden>
+  {{ cart_recovery_snapshot|json_script:"sale-cart-recovery-snapshot" }}
+</div>
+{% endif %}

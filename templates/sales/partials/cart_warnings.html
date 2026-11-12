@@ -1,0 +1,47 @@
+{# The cart's blocking notices, isolated so a live quantity edit can refresh  #}
+{# them without replacing the input the Vendor is typing in (UIX-063).      #}
+<div id="cart-warnings"
+     {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
+  {% if form and form.errors %}
+  <div class="mb-4">
+    {% for field, errors in form.errors.items %}
+      {% for error in errors %}
+        <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700">{{ error }}</div>
+      {% endfor %}
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if not summary.client.is_active %}
+  {# A restored cart may name a Client deactivated since the copy was saved. #}
+  {# The lines are kept (they are still the work the Vendor did) but the     #}
+  {# confirmation is blocked; changing Client keeps the existing rule of     #}
+  {# clearing the lines.                                                     #}
+  <div role="alert" class="bg-white rounded-lg shadow-sm border border-amber-300 mb-4">
+    <div class="px-4 py-3 bg-amber-50">
+      <h3 class="text-sm font-semibold text-amber-800">El cliente está inactivo</h3>
+      <p class="text-sm text-amber-700 mt-1">
+        No puedes confirmar la venta de este cliente. Cambia de cliente para continuar;
+        al hacerlo se vaciarán las líneas.
+      </p>
+    </div>
+  </div>
+  {% endif %}
+  {% if summary.unavailable %}
+  <div class="bg-white rounded-lg shadow-sm border border-red-200 divide-y divide-red-100 mb-4">
+    <div class="px-4 py-3 bg-red-50">
+      <h3 class="text-sm font-semibold text-red-700">Productos que ya no están disponibles</h3>
+    </div>
+    {% for product in summary.unavailable %}
+    <div class="flex items-center gap-2 px-4 py-3">
+      <div class="flex-1 min-w-0">
+        <p class="font-semibold text-red-900 truncate">{{ product.name }}</p>
+        <p class="text-sm text-red-600">Este producto debe quitarse de la venta</p>
+      </div>
+    </div>
+    {% endfor %}
+    <div class="px-4 py-3 bg-red-50 text-sm text-red-700">
+      Debes quitar estos productos del carrito para confirmar la venta.
+    </div>
+  </div>
+  {% endif %}
+</div>

@@ -43,7 +43,8 @@
     {% include "sales/partials/product_list.html" %}
   </div>
 
-  <div id="cart">
-    {% include "sales/partials/cart.html" %}
-  </div>
+  {# The catalog owns the page; the order is a bottom sheet opened from the  #}
+  {# persistent bar, and every cart edit swaps only the sheet's ``#cart``    #}
+  {# body (UIX-039).                                                         #}
+  {% include "sales/partials/cart.html" %}
 </section>

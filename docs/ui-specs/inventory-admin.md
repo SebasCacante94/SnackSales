@@ -687,36 +687,40 @@ the Existencias page header always shows its own freshly computed counters.
   (`templates/sales/partials/product_list.html`): the row that offers "+ Agregar"
   shows, for controlled products, **"Disponible: N"** (integer format). At `0` it
   shows **"Agotado"**, and adding is disabled visually.
-- The availability also rides with the corresponding **cart line summary**
-  (`templates/sales/partials/cart.html`), and there it shows two distinct
-  figures, because the Vendor needs to know both how much exists and how much
-  can still be added to that line:
-  - **Existencia**: the product's physical balance (`StockLevel.quantity`) as
-    read by the server on the last render. This is the same snapshot the product
-    row shows; it is **not** net of the cart.
-  - **Disponible para esta línea**: `max(0, existencia - cantidad ya en el
-    carrito)`, i.e. the units that can still be added to **that** line before it
-    reaches the balance that was read. With 5 units in the line and
-    `Existencia: 12`, it reads `Disponible para esta línea: 7`.
-  - Suggested rendering: `Existencia: 12 · Disponible para esta línea: 7`.
-    When the line already holds the whole balance it reads `Sin unidades
-    adicionales`; when the balance is `0` it reads `Agotado`.
-  - **How it updates:** the cart is fully server-rendered on every mutation -
-    each quantity edit posts the **absolute** quantity to `sales:add_item` and
-    re-renders `#cart` (`hx-target="#cart"`, `hx-swap="innerHTML"`), and removal
-    posts to `sales:remove_item` the same way. The inventory read is repeated in
-    that render, so raising the line quantity lowers `Disponible para esta
-    línea` by the same amount and lowering it raises the figure back, while
-    `Existencia` is refreshed at the same time and can also change because
-    another sale consumed stock in the meantime. There is **no client-side
-    arithmetic, no optimistic decrement and no polling**: the two numbers are
-    always the result of the last server read and the cart quantity the server
-    just persisted.
-  - The cart quantity is **not** silently clamped to availability: the Vendor
-    can keep a line above the balance (the domain bound is still `1..999`),
-    `Disponible para esta línea` renders `0`, and the confirmation rejects the
-    sale and names the shortfall. Silently rewriting the quantity would hide the
-    truth the Vendor has to see.
+- **UIX-039 (2026-11) simplified the cart line.** The order no longer prints the
+  internal stock arithmetic ("Existencia: N · Disponible para esta línea: M").
+  Each line is a compact two-level card:
+  - level 1: Product name on the left and the line subtotal emphasized on the
+    right;
+  - level 2: the `-` / quantity / `+` controls and a discreet trash control
+    ("Quitar <Product>") for removal.
+  - The `+` control is disabled when the line already holds the known balance.
+    UIX-064 later replaced the old permanent "Máximo disponible alcanzado"
+    note with a transient **"Máximo disponible: N"** warning and unified the
+    typed ceiling with the catalog (see the UIX-064 amendment below).
+  - UIX-064 **supersedes** the original typed-overflow allowance: the input
+    clamps to the known balance in the act. If the balance moved between the
+    read and the confirmation, the confirmation still rejects the sale and
+    names the shortfall; the clamp is a UI ceiling, not a reservation.
+- **UIX-039 also turned the catalog row into the quantity surface.** Once a
+  Product is carted, its blue `+ Agregar` control becomes a compact
+  `-` / quantity / `+` stepper in the same row, so the Vendor can keep selling
+  from the catalog without scrolling to the order. The stepper stops at the
+  known balance (or at `999` for an uncontrolled Product), and it uses the
+  same per-line absolute quantity plus sequence contract as the cart controls.
+  The old "✓ En carrito" text is gone: the stepper is the state.
+- **How it updates:** each quantity edit posts the **absolute** quantity to
+  `sales:add_item` and swaps the cart body (`hx-target="#cart"`,
+  `hx-swap="innerHTML"`); removal posts to `sales:remove_item` the same way.
+  The response also carries the affected catalog row as an
+  `hx-swap-oob="outerHTML"` swap and the persistent bottom bar as another OOB
+  swap, so the visible stepper, item count and total are always the last server
+  read. There is **no client-side stock arithmetic, no optimistic decrement and
+  no polling**.
+- The **bottom bar** always shows the item count and running total
+  (`2 productos · Ver pedido`) next to `Confirmar venta`; tapping or swiping it
+  up opens the order sheet. The sheet shell lives outside `#cart`, so editing a
+  quantity inside it never closes the drawer.
 - Uncontrolled products show nothing: there is no number to show and none is
   invented.
 - `products:list` (the Vendor's read-only catalog) shows no availability
@@ -736,16 +740,53 @@ the Existencias page header always shows its own freshly computed counters.
 the whole set, empty set costs none) and returns only Products under active
 control, so an uncontrolled Product is absent rather than mapped to `0`.
 `apps.inventory.presentation.vendor_availability` builds a `VendorAvailability`
-that owns the two figures and their labels, including
+that owns the balance and what the line can still take, including
 `max(0, balance - quantity already in the line)`. The sale flow's
 `_product_rows` and `_cart_for_display` consume the read once per rendered
-surface (never in the validation-only summary), `product_list.html` renders
-"Disponible: N" (or "Agotado" with the tap control disabled at zero),
-`cart.html` renders the two figures ("Existencia: N · Disponible para esta
-línea: M", "Sin unidades adicionales" when the line holds the whole balance,
-"Agotado" at a zero balance), and `VendorConfirmSaleView` surfaces
+surface (never in the validation-only summary), `product_row.html` renders
+"Disponible: N" (or "Agotado" with the tap control disabled at zero) and the
+in-catalog stepper, `cart_body.html` renders the compact line and its transient
+"Máximo disponible: N" note (UIX-064), and `VendorConfirmSaleView` surfaces
 `InsufficientStockError` verbatim so the rejected confirmation names each
 Product's missing units. `products:list` is unchanged.
+
+**UIX-039 amendment (2026-11):** the cart line no longer renders
+`Existencia`/`Disponible para esta línea`, the catalog's `+ Agregar` becomes
+the stepper through the OOB row returned by `sales:add_item`/`remove_item`,
+and the fixed bottom bar carries the count/total and opens the order sheet.
+The server remains the only source of the figures; the sheet shell is
+`templates/sales/partials/cart.html` and the swap body is
+`templates/sales/partials/cart_body.html`.
+
+**UIX-063 / BUG-063 amendment (2026-11):** both the cart line and the carted
+catalog row expose the central quantity as an editable integer field
+(`type="text"`, `inputmode="numeric"`, `pattern="[0-9]*"`, `maxlength="3"`).
+Keydown rejects `.` `,` `+` `-` and letters; pasted text is sanitized; the
+field never rewrites a valid typed value. Both surfaces clamp to the real
+known balance (see the UIX-064 amendment below), and the confirmation still
+names a shortfall if stock moved. A 350 ms debounce posts the absolute
+quantity and the server answers a **live** edit with OOB swaps only, so the
+focused field survives: a sheet edit swaps the line subtotal, the notices, the
+catalog row and both summaries (the transient limit note is client-managed so
+an OOB render cannot revive it); a catalog edit swaps the hidden `#cart` body
+and the summaries and leaves its own row in place. Only an invalid or unavailable submission falls
+back to a full cart-body swap. The OOB catalog row keeps the initial card
+classes (`bg-white rounded-xl border border-gray-200 shadow-sm p-3.5`), the
+`-` control carries `border border-gray-300 bg-white text-gray-700`, and
+"Ver pedido" renders as a blue medium-weight action with an up chevron.
+
+**BUG-064 / UIX-064 amendment (2026-11):** the two surfaces share one real
+stock ceiling, `maxQuantity`, derived from the product balance (or `999` when
+uncontrolled), never from the previous DOM value or an inherited over-stock
+line. A value above the ceiling clamps in the act (158 over stock 58 becomes
+58) and `+` is disabled at it; an already over-stock line still renders the
+real ceiling so its next edit corrects it. The field may stay empty while it
+has focus: no request and no digit restoration on `input`; `blur` normalizes
+empty or zero to 1 and syncs. The note uses
+`VendorAvailability.line_limit_label` ("Máximo disponible: N", "Agotado" at
+zero) and is hidden immediately when the value returns below the ceiling,
+both client-side and through the live OOB note. The confirmation remains the
+stock authority when the balance moved after the read.
 
 ## Count draft (sessionStorage)
 

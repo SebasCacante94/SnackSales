@@ -1,0 +1,108 @@
+{% load money %}
+{# The cart's warnings and lines. This fragment is what every cart mutation #}
+{# swaps into ``#cart``, which lives inside the bottom sheet, so a cart edit  #}
+{# never replaces the sheet itself and the Vendor keeps the drawer open      #}
+{# while stepping quantities (UIX-039 / UIX-063).                            #}
+{% if form and form.errors or summary.unavailable or price_differences or not summary.client.is_active %}
+{# An exceptional state the Vendor must see before confirming: bring the    #}
+{# sheet up from whichever surface caused it, instead of leaving the reason #}
+{# sealed behind the collapsed bar.                                          #}
+<div x-init="$dispatch('open-cart-sheet')" hidden></div>
+{% endif %}
+{% include "sales/partials/cart_recovery_snapshot.html" %}
+{% include "sales/partials/cart_warnings.html" %}
+<div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
+  {% for line in summary.lines %}
+  {# One Alpine scope per line owns the shared edit counter, so both     #}
+  {# the quantity controls and the removal stamp their requests from the  #}
+  {# same monotonic sequence (US 24-28).                                 #}
+  <div class="px-4 py-3"
+       x-data="cartLineQuantity({{ line.quantity }}, {{ line.seq }}, {{ line.step_limit }})">
+    {# UIX-039 / UIX-063: one compact hierarchy per line. Name and subtotal #}
+    {# share the first row; the editable quantity and the discreet removal #}
+    {# icon share the second. The old unit-price and internal-stock        #}
+    {# arithmetic lines are deliberately gone.                             #}
+    <div class="flex items-start justify-between gap-3">
+      <p class="min-w-0 flex-1 font-semibold text-gray-900 truncate">{{ line.product.name }}</p>
+      <p id="line-subtotal-{{ line.product.pk }}"
+         class="shrink-0 text-base font-bold text-gray-900">{{ line.subtotal|money }}</p>
+    </div>
+    <div class="mt-2 flex items-center justify-between gap-3">
+      {# -/+ controls plus direct numeric entry, and no per-line Update     #}
+      {# button (US 24-26). The input is live (UIX-063): typing schedules a #}
+      {# debounced absolute quantity, the response updates only the totals   #}
+      {# and notices, and the input is never replaced under the typing       #}
+      {# finger. ``hx-sync="this:replace"`` makes HTMX abort this line's     #}
+      {# in-flight edit when a newer one starts, so the response that lands #}
+      {# last is always the newest request's.                               #}
+      <form hx-post="{% url 'sales:add_item' %}"
+            hx-target="#cart"
+            hx-swap="none"
+            hx-select="unset"
+            hx-sync="this:replace"
+            class="flex items-center gap-2">
+        {% csrf_token %}
+        <input type="hidden" name="product" value="{{ line.product.pk }}">
+        <input type="hidden" name="live" value="1">
+        <input type="hidden" name="source" value="cart">
+        <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="seq">
+        <button type="button" @click="step(-1)" :disabled="qty <= 1"
+                {% if line.quantity <= 1 %}disabled{% endif %}
+                aria-label="Restar una unidad de {{ line.product.name }}"
+                class="w-11 h-11 shrink-0 rounded-lg border border-gray-300 bg-white text-xl font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed">&minus;</button>
+        <input type="text" name="quantity" value="{{ line.quantity }}"
+               inputmode="numeric" pattern="[0-9]*" maxlength="3"
+               autocomplete="off"
+               x-ref="quantity"
+               @input="onInput()"
+               @keydown="onKeydown($event)"
+               @keydown.enter.prevent="commitNow()"
+               @blur="commitNow()"
+               aria-label="Cantidad de {{ line.product.name }}"
+               class="w-16 h-11 px-1 text-center border border-gray-300 rounded-lg text-base">
+        <button type="button" @click="step(1)" :disabled="qty >= limit"
+                {% if line.availability.line_limit_reached or line.quantity >= 999 %}disabled{% endif %}
+                aria-label="Sumar una unidad de {{ line.product.name }}"
+                class="w-11 h-11 shrink-0 text-xl font-semibold text-white bg-blue-600 rounded-lg active:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">+</button>
+      </form>
+      {# The cart fragment carries no #main-content: the trigger opts out  #}
+      {# of the shell's inherited select so the response is not filtered.  #}
+      <form hx-post="{% url 'sales:remove_item' line.product.pk %}"
+            hx-target="#cart"
+            hx-swap="innerHTML"
+            hx-select="unset">
+        {% csrf_token %}
+        {# The click stamps the shared counter into this field, so the    #}
+        {# removal outranks every quantity edit already in flight for     #}
+        {# this line and a slower request cannot resurrect it.            #}
+        <input type="hidden" name="seq" value="{{ line.seq }}" x-ref="removeSeq">
+        <button type="submit" @click="stampRemoval"
+                aria-label="Quitar {{ line.product.name }} de la venta"
+                title="Quitar"
+                class="flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 active:bg-gray-100 active:text-red-600 hover:text-red-600">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-5 w-5" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+          </svg>
+        </button>
+      </form>
+    </div>
+    {% comment %}
+      UIX-064: the note is transient. It is always server-rendered with its
+      true ceiling text but starts hidden; the input controller shows it only
+      after an attempt to exceed the stock and hides it again as soon as the
+      value is valid. A reload starts a fresh interaction, so no stale note
+      survives it.
+    {% endcomment %}
+    <p id="line-limit-{{ line.product.pk }}"
+       x-ref="limitNote"
+       data-limit-note
+       class="mt-2 hidden text-xs font-medium text-amber-700">
+      {% if line.availability %}{{ line.availability.line_limit_label }}{% endif %}
+    </p>
+  </div>
+  {% empty %}
+  <p class="px-4 py-6 text-center text-sm text-gray-500">Agrega productos a la venta.</p>
+  {% endfor %}
+</div>
+
+{% include "sales/partials/price_difference.html" %}

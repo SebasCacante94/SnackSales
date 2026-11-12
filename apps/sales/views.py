@@ -529,11 +529,16 @@ class _CartLineDisplayView(_CartLineView):
 
     ``availability`` is the balance the inventory read returned together with
     the units still addable to *this* line, or None for a Product not under
-    active control (the screen then shows no number at all). It is never a
-    reservation and never rewrites ``quantity``.
+    active control (the screen then shows no figure at all). ``step_limit``
+    is the highest quantity the input and the ``+`` control may submit: the
+    real balance when it is known (at least 1, so an existing line can always
+    be corrected), or ``MAX_ITEM_QUANTITY`` when it is not. It is never a
+    reservation: the confirmation remains the authority if stock moved since
+    the read.
     """
 
     availability: VendorAvailability | None
+    step_limit: int
 
 
 class _CartSummaryView(TypedDict):
@@ -550,12 +555,16 @@ class _CartDisplaySummaryView(TypedDict):
 
     Rendered by the surfaces that actually draw the cart; the summaries built
     for validation (the confirmation) never pay the inventory read.
+    ``item_count`` is what the persistent bottom bar announces: every Product
+    still in the cart, including one flagged as unavailable, because the bar
+    must not claim a smaller order than the session holds (UIX-039).
     """
 
     client: Client
     lines: list[_CartLineDisplayView]
     total: int
     unavailable: list[Product]
+    item_count: int
 
 
 class _PriceDifferenceView(TypedDict):
@@ -1276,23 +1285,36 @@ def _cart_for_display(summary: _CartSummaryView) -> _CartDisplaySummaryView:
     no figure at all instead of an invented zero.
     """
     balances = available_balances(line["product"] for line in summary["lines"])
-    return {
-        "client": summary["client"],
-        "lines": [
+    lines: list[_CartLineDisplayView] = []
+    for line in summary["lines"]:
+        availability = vendor_availability(
+            balances.get(line["product"].pk), line["quantity"]
+        )
+        # UIX-064 unified the ceiling of both views at the real stock: a
+        # quantity typed above it is clamped to this value, never kept at the
+        # previous (possibly already over-stock) line quantity.
+        step_limit = (
+            min(MAX_ITEM_QUANTITY, max(1, availability.balance))
+            if availability is not None
+            else MAX_ITEM_QUANTITY
+        )
+        lines.append(
             _CartLineDisplayView(
                 product=line["product"],
                 quantity=line["quantity"],
                 unit_price=line["unit_price"],
                 subtotal=line["subtotal"],
                 seq=line["seq"],
-                availability=vendor_availability(
-                    balances.get(line["product"].pk), line["quantity"]
-                ),
+                availability=availability,
+                step_limit=step_limit,
             )
-            for line in summary["lines"]
-        ],
+        )
+    return {
+        "client": summary["client"],
+        "lines": lines,
         "total": summary["total"],
         "unavailable": summary["unavailable"],
+        "item_count": len(lines) + len(summary["unavailable"]),
     }
 
 
@@ -1505,6 +1527,7 @@ def _render_cart(
     summary: _CartSummaryView,
     form: SaleLineForm | None = None,
     status: int = 200,
+    catalog_product: Product | None = None,
 ) -> HttpResponse:
     """Render the cart fragment with its difference block, if any.
 
@@ -1516,11 +1539,126 @@ def _render_cart(
     This is also where the informational stock figures are attached, so the
     inventory read follows the render and a validation summary pays nothing,
     and where the server snapshot the browser mirrors is emitted (ADR 0017).
+
+    ``catalog_product`` names the Product whose catalog row must travel back
+    with the response as an out-of-band swap (UIX-039). The catalog is no
+    longer re-rendered by an add: its ``+ Agregar`` control becomes a compact
+    stepper and only the server knows the resulting quantity, sequence and
+    stock limit. Passing the Product here keeps that row truthful on the
+    ordinary add/remove, while a caller that changed no cart line names none.
     """
     context = _cart_render_context(request, summary)
     if form is not None:
         context["form"] = form
-    return render(request, "sales/partials/cart.html", context, status=status)
+    if catalog_product is not None:
+        context["catalog_row"] = _catalog_row_after_cart_change(
+            request, context["summary"], catalog_product
+        )
+    return render(
+        request,
+        "sales/partials/cart_fragment.html",
+        context,
+        status=status,
+    )
+
+
+def _is_live_cart_edit(request: HttpRequest) -> bool:
+    """Return whether the quantity form asked for an out-of-band update.
+
+    UIX-063 makes the quantity fields live: the form posts with
+    ``hx-swap="none"`` and expects only OOB fragments back, so the browser
+    never replaces the input the Vendor is typing in. The same endpoint keeps
+    its full-fragment contract for the initial add, removal and any caller
+    that does not opt into the live path.
+    """
+    return request.POST.get("live") == "1"
+
+
+def _render_cart_live(
+    request: HttpRequest,
+    summary: _CartSummaryView,
+    *,
+    form: SaleLineForm | None = None,
+    fallback: bool = False,
+    catalog_product: Product | None = None,
+) -> HttpResponse:
+    """Render the out-of-band answer to a live quantity edit (UIX-063).
+
+    The focused input is sacred: an edit made in the order sheet updates only
+    the line subtotal, the limit note, the notices, the catalog row and the two
+    summaries; an edit made in the catalog updates the hidden ``#cart`` body
+    instead and leaves the catalog input alone. ``fallback`` is for the
+    requests that cannot be answered with those small swaps (an invalid form
+    or an unavailable Product) and replaces the whole cart body so the error
+    is visible.
+    """
+    context = _cart_render_context(request, summary)
+    display_summary: _CartDisplaySummaryView = context["summary"]
+    source = request.POST.get("source", "")
+    live_mode = "cart"
+    live_line: _CartLineDisplayView | None = None
+    catalog_row: _ProductRowView | None = None
+    if catalog_product is not None and not fallback and source == "cart":
+        for line in display_summary["lines"]:
+            if line["product"].pk == catalog_product.pk:
+                live_line = line
+                break
+        if live_line is not None:
+            live_mode = "line"
+            catalog_row = _catalog_row_after_cart_change(
+                request, display_summary, catalog_product
+            )
+    elif fallback and catalog_product is not None and source == "cart":
+        # The fallback replaces the cart body, so the catalog row behind the
+        # drawer can be refreshed too without stealing the focused input.
+        catalog_row = _catalog_row_after_cart_change(
+            request, display_summary, catalog_product
+        )
+    context.update(
+        {
+            "form": form,
+            "live_mode": live_mode,
+            "live_line": live_line,
+            "catalog_row": catalog_row,
+        }
+    )
+    return render(request, "sales/partials/cart_live_update.html", context)
+
+
+def _catalog_row_after_cart_change(
+    request: HttpRequest,
+    display_summary: _CartDisplaySummaryView,
+    product: Product,
+) -> _ProductRowView | None:
+    """Return the catalog row that must follow one cart mutation (UIX-039).
+
+    A line still in the cart already carries everything the row needs in the
+    summary the response is about to draw - resolved price, quantity, sequence
+    and the inventory snapshot - so it is reused as-is and the render pays no
+    second inventory read. A removed line is no longer in that summary, so the
+    row is rebuilt from the full listing; a Product that has left the catalog
+    yields no row, and htmx simply finds no target to swap.
+    """
+    for line in display_summary["lines"]:
+        if line["product"].pk == product.pk:
+            availability = line["availability"]
+            return {
+                "product": line["product"],
+                "price": line["unit_price"],
+                "in_cart": line["quantity"],
+                "seq": line["seq"],
+                "availability": availability,
+                "max_quantity": line["step_limit"],
+            }
+    cart = _get_cart(request) or {}
+    for row in _product_rows(
+        display_summary["client"],
+        cart.get("items", {}),
+        cart.get("item_seqs", {}),
+    ):
+        if row["product"].pk == product.pk:
+            return row
+    return None
 
 
 class _ProductRowView(TypedDict):
@@ -1528,43 +1666,71 @@ class _ProductRowView(TypedDict):
 
     ``availability`` is the informational stock figures of a Product under
     active control (S10), or None when the system has no known stock to show.
-    The row renders its label ("Disponible: N", "Agotado" at zero) and
-    disables adding at zero; the classification lives in the presentation
-    layer, never in the template.
+    The row renders its label ("Disponible: N", "Agotado" at zero), disables
+    adding at zero and, once carted, replaces the blue button with a compact
+    ``-``/quantity/``+`` stepper (UIX-039). ``max_quantity`` is the highest
+    quantity that stepper may submit: the real known balance (UIX-064, shared
+    with the cart line) or the domain's ``MAX_ITEM_QUANTITY`` when stock is
+    unknown. The classification lives in the presentation layer, never in the
+    template.
     """
 
     product: Product
     price: int
     in_cart: int | None
+    seq: int
     availability: VendorAvailability | None
+    max_quantity: int
 
 
 def _product_rows(
     client: Client,
     in_cart: dict[str, int] | None = None,
+    item_seqs: dict[str, int] | None = None,
     search: str = "",
 ) -> list[_ProductRowView]:
     """Build display rows (product, resolved price, carted quantity) for a Client.
 
     Delegates availability and price resolution to the pricing service
-    (``listing_for_client``) and joins the session cart's quantities so the
-    template renders each row's state without template-side lookups. The
-    stock figures come from one inventory read for the whole listing (S10),
-    never one per Product: a Product absent from that map is not under
-    active control, so its row shows no availability figure.
+    (``listing_for_client``) and joins the session cart's quantities and edit
+    sequences so the template renders each row's state without template-side
+    lookups. A carted row renders its stepper with the same quantity/sequence
+    contract as the cart line, which is what lets the Vendor keep selling from
+    the catalog (UIX-039).
+
+    The stock figures come from one inventory read for the whole listing
+    (S10), never one per Product: a Product absent from that map is not under
+    active control, so its row shows no availability figure and its stepper is
+    bounded only by ``MAX_ITEM_QUANTITY``.
     """
     cart = in_cart or {}
+    seqs = item_seqs or {}
     listing = listing_for_client(client, search=search)
     balances = available_balances(product for product, _ in listing)
-    return [
-        {
-            "product": product,
-            "price": price,
-            "in_cart": cart.get(str(product.pk)),
-            "availability": vendor_availability(balances.get(product.pk)),
-        }
-        for product, price in listing
-    ]
+    rows: list[_ProductRowView] = []
+    for product, price in listing:
+        raw_quantity = cart.get(str(product.pk), 0)
+        quantity = raw_quantity if isinstance(raw_quantity, int) else 0
+        availability = vendor_availability(balances.get(product.pk), quantity)
+        # The catalog and the order sheet share one stock ceiling (UIX-064):
+        # the real balance, never the previous line quantity. Keeping at least
+        # 1 lets an existing over-stock line still be corrected downward.
+        max_quantity = (
+            min(MAX_ITEM_QUANTITY, max(1, availability.balance))
+            if availability is not None
+            else MAX_ITEM_QUANTITY
+        )
+        rows.append(
+            {
+                "product": product,
+                "price": price,
+                "in_cart": quantity or None,
+                "seq": seqs.get(str(product.pk), 0),
+                "availability": availability,
+                "max_quantity": max_quantity,
+            }
+        )
+    return rows
 
 
 def _select_client_in_cart(request: HttpRequest, client: Client) -> None:
@@ -1739,12 +1905,15 @@ class VendorSaleCreateView(View):
         if summary is None:
             return _client_search_context(request)
         cart = _get_cart(request) or {}
-        items = cart.get("items", {})
         context = _cart_render_context(request, summary)
         context.update(
             {
                 "product_form": ProductSearchForm(),
-                "products": _product_rows(summary["client"], items),
+                "products": _product_rows(
+                    summary["client"],
+                    cart.get("items", {}),
+                    cart.get("item_seqs", {}),
+                ),
             }
         )
         return context
@@ -1882,12 +2051,15 @@ class VendorSelectClientView(View):
         """Build the shared workspace context."""
         assert summary is not None
         cart = _get_cart(request) or {}
-        items = cart.get("items", {})
         context = _cart_render_context(request, summary)
         context.update(
             {
                 "product_form": ProductSearchForm(),
-                "products": _product_rows(summary["client"], items),
+                "products": _product_rows(
+                    summary["client"],
+                    cart.get("items", {}),
+                    cart.get("item_seqs", {}),
+                ),
             }
         )
         return context
@@ -1923,11 +2095,17 @@ class VendorProductListView(View):
         if form.is_valid():
             query = form.cleaned_data["search"]
         cart = _get_cart(request) or {}
-        items = cart.get("items", {})
         return render(
             request,
             "sales/partials/product_list.html",
-            {"products": _product_rows(client, items, search=query)},
+            {
+                "products": _product_rows(
+                    client,
+                    cart.get("items", {}),
+                    cart.get("item_seqs", {}),
+                    search=query,
+                )
+            },
         )
 
 
@@ -1976,8 +2154,18 @@ class VendorAddItemView(View):
         summary = _cart_summary(request)
         if summary is None:
             raise Http404("No hay cliente seleccionado para la venta.")
+        live = _is_live_cart_edit(request)
         form = SaleLineForm(request.POST)
         if not form.is_valid():
+            if live:
+                # The live contract is "only OOB swaps", so an error has to
+                # replace the cart body explicitly to stay visible.
+                return _render_cart_live(
+                    request,
+                    summary,
+                    form=form,
+                    fallback=True,
+                )
             status = 400 if not _is_htmx(request) else 200
             return _render_cart(request, summary, form=form, status=status)
         product = get_object_or_404(Product, pk=form.cleaned_data["product"])
@@ -1986,15 +2174,25 @@ class VendorAddItemView(View):
         if seq is not None and seq <= _stored_line_seq(cart, product.pk):
             # A slower request that reached the server after a newer one for
             # the same line: the newer quantity already won, so this one must
-            # write nothing. Rendering the current cart keeps what the Vendor
-            # sees consistent with what the session holds.
-            return _render_cart(request, summary)
+            # write nothing. A live caller is already showing the newer value
+            # under the cursor, so its answer is empty; the full-fragment path
+            # renders the current cart and the catalog row.
+            if live:
+                return HttpResponse("")
+            return _render_cart(request, summary, catalog_product=product)
         if not is_product_available_for_client(summary["client"], product):
             messages.error(
                 request,
                 "Este producto no está disponible para el cliente seleccionado.",
             )
-            return _render_cart(request, summary)
+            if live:
+                return _render_cart_live(
+                    request,
+                    summary,
+                    fallback=True,
+                    catalog_product=product,
+                )
+            return _render_cart(request, summary, catalog_product=product)
         items = dict(cart.get("items", {}))
         delta = form.cleaned_data["delta"]
         if delta is not None:
@@ -2016,7 +2214,13 @@ class VendorAddItemView(View):
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None
-        return _render_cart(request, summary)
+        if live:
+            return _render_cart_live(
+                request,
+                summary,
+                catalog_product=product,
+            )
+        return _render_cart(request, summary, catalog_product=product)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
@@ -2053,7 +2257,8 @@ class VendorRemoveItemView(View):
         _set_cart(request, cart)
         summary = _cart_summary(request)
         assert summary is not None
-        return _render_cart(request, summary)
+        product = Product.objects.filter(pk=pk).first()
+        return _render_cart(request, summary, catalog_product=product)
 
 
 @method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
