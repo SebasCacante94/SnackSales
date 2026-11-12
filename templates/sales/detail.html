@@ -197,6 +197,7 @@ response away and land the Vendor on a blank page.
         opens is where the reason is chosen, not this trigger.
       {% endcomment %}
       <a href="{% url 'sales:cancel' sale.pk %}"
+         hx-boost="false"
          data-confirm-open
          data-confirm-title="Anular venta"
          data-confirm-entity="Venta {{ sale.receipt.number }}"

@@ -3,10 +3,10 @@
 The Vendor Home is the non-Administrator branch of `/panel/`. Tickets 02 and 03
 pinned its layout, navigation and day summary in isolation; this module renders
 the complete screen and crosses the boundaries that only exist once the pieces
-meet: the three cards together, the blocking confirmation attempt that must win
-over both the render and the summary read, the server cart that must stay off
-Inicio, the Administrator branch that must not inherit any of it, and the
-accessibility contract of the cards.
+meet: the three base cards together, the blocking confirmation attempt that must
+win over both the render and the summary read, the server cart that becomes the
+contextual "Venta en curso" card, the Administrator branch that must not inherit
+any of it, and the accessibility contract of the base cards.
 
 The focused modules keep owning their seams: the figures and the date/status
 matrix stay in ``test_vendor_home_summary.py`` and ``test_vendor_day_summary.py``,
@@ -153,10 +153,10 @@ class TestBlockingAttemptPrecedesTheHome:
         assert _home_card_anchors(body)
 
 
-class TestCartAndLocalCopyStayOffHome:
-    """Inicio is neither a second cart nor a second recovery surface."""
+class TestActiveCartCardOnHome:
+    """The server cart becomes the contextual card, never a second cart."""
 
-    def test_vendor_home_when_server_cart_is_in_progress_should_not_render_or_clear_it(
+    def test_vendor_home_when_server_cart_is_in_progress_should_render_the_card(
         self,
     ) -> None:
         setup = arm_sale_cart()
@@ -167,15 +167,17 @@ class TestCartAndLocalCopyStayOffHome:
         assert response.status_code == 200
         body = screen_markup(response)
         assert 'data-home-action="sales:create"' in body
-        assert setup.business_name not in body
+        assert "data-home-active-cart" in body
+        assert "Venta en curso" in body
+        assert setup.business_name in body
         assert setup.product.name not in body
         for forbidden in (
-            "Venta en curso",
             "Restaurar venta",
             "Copia local",
             "localStorage",
         ):
             assert forbidden not in body
+        # Reading Inicio is not a cart touch: the draft survives unchanged.
         assert setup.session[SESSION_CART_KEY] == cart_before
 
 
@@ -194,7 +196,7 @@ class TestAdministratorKeepsItsDashboard:
         assert response.status_code == 200
         assert ADMIN_DASHBOARD_MARKER in body
         assert "Hola, " not in body
-        for marker in HOME_CARD_MARKERS:
+        for marker in (*HOME_CARD_MARKERS, "data-home-active-cart"):
             assert marker not in body
         assert 'data-nav-name="sales:my_sales"' not in html
         assert "Inicio" not in anchor_with_nav_name(html, "accounts:dashboard")

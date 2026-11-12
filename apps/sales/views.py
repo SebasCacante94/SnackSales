@@ -56,6 +56,16 @@ from apps.pricing.services import (
 )
 from apps.products.models import Product
 from apps.sales.access import can_view_sale, sale_action_decision
+from apps.sales.cart import (
+    FOREIGN_CART_MESSAGE,
+    SESSION_CART_KEY,
+    cart_has_items,
+    clear_cart,
+    mark_recovery_copy_for_clearing,
+    read_cart,
+    read_owned_cart,
+    take_recovery_copy_clear,
+)
 from apps.sales.cart_recovery import (
     ACCEPTED_PRICES_KEY,
     CART_CLIENT_KEY,
@@ -69,8 +79,6 @@ from apps.sales.cart_recovery import (
     SALE_CART_RECOVERY_SCHEMA_VERSION,
     CartRecoveryError,
     RecoveryCopyExpiredError,
-    cart_is_stale,
-    parse_cart_saved_at,
     parse_recovery_copy,
     recovery_snapshot,
     recovery_storage_key,
@@ -205,8 +213,6 @@ SALES_RECOVERY_PERMISSION: list[ViewDecorator] = [
     require_any_catalog_permission("sales.create", "sales.view_own", "sales.view_all"),
 ]
 
-SESSION_CART_KEY = "sale_cart"
-
 #: Session slot holding the last modification rejected for a stale version
 #: (ticket 10). It is form state, not a draft Sale: at most one attempt exists
 #: per session and a new conflict replaces the previous one. The value is
@@ -241,24 +247,11 @@ MODIFICATION_CONFLICT_MISSING_PRODUCT_MESSAGE = (
     "intento no se puede reaplicar."
 )
 
-#: Session flag marking the local recovery copy as spent. Clearing the server
-#: cart and clearing the browser mirror are different writes: the server can
-#: only set this flag before the redirect, and the next create page turns it
-#: into the markup the shell's script reads. It is consumed on that render so
-#: a later visit cannot clear a newer copy.
-SESSION_CLEAR_RECOVERY_KEY = "sale_cart_recovery_clear"
-
-# The cart's field names shared with the local recovery copy - the owner stamp
-# (US 61-63), the accepted-price reference and the presented-price snapshot
-# (ticket 06 US 39-47) - live in ``apps.sales.cart_recovery`` so the server
-# cart and the ``localStorage`` mirror cannot drift apart.
-
-#: What the Vendor is told when the session cart belongs to another User.
-#: Deliberately about the cart alone: the other User's client, products and
-#: amounts must not be echoed back, and neither must the other User's name.
-FOREIGN_CART_MESSAGE = (
-    "Este carrito de venta no es tuyo y se descartó. Inicia una nueva venta."
-)
+# The cart's session slot, its accessors and the "copy is spent" flag live in
+# ``apps.sales.cart``. The field names shared with the local recovery copy - the
+# owner stamp (US 61-63), the accepted-price reference and the presented-price
+# snapshot (ticket 06 US 39-47) - live in ``apps.sales.cart_recovery``, so the
+# server cart and the ``localStorage`` mirror cannot drift apart.
 
 #: The POST field carrying the Vendor's explicit acceptance of the prices the
 #: difference block showed. Its presence means "register with those"; it is a
@@ -326,6 +319,16 @@ CONFIRMATION_BLOCK_MESSAGE = (
 CONFIRMATION_ACKNOWLEDGED_MESSAGE = (
     "Comprobante reconocido. Ya puedes iniciar una nueva venta."
 )
+
+#: What the Vendor is told after discarding the Home's in-progress cart. The
+#: sentence confirms the draft is gone without implying a registered Sale was
+#: touched.
+ACTIVE_CART_DISCARDED_MESSAGE = "Venta en curso descartada."
+
+#: What a direct POST to the discard endpoint says when there was no live
+#: draft to clear. The Home only renders the action when the cart exists, so
+#: this answers a stale tab or a manual request without inventing work.
+NO_ACTIVE_CART_MESSAGE = "No hay una venta en curso para descartar."
 
 #: What the Vendor is told when the explicit restore succeeds. It states the
 #: two conditions the server will re-check rather than promising the copied
@@ -582,52 +585,15 @@ class _PriceDifferenceView(TypedDict):
 
 
 def _get_cart(request: HttpRequest) -> dict[str, Any] | None:
-    """Return the in-progress sale cart from the session, or None.
+    """Return the live in-progress Sale Cart from the session, or None.
 
-    Every agent-facing view reads/writes the cart through this accessor so
-    the shape is defined in one place. The cart is
-    ``{"client_id": str, "owner_id": str, "items": {product_id_str: quantity_int},
-    "item_seqs": {product_id_str: sequence_int}, "idempotency_key": str,
-    "accepted_prices": {product_id_str: price_int}, "presented_prices":
-    {product_id_str: price_int}, "cart_saved_at": iso_timestamp}``.
-    ``item_seqs`` is the presentation-level guard that lets an out-of-order
-    quantity request be recognized (see ``VendorAddItemView``), and
-    ``owner_id`` records who created the cart (see ``_drop_foreign_cart``).
-    ``accepted_prices`` is the accepted-price reference of ticket 06 and
-    ``presented_prices`` the snapshot of the last difference block (see
-    ``_sync_price_reference``); both are cleared whenever the Client changes.
-
-    The cart carries its own 12-hour lifetime (ADR 0017), independent of the
-    Django session's configured 14-day duration: a cart read past its
-    ``cart_saved_at`` window is discarded here, so no surface can act on
-    stale work. A cart whose timestamp is missing or unreadable cannot prove
-    its age, so it is discarded too rather than granted a fresh window.
-
-    Returns None when no cart exists yet in the session, or when the one it
-    held has expired.
+    The accessor is the shared ``apps.sales.cart.read_cart``: every
+    agent-facing view reads through it, so the shape, the 12-hour lifetime
+    (ADR 0017) and the expiry discard have one definition. A cart whose
+    timestamp is missing or unreadable cannot prove its age, so it is
+    discarded too rather than granted a fresh window.
     """
-    cart = request.session.get(SESSION_CART_KEY)
-    if not isinstance(cart, dict) or not cart:
-        return None
-    if _cart_expired(cart):
-        request.session.pop(SESSION_CART_KEY, None)
-        request.session.modified = True
-        return None
-    return cart
-
-
-def _cart_expired(cart: object) -> bool:
-    """Return whether a persisted cart cannot prove it is still within 12h.
-
-    The one predicate shared by every read: a non-cart is not classified here
-    (the callers already distinguish "nothing there"), while a cart whose
-    save instant is missing, unparseable or past the window is expired. That
-    keeps the ownership check from mistaking aging-out for a foreign cart.
-    """
-    if not isinstance(cart, dict) or not cart:
-        return False
-    saved_at = parse_cart_saved_at(cart.get(CART_SAVED_AT_KEY))
-    return saved_at is None or cart_is_stale(saved_at)
+    return read_cart(request.session)
 
 
 def _stored_line_seq(cart: dict[str, Any], product_pk: Any) -> int:
@@ -700,32 +666,18 @@ def _set_cart(request: HttpRequest, cart: dict[str, Any]) -> None:
 
 
 def _clear_cart(request: HttpRequest) -> None:
-    """Remove the in-progress sale cart from the session.
-
-    This also retires the cart's ``idempotency_key``: the next cart gets a
-    fresh one, so a replayed confirmation for the finished cart can never
-    resurrect it as a second Sale.
-    """
-    request.session.pop(SESSION_CART_KEY, None)
-    request.session.modified = True
+    """Remove the in-progress cart from the session, retiring its key."""
+    clear_cart(request.session)
 
 
 def _mark_recovery_copy_for_clearing(request: HttpRequest) -> None:
-    """Mark the browser's recovery copy as spent by a deliberate reset.
-
-    The server cannot remove a ``localStorage`` entry; it can only state the
-    decision and let the next rendered page carry it. Used where the server
-    cart is discarded on purpose - changing Client, starting a new Sale, and
-    a confirmation the Client's deactivation blocked - so the mirror is not
-    offered back as if that work were still current (ADR 0017).
-    """
-    request.session[SESSION_CLEAR_RECOVERY_KEY] = True
-    request.session.modified = True
+    """Mark the browser's recovery copy as spent by a deliberate reset."""
+    mark_recovery_copy_for_clearing(request.session)
 
 
 def _take_recovery_copy_clear(request: HttpRequest) -> bool:
     """Consume the "copy is spent" flag, returning whether this page carries it."""
-    return bool(request.session.pop(SESSION_CLEAR_RECOVERY_KEY, False))
+    return take_recovery_copy_clear(request.session)
 
 
 def _load_modification_conflict(
@@ -1142,31 +1094,16 @@ def _recovery_sale(request: HttpRequest) -> Sale | None:
 def _drop_foreign_cart(request: HttpRequest) -> bool:
     """Discard the session cart when it was created by a different User.
 
-    The cart is anonymous session state that a shared or otherwise disturbed
-    session could hand to somebody who did not build it, so every view that
-    reads, modifies or confirms the cart calls this before acting
-    (US 61-63). A cart whose recorded owner is not the signed-in User is
-    dropped before it can be modified or registered; a cart that records no
-    owner at all - one persisted before ownership existed, or tampered with
-    - fails the same check, because an unverifiable cart cannot be claimed.
-    Whatever sits in the cart slot without being a cart at all is cleared
-    for the same reason: there is no owner to verify, so it can only be
-    dropped. A truthy remainder (a tampered or decayed structure) is
-    reported like a foreign cart, because it is just as unclaimable; an
-    empty one leaves quietly, since there was never a sale in progress to
-    explain the loss of.
+    The ownership, expiry and unusable-slot rules live in
+    ``apps.sales.cart.read_owned_cart`` so the sale flow and the Vendor Home
+    cannot drift. This wrapper only adapts the request to that read.
 
     Nothing about the other User is reported back: the caller learns only
     that a foreign cart was found and dropped, so the answer can be given
     without echoing the other User's client, products or amounts. The
-    session architecture and the idempotency key are untouched - the key
-    leaves with the dropped cart, exactly as it does on any other reset.
-
-    An expired cart is dropped silently before the ownership question is
-    asked: aging out is not a foreign cart, and reporting it as one would
-    accuse the session of something it simply outlived. The expiry check
-    mirrors ``_get_cart`` so the read that discards the cart does not make
-    this helper misclassify it.
+    idempotency key leaves with the dropped cart, exactly as it does on any
+    other reset. An expired cart is dropped silently before the ownership
+    question is asked.
 
     Returns:
         True when a foreign or unusable cart was found and discarded, so the
@@ -1174,24 +1111,36 @@ def _drop_foreign_cart(request: HttpRequest) -> bool:
         own; False when the slot is empty, holds only an empty remainder,
         holds an expired cart, or holds the caller's own cart.
     """
-    raw_cart = request.session.get(SESSION_CART_KEY)
-    if raw_cart is None:
-        # Nothing in the slot: there is no cart to protect.
-        return False
-    if _cart_expired(raw_cart):
-        _clear_cart(request)
-        return False
+    result = read_owned_cart(request.session, actor_id=cast(User, request.user).pk)
+    return result.foreign_dropped
+
+
+CART_REPLACEMENT_CONFIRM_FIELD = "confirm"
+
+#: The POST must carry the dialog's hidden acknowledgement whenever it would
+#: replace a cart with assembled lines. This is the server-side half of the
+#: guard: a stale or crafted request cannot silently discard a draft.
+CART_REPLACEMENT_UNCONFIRMED_MESSAGE = (
+    "Confirma desde el diálogo que quieres descartar la venta en curso."
+)
+
+
+def _cart_replacement_confirmation_error(
+    request: HttpRequest,
+) -> HttpResponse | None:
+    """Return a 400 when a cart with lines is being replaced without consent.
+
+    Empty carts (including a Client selected with no lines) keep their direct
+    path: there is no assembled work to protect. The endpoints remain POST-only
+    either way; this guard only makes the destructive transition require the
+    confirmation field the shared dialog adds.
+    """
     cart = _get_cart(request)
-    if cart is None:
-        # Not a cart at all, so there is no owner to verify: clear it, and
-        # only announce the drop when something was actually sitting there.
-        _clear_cart(request)
-        return bool(raw_cart)
-    owner = cart.get(CART_OWNER_KEY)
-    if isinstance(owner, str) and owner == str(cast(User, request.user).pk):
-        return False
-    _clear_cart(request)
-    return True
+    if cart is None or not cart_has_items(cart):
+        return None
+    if request.POST.get(CART_REPLACEMENT_CONFIRM_FIELD) == "1":
+        return None
+    return HttpResponseBadRequest(CART_REPLACEMENT_UNCONFIRMED_MESSAGE)
 
 
 def _foreign_cart_response(request: HttpRequest) -> HttpResponse:
@@ -1519,6 +1468,10 @@ def _cart_render_context(
         "price_differences": differences,
         "cart_recovery_snapshot": _cart_recovery_snapshot(request),
         "cart_recovery_storage_key": _cart_recovery_storage_key(request),
+        # Every cart surface has a selected Client and an owned live cart.
+        # The item flag drives the OOB sidebar badge and the Change guard.
+        "active_sale_cart": True,
+        "active_sale_cart_has_items": bool(summary["lines"] or summary["unavailable"]),
     }
 
 
@@ -1844,6 +1797,10 @@ def _client_search_context(request: HttpRequest) -> dict[str, Any]:
         "client_search_form": ClientSearchForm(),
         "recent_clients": recent_clients,
         "clients": clients,
+        # A no-client step has no live cart to signal: the sidebar badge is
+        # off and any cart-fragment OOB badge must say so (UIX-067).
+        "active_sale_cart": False,
+        "active_sale_cart_has_items": False,
         "cart_recovery": {
             "storage_key": recovery_storage_key(user.pk),
             "owner_id": str(user.pk),
@@ -2038,10 +1995,12 @@ class VendorSelectClientView(View):
         _select_client_in_cart(request, client)
         if _is_htmx(request):
             summary = _cart_summary(request)
+            context = self._context(request, summary)
+            context["sidebar_cart_oob"] = True
             return render(
                 request,
                 "sales/partials/sale_workspace.html",
-                self._context(request, summary),
+                context,
             )
         return redirect("sales:create")
 
@@ -2282,10 +2241,14 @@ class VendorChangeClientView(View):
         blocked = _blocked_by_confirmation(request)
         if blocked is not None:
             return blocked
+        unconfirmed = _cart_replacement_confirmation_error(request)
+        if unconfirmed is not None:
+            return unconfirmed
         _clear_cart(request)
         if _is_htmx(request):
             context = _client_search_context(request)
             context["cart_recovery_clear"] = True
+            context["sidebar_cart_oob"] = True
             return render(
                 request,
                 "sales/partials/client_search.html",
@@ -2755,13 +2718,13 @@ class VendorStartNewSaleView(View):
         presented attempt is acknowledged here, and only then do the
         reference and the cart go.
 
-        Then the reference goes, and the cart is a different matter - it is
-        shared session state, so it is dropped under the same ownership rule
-        every cart-modifying endpoint follows (US 61-63): a cart that is not
-        this User's is invalidated and explained instead of vanishing
-        silently. Both writes land in this one response's session save, so
-        the slot the Vendor returns to is empty whichever branch produced the
-        answer.
+        Then the cart's ownership and confirmation gates are applied before
+        anything is retired: a foreign cart is explained, and a cart with lines
+        requires the hidden acknowledgement the shared dialog adds. Only then
+        does the reference go and the cart clear, under the same ownership rule
+        every cart-modifying endpoint follows (US 61-63). Both writes land in
+        this one response's session save, so the slot the Vendor returns to is
+        empty whichever branch produced the answer.
 
         The foreign-cart explanation is queued as a message on the redirect
         rather than handed back through ``_foreign_cart_response``'s partial,
@@ -2796,13 +2759,53 @@ class VendorStartNewSaleView(View):
             if remaining is not None:
                 return _confirmation_block_response(request, remaining)
             messages.success(request, CONFIRMATION_ACKNOWLEDGED_MESSAGE)
-        _forget_last_confirmed_sale(request)
         if _drop_foreign_cart(request):
             messages.error(request, FOREIGN_CART_MESSAGE)
             return redirect("sales:create")
+        unconfirmed = _cart_replacement_confirmation_error(request)
+        if unconfirmed is not None:
+            return unconfirmed
+        _forget_last_confirmed_sale(request)
         _clear_cart(request)
         _mark_recovery_copy_for_clearing(request)
         return redirect("sales:create")
+
+
+@method_decorator(SALES_CREATE_PERMISSION, name="dispatch")
+class VendorDiscardCartView(View):
+    """Discard the in-progress cart from the Vendor Home (UIX-041).
+
+    The Home's "Venta en curso" card offers a discreet Descartar action behind
+    the shared confirmation dialog. This endpoint is where that decision lands:
+    it retires the server cart under the same ownership and expiry rules as
+    every other cart touch, marks the local recovery copy as spent, and returns
+    to Inicio with a confirmation. It never touches a registered Sale or the
+    last-confirmed-receipt reference - discarding a draft is not starting a new
+    sale, so the existing idempotency and recovery contracts stay untouched.
+
+    A blocking confirmation attempt wins before anything is cleared: while the
+    result is unknown, the Vendor must resolve it instead of pretending the
+    draft is the only outstanding work. POST-only; a direct GET is a 405.
+    """
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        """Clear the caller's draft and return to the Vendor Home."""
+        blocked = _blocked_by_confirmation(request)
+        if blocked is not None:
+            return blocked
+        if _drop_foreign_cart(request):
+            messages.error(request, FOREIGN_CART_MESSAGE)
+            return redirect("accounts:dashboard")
+        unconfirmed = _cart_replacement_confirmation_error(request)
+        if unconfirmed is not None:
+            return unconfirmed
+        if _get_cart(request) is None:
+            messages.info(request, NO_ACTIVE_CART_MESSAGE)
+            return redirect("accounts:dashboard")
+        _clear_cart(request)
+        _mark_recovery_copy_for_clearing(request)
+        messages.success(request, ACTIVE_CART_DISCARDED_MESSAGE)
+        return redirect("accounts:dashboard")
 
 
 @method_decorator(SALES_RECOVERY_PERMISSION, name="dispatch")

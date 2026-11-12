@@ -65,7 +65,9 @@ class TestVendorHomeLayout:
         assert "Historial y correcciones" in body
         assert "min-h-[88px]" in body
 
-    def test_home_should_not_render_cart_attempt_or_local_copy_cards(self) -> None:
+    def test_home_without_a_cart_should_not_render_attempt_or_local_copy_cards(
+        self,
+    ) -> None:
         vendor = cast(User, VendorFactory())
 
         body = hub_body(vendor)

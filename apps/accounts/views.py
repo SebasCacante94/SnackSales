@@ -98,6 +98,12 @@ from apps.reports.services import (
     dashboard_sections,
     resolve_period,
 )
+from apps.sales.cart import (
+    FOREIGN_CART_MESSAGE,
+    cart_preview,
+    read_owned_cart,
+    take_recovery_copy_clear,
+)
 from apps.sales.services import blocking_confirmation_attempt, vendor_day_summary
 
 SECTION_TITLES = {
@@ -1046,10 +1052,13 @@ class DashboardView(LoginRequiredMixin, View):
     by the Ticket 12 permission state via ``nav_items_for`` - the global
     aggregates are computed only for the administrator branch, so a Vendor
     never receives metrics they are not allowed to see. The Vendor branch's
-    one data read is its own personal day summary (``vendor_day_summary``),
-    gated by ``user.is_active`` plus ``sales.view_own``: it is a single-domain
-    ``sales`` read of the Vendor's own Sales, never a cross-company aggregate,
-    and it does not run at all without that permission.
+    data reads are its own personal day summary (``vendor_day_summary``) and,
+    when it holds ``sales.create``, the preview of its in-progress Sale Cart
+    (``cart_preview``): the first is a single-domain ``sales`` read of the
+    Vendor's own Sales gated by ``sales.view_own``; the second is one Client
+    query and an approximate sum of the cart's already-accepted prices, never
+    a price resolution. Neither is a cross-company aggregate, and neither runs
+    without its permission.
 
     The Administrator branch also honours ``?periodo=hoy|7dias|mes``. The
     parameter is resolved here (the closed list lives in ``reports``) and
@@ -1113,6 +1122,27 @@ class DashboardView(LoginRequiredMixin, View):
         blocked = blocking_confirmation_attempt(user)
         if blocked is not None:
             return redirect("sales:resolve_confirmation", pk=blocked.pk)
+        # The Home's one contextual card (UIX-041): when the session holds an
+        # in-progress Sale Cart, the Vendor must see it before "Nueva venta",
+        # not discover it only by opening the flow. It is gated by
+        # ``sales.create`` because both its actions - continue and discard -
+        # belong to the Vendor who may register Sales. The read is the shared
+        # session accessor, so a foreign or expired cart is dropped under the
+        # same rule as every other cart touch; the preview itself is one
+        # Client query and no price resolution.
+        if user.is_active and "sales.create" in effective:
+            cart_read = read_owned_cart(request.session, actor_id=user.pk)
+            if cart_read.foreign_dropped:
+                messages.error(request, FOREIGN_CART_MESSAGE)
+            if cart_read.cart is not None:
+                context["active_cart"] = cart_preview(cart_read.cart)
+        # A discard on this same screen marks the local recovery copy as spent
+        # and redirects here; consuming the flag on the page that renders next
+        # is what lets the shell's script remove the mirror (ADR 0017). An
+        # inactive principal has no cart and no script to feed, and the direct
+        # presentation-guard invocation may not carry a session at all.
+        if user.is_active:
+            context["cart_recovery_clear"] = take_recovery_copy_clear(request.session)
         context["active_nav"] = "accounts:dashboard"
         context["operational_nav"] = nav_items_for(
             user, OPERATIONAL_NAV, effective=effective
@@ -1124,6 +1154,11 @@ class DashboardView(LoginRequiredMixin, View):
         # (vendor-home UI spec, section 9).
         if user.is_active and "sales.view_own" in effective:
             context["day_summary"] = vendor_day_summary(user)
+        # UIX-066: the Vendor Home owns its feedback order. Base suppresses its
+        # top message region for this branch and the workspace renders the
+        # flash block right below the greeting, with the success banner fading
+        # after four seconds.
+        context["messages_below_greeting"] = True
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
 

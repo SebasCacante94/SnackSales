@@ -16,6 +16,10 @@
 {#                            entity name, which is already above it)      #}
 {# - data-confirm-label:     confirm button label                          #}
 {# - data-confirm-cancel:    cancel button label (default "Cancelar")      #}
+{# - data-confirm-cancel-url: optional URL the cancel button navigates to   #}
+{#                            instead of only closing the dialog            #}
+{# - data-confirm-cancel-tone: "primary" paints the cancel action blue;     #}
+{#                            default is the neutral secondary button     #}
 {# - data-confirm-url:       endpoint to POST to                           #}
 {# - data-confirm-method:    HTTP method (default "POST")                  #}
 {# - data-confirm-mode:      "htmx" (fragment swap, default) or "form"      #}
@@ -44,6 +48,7 @@
 {#                            field named <name>                           #}
 <div
   id="status-modal"
+  data-confirm-modal
   class="fixed inset-0 z-[70] flex items-center justify-center"
   x-data="{
     open: false,
@@ -58,17 +63,32 @@
     body: '',
     label: '',
     cancel: 'Cancelar',
+    cancelUrl: '',
+    cancelTone: 'neutral',
     initialFocus: 'confirm',
     guardSubmit: false,
     submitting: false,
     fields: [],
+    handleDocumentClick(event) {
+      const trigger = event.target.closest('[data-confirm-open]');
+      if (!trigger) return;
+      // A trigger may also be a real link (the receipt's cancel action, the
+      // Home's new-sale card). The dialog owns the decision, so its default
+      // navigation must never race the confirmation.
+      event.preventDefault();
+      this.openFor(trigger);
+    },
     openFor(trigger) {
       if (!trigger) return;
       this.mode = trigger.dataset.confirmMode || 'htmx';
       this.method = (trigger.dataset.confirmMethod || 'POST').toUpperCase();
       this.tone = trigger.dataset.confirmTone || 'primary';
       // An allowlist, not a passthrough: the value selects one of the
-      // icons rendered below, so a trigger can never inject markup.
+      // styles rendered below, so a trigger cannot inject classes.
+      this.cancelTone = trigger.dataset.confirmCancelTone === 'primary'
+        ? 'primary'
+        : 'neutral';
+      this.cancelUrl = trigger.dataset.confirmCancelUrl || '';
       const requestedIcon = trigger.dataset.confirmIcon || '';
       this.icon = ['danger', 'info'].includes(requestedIcon) ? requestedIcon : '';
       this.url = trigger.dataset.confirmUrl || '';
@@ -108,11 +128,21 @@
     close() {
       this.open = false;
     },
+    leave(url) {
+      // Hide the dialog before asking the browser to navigate, so the page
+      // snapshot stored by the back/forward history never contains it open
+      // (UIX-068). The event closes the mobile drawer through the shell.
+      this.open = false;
+      window.dispatchEvent(new CustomEvent('shell:before-navigation'));
+      const modal = document.querySelector('[data-confirm-modal]');
+      if (modal) modal.style.display = 'none';
+      window.location.href = url;
+    },
   }"
   x-show="open"
   style="display: none;"
   :aria-hidden="open ? 'false' : 'true'"
-  @click.document="openFor($event.target.closest('[data-confirm-open]'))"
+  @click.document="handleDocumentClick($event)"
   @keydown.escape.window="open = false"
 >
   <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" @click="close()" aria-hidden="true"></div>
@@ -176,8 +206,9 @@
       </template>
       <button type="button"
               x-ref="cancel"
-              @click="close()"
-              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              @click="if (cancelUrl) { leave(cancelUrl); } else { close(); }"
+              class="rounded px-4 py-2 text-sm font-medium"
+              :class="cancelTone === 'primary' ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-gray-300 text-gray-700 hover:bg-gray-50'"
               x-text="cancel">
       </button>
       <button type="submit"
@@ -205,8 +236,9 @@
       </template>
       <button type="button"
               x-ref="cancelForm"
-              @click="close()"
-              class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              @click="if (cancelUrl) { leave(cancelUrl); } else { close(); }"
+              class="rounded px-4 py-2 text-sm font-medium"
+              :class="cancelTone === 'primary' ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-gray-300 text-gray-700 hover:bg-gray-50'"
               x-text="cancel">
       </button>
       <button type="submit"

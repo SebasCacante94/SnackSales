@@ -3,8 +3,9 @@
 Routes for the Administrator's sales query views (list with filters, sale
 detail, and receipt display), the Vendor's mobile sale-registration flow
 (create, starting a new sale from the receipt, client search/selection,
-product list, cart, confirm, the post-confirmation receipt, and the
-confirmation recovery screen), and the Vendor's own-sales management
+product list, cart, the Home's explicit discard, confirm, the
+post-confirmation receipt, and the confirmation recovery screen), and the
+Vendor's own-sales management
 ("Mis ventas" list, detail, modify, addable-product fragment, and cancel).
 """
 
@@ -75,6 +76,11 @@ urlpatterns = [
         "registrar/cambiar-cliente/",
         views.VendorChangeClientView.as_view(),
         name="change_client",
+    ),
+    path(
+        "registrar/descartar/",
+        views.VendorDiscardCartView.as_view(),
+        name="discard_cart",
     ),
     path(
         "registrar/restaurar/",

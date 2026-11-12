@@ -1,0 +1,15 @@
+{% comment %}
+  Sidebar draft indicator (UIX-065 / UIX-067).
+
+  Rendered once inside the sidebar's Nueva venta link. Cart fragments include
+  the same element with ``oob=True`` so the changed state reaches the sidebar
+  while the shell keeps its main-content swap. The data attributes let the
+  shell's ``syncUI`` update the link's guard and accessible name without
+  re-rendering the whole sidebar.
+{% endcomment %}
+<span id="sidebar-draft-badge"
+      data-sidebar-cart-indicator
+      data-sale-cart-active="{{ active_sale_cart|yesno:'true,false' }}"
+      data-sale-cart-has-items="{{ active_sale_cart_has_items|yesno:'true,false' }}"
+      class="ml-auto h-2 w-2 shrink-0 rounded-full bg-amber-500{% if not active_sale_cart %} hidden{% endif %}"
+      aria-hidden="true"{% if oob %} hx-swap-oob="true"{% endif %}></span>

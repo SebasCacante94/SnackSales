@@ -1590,7 +1590,7 @@ class TestChangeClient:
             {"product": str(product.pk), "quantity": "1"},
         )
 
-        response = client.post(reverse("sales:change_client"))
+        response = client.post(reverse("sales:change_client"), {"confirm": "1"})
 
         assert response.status_code == 302
         create_page = client.get(response["Location"])

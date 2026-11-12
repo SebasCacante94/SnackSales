@@ -320,10 +320,19 @@ owning app.)
 
 **Vendor Home (Inicio).** `DashboardView` renders `accounts/workspace.html` for
 the non-Administrator branch. The approved screen has three permission-filtered
-cards (Nueva venta, Mis ventas and Resumen de hoy); Cartera de clientes and
-Productos remain in the persistent sidebar/drawer. The approved personal day
-summary (`vendor_day_summary`) is a `sales` read gated by `sales.view_own`, not
-a `reports` aggregation. Specification: `docs/ui-specs/vendor-home.md`.
+cards (Nueva venta, Mis ventas and Resumen de hoy) and, when the server Sale Cart
+has a selected Client, the contextual «Venta en curso» card inserted before
+Nueva venta (UIX-041, amended 2026-11): its Continuar action opens the existing
+flow and its Descartar action posts to `sales:discard_cart` behind the shared
+confirmation dialog, clearing only the draft and marking the local recovery copy
+as spent. UIX-065 guards the other replacement paths: with assembled lines,
+Nueva venta (card and sidebar) confirms before starting over, the new-sale card
+turns neutral while a draft exists, and the sidebar shows an amber draft dot;
+the Registrar screen's "Cambiar" confirms before discarding a cart with lines.
+Cartera de clientes and Productos remain in the persistent
+sidebar/drawer. The approved personal day summary (`vendor_day_summary`) is a
+`sales` read gated by `sales.view_own`, not a `reports` aggregation.
+Specification: `docs/ui-specs/vendor-home.md`.
 
 Naming inside code (models, services, variables, templates, commit messages)
 follows `CONTEXT.md` strictly - **use `Client`, `Product`, `Sale`, `Receipt`,
@@ -594,7 +603,8 @@ project are either **Django Admin** (the technical-superuser-only console,
 including the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
 including its Administrator list/filter/detail views plus the
-`sales:restore_cart` and `sales:resolve_confirmation` recovery endpoints,
+`sales:restore_cart`, `sales:discard_cart` and `sales:resolve_confirmation`
+recovery endpoints,
 the client
 management screens `customers:admin_list | detail | create | update` plus
 the `customers:toggle_status` endpoint, the product management screens
@@ -1355,6 +1365,68 @@ floor, and nothing more.
   the Local Cart Recovery Copy, the Sale Confirmation Attempt and
   the confirmed Sale are four different concepts (ADR 0017); do not render
   or name them as interchangeable.
+- **The Vendor Home states an in-progress cart before offering a new one
+  (UIX-041).** When `/panel/` finds a server Sale Cart with a selected Client,
+  it renders the contextual «Venta en curso» card between the greeting and
+  Nueva venta. The card is a read of the existing cart, not a second authority:
+  its amount is the approximate sum of the accepted-price reference already in
+  the session, never a price resolution or a Product query, and its two actions
+  are a `Continuar` link to `sales:create` and a gated `Descartar` trigger for
+  the shared confirmation dialog. Descartar posts to `sales:discard_cart`: it
+  clears only the caller's server cart (same expiry/ownership rule as every
+  cart touch), marks the local recovery copy as spent and returns to Inicio; it
+  never edits a registered Sale or the last-confirmed receipt reference. A
+  blocking `SaleConfirmationAttempt` still wins and sends the Vendor to
+  `sales:resolve_confirmation` instead of discarding the draft. UIX-065 adds
+  the protection layer: with assembled lines, the Home card and the sidebar
+  entry for Nueva venta open the shared dialog ("Continuar venta actual" goes
+  to `sales:create` untouched; "Descartar e iniciar nueva" posts to
+  `sales:new_sale`), while zero lines navigate directly. A live draft also
+  turns the Nueva venta card's border and icon neutral so Continuar is the only
+  primary action, and paints an amber dot next to the sidebar entry. The shell
+  flags for the dot and the off-Home guard come from
+  `apps.sales.context_processors.sale_cart_indicator`, which reads only the
+  session (zero queries) and never resolves the Client; on Inicio the trigger
+  reuses the card's preview for the client name and amount. The shell mirrors
+  both flags on `#main-content` and its `syncUI` toggles the sidebar dot,
+  aria-label and `data-confirm-open` after an in-shell navigation, so the
+  indicator does not keep the previous page's state; the sidebar entry itself
+  uses a full navigation and always carries the guard contract. In
+  `/registrar/`, the same ticket makes "Cambiar" confirm before discarding a
+  cart with lines and warn that prices will be resolved again for the new
+  Client; an empty cart keeps the direct fragment swap. UIX-066 closes the
+  cleanup loop: whenever the server marks the Local Cart Recovery Copy as spent
+  (discard, new sale, change client), the no-client step omits the recovery
+  panel even before `localStorage` is purged, so a discarded draft can never be
+  offered back. The Vendor Home's messages render below the greeting; success
+  feedback fades after four seconds and is closable, while errors and warnings
+  stay until dismissed. Other screens keep the historical top message block.
+  UIX-067 hardens the replacement and shell sync: cart fragments include
+  `#sidebar-draft-badge` and `#change-client-control` as `hx-swap-oob` swaps,
+  so the amber dot and the Change guard follow the item count without a full
+  sidebar render; `sales:discard_cart`, `sales:new_sale` and
+  `sales:change_client` are POST-only and require the dialog's hidden
+  `confirm=1` field when the cart has lines (a direct/stale POST gets 400 and
+  keeps the cart); and the shell reloads on a persisted `pageshow` or
+  `htmx:historyRestore`, so Back cannot show a cached
+  Home that predates the draft. The `syncUI` script reads the badge's data
+  attributes as the source of truth for the sidebar guard. UIX-068 adds the
+  purely visual cleanup: the safe action of the dialog calls `leave(url)`,
+  which hides `[data-confirm-modal]` and the mobile drawer synchronously before
+  `window.location.href`; the shell also closes both on `pagehide`,
+  `htmx:beforeHistorySave`, `pageshow` and `htmx:historyRestore`. It changes no
+  endpoint, session, cart rule or badge state.
+- **Shell flash messages and discarded-copy suppression (UIX-066).**
+  `templates/components/messages.html` owns the shell's flash block. Without
+  parameters it preserves the historical static markup. On the Vendor Home,
+  `DashboardView` sets `messages_below_greeting`, base suppresses its top block,
+  and `workspace.html` includes the component after the greeting with
+  `auto_dismiss_ms=4000`: every message gets a close button, success messages
+  fade and pause on hover/focus, and errors/warnings stay. The messages use
+  `role="status"`/`role="alert"`. The no-client step renders the Local Cart
+  Recovery panel only when `cart_recovery and not cart_recovery_clear`; the
+  clear flag still ships so the shell purges `localStorage`, but a discarded
+  draft is never offered back.
 - **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px
   expanded / 72px collapsed, toggle at bottom, state in `localStorage`.
   Mobile/tablet (< 1024px): drawer overlay, 280px, state in Alpine.js
@@ -1396,7 +1468,9 @@ floor, and nothing more.
   whole contract in `data-*` attributes: `data-confirm-open` marks it, then
   `title`, `entity` (shown emphasized), `body` (the consequence sentence,
   which must not repeat the entity name), `label`, `cancel` (default
-  "Cancelar"), `url`, `method` (default `POST`), `mode` (`htmx` | `form`),
+  "Cancelar"), `cancel-url` (optional: the safe action navigates there instead
+  of only closing), `cancel-tone` (`primary` paints the safe action blue;
+  default neutral), `url`, `method` (default `POST`), `mode` (`htmx` | `form`),
   `target` (selector swapped in htmx mode), `tone` (`danger` | `primary`,
   default not destructive), `icon` (optional, `danger` | `info`, default none)
   and `initial-focus` (`confirm` | `cancel`, default `confirm`). Any number of
@@ -1404,12 +1478,16 @@ floor, and nothing more.
   `<name>`. Two submit modes live in that one dialog: `hx-post` +
   `hx-swap="outerHTML"` for fragment swaps (closing on a 200), and a native
   `method`/`action` form with `hx-boost="false"` for operations that end in a
-  PRG redirect. One text set per trigger, not two variants switched by state -
+  PRG redirect. A trigger that is a real link must declare `hx-boost="false"`
+  so the shell's boosted navigation cannot race the dialog, and the dialog's
+  document click handler cancels the trigger's default navigation before
+  opening. One text set per trigger, not two variants switched by state -
   a state change re-renders the fragment carrying the trigger. Copy is inserted
   with `x-text`, never `x-html`; `hx-confirm` and `window.confirm` are banned
   everywhere. Do not add a second modal, and do not reintroduce include-time
-  parameters. `icon` is matched against a fixed in-component allowlist before
-  rendering, so a trigger can never inject markup through it.
+  parameters. `icon` and `cancel-tone` are matched against fixed allowlists
+  before rendering, so a trigger can never inject markup or classes through
+  them.
 - **The confirmation dialog is rendered once, by the Application Shell.**
   `templates/base.html` includes it **outside** `#main-content`, because the
   shell's boosted `hx-select="#main-content"` navigation filters that element

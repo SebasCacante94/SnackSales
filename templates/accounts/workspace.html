@@ -4,11 +4,77 @@
 {% block title %}Inicio - SnackSales{% endblock %}
 
 {% block content %}
+  {% if cart_recovery_clear %}<div data-sale-cart-recovery-clear hidden></div>{% endif %}
   <div class="mx-auto max-w-2xl">
     {# Full name, never abbreviated and never a link: Mi perfil stays in the shell. #}
-    <p class="mb-6 break-words text-lg font-semibold text-gray-900 lg:text-xl">
+    <p class="{% if messages and messages_below_greeting %}mb-4{% else %}mb-6{% endif %} break-words text-lg font-semibold text-gray-900 lg:text-xl">
       Hola, {{ user.get_full_name|default:user.email }}.
     </p>
+
+    {% if messages_below_greeting %}
+      {# UIX-066: Home feedback belongs below the greeting, not above it. #}
+      {% include "components/messages.html" with auto_dismiss_ms=4000 %}
+    {% endif %}
+
+    {% if active_cart %}
+      {% comment %}
+        UIX-041: the server holds an in-progress Sale Cart (a Client and
+        possibly lines), so Inicio states it before offering "Nueva venta".
+        The card is not a second authority: "Continuar" opens the existing
+        flow, which resumes the cart, and "Descartar" posts to the explicit
+        discard endpoint behind the shared confirmation dialog. The amount is
+        approximate and comes from the accepted-price reference, never from a
+        price resolution here.
+      {% endcomment %}
+      <section data-home-active-cart
+               aria-labelledby="active-cart-title"
+               class="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
+        <div class="flex items-start gap-3">
+          <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700"
+                aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>
+            </svg>
+          </span>
+          <div class="min-w-0 flex-1">
+            <p id="active-cart-title" class="text-sm font-bold text-amber-900">Venta en curso</p>
+            <p class="mt-1 break-words text-base font-semibold text-gray-900">{{ active_cart.client.display_name }}</p>
+            <p class="mt-1 text-sm text-gray-700">
+              {% if active_cart.product_count %}
+                {{ active_cart.product_count }} producto{{ active_cart.product_count|pluralize:"s" }}{% if active_cart.total %} · ~{{ active_cart.total|money }}{% endif %}
+              {% else %}
+                Aún sin productos
+              {% endif %}
+            </p>
+          </div>
+        </div>
+        <div class="mt-4 flex flex-wrap items-center gap-3">
+          <a href="{% url 'sales:create' %}"
+             data-home-active-cart-continue
+             class="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
+            Continuar
+          </a>
+          <button type="button"
+                  data-confirm-open
+                  data-confirm-title="Descartar venta en curso"
+                  data-confirm-entity="{{ active_cart.client.display_name }}"
+                  data-confirm-body="Se quitarán los productos agregados y esta venta en curso se perderá. Las ventas ya registradas no cambian."
+                  data-confirm-label="Descartar"
+                  data-confirm-cancel="Volver"
+                  data-confirm-url="{% url 'sales:discard_cart' %}"
+                  data-confirm-method="POST"
+                  data-confirm-mode="form"
+                  data-confirm-tone="danger"
+                  data-confirm-icon="danger"
+                  data-confirm-initial-focus="cancel"
+                  data-confirm-field-confirm="1"
+                  data-confirm-guard-submit
+                  class="inline-flex min-h-[44px] items-center justify-center rounded-lg px-3 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600">
+            Descartar
+          </button>
+        </div>
+      </section>
+    {% endif %}
 
     {% if not user.is_active %}
       {% comment %}
@@ -23,16 +89,36 @@
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {% for item in operational_nav %}
           {% if item.url_name == "sales:create" %}
-            {# Nueva venta is the primary action: full width and visually dominant. #}
+            {# Nueva venta is the primary action when no draft exists.     #}
+            {# With an active draft its border and icon turn neutral so    #}
+            {# Continuar is the only primary action, and assembled lines   #}
+            {# open the shared guard before a new sale can replace them.    #}
             <a href="{% url item.url_name %}"
                data-home-action="{{ item.url_name }}"
-               class="flex min-h-[120px] items-center gap-4 rounded-lg border-2 border-blue-600 bg-white p-5 shadow-sm transition-colors hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:col-span-2">
+               {% if active_cart.product_count %}hx-boost="false"
+               data-confirm-open
+               data-confirm-title="Tienes una venta en curso"
+               data-confirm-entity="{{ active_cart.client.display_name }}"
+               data-confirm-body="Ya tienes un pedido iniciado{% if active_cart.total %} por ~{{ active_cart.total|money }}{% endif %}. Si empiezas una nueva venta, se descartará este borrador."
+               data-confirm-label="Descartar e iniciar nueva"
+               data-confirm-cancel="Continuar venta actual"
+               data-confirm-cancel-url="{% url 'sales:create' %}"
+               data-confirm-cancel-tone="primary"
+               data-confirm-tone="danger"
+               data-confirm-icon="danger"
+               data-confirm-initial-focus="cancel"
+               data-confirm-mode="form"
+               data-confirm-method="POST"
+               data-confirm-url="{% url 'sales:new_sale' %}"
+               data-confirm-field-confirm="1"
+               data-confirm-guard-submit{% endif %}
+               class="flex min-h-[120px] items-center gap-4 rounded-lg {% if active_cart %}border border-gray-200 bg-white hover:bg-gray-50{% else %}border-2 border-blue-600 bg-white hover:bg-blue-50{% endif %} p-5 shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:col-span-2">
           {% else %}
             <a href="{% url item.url_name %}"
                data-home-action="{{ item.url_name }}"
                class="flex min-h-[88px] items-center gap-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm transition-colors hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600{% if operational_nav|length == 1 and not day_summary %} sm:col-span-2{% endif %}">
           {% endif %}
-            <span class="flex shrink-0 items-center justify-center rounded-full {% if item.url_name == "sales:create" %}h-12 w-12 bg-blue-600 text-white{% else %}h-11 w-11 bg-gray-100 text-gray-700{% endif %}"
+            <span class="flex shrink-0 items-center justify-center rounded-full {% if item.url_name == "sales:create" and not active_cart %}h-12 w-12 bg-blue-600 text-white{% elif item.url_name == "sales:create" %}h-12 w-12 bg-gray-100 text-gray-700{% else %}h-11 w-11 bg-gray-100 text-gray-700{% endif %}"
                   aria-hidden="true">
               {% if item.icon == "plus" %}
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-6 w-6">

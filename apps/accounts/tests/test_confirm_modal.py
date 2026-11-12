@@ -304,6 +304,44 @@ class TestTone:
         assert "|| 'primary'" in _render_modal()
 
 
+class TestCancelAction:
+    """The safe action can navigate and carry primary emphasis when requested."""
+
+    def test_cancel_url_is_read_from_the_trigger(self) -> None:
+        assert "dataset.confirmCancelUrl" in _render_modal()
+
+    def test_cancel_tone_is_allowlisted(self) -> None:
+        html = _render_modal()
+
+        assert "dataset.confirmCancelTone === 'primary'" in html
+        assert ": 'neutral'" in html
+
+    def test_cancel_primary_uses_the_blue_action_style(self) -> None:
+        assert "cancelTone === 'primary' ? 'bg-blue-600 text-white" in _render_modal()
+
+    def test_cancel_navigates_only_when_a_url_is_set(self) -> None:
+        html = _render_modal()
+
+        assert html.count("leave(cancelUrl)") == 2
+        assert "window.location.href = url" in html
+        assert html.count("else { close(); }") == 2
+
+    def test_cancel_navigation_hides_the_dialog_before_leaving(self) -> None:
+        html = _render_modal()
+
+        assert "data-confirm-modal" in html
+        assert (
+            "window.dispatchEvent(new CustomEvent('shell:before-navigation'))" in html
+        )
+        assert "modal.style.display = 'none'" in html
+
+    def test_anchor_triggers_prevent_their_default_navigation(self) -> None:
+        html = _render_modal()
+
+        assert "handleDocumentClick($event)" in html
+        assert "event.preventDefault()" in html
+
+
 class TestNoSecondConfirmationMechanism:
     """One dialog, one confirmation. No hx-confirm, no window.confirm."""
 
@@ -439,8 +477,17 @@ class TestDoubleSubmitGuardIsOptIn:
         """A guarded dialog reopened after a submit must not stay disabled."""
         assert "this.submitting = false" in _render_modal()
 
-    def test_no_existing_trigger_opts_into_the_guard(self) -> None:
-        """The eleven Clients/Products/Pricing triggers must be untouched."""
+    def test_only_the_explicit_destructive_flows_opt_into_the_guard(
+        self,
+    ) -> None:
+        """The state-change triggers stay untouched; the three deliberate flows opt in.
+
+        Sign-out must be sent once because it ends the session, the Vendor
+        Home's "Descartar venta en curso" must be sent once because it destroys
+        the assembled draft, and its Nueva venta guard must be sent once
+        because it replaces that draft. None of these is a reason for the
+        Clients/Products/Pricing toggles to change behaviour.
+        """
         component = "templates/components/status_modal.html"
         offenders = [
             path.as_posix()
@@ -449,7 +496,10 @@ class TestDoubleSubmitGuardIsOptIn:
             and "data-confirm-guard-submit" in path.read_text("utf-8")
         ]
 
-        assert offenders == ["templates/components/sidebar.html"]
+        assert sorted(offenders) == [
+            "templates/accounts/workspace.html",
+            "templates/components/sidebar.html",
+        ]
 
 
 # One trigger's complete ``data-confirm-*`` contract. Values are the

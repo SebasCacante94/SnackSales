@@ -616,7 +616,7 @@ class TestCommercialConditionsAfterRestore:
         fresh = _fresh_session(setup)
         _restore(fresh, _payload(setup))
 
-        response = fresh.post(reverse("sales:change_client"))
+        response = fresh.post(reverse("sales:change_client"), {"confirm": "1"})
 
         assert response["Location"] == reverse("sales:create")
         _no_cart(fresh)
@@ -744,28 +744,35 @@ class TestLocalCopyCleanupContract:
         setup = arm_sale_cart()
 
         response = setup.http.post(
-            reverse("sales:change_client"), HTTP_HX_REQUEST="true"
+            reverse("sales:change_client"),
+            {"confirm": "1"},
+            HTTP_HX_REQUEST="true",
         )
 
         body = response.content.decode()
         assert "data-sale-cart-recovery-clear" in body
+        assert "saleCartRestore(" not in body
         _no_cart(setup.http)
 
     def test_the_change_client_redirect_should_mark_the_create_page(self) -> None:
         setup = arm_sale_cart()
 
-        response = setup.http.post(reverse("sales:change_client"))
+        response = setup.http.post(reverse("sales:change_client"), {"confirm": "1"})
 
         assert response["Location"] == reverse("sales:create")
         page = setup.http.get(response["Location"])
-        assert "data-sale-cart-recovery-clear" in page_body(page.content.decode())
+        body = page_body(page.content.decode())
+        assert "data-sale-cart-recovery-clear" in body
+        assert "saleCartRestore(" not in body
 
     def test_starting_a_new_sale_should_mark_the_copy_as_spent(self) -> None:
         setup = arm_sale_cart()
 
-        response = setup.http.post(reverse("sales:new_sale"))
+        response = setup.http.post(reverse("sales:new_sale"), {"confirm": "1"})
 
         assert response["Location"] == reverse("sales:create")
         page = setup.http.get(response["Location"])
-        assert "data-sale-cart-recovery-clear" in page_body(page.content.decode())
+        body = page_body(page.content.decode())
+        assert "data-sale-cart-recovery-clear" in body
+        assert "saleCartRestore(" not in body
         _no_cart(setup.http)

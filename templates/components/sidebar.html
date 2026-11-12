@@ -1,6 +1,6 @@
 {# ── Heroicon SVG macro-like blocks ──────────────────────────────── #}
 {# Each icon is inlined directly. The name-to-block mapping uses if/elif #}
-{% load inventory_alerts units %}
+{% load inventory_alerts units money %}
 
 {# The badge is resolved once per full page load and renders only on the     #}
 {# Inventario entry. The tag itself answers nothing for an HTMX navigation   #}
@@ -10,6 +10,7 @@
 
 {# ── Mobile drawer overlay ──────────────────────────────────────── #}
 <div
+  id="mobile-drawer-overlay"
   x-show="mobileDrawerOpen"
   x-transition:enter="transition-opacity ease-linear duration-200"
   x-transition:enter-start="opacity-0"
@@ -66,11 +67,29 @@
       {% for item in group.items %}
         <a href="{% url item.url_name %}"
            data-nav-name="{{ item.url_name }}"
+           {% if item.url_name == "sales:create" %}data-sale-cart-link="true"{% endif %}
            class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
+           {% if item.url_name == "sales:create" %}hx-boost="false"
+           {% if active_sale_cart_has_items %}data-confirm-open{% endif %}
+           data-confirm-title="Tienes una venta en curso"
+           data-confirm-entity="{% if active_cart %}{{ active_cart.client.display_name }}{% endif %}"
+           data-confirm-body="Ya tienes un pedido iniciado{% if active_cart.total %} por ~{{ active_cart.total|money }}{% endif %}. Si empiezas una nueva venta, se descartará este borrador."
+           data-confirm-label="Descartar e iniciar nueva"
+           data-confirm-cancel="Continuar venta actual"
+           data-confirm-cancel-url="{% url 'sales:create' %}"
+           data-confirm-cancel-tone="primary"
+           data-confirm-tone="danger"
+           data-confirm-icon="danger"
+           data-confirm-initial-focus="cancel"
+           data-confirm-mode="form"
+           data-confirm-method="POST"
+           data-confirm-url="{% url 'sales:new_sale' %}"
+           data-confirm-field-confirm="1"
+           data-confirm-guard-submit{% endif %}
            {% if item.url_name == active_nav %}aria-current="true"{% endif %}
            title="{{ item.label }}"
-           aria-label="{% if inventory_alerts and item.url_name == inventory_alerts.url_name %}{{ item.label }}, {{ inventory_alerts.label }}{% else %}{{ item.label }}{% endif %}"
+           aria-label="{% if item.url_name == 'sales:create' and active_sale_cart %}{{ item.label }}, venta en curso{% elif inventory_alerts and item.url_name == inventory_alerts.url_name %}{{ item.label }}, {{ inventory_alerts.label }}{% else %}{{ item.label }}{% endif %}"
            @click="mobileDrawerOpen = false"
         >
           <span class="relative shrink-0">
@@ -106,6 +125,9 @@
             {% endif %}
           </span>
           <span data-sidebar-label>{{ item.label }}</span>
+          {% if item.url_name == "sales:create" %}
+            {% include "components/sidebar_cart_badge.html" %}
+          {% endif %}
         </a>
       {% endfor %}
     {% endfor %}

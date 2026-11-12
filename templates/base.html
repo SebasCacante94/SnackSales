@@ -123,6 +123,31 @@
         // Storage can be unavailable (private mode); the state still applies.
       }
     },
+    closeShellOverlays(leaving = false) {
+      // UIX-068: when the history snapshot is saved/restored, no dialog or
+      // mobile drawer may be captured open. The direct style is intentional:
+      // it must be applied synchronously, before the browser caches the DOM.
+      this.mobileDrawerOpen = false;
+      document.documentElement.setAttribute('data-sidebar-drawer', 'closed');
+      const drawer = document.getElementById('mobile-drawer-overlay');
+      if (drawer) drawer.style.display = 'none';
+      const modal = document.querySelector('[data-confirm-modal]');
+      if (modal) modal.style.display = 'none';
+      if (leaving && window.matchMedia('(max-width: 1023px)').matches) {
+        const sidebar = document.getElementById('shell-sidebar');
+        if (sidebar) {
+          // Jump to the closed width instead of leaving a 200 ms transition
+          // frame in the navigation snapshot. If the navigation never
+          // happens, restore the normal transition shortly afterwards.
+          sidebar.style.transition = 'none';
+          sidebar.style.width = '0';
+          window.setTimeout(() => {
+            sidebar.style.transition = '';
+            sidebar.style.width = '';
+          }, 0);
+        }
+      }
+    },
     init() {
       // The drawer's width is CSS-driven too: Alpine mirrors its own state
       // onto the root attribute instead of toggling utility classes.
@@ -160,6 +185,36 @@
               a.classList.add('text-gray-700', 'hover:bg-gray-200', 'border-transparent');
             }
           });
+
+          // 3. Sincronizar el borrador de venta (UIX-065 / UIX-067): el
+          // sidebar no se vuelve a renderizar dentro del shell. Las respuestas
+          // parciales actualizan el badge por OOB; este sync lee sus flags y
+          // ajusta la guarda/nombre accesible del enlace. ``#main-content``
+          // queda como respaldo para una carga completa.
+          const badge = document.querySelector('#sidebar-draft-badge');
+          const saleCart = badge
+            ? badge.getAttribute('data-sale-cart-active') === 'true'
+            : main.getAttribute('data-sale-cart') === 'true';
+          const saleCartHasItems = badge
+            ? badge.getAttribute('data-sale-cart-has-items') === 'true'
+            : main.getAttribute('data-sale-cart-has-items') === 'true';
+          const saleCartLink = document.querySelector(
+            '#shell-sidebar [data-sale-cart-link]'
+          );
+          if (saleCartLink) {
+            const dot = saleCartLink.querySelector('[data-sidebar-cart-indicator]');
+            if (dot) dot.classList.toggle('hidden', !saleCart);
+            const label = (saleCartLink.textContent || '').trim();
+            saleCartLink.setAttribute(
+              'aria-label',
+              saleCart ? `${label}, venta en curso` : label
+            );
+            if (saleCartHasItems) {
+              saleCartLink.setAttribute('data-confirm-open', '');
+            } else {
+              saleCartLink.removeAttribute('data-confirm-open');
+            }
+          }
         }
       };
 
@@ -169,6 +224,39 @@
       // Ejecutar tras peticiones AJAX de HTMX (usa document para capturar eventos que burbujean)
       document.addEventListener('htmx:afterSettle', syncUI);
       document.addEventListener('htmx:afterSwap', syncUI);
+
+      // UIX-067: a Home snapshot restored by the browser's back/forward cache
+      // or by htmx history may predate the current Sale Cart. Revalidate it
+      // from the server instead of trusting cached markup. The reloaded page
+      // fires pageshow with persisted=false and does not restore history, so
+      // this cannot loop; the local flag also avoids a double reload when both
+      // signals fire for the same restoration.
+      let historyReloading = false;
+      const revalidateHistory = () => {
+        if (historyReloading) return;
+        historyReloading = true;
+        window.location.reload();
+      };
+      // UIX-068: never cache or restore an open dialog/drawer. ``pagehide`` and
+      // htmx's own save hook run before the snapshot is stored; the restore
+      // hooks run before the reload gives the page its fresh server state.
+      window.addEventListener('shell:before-navigation', () => {
+        this.closeShellOverlays(true);
+      });
+      document.addEventListener('htmx:beforeHistorySave', () => {
+        this.closeShellOverlays(true);
+      });
+      window.addEventListener('pagehide', () => {
+        this.closeShellOverlays(true);
+      });
+      window.addEventListener('pageshow', (event) => {
+        this.closeShellOverlays(false);
+        if (event.persisted) revalidateHistory();
+      });
+      document.addEventListener('htmx:historyRestore', () => {
+        this.closeShellOverlays(true);
+        revalidateHistory();
+      });
     }
   }"
 >
@@ -224,18 +312,9 @@
     {# boosted navigation scrolls this swap target into view with            #}
     {# ``block: 'start'``; without the scroll margin that puts its top - and #}
     {# the first card's top padding - underneath the header (UIX-031).       #}
-    <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" data-active-nav="{{ active_nav|default:'' }}" class="scroll-mt-16 p-4 lg:p-6">
-      {% if messages %}
-        <div class="mb-4 space-y-2">
-          {% for message in messages %}
-            <div class="px-4 py-3 rounded text-sm border
-              {% if message.tags == 'error' %}bg-red-50 border-red-300 text-red-700
-              {% elif message.tags == 'warning' %}bg-amber-50 border-amber-300 text-amber-700
-              {% else %}bg-green-50 border-green-300 text-green-700{% endif %}">
-              {{ message }}
-            </div>
-          {% endfor %}
-        </div>
+    <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" data-active-nav="{{ active_nav|default:'' }}" data-sale-cart="{{ active_sale_cart|yesno:'true,false' }}" data-sale-cart-has-items="{{ active_sale_cart_has_items|yesno:'true,false' }}" class="scroll-mt-16 p-4 lg:p-6">
+      {% if messages and not messages_below_greeting %}
+        {% include "components/messages.html" %}
       {% endif %}
 
       {% block content %}{% endblock %}

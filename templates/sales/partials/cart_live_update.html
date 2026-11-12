@@ -25,5 +25,7 @@
 {% if catalog_row %}
   {% include "sales/partials/product_row.html" with row=catalog_row oob=True %}
 {% endif %}
+{% include "sales/partials/change_client_control.html" with oob=True %}
+{% include "components/sidebar_cart_badge.html" with oob=True %}
 {% include "sales/partials/cart_bar.html" with oob=True %}
 {% include "sales/partials/cart_sheet_summary.html" with oob=True %}
