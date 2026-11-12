@@ -169,7 +169,9 @@ class TestServerCartLifetime:
 
         response = setup.http.get(reverse("sales:create"))
 
-        assert setup.client_obj.business_name in screen_markup(response)
+        body = screen_markup(response)
+        assert "Productos disponibles" in body
+        assert setup.client_obj.business_name in body
 
     def test_a_cart_saved_more_than_twelve_hours_ago_should_be_discarded(
         self,
@@ -186,8 +188,9 @@ class TestServerCartLifetime:
         response = setup.http.get(reverse("sales:create"))
 
         body = screen_markup(response)
-        assert setup.client_obj.business_name not in body
         assert "Selecciona un cliente" in body
+        assert "Cambiar cliente" not in body
+        assert "Productos disponibles" not in body
         assert SESSION_CART_KEY not in setup.session
         # The session itself did not expire: only the cart did.
         assert setup.session.get("_auth_user_id") == str(setup.user.pk)
@@ -544,6 +547,7 @@ class TestRestoreOutcome:
         assert cart["idempotency_key"] == payload["idempotency_key"]
         assert cart["accepted_prices"] == {str(setup.product.pk): setup.price}
         page = fresh.get(reverse("sales:create"))
+        assert "Productos disponibles" in screen_markup(page)
         assert setup.client_obj.business_name in screen_markup(page)
         assert RECOVERY_COPY_RESTORED_MESSAGE in _messages(page)
 

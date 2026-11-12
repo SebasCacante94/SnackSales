@@ -50,6 +50,112 @@ class TestClientModel:
         )
         assert client.full_name == "Juan Pérez"
 
+    def test_full_name_property_should_strip_padded_parts(self) -> None:
+        """Padded fields never leak double spaces into the display name."""
+        client = Client(
+            first_name=" Juan ",
+            second_name="",
+            first_last_name=" Pérez ",
+            second_last_name=" ",
+        )
+        assert client.full_name == "Juan Pérez"
+
+    def test_short_name_property(self) -> None:
+        """The sale card keeps only the first name and first last name."""
+        client = Client(
+            first_name="Alejandro",
+            second_name="José",
+            first_last_name="Florez",
+            second_last_name="Gómez",
+        )
+        assert client.short_name == "Alejandro Florez"
+
+    def test_short_name_property_skips_blank_parts(self) -> None:
+        """A missing last name never leaves a trailing or double space."""
+        client = Client(first_name="Alejandro", first_last_name="")
+        assert client.short_name == "Alejandro"
+
+    def test_full_location_property(self) -> None:
+        """The directory card joins address and municipality/department."""
+        client = Client(
+            address="Calle 37c #12b45",
+            municipality="Santa Rosa de Cabal",
+            department="Risaralda",
+        )
+        assert (
+            client.full_location == "Calle 37c #12b45 · Santa Rosa de Cabal, Risaralda"
+        )
+
+    def test_full_location_property_normalizes_uppercase_catalog_names(
+        self,
+    ) -> None:
+        """DIVIPOLA uppercase becomes Spanish title case with lowercase connectors."""
+        client = Client(
+            municipality="SANTA ROSA DE CABAL",
+            department="ARCHIPIÉLAGO DE SAN ANDRÉS, PROVIDENCIA Y SANTA CATALINA",
+        )
+        assert client.full_location == (
+            "Santa Rosa de Cabal, Archipiélago de San Andrés, "
+            "Providencia y Santa Catalina"
+        )
+
+    def test_location_display_properties_keep_dotted_acronyms(self) -> None:
+        """A dotted acronym keeps its conventional uppercase spelling."""
+        client = Client(municipality="BOGOTÁ D.C.", department="CUNDINAMARCA")
+        assert client.municipality_display == "Bogotá D.C."
+        assert client.department_display == "Cundinamarca"
+
+    def test_full_location_property_omits_missing_parts(self) -> None:
+        """No empty optional field leaves an orphan separator behind."""
+        assert (
+            Client(
+                address="",
+                municipality="Bogotá",
+                department="Cundinamarca",
+            ).full_location
+            == "Bogotá, Cundinamarca"
+        )
+        assert (
+            Client(
+                address="Calle 1",
+                municipality="",
+                department="",
+            ).full_location
+            == "Calle 1"
+        )
+        assert Client().full_location == ""
+
+    def test_phone_display_should_separate_the_country_code(self) -> None:
+        """The visible phone gains one space after +57; the stored value does not."""
+        client = Client(phone="+573147162295")
+        assert client.phone_display == "+57 3147162295"
+        assert client.phone == "+573147162295"
+
+    def test_phone_display_should_leave_a_bare_national_number_untouched(
+        self,
+    ) -> None:
+        """A value without an international prefix is not given a fake one."""
+        client = Client(phone="3001234567")
+        assert client.phone_display == "3001234567"
+
+    def test_nit_base_display_should_group_without_the_verification_digit(
+        self,
+    ) -> None:
+        """The compact sale card shows the grouped base only."""
+        client = Client(nit="9001234567")
+        assert client.nit_base_display == "900.123.456"
+
+    def test_nit_display_should_group_with_the_verification_digit(self) -> None:
+        """The directory card keeps the verification digit after a dash."""
+        client = Client(nit="10881234567")
+        assert client.nit_display == "1.088.123.456-7"
+
+    def test_nit_display_should_be_empty_without_a_nit(self) -> None:
+        """A blank NIT renders nothing, not a lone dash."""
+        client = Client(nit="")
+        assert client.nit_base_display == ""
+        assert client.nit_display == ""
+
     def test_display_name_property(self) -> None:
         """Client.display_name should return business_name when present."""
         client = Client(

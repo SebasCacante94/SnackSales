@@ -417,7 +417,8 @@ class TestTheActionAlsoDiscardsTheCart:
         assert SESSION_CART_KEY not in theirs.session
         page = screen_markup(theirs.get(response["Location"]))
         assert "se descartó" in page
-        assert "Tienda Doña Rosa" not in page
+        assert "Cambiar cliente" not in page
+        assert "Productos disponibles" not in page
         assert "Papas Limón" not in page
         assert owner.get_full_name() not in page
 

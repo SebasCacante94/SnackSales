@@ -108,7 +108,7 @@ class ClientSearchForm(forms.Form):
         widget=forms.TextInput(
             attrs={
                 "type": "search",
-                "placeholder": "Nombre, propietario, código, dirección o municipio...",
+                "placeholder": "Buscar por nombre, código o zona...",
                 "autocomplete": "off",
             }
         ),

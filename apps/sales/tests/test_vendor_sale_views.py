@@ -115,6 +115,21 @@ def _opening_tag_with(markup: str, marker: str) -> str:
     return markup[markup.rindex("<", 0, index) : markup.index(">", index) + 1]
 
 
+def _client_group(markup: str, group: str) -> str:
+    """Return the ``<section>`` that owns one empty-search client list.
+
+    The empty state renders the recents and the alphabetical catalog as two
+    labelled sections (``data-client-group="recent"``/``"all"``). New behaviour
+    tests must say which of the two they mean: a client absent from the
+    recents is not necessarily absent from the screen any more (BUG-036).
+    """
+    marker = f'data-client-group="{group}"'
+    index = markup.index(marker)
+    start = markup.rindex("<section", 0, index)
+    end = markup.index("</section>", start) + len("</section>")
+    return markup[start:end]
+
+
 def _inventory_reads(captured: CaptureQueriesContext) -> list[str]:
     """Return the captured statements that read a stock balance.
 
@@ -242,7 +257,7 @@ class TestSaleCreateRequiresPermission:
         assert response.status_code == 200
         body = response.content.decode()
         assert 'id="main-content"' in body
-        assert 'data-page-title="Registrar venta"' in body
+        assert 'data-page-title="Nueva venta"' in body
 
 
 class TestClientSearch:
@@ -477,7 +492,8 @@ class TestRecentClients:
             .content.decode()
         )
 
-        assert "Tienda Ajena" not in content
+        assert "Clientes recientes" not in content
+        assert "Tienda Ajena" in _client_group(content, "all")
 
     def test_recent_clients_should_exclude_cancelled_sales(self) -> None:
         """A cancelled Sale never counts as a recent purchase (US 14)."""
@@ -493,8 +509,9 @@ class TestRecentClients:
             .content.decode()
         )
 
-        assert "Tienda Solo Anulada" not in content
-        assert "Tienda Con Venta Activa" in content
+        assert "Tienda Solo Anulada" not in _client_group(content, "recent")
+        assert "Tienda Solo Anulada" in _client_group(content, "all")
+        assert "Tienda Con Venta Activa" in _client_group(content, "recent")
 
     def test_recent_clients_should_include_client_whose_latest_sale_was_cancelled(
         self,
@@ -511,7 +528,7 @@ class TestRecentClients:
             .content.decode()
         )
 
-        assert "Tienda Con Historial" in content
+        assert "Tienda Con Historial" in _client_group(content, "recent")
 
     def test_recent_clients_should_exclude_inactive_clients(self) -> None:
         """A deactivated Client is not offered even with a recent sale (US 15)."""
@@ -528,7 +545,12 @@ class TestRecentClients:
         assert "Tienda Cerrada" not in content
 
     def test_recent_clients_should_be_limited_to_five(self) -> None:
-        """Only the five freshest distinct Clients are offered (US 12)."""
+        """Only the five freshest distinct Clients are offered as recents.
+
+        The sixth Client is not dropped from the screen: the same empty
+        search now preloads the rest of the active catalog out of the recents
+        section (BUG-036 / UIX-036), so it appears in ``Todos los clientes``.
+        """
         vendor = _vendor_with_create_permission()
         for hours_ago in range(6):
             sold = ClientFactory(business_name=f"Tienda {hours_ago:02d}")
@@ -540,9 +562,12 @@ class TestRecentClients:
             .content.decode()
         )
 
+        recent = _client_group(content, "recent")
+        all_clients = _client_group(content, "all")
         for hours_ago in range(5):
-            assert f"Tienda {hours_ago:02d}" in content
-        assert "Tienda 05" not in content
+            assert f"Tienda {hours_ago:02d}" in recent
+        assert "Tienda 05" not in recent
+        assert "Tienda 05" in all_clients
 
     def test_recent_clients_should_show_each_client_once_ordered_by_latest_sale(
         self,
@@ -563,9 +588,10 @@ class TestRecentClients:
             .content.decode()
         )
 
-        assert content.count("Tienda Frecuente") == 1
-        assert content.index("Tienda Frecuente") < content.index("Tienda Nueva")
-        assert content.index("Tienda Nueva") < content.index("Tienda Vieja")
+        recent = _client_group(content, "recent")
+        assert recent.count(f'data-client-card="{repeat.pk}"') == 1
+        assert recent.index("Tienda Frecuente") < recent.index("Tienda Nueva")
+        assert recent.index("Tienda Nueva") < recent.index("Tienda Vieja")
 
     def test_recent_clients_should_disappear_when_the_search_is_not_empty(
         self,
@@ -585,6 +611,7 @@ class TestRecentClients:
         assert "Tienda Buscada" in content
         assert "Tienda Reciente" not in content
         assert "Clientes recientes" not in content
+        assert "Todos los clientes" not in content
 
     def test_create_page_should_offer_recent_clients_while_the_search_is_empty(
         self,
@@ -619,6 +646,155 @@ class TestRecentClients:
         assert response.status_code == 200
         assert "Productos disponibles" in response.content.decode()
         assert http.session[SESSION_CART_KEY]["client_id"] == str(recent.pk)
+
+
+class TestPreloadedClientList:
+    """The client step preloads the active catalog, not only five recents.
+
+    BUG-036 / UIX-036: a Vendor with no sales history used to see an empty
+    screen and had to type before any store appeared. The empty search now
+    offers every active Client alphabetically, after the recent shortcut.
+    """
+
+    def test_create_page_when_vendor_has_no_sales_should_list_every_active_client(
+        self,
+    ) -> None:
+        """No sales history is no longer an empty screen."""
+        ClientFactory(business_name="Beta Tienda")
+        ClientFactory(business_name="Alfa Tienda")
+        ClientFactory(business_name="Tienda Cerrada", is_active=False)
+
+        content = _login_vendor().get(reverse("sales:create")).content.decode()
+
+        assert "Alfa Tienda" in content
+        assert "Beta Tienda" in content
+        assert "Tienda Cerrada" not in content
+        assert content.index("Alfa Tienda") < content.index("Beta Tienda")
+
+    def test_empty_search_fragment_should_list_the_whole_active_catalog(self) -> None:
+        """Clearing the search restores the same full list the page started with."""
+        ClientFactory(business_name="Alfa Tienda")
+        ClientFactory(business_name="Beta Tienda")
+        ClientFactory(business_name="Tienda Cerrada", is_active=False)
+
+        content = (
+            _login_as(_vendor_with_create_permission())
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        assert "Todos los clientes" in content
+        assert "Alfa Tienda" in content
+        assert "Beta Tienda" in content
+        assert "Tienda Cerrada" not in content
+        assert content.index("Alfa Tienda") < content.index("Beta Tienda")
+
+    def test_recent_clients_should_not_be_repeated_in_the_alphabetical_list(
+        self,
+    ) -> None:
+        """A store appears once: in recents, never again below the boundary."""
+        vendor = _vendor_with_create_permission()
+        recent_client = ClientFactory(business_name="Tienda Reciente")
+        ClientFactory(business_name="Tienda Nueva")
+        _sale_at(vendor, recent_client, hours_ago=1)
+
+        content = (
+            _login_as(vendor)
+            .get(reverse("sales:client_search"), {"search": ""})
+            .content.decode()
+        )
+
+        recent_group = _client_group(content, "recent")
+        all_clients = _client_group(content, "all")
+        assert recent_group.count(f'data-client-card="{recent_client.pk}"') == 1
+        assert all_clients.count(f'data-client-card="{recent_client.pk}"') == 0
+        assert "Tienda Nueva" in all_clients
+
+    def test_each_client_card_should_be_one_compact_selection_button(
+        self,
+    ) -> None:
+        """The selector keeps only the identification cues and the tap target."""
+        client_obj = ClientFactory(
+            business_name="BitGames",
+            code="CLI-01",
+            first_name="Alejandro",
+            second_name="José",
+            first_last_name="Florez",
+            second_last_name="Gómez",
+            municipality="SAN ANDRÉS",
+            nit="9001234568",
+            phone="+573147568859",
+            address="Calle 1 # 2-3",
+            contact_info="Local esquinero",
+        )
+
+        body = page_body(_login_vendor().get(reverse("sales:create")).content.decode())
+        select_url = reverse("sales:select_client", args=[client_obj.pk])
+        opening_tag = _opening_tag_with(body, f'hx-post="{select_url}"')
+
+        assert opening_tag.startswith("<button")
+        assert 'hx-target="#sale-workspace"' in opening_tag
+        assert 'hx-swap="innerHTML"' in opening_tag
+        assert 'hx-select="unset"' in opening_tag
+        assert 'aria-label="Seleccionar cliente: BitGames"' in opening_tag
+        assert "min-h-[44px]" in opening_tag
+
+        card_start = body.index(f'hx-post="{select_url}"')
+        card = body[card_start : body.index("</button>", card_start)]
+        assert "BitGames" in card
+        assert "CLI-01" in card
+        assert "Alejandro Florez" in card
+        assert "José" not in card
+        assert "San Andrés" in card
+        assert "NIT 900.123.456" in card
+        assert "Seleccionar" in card
+        assert "<svg" in card
+        assert "Teléfono:" not in card
+        assert "+573147568859" not in card
+        assert "Calle 1 # 2-3" not in card
+        assert "Local esquinero" not in card
+
+    def test_sale_card_should_omit_empty_optional_identifiers(self) -> None:
+        """No code, municipality or NIT leaves no empty meta line behind."""
+        client_obj = ClientFactory(
+            business_name="Solo Tienda",
+            code="",
+            first_name="Ana",
+            first_last_name="Diaz",
+            municipality="",
+            nit="",
+            phone="",
+            address="",
+            contact_info="",
+        )
+
+        body = page_body(_login_vendor().get(reverse("sales:create")).content.decode())
+        select_url = reverse("sales:select_client", args=[client_obj.pk])
+        card_start = body.index(f'hx-post="{select_url}"')
+        card = body[card_start : body.index("</button>", card_start)]
+
+        assert "Solo Tienda" in card
+        assert "Ana Diaz" in card
+        assert "NIT" not in card
+        assert "Teléfono:" not in card
+
+    def test_search_form_should_turn_enter_into_the_live_search(self) -> None:
+        """Enter must run the fragment request, never navigate away (BUG-036).
+
+        The form owns the submit event in its trigger list; without it the
+        browser falls back to a boosted GET of ``/registrar/?search=...``,
+        which the create page ignores and which makes a search that worked
+        while typing look broken the moment the Vendor confirms it.
+        """
+        body = page_body(_login_vendor().get(reverse("sales:create")).content.decode())
+        search_tag = _opening_tag_with(
+            body, f'hx-get="{reverse("sales:client_search")}"'
+        )
+
+        assert 'hx-trigger="input changed delay:300ms, search, submit"' in search_tag
+        assert 'hx-target="#client-results"' in search_tag
+        assert 'hx-select="unset"' in search_tag
+        assert 'placeholder="Buscar por nombre, código o zona..."' in body
 
 
 class TestClientSelection:

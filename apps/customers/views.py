@@ -177,9 +177,10 @@ class AdminClientListState:
         )
 
 
-# Token-AND search field sets. Both client lists share the base set; the
-# Administrator list additionally searches ``nit`` ("Gestión de clientes",
-# ADR 0007), which the Vendor cartera deliberately does not expose.
+# Token-AND search field sets. Both client lists share the base set. The
+# Vendor cartera adds the route's location fields so the "zona" placeholder is
+# honest; the Administrator list adds ``nit`` instead (ADR 0007). Neither list
+# searches the other surface's extra fields by accident.
 CLIENT_SEARCH_FIELDS: tuple[str, ...] = (
     "business_name",
     "first_name",
@@ -187,6 +188,12 @@ CLIENT_SEARCH_FIELDS: tuple[str, ...] = (
     "first_last_name",
     "second_last_name",
     "code",
+)
+CARTERA_SEARCH_FIELDS: tuple[str, ...] = (
+    *CLIENT_SEARCH_FIELDS,
+    "address",
+    "municipality",
+    "department",
 )
 ADMIN_CLIENT_SEARCH_FIELDS: tuple[str, ...] = (*CLIENT_SEARCH_FIELDS, "nit")
 
@@ -199,10 +206,11 @@ def _client_token_query(token: str, fields: tuple[str, ...]) -> Q:
 def _admin_filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
     """Return Clients matching every whitespace-separated token in ``query``.
 
-    Token AND over ``ADMIN_CLIENT_SEARCH_FIELDS`` (the base set plus ``nit``,
-    the one field the Vendor cartera does not search), with case-insensitive
-    substring matching (``icontains``). No accent normalization, no fuzzy
-    matching - the searchable field set and granularity are the contract in
+    Token AND over ``ADMIN_CLIENT_SEARCH_FIELDS`` (the base set plus ``nit``;
+    the Vendor cartera instead adds the location fields, so neither surface
+    searches the other's extra fields), with case-insensitive substring
+    matching (``icontains``). No accent normalization, no fuzzy matching - the
+    searchable field set and granularity are the contract in
     ``docs/spec-mvp.md`` (list contract) and ADR 0007.
     """
     for token in query.split():
@@ -770,18 +778,19 @@ class AdminClientCreateView(View):
 
 @method_decorator(CLIENT_LIST_PERMISSION, name="dispatch")
 class ClientListView(View):
-    """Vendor read-only list of active Clients.
+    """Vendor read-only directory of active Clients.
 
     A lightweight reference ("cartera") any User with ``customers.view`` can
-    open: searchable by business name, owner name, or code. When the User
-    also effectively holds ``sales.create``, each row offers a quick-sale
-    link; the actual sale is still driven by the existing ``sales:select_client``
-    endpoint so the sale flow's business rules are never reimplemented here
-    (BR-002: only active Clients may receive sales).
+    open: searchable by business name, owner name, or code. It is deliberately
+    a directory, not a second sale entry point: Nueva venta is the one
+    transactional flow, so the card offers a ``tel:`` action when a phone
+    exists and never a quick-sale link (BUG-060 / UIX-060). Starting a Sale
+    from here used to post into the sale flow's partial endpoint under the
+    shell's boosted navigation, which swapped an empty page.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the searchable, active-only client list."""
+        """Render the searchable, active-only client directory."""
         user = cast(User, request.user)
         query = request.GET.get("q", "").strip()
         clients = Client.objects.filter(is_active=True)
@@ -793,7 +802,6 @@ class ClientListView(View):
             {
                 "clients": clients,
                 "query": query,
-                "can_create_sale": has_permission(user, "sales.create"),
                 "sidebar_nav": sidebar_groups_for(user),
                 "active_nav": "customers:list",
                 "page_title": "Cartera de clientes",
@@ -804,14 +812,16 @@ class ClientListView(View):
 def _filter_clients(clients: QuerySet[Client], query: str) -> QuerySet[Client]:
     """Return Clients matching every whitespace-separated token in ``query``.
 
-    Each token must appear in at least one of the searchable fields
+    Each token must appear in at least one of the cartera's searchable fields
     (business name, owner's first/second name and first/second last name,
-    or code) and tokens combine with AND, so ``"Juan Carlos"`` finds the
-    owner ``Juan Carlos Pérez`` as well as a client whose business name
-    contains ``"Juan"`` and whose owner last name is ``Carlos``. Whole
-    tokens, not a single substring, are matched against each field - the
-    same token granularity Django Admin uses for ``search_fields``.
+    code, address, municipality or department) and tokens combine with AND, so
+    ``"Juan Carlos"`` finds the owner ``Juan Carlos Pérez`` as well as a client
+    whose business name contains ``"Juan"`` and whose owner last name is
+    ``Carlos``. Whole tokens, not a single substring, are matched against each
+    field - the same token granularity Django Admin uses for
+    ``search_fields``. The location fields make the "zona" placeholder honest
+    (UIX-062); ``nit`` stays out of the Vendor cartera by ADR 0007.
     """
     for token in query.split():
-        clients = clients.filter(_client_token_query(token, CLIENT_SEARCH_FIELDS))
+        clients = clients.filter(_client_token_query(token, CARTERA_SEARCH_FIELDS))
     return clients

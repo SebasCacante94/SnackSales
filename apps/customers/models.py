@@ -10,6 +10,66 @@ from django.db import models
 from core.models import UUIDModel
 
 
+def _join_non_empty(*values: str) -> str:
+    """Join display parts with single spaces, dropping blank or padded ones."""
+    return " ".join(value.strip() for value in values if value and value.strip())
+
+
+def _group_digits(value: str) -> str:
+    """Group a digit-only string in threes from the right, e.g. ``1.234.567``."""
+    groups: list[str] = []
+    while value:
+        groups.insert(0, value[-3:])
+        value = value[:-3]
+    return ".".join(groups)
+
+
+#: Spanish connectors that stay lowercase inside a location name. The first
+#: word is always capitalized even when it is a connector ("El Carmen").
+_LOCATION_CONNECTORS = frozenset(
+    {
+        "de",
+        "del",
+        "la",
+        "las",
+        "los",
+        "el",
+        "y",
+        "e",
+        "o",
+        "u",
+        "en",
+        "por",
+        "para",
+        "con",
+        "sin",
+        "al",
+    }
+)
+
+
+def _title_case_location(value: str) -> str:
+    """Normalize an uppercase DIVIPOLA name to readable Spanish title case.
+
+    The catalog stores municipality and department names in sustained
+    uppercase (``SANTA ROSA DE CABAL``). Rendering them as ``str.title()``
+    would wrongly capitalize connectors (``Santa Rosa De Cabal``), so the
+    Spanish connectors stay lowercase after the first word. Tokens with a
+    period (``D.C.``) keep their conventional uppercase spelling.
+    """
+    words = value.strip().split()
+    normalized: list[str] = []
+    for index, word in enumerate(words):
+        lower = word.lower()
+        if "." in word:
+            normalized.append(word.upper())
+        elif index > 0 and lower in _LOCATION_CONNECTORS:
+            normalized.append(lower)
+        else:
+            normalized.append(lower[:1].upper() + lower[1:])
+    return " ".join(normalized)
+
+
 class Client(UUIDModel):
     """A small store or food stall that receives sales from a Vendor.
 
@@ -122,19 +182,94 @@ class Client(UUIDModel):
 
     @property
     def full_name(self) -> str:
-        """Return the owner/contact person's full name."""
-        parts = [
+        """Return the owner/contact person's full name, without blanks."""
+        return _join_non_empty(
             self.first_name,
             self.second_name,
             self.first_last_name,
             self.second_last_name,
-        ]
-        return " ".join(p for p in parts if p)
+        )
+
+    @property
+    def short_name(self) -> str:
+        """Return the compact owner name for the sale-selection card.
+
+        The Vendor only needs a quick identification cue there, so the first
+        name and first last name are enough; the directory card keeps the full
+        name (UIX-061).
+        """
+        return _join_non_empty(self.first_name, self.first_last_name)
 
     @property
     def display_name(self) -> str:
         """Return the display name for UI (business name or full name fallback)."""
         return self.business_name or self.full_name
+
+    @property
+    def municipality_display(self) -> str:
+        """Return the municipality in readable Spanish title case."""
+        return _title_case_location(self.municipality)
+
+    @property
+    def department_display(self) -> str:
+        """Return the department in readable Spanish title case."""
+        return _title_case_location(self.department)
+
+    @property
+    def full_location(self) -> str:
+        """Return the readable location, omitting every empty optional part.
+
+        The address and the municipality/department pair are two different
+        levels of detail, so they are joined with a middle dot; the
+        municipality and department keep the conventional comma. A missing
+        part never leaves an orphan separator (``Calle 1 ·``). The
+        municipality and department are normalized to Spanish title case so
+        the DIVIPOLA uppercase spelling does not shout beside the owner's
+        name (UIX-062).
+        """
+        place = ", ".join(
+            part
+            for part in (self.municipality_display, self.department_display)
+            if part
+        )
+        address = self.address.strip()
+        return " · ".join(part for part in (address, place) if part)
+
+    @property
+    def phone_display(self) -> str:
+        """Return the phone with a readable space after the country code.
+
+        The stored value stays canonical E.164 for validators and ``tel:``
+        links; only the rendered string gains the separator, e.g.
+        ``+57 3147162295`` (UIX-061).
+        """
+        phone = self.phone.strip()
+        if phone.startswith("+57"):
+            national = phone[3:].lstrip()
+            if national:
+                return f"+57 {national}"
+        return phone
+
+    @property
+    def nit_base_display(self) -> str:
+        """Return the NIT base grouped for the compact sale card, without DV.
+
+        The verification digit is deliberately omitted here because the sale
+        card is an identification cue, not the tax record; the directory card
+        uses :attr:`nit_display` with the check digit (UIX-061).
+        """
+        digits = self.nit.strip()
+        if not digits.isdigit() or len(digits) < 2:
+            return digits
+        return _group_digits(digits[:-1])
+
+    @property
+    def nit_display(self) -> str:
+        """Return the full NIT grouped for reading, e.g. ``900.123.456-8``."""
+        digits = self.nit.strip()
+        if not digits.isdigit() or len(digits) < 2:
+            return digits
+        return f"{_group_digits(digits[:-1])}-{digits[-1]}"
 
     def __str__(self) -> str:
         """Return the client's display name."""

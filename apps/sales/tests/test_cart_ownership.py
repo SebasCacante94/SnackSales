@@ -105,7 +105,8 @@ class TestForeignCartIsRejected:
         assert "Selecciona un cliente" in body
         assert "no es tuyo" in body
         assert "Inicia una nueva venta" in body
-        assert "Tienda Doña Rosa" not in body
+        assert "Cambiar cliente" not in body
+        assert "Productos disponibles" not in body
         assert "Papas Limón" not in body
         assert "$ 3.000" not in body
         assert owner.get_full_name() not in body
@@ -268,7 +269,8 @@ class TestForeignCartIsRejected:
         assert SESSION_CART_KEY not in theirs.session
         body = theirs.get(response["Location"]).content.decode()
         assert "no es tuyo" in body
-        assert "Tienda Doña Rosa" not in body
+        assert "Cambiar cliente" not in body
+        assert "Productos disponibles" not in body
         assert "Papas Limón" not in body
         assert owner.get_full_name() not in body
 

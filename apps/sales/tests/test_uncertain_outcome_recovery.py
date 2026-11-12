@@ -283,7 +283,8 @@ class TestRecoveryIsScopedToItsOwner:
         assert response["Location"] == reverse("sales:create")
         body = screen_markup(intruder.get(response["Location"]))
         assert sale.receipt.number not in body
-        assert "Tienda Doña Rosa" not in body
+        assert "Cambiar cliente" not in body
+        assert "Productos disponibles" not in body
         assert LAST_CONFIRMED_SALE_KEY not in intruder.session
         assert Sale.objects.count() == 1
 

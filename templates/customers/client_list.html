@@ -4,43 +4,29 @@
 
 {% block content %}
   <div class="max-w-md mx-auto">
-    <form method="get" action="{% url 'customers:list' %}" class="mb-4">
-      <div class="flex gap-2">
-        <input type="search" name="q" value="{{ query }}" placeholder="Buscar por nombre o código"
-               class="flex-1 rounded border border-gray-300 px-3 py-2 text-sm">
-        <button type="submit" class="bg-blue-600 text-white rounded px-4 py-2 text-sm font-semibold">Buscar</button>
-      </div>
+    {# Reactive search: the same interaction Nueva venta uses. The response  #}
+    {# is the full page, so the trigger selects only the results container;  #}
+    {# the input itself is outside that region and keeps focus while typing. #}
+    <form method="get" action="{% url 'customers:list' %}"
+          hx-get="{% url 'customers:list' %}"
+          hx-target="#client-results"
+          hx-select="#client-results"
+          hx-swap="outerHTML"
+          hx-trigger="input changed delay:300ms, search, submit"
+          hx-push-url="true"
+          role="search"
+          class="mb-4">
+      <label for="client-search" class="sr-only">Buscar cliente</label>
+      <input id="client-search" type="search" name="q" value="{{ query }}"
+             placeholder="Buscar por nombre, código o zona..."
+             autocomplete="off"
+             aria-controls="client-results"
+             class="w-full rounded-lg border border-gray-300 px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-blue-500">
     </form>
 
-    <div class="space-y-3">
+    <div id="client-results" class="space-y-3">
       {% for client in clients %}
-      <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-        <div class="flex justify-between items-start">
-          <div class="min-w-0">
-            <p class="font-semibold text-gray-900">{{ client.display_name }}</p>
-            {% if client.code %}
-            <p class="text-xs text-gray-400">Código: {{ client.code }}</p>
-            {% endif %}
-            {% if client.address or client.municipality %}
-            <p class="text-sm text-gray-500 mt-1">
-              {% if client.address %}{{ client.address }}{% if client.municipality %}, {% endif %}{% endif %}{{ client.municipality }}
-            </p>
-            {% endif %}
-            {% if client.phone %}
-            <p class="text-sm text-gray-500">Teléfono: {{ client.phone }}</p>
-            {% endif %}
-            {% if client.contact_info %}
-            <p class="text-sm text-gray-500">Contacto: {{ client.contact_info }}</p>
-            {% endif %}
-          </div>
-          {% if can_create_sale %}
-          <form method="post" action="{% url 'sales:select_client' client.pk %}">
-            {% csrf_token %}
-            <button type="submit" class="bg-blue-600 text-white rounded px-3 py-1.5 text-xs font-semibold">Vender</button>
-          </form>
-          {% endif %}
-        </div>
-      </div>
+      {% include "customers/_client_card_directory.html" with client=client only %}
       {% empty %}
       <p class="text-center text-gray-500 bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-sm">
         No se encontraron clientes.

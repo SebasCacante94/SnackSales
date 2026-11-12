@@ -16,7 +16,9 @@ from django.urls import reverse
 from apps.accounts.models import User
 from apps.accounts.permissions import DEFAULT_GROUP_NAME
 from apps.accounts.tests.factories import UserFactory, VendorFactory
+from apps.customers.models import Client as Customer
 from apps.customers.tests.factories import ClientFactory
+from tests.markup import page_body
 
 PASSWORD = "password123"
 
@@ -77,29 +79,44 @@ class TestClientListView:
         assert response.status_code == 302
         assert "login" in response["Location"]
 
-    def test_quick_sale_button_shown_only_with_sales_create(self) -> None:
-        # Granted one codename at a time on a plain User, so the two halves of
-        # the permission gate are tested independently: customers.view alone
-        # must not surface the quick-sale button.
-        customer = ClientFactory(business_name="Tienda Mixta")
-        vendor = UserFactory()
-        vendor.user_permissions.add(
-            *Permission.objects.filter(codename="customers.view")
-        )
+    def test_cartera_should_keep_the_sale_flow_out_of_the_directory(self) -> None:
+        """The Cartera is a directory, not a second sale entry point.
+
+        BUG-060 / UIX-060: the old Vender form posted into the sale flow's
+        partial endpoint under the shell's boosted navigation, which swapped
+        an empty page. Even a User who may register Sales starts one from
+        Nueva venta, never from here.
+        """
+        customer = cast(Customer, ClientFactory(business_name="Tienda Mixta"))
+        vendor = _vendor_with("customers.view")
+        vendor.user_permissions.add(*Permission.objects.filter(codename="sales.create"))
 
         http = Client()
         assert http.login(email=vendor.email, password=PASSWORD)
 
-        response = http.get(reverse("customers:list"))
-        url = reverse("sales:select_client", kwargs={"pk": customer.pk})
+        content = http.get(reverse("customers:list")).content.decode()
 
-        assert url not in response.content.decode()
+        select_url = reverse("sales:select_client", kwargs={"pk": customer.pk})
+        assert select_url not in content
+        assert ">Vender</button>" not in content
 
-        vendor.user_permissions.add(*Permission.objects.filter(codename="sales.create"))
-        response = http.get(reverse("customers:list"))
+    def test_search_should_filter_reactively_without_a_search_button(self) -> None:
+        """The directory uses the same live-search interaction as Nueva venta."""
+        vendor = _vendor_with("customers.view")
 
-        assert response.status_code == 200
-        assert url in response.content.decode()
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        content = http.get(reverse("customers:list")).content.decode()
+
+        assert f'hx-get="{reverse("customers:list")}"' in content
+        assert 'hx-target="#client-results"' in content
+        assert 'hx-select="#client-results"' in content
+        assert 'hx-swap="outerHTML"' in content
+        assert 'hx-trigger="input changed delay:300ms, search, submit"' in content
+        assert 'id="client-results"' in content
+        assert 'placeholder="Buscar por nombre, código o zona..."' in content
+        assert ">Buscar</button>" not in content
 
     def test_only_active_clients_are_searchable(self) -> None:
         ClientFactory(business_name="Tienda Fiel")
@@ -194,13 +211,62 @@ class TestClientListView:
         response = http.get(reverse("customers:list"), {"q": "c-0001"})
         assert "Tienda Con Codigo" in response.content.decode()
 
-    def test_list_shows_address_municipality_and_contact(self) -> None:
+    def test_search_matches_address_municipality_and_department(self) -> None:
+        """The "zona" placeholder is backed by the route's location fields."""
         ClientFactory(
-            business_name="Tienda La Esquina",
-            address="Calle 10 # 5-30",
-            municipality="Centro",
-            phone="3101234567",
-            contact_info="Doña Ana",
+            business_name="Tienda Ubicada",
+            address="Calle 37c #12b45",
+            municipality="SANTA ROSA DE CABAL",
+            department="RISARALDA",
+        )
+        ClientFactory(
+            business_name="Tienda Lejana",
+            address="Carrera 1 # 2-3",
+            municipality="BOGOTÁ",
+            department="CUNDINAMARCA",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        for token in ("37c", "santa rosa", "risaralda"):
+            content = http.get(reverse("customers:list"), {"q": token}).content.decode()
+            assert "Tienda Ubicada" in content, token
+            assert "Tienda Lejana" not in content, token
+
+    def test_search_should_not_match_nit(self) -> None:
+        """NIT stays outside the Vendor cartera search by ADR 0007."""
+        ClientFactory(business_name="Tienda Fiscal", nit="9001234568")
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        content = http.get(
+            reverse("customers:list"), {"q": "9001234568"}
+        ).content.decode()
+
+        assert "Tienda Fiscal" not in content
+
+    def test_directory_card_should_show_the_full_contact_sheet(self) -> None:
+        """Cartera is the rich directory: identity, location, notes and call."""
+        client_obj = cast(
+            Customer,
+            ClientFactory(
+                business_name="Fresan",
+                code="CLI-02",
+                first_name="Jhon",
+                second_name="Fredy",
+                first_last_name="Cacante",
+                second_last_name="Mora",
+                address="Calle 37c #12b45",
+                municipality="SANTA ROSA DE CABAL",
+                department="RISARALDA",
+                phone="+573147162295",
+                contact_info="Tienda esquina, atender en horas de la mañana",
+                nit="9001234568",
+            ),
         )
         vendor = _vendor_with("customers.view")
 
@@ -208,7 +274,53 @@ class TestClientListView:
         assert http.login(email=vendor.email, password=PASSWORD)
 
         content = http.get(reverse("customers:list")).content.decode()
-        assert "Calle 10 # 5-30" in content
-        assert "Centro" in content
-        assert "3101234567" in content
-        assert "Doña Ana" in content
+
+        assert f'data-client-card="{client_obj.pk}"' in content
+        assert "Fresan" in content
+        assert "CLI-02" in content
+        assert "NIT: 900.123.456-8" in content
+        assert "Jhon Fredy Cacante Mora" in content
+        assert "Calle 37c #12b45 · Santa Rosa de Cabal, Risaralda" in content
+        assert "Tienda esquina, atender en horas de la mañana" in content
+        assert "Llamar al +57 3147162295" in content
+        assert f'href="tel:{client_obj.phone}"' in content
+
+    def test_directory_card_should_omit_every_empty_optional_field(self) -> None:
+        """Missing code, NIT, location, notes and phone leave no empty shell."""
+        ClientFactory(
+            business_name="Tienda Minimal",
+            first_name="Ana",
+            first_last_name="Diaz",
+            code="",
+            nit="",
+            address="",
+            municipality="",
+            department="",
+            contact_info="",
+            phone="",
+        )
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        body = page_body(http.get(reverse("customers:list")).content.decode())
+
+        assert "Tienda Minimal" in body
+        assert "Ana Diaz" in body
+        assert "NIT" not in body
+        assert "Llamar al" not in body
+        assert "tel:" not in body
+
+    def test_client_without_phone_should_render_no_call_link(self) -> None:
+        """The directory action exists only when there is a number to call."""
+        ClientFactory(business_name="Tienda Sin Telefono", phone="")
+        vendor = _vendor_with("customers.view")
+
+        http = Client()
+        assert http.login(email=vendor.email, password=PASSWORD)
+
+        content = http.get(reverse("customers:list")).content.decode()
+
+        assert "Tienda Sin Telefono" in content
+        assert "tel:" not in content

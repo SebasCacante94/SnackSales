@@ -1,23 +1,29 @@
 <section>
   {% if cart_recovery_clear %}<div data-sale-cart-recovery-clear hidden></div>{% endif %}
   {% if cart_recovery %}{% include "sales/partials/cart_recovery_panel.html" %}{% endif %}
-  <h2 class="text-lg font-semibold mb-3">Selecciona un cliente</h2>
-  <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial, propietario, código, dirección o municipio.</p>
+  <h2 class="text-lg font-semibold mb-3">Nueva venta: Selecciona un cliente</h2>
+  <p class="text-sm text-gray-600 mb-4">Busca por nombre comercial, propietario, código, dirección o municipio, o elige un cliente de la lista.</p>
 
   {# The shell's hx-select="#main-content" is inherited; a results fragment #}
   {# has no such element, so the trigger must opt out or the list blanks.   #}
+  {# ``submit`` is part of the trigger so Enter runs the AJAX search too;   #}
+  {# without it the form falls back to a boosted GET that discards the      #}
+  {# term (BUG-036).                                                        #}
   <form hx-get="{% url 'sales:client_search' %}"
         hx-target="#client-results"
-        hx-trigger="input changed delay:300ms, search"
+        hx-trigger="input changed delay:300ms, search, submit"
         hx-swap="innerHTML"
-        hx-select="unset">
-    <input type="search" name="search"
-           placeholder="Nombre, propietario, código, dirección o municipio..."
+        hx-select="unset"
+        role="search">
+    <label for="client-search" class="sr-only">Buscar cliente</label>
+    <input id="client-search" type="search" name="search"
+           placeholder="Buscar por nombre, código o zona..."
            autocomplete="off"
+           aria-controls="client-results"
            class="w-full px-4 py-4 text-base border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
   </form>
 
   <div id="client-results" class="mt-4 space-y-3">
-    {% include "sales/partials/client_results.html" with clients=recent_clients query="" only %}
+    {% include "sales/partials/client_results.html" with clients=clients recent_clients=recent_clients query="" only %}
   </div>
 </section>

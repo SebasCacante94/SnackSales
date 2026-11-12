@@ -378,6 +378,11 @@ DEFAULT_PERIOD = "all"
 #: cover the stores a route repeats, few enough to be one thumb-scroll.
 RECENT_CLIENTS_LIMIT = 5
 
+#: The create screen's shell title. The step's own heading names the action it
+#: is asking for (BUG-036 / UIX-036); the shell keeps the flow's short name
+#: because it survives the HTMX swap that reveals the product workspace.
+SALE_CREATE_PAGE_TITLE = "Nueva venta"
+
 #: Status chips reuse ``Sale.Status`` values and their model labels, so the
 #: chip says exactly what the card badge on the row below it says.
 SALE_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
@@ -1638,8 +1643,25 @@ def _recent_clients_for(user: User) -> list[Client]:
     return [clients_by_id[str(client_id)] for client_id in client_ids]
 
 
+def _client_search_lists(user: User) -> tuple[list[Client], QuerySet[Client]]:
+    """Return the recent Clients and the rest of the active catalog.
+
+    The Nueva venta client step preloads the whole active catalog so a Vendor
+    can start a sale with one tap even before they have any sales history
+    (BUG-036 / UIX-036). The recent Clients stay first as the route shortcut
+    and are removed from the alphabetical list, so one store never renders
+    twice. Alphabetical order is stable (``business_name`` plus the UUID
+    tie-breaker) and the list stays a queryset: no in-memory filtering.
+    """
+    recent_clients = _recent_clients_for(user)
+    clients = Client.objects.filter(is_active=True)
+    if recent_clients:
+        clients = clients.exclude(pk__in=[client.pk for client in recent_clients])
+    return recent_clients, clients.order_by("business_name", "pk")
+
+
 def _client_search_context(request: HttpRequest) -> dict[str, Any]:
-    """Build the context of the no-client-selected step: search + recents.
+    """Build the context of the no-client-selected step: search + lists.
 
     One definition shared by every surface that renders
     ``sales/partials/client_search.html`` - the create page and the
@@ -1651,9 +1673,11 @@ def _client_search_context(request: HttpRequest) -> dict[str, Any]:
     copy it is about to offer (ADR 0017).
     """
     user = cast(User, request.user)
+    recent_clients, clients = _client_search_lists(user)
     return {
         "client_search_form": ClientSearchForm(),
-        "recent_clients": _recent_clients_for(user),
+        "recent_clients": recent_clients,
+        "clients": clients,
         "cart_recovery": {
             "storage_key": recovery_storage_key(user.pk),
             "owner_id": str(user.pk),
@@ -1702,7 +1726,7 @@ class VendorSaleCreateView(View):
             return blocked
         summary = _cart_summary(request)
         ctx = self._context(request, summary)
-        ctx.update(_shell_context(request, "sales:create", "Registrar venta"))
+        ctx.update(_shell_context(request, "sales:create", SALE_CREATE_PAGE_TITLE))
         ctx["cart_recovery_clear"] = _take_recovery_copy_clear(request)
         return render(request, "sales/create.html", ctx)
 
@@ -1779,9 +1803,11 @@ class VendorClientSearchView(View):
     its code, its address or its municipality - token AND over
     case-insensitive substrings - and only active Clients are returned
     (BR-002 / US 28). With no search term the fragment offers the
-    Vendor's own recent Clients instead (US 12-20), so results and
-    recents never compete for the same screen. On a plain (non-HTMX)
-    request it renders the fragment inline on the create page.
+    Vendor's own recent Clients first and then the rest of the active
+    catalog alphabetically (US 12-20, BUG-036 / UIX-036), so a Vendor with
+    no sales history still gets a usable one-tap list instead of an empty
+    screen. On a plain (non-HTMX) request it renders the fragment inline on
+    the create page.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
@@ -1790,16 +1816,22 @@ class VendorClientSearchView(View):
         query = ""
         if form.is_valid():
             query = form.cleaned_data["search"]
-        clients: QuerySet[Client] | list[Client]
+        recent_clients: list[Client]
+        clients: QuerySet[Client]
         if query:
+            recent_clients = []
             clients = _filter_clients(Client.objects.filter(is_active=True), query)
-            clients = clients.order_by("business_name")
+            clients = clients.order_by("business_name", "pk")
         else:
-            clients = _recent_clients_for(cast(User, request.user))
+            recent_clients, clients = _client_search_lists(cast(User, request.user))
         return render(
             request,
             "sales/partials/client_results.html",
-            {"clients": clients, "query": query},
+            {
+                "clients": clients,
+                "recent_clients": recent_clients,
+                "query": query,
+            },
         )
 
 
