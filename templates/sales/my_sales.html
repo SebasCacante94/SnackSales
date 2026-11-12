@@ -43,11 +43,16 @@
       {# "Otra fecha": a native date input, no JavaScript calendar. It gets #}
       {# its own visible label rather than living on an aria-label alone - a #}
       {# bare date box reads as an unexplained control next to the chips.    #}
+      {# ``max`` caps the picker at today: a Sale cannot exist in the future, #}
+      {# so the native widget greys out later days and stops advancing past  #}
+      {# the current month. ``|date:"Y-m-d"`` is required because a date      #}
+      {# input only accepts ISO.                                             #}
       <form method="get" action="{% url 'sales:my_sales' %}" class="inline-flex items-center gap-1.5">
         {% if state.status %}<input type="hidden" name="status" value="{{ state.status }}">{% endif %}
         {% if state.q %}<input type="hidden" name="q" value="{{ state.q }}">{% endif %}
         <label for="sales-other-date" class="text-sm text-gray-600">Otra fecha</label>
         <input type="date" id="sales-other-date" name="date" value="{{ state.date }}"
+               max="{{ today|date:'Y-m-d' }}"
                onchange="this.form.submit()"
                class="rounded-full border border-gray-300 px-3 py-1.5 text-sm text-gray-700">
       </form>

@@ -3502,6 +3502,14 @@ class VendorMySalesListView(View):
             "clear_url": state.url(period="all", date="", status="", q=""),
             "period_choices": PERIOD_CHOICES,
             "status_choices": SALE_STATUS_CHOICES,
+            # The native "Otra fecha" picker's ceiling. A Sale cannot exist in
+            # the future, so offering tomorrow (or next month) only produces a
+            # pointless empty query. ``timezone.localdate`` (not
+            # ``date.today``) because the business runs on ``America/Bogota``
+            # and the server host need not be on that clock. The bound is a UX
+            # layer, exactly as on the Administrator list and the export
+            # dialog: a hand-edited URL still answers with an empty list.
+            "today": timezone.localdate(),
             "empty_message": _my_sales_empty_message(
                 state, Sale.objects.filter(vendor=user).exists()
             ),

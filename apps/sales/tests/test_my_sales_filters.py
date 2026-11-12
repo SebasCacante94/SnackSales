@@ -155,6 +155,13 @@ def _chip_hrefs(body: str, label: str) -> list[str]:
     return [html.unescape(href) for href in re.findall(pattern, body)]
 
 
+def _other_date_input(body: str) -> str:
+    """Return the raw tag of the "Otra fecha" date input."""
+    match = re.search(r'<input\b[^>]*\bname="date"[^>]*>', body)
+    assert match is not None, "the Otra fecha input is not rendered"
+    return match.group(0)
+
+
 class TestPeriodChips:
     """Each date chip narrows to the right set."""
 
@@ -500,6 +507,28 @@ class TestChipMarkup:
         body = screen_markup(_list(signed_in_as(vendor), period="today"))
 
         assert "vendido" not in body.lower()
+
+
+class TestDatePickerBounds:
+    """The "Otra fecha" picker cannot offer a day that has not happened.
+
+    A native date input carries its ceiling in ``max``: the browser greys out
+    later days and stops month navigation once the whole next month is past
+    the bound, so no JavaScript calendar needs configuring. The bound is the
+    business day (``timezone.localdate``), never the host clock, matching the
+    Administrator list and the export dialog.
+    """
+
+    def test_other_date_picker_stops_at_today(self) -> None:
+        body = screen_markup(_list(signed_in_as(_vendor())))
+
+        assert f'max="{_today().isoformat()}"' in _other_date_input(body)
+
+    def test_other_date_picker_still_allows_the_whole_past(self) -> None:
+        """Only the future is capped: looking up an older day is the point."""
+        body = screen_markup(_list(signed_in_as(_vendor())))
+
+        assert not re.search(r'(?<![:\w-])min="', _other_date_input(body))
 
 
 class TestEmptyStates:
