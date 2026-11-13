@@ -1,4 +1,4 @@
-"""Recovery after logout and explicit acknowledgment (ticket 07).
+"""Recovery after logout for a confirmation with an uncertain outcome.
 
 A confirmation whose response was lost must be resolvable by the server
 alone: after signing in again - from a fresh session, another device, or with
@@ -10,10 +10,10 @@ Three states, three consequences:
 
 * ``pending`` - the original request may still be running. The screen says so
   and offers one explicit verification; it never declares failure while the
-  lock is held, and it blocks starting or confirming another Sale.
+  lock is held, and only this state blocks starting or confirming another Sale.
 * ``confirmed`` - the receipt is rendered through the normal Sale ownership
-  rules and ``presented_at`` records that the server showed it. A new Sale
-  stays blocked until an explicit POST writes ``acknowledged_at``.
+  rules. Confirming is final (UIX-070): there is no acknowledgment POST and
+  the next sale may start immediately.
 * ``failed`` - no Sale was registered, nothing blocks, and the screen says so.
 
 Everything is asserted through the HTTP surface and the persisted attempt:
@@ -41,7 +41,7 @@ from apps.sales.services import (
 )
 from apps.sales.tests.armed_cart import ArmedSaleCart, arm_sale_cart
 from apps.sales.tests.attempts import expire_confirmation_attempt
-from apps.sales.views import LAST_CONFIRMED_SALE_KEY, SESSION_CART_KEY
+from apps.sales.views import SESSION_CART_KEY
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -107,20 +107,20 @@ class TestLoginFindsTheActorsAttempt:
         assert IN_PROGRESS_WORDING in body
         assert VERIFY_LABEL in body
 
-    def test_a_confirmed_unacknowledged_attempt_should_send_the_hub_to_receipt(
-        self,
-    ) -> None:
-        """A registered Sale is presented before the next sale can start."""
+    def test_a_confirmed_attempt_should_not_block_the_hub(self) -> None:
+        """A confirmed Sale is final: Inicio opens without a second step.
+
+        The attempt remains available for recovery by direct URL, but it never
+        intercepts ordinary navigation (UIX-070).
+        """
         setup = arm_sale_cart()
-        sale, attempt = _confirmed_sale(setup)
+        _sale, _attempt = _confirmed_sale(setup)
         http = signed_in_as(setup.user)
 
         response = http.get(reverse("accounts:dashboard"))
 
-        assert response.status_code == 302
-        assert response["Location"] == _recovery_url(attempt)
-        body = screen_markup(http.get(response["Location"]))
-        assert sale.receipt.number in body
+        assert response.status_code == 200
+        assert 'data-home-action="sales:create"' in screen_markup(response)
 
     def test_a_failed_attempt_should_not_send_the_hub_anywhere(self) -> None:
         """Failure already answered the question, so the workspace opens."""
@@ -128,19 +128,6 @@ class TestLoginFindsTheActorsAttempt:
         attempt = begin_confirmation_attempt(actor=vendor, idempotency_key="failed-1")
         fail_confirmation_attempt(actor=vendor, idempotency_key=attempt.idempotency_key)
         http = signed_in_as(vendor)
-
-        response = http.get(reverse("accounts:dashboard"))
-
-        assert response.status_code == 200
-
-    def test_an_acknowledged_attempt_should_no_longer_block_the_hub(self) -> None:
-        """Once the receipt is acknowledged, the workspace is the home again."""
-        setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        http = signed_in_as(setup.user)
-        http.get(_recovery_url(attempt))
-        attempt.refresh_from_db()
-        http.post(_recovery_url(attempt))
 
         response = http.get(reverse("accounts:dashboard"))
 
@@ -173,7 +160,7 @@ class TestLoginFindsTheActorsAttempt:
 
 
 class TestBlockingWhileTheResultIsUnresolved:
-    """A pending or unacknowledged result forbids starting another Sale."""
+    """Only a pending result forbids starting another Sale."""
 
     def test_the_create_screen_when_pending_should_redirect_to_recovery(self) -> None:
         vendor = cast(User, VendorFactory())
@@ -185,36 +172,41 @@ class TestBlockingWhileTheResultIsUnresolved:
         assert response.status_code == 302
         assert response["Location"] == _recovery_url(attempt)
 
-    def test_the_create_screen_when_confirmed_should_redirect_to_recovery(self) -> None:
+    def test_the_create_screen_when_confirmed_should_open_normally(self) -> None:
+        """A confirmed Sale never intercepts the next sale (UIX-070)."""
         setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
+        _sale, _attempt = _confirmed_sale(setup)
 
         response = setup.http.get(reverse("sales:create"))
 
-        assert response.status_code == 302
-        assert response["Location"] == _recovery_url(attempt)
+        assert response.status_code == 200
+        assert "Selecciona un cliente" in screen_markup(response)
 
-    def test_a_client_selection_when_blocked_should_not_create_a_cart(self) -> None:
+    def test_a_client_selection_when_pending_should_not_create_a_cart(self) -> None:
         """An HTMX interaction is redirected before it can start a cart."""
         setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        assert SESSION_CART_KEY not in setup.session
+        attempt = begin_confirmation_attempt(
+            actor=setup.user, idempotency_key="pending-selection"
+        )
+        fresh = signed_in_as(setup.user)
 
-        response = setup.http.post(
+        response = fresh.post(
             reverse("sales:select_client", args=[setup.client_obj.pk]),
             HTTP_HX_REQUEST="true",
         )
 
         assert response.status_code == 200
         assert response["HX-Redirect"] == _recovery_url(attempt)
-        assert SESSION_CART_KEY not in setup.session
+        assert SESSION_CART_KEY not in fresh.session
 
-    def test_confirming_a_different_cart_when_blocked_should_register_nothing(
+    def test_confirming_a_different_cart_when_pending_should_register_nothing(
         self,
     ) -> None:
         """A different key is a second Sale, so it waits for the first result."""
         setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
+        attempt = begin_confirmation_attempt(
+            actor=setup.user, idempotency_key="pending-confirm"
+        )
         session = setup.http.session
         session[SESSION_CART_KEY] = _second_cart_for(setup, "another-key")
         session.modified = True
@@ -224,7 +216,7 @@ class TestBlockingWhileTheResultIsUnresolved:
 
         assert response.status_code == 302
         assert response["Location"] == _recovery_url(attempt)
-        assert Sale.objects.count() == 1
+        assert not Sale.objects.exists()
 
     def test_a_pending_attempt_with_the_same_key_should_allow_the_retry(self) -> None:
         """The same key is the same Sale, resolved under the attempt lock."""
@@ -266,67 +258,8 @@ class TestBlockingWhileTheResultIsUnresolved:
         assert response.status_code == 200
 
 
-class TestPresentation:
-    """``presented_at`` records the first render of a terminal result."""
-
-    def test_the_first_recovery_render_should_present_a_confirmed_result(
-        self,
-    ) -> None:
-        setup = arm_sale_cart()
-        sale, attempt = _confirmed_sale(setup)
-        assert attempt.presented_at is None
-
-        body = _recovery_body(setup.http, attempt)
-
-        attempt.refresh_from_db()
-        assert attempt.presented_at is not None
-        assert sale.receipt.number in body
-
-    def test_presenting_again_should_keep_the_first_instant(self) -> None:
-        setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        _recovery_body(setup.http, attempt)
-        attempt.refresh_from_db()
-        first = attempt.presented_at
-
-        _recovery_body(setup.http, attempt)
-
-        attempt.refresh_from_db()
-        assert attempt.presented_at == first
-
-    def test_the_created_page_when_opened_should_present_the_result(self) -> None:
-        """The post-registration receipt is itself a presentation."""
-        setup = arm_sale_cart()
-        sale, attempt = _confirmed_sale(setup)
-        assert attempt.presented_at is None
-
-        setup.http.get(reverse("sales:created", args=[sale.pk]))
-
-        attempt.refresh_from_db()
-        assert attempt.presented_at is not None
-
-    def test_a_pending_attempt_should_not_be_presented(self) -> None:
-        vendor = cast(User, VendorFactory())
-        attempt = begin_confirmation_attempt(actor=vendor, idempotency_key="pending-4")
-        http = signed_in_as(vendor)
-
-        _recovery_body(http, attempt)
-
-        attempt.refresh_from_db()
-        assert attempt.presented_at is None
-
-    def test_a_failed_result_should_be_presented_when_rendered(self) -> None:
-        vendor = cast(User, VendorFactory())
-        attempt = begin_confirmation_attempt(actor=vendor, idempotency_key="failed-3")
-        fail_confirmation_attempt(actor=vendor, idempotency_key=attempt.idempotency_key)
-        http = signed_in_as(vendor)
-
-        body = _recovery_body(http, attempt)
-
-        attempt.refresh_from_db()
-        assert attempt.status == SaleConfirmationAttempt.Status.FAILED
-        assert attempt.presented_at is not None
-        assert FAILED_WORDING in body
+class TestPendingResolution:
+    """A pending attempt past its lease becomes failed on verification."""
 
     def test_a_pending_attempt_past_its_lease_should_become_failed(self) -> None:
         """Verification resolves the uncertainty; it never guesses failure."""
@@ -341,125 +274,6 @@ class TestPresentation:
         assert attempt.status == SaleConfirmationAttempt.Status.FAILED
         assert FAILED_WORDING in body
         assert "No se creó ninguna venta" in body
-
-
-class TestAcknowledgment:
-    """Only an explicit POST after presentation writes ``acknowledged_at``."""
-
-    def test_a_presented_result_should_be_acknowledged_and_unblock(self) -> None:
-        setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        setup.http.get(_recovery_url(attempt))
-        attempt.refresh_from_db()
-        assert attempt.presented_at is not None
-
-        response = setup.http.post(_recovery_url(attempt))
-
-        attempt.refresh_from_db()
-        assert response.status_code == 302
-        assert response["Location"] == reverse("sales:create")
-        assert attempt.acknowledged_at is not None
-        assert setup.http.get(reverse("sales:create")).status_code == 200
-
-    def test_acknowledging_when_result_was_not_presented_should_be_rejected(
-        self,
-    ) -> None:
-        """A direct POST never skips the receipt the POST is supposed to follow."""
-        setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        assert attempt.presented_at is None
-
-        response = setup.http.post(_recovery_url(attempt))
-
-        attempt.refresh_from_db()
-        assert response.status_code == 302
-        assert response["Location"] == _recovery_url(attempt)
-        assert attempt.presented_at is None
-        assert attempt.acknowledged_at is None
-        body = screen_markup(setup.http.get(response["Location"]))
-        assert "Debes ver el comprobante" in body
-        attempt.refresh_from_db()
-        assert attempt.presented_at is not None
-        blocked = setup.http.get(reverse("sales:create"))
-        assert blocked.status_code == 302
-        assert blocked["Location"] == _recovery_url(attempt)
-
-    def test_acknowledging_twice_should_keep_the_first_instant(self) -> None:
-        setup = arm_sale_cart()
-        _sale, attempt = _confirmed_sale(setup)
-        setup.http.get(_recovery_url(attempt))
-        setup.http.post(_recovery_url(attempt))
-        attempt.refresh_from_db()
-        first = attempt.acknowledged_at
-
-        response = setup.http.post(_recovery_url(attempt))
-
-        attempt.refresh_from_db()
-        assert response.status_code == 302
-        assert attempt.acknowledged_at == first
-
-    def test_another_user_should_neither_view_nor_acknowledge_the_attempt(
-        self,
-    ) -> None:
-        setup = arm_sale_cart()
-        sale, attempt = _confirmed_sale(setup)
-        intruder = signed_in_as(cast(User, VendorFactory()))
-
-        seen = intruder.get(_recovery_url(attempt))
-        acknowledged = intruder.post(_recovery_url(attempt))
-
-        assert seen.status_code == 404
-        assert acknowledged.status_code == 404
-        assert sale.receipt.number not in seen.content.decode()
-        attempt.refresh_from_db()
-        assert attempt.acknowledged_at is None
-
-    def test_a_pending_attempt_should_not_be_acknowledgeable(self) -> None:
-        vendor = cast(User, VendorFactory())
-        attempt = begin_confirmation_attempt(actor=vendor, idempotency_key="pending-5")
-        http = signed_in_as(vendor)
-
-        response = http.post(_recovery_url(attempt))
-
-        attempt.refresh_from_db()
-        assert response.status_code == 302
-        assert response["Location"] == _recovery_url(attempt)
-        assert attempt.acknowledged_at is None
-        body = screen_markup(http.get(response["Location"]))
-        assert "Solo puedes reconocer una venta registrada" in body
-
-    def test_a_failed_attempt_should_not_be_acknowledgeable(self) -> None:
-        vendor = cast(User, VendorFactory())
-        attempt = begin_confirmation_attempt(actor=vendor, idempotency_key="failed-4")
-        fail_confirmation_attempt(actor=vendor, idempotency_key=attempt.idempotency_key)
-        http = signed_in_as(vendor)
-        _recovery_body(http, attempt)
-
-        response = http.post(_recovery_url(attempt))
-
-        attempt.refresh_from_db()
-        assert response.status_code == 302
-        assert response["Location"] == _recovery_url(attempt)
-        assert attempt.acknowledged_at is None
-        body = screen_markup(http.get(response["Location"]))
-        assert "Solo puedes reconocer una venta registrada" in body
-        assert http.get(reverse("sales:create")).status_code == 200
-
-    def test_acknowledging_should_clear_the_cart_and_recovery_reference(self) -> None:
-        """The result is seen, so the leftovers of that registration go."""
-        setup = arm_sale_cart()
-        sale, attempt = _confirmed_sale(setup)
-        session = setup.http.session
-        session[SESSION_CART_KEY] = _second_cart_for(setup, "leftover-cart")
-        session[LAST_CONFIRMED_SALE_KEY] = str(sale.pk)
-        session.modified = True
-        session.save()
-        setup.http.get(_recovery_url(attempt))
-
-        setup.http.post(_recovery_url(attempt))
-
-        assert SESSION_CART_KEY not in setup.session
-        assert LAST_CONFIRMED_SALE_KEY not in setup.session
 
 
 class TestDefinitiveReceipt:

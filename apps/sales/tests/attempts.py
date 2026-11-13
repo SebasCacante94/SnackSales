@@ -4,10 +4,10 @@ Two sales test modules need the same intermediate states and the same
 chronology: a ``pending`` attempt whose static lease has elapsed (recovery's
 takeover case), a ``confirmed`` attempt with its Sale, and a ``failed``
 attempt. Building them by hand is where the database's row-level checks get
-broken - creation, claim and resolution must stay in order, a confirmed row
-must carry the Sale it produced with the same actor and key, and an
-acknowledgment must follow a presentation - so that setup lives here, next to
-the app's factories, rather than copied into every module that needs it.
+broken - creation, claim and resolution must stay in order, and a confirmed
+row must carry the Sale it produced with the same actor and key - so that
+setup lives here, next to the app's factories, rather than copied into every
+module that needs it.
 
 The functions are setup, not assertions: each returns the persisted row and
 leaves the caller free to test the policy it cares about.
@@ -63,15 +63,12 @@ def pending_attempt(*, created_at: datetime) -> SaleConfirmationAttempt:
 def confirmed_attempt(
     *,
     resolved_at: datetime,
-    presented_at: datetime,
-    acknowledged_at: datetime | None,
 ) -> SaleConfirmationAttempt:
     """Create a confirmed attempt with the Sale it produced.
 
     The actor and key are shared with the Sale, as the composite foreign key
-    requires. Timestamps are taken from the caller so a retention test can
-    place resolution, presentation and acknowledgment in the past without
-    breaking the row's chronology.
+    requires. ``resolved_at`` is taken from the caller so a retention test can
+    place resolution in the past without breaking the row's chronology.
     """
     vendor = cast(User, UserFactory())
     key = uuid.uuid4().hex
@@ -85,8 +82,6 @@ def confirmed_attempt(
             status=SaleConfirmationAttempt.Status.CONFIRMED,
             created_at=resolved_at - timedelta(days=1),
             resolved_at=resolved_at,
-            presented_at=presented_at,
-            acknowledged_at=acknowledged_at,
         ),
     )
 

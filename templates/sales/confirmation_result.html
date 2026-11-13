@@ -37,38 +37,33 @@
         nueva venta.
       </p>
     </div>
-    <a href="{% url 'sales:create' %}"
-       class="mt-4 block w-full text-center bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
-      Iniciar una nueva venta
-    </a>
+    <form method="post" action="{% url 'sales:new_sale' %}" hx-boost="false" class="mt-4">
+      {% csrf_token %}
+      <button type="submit"
+              class="w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
+        Iniciar una nueva venta
+      </button>
+    </form>
 
     {% elif outcome == "confirmed" %}
     {% comment %}
     The definitive receipt representation: the same partial the created page
     and the standalone receipt use, so a modified Sale says so and a later
     cancellation is the primary state with the modification kept as history.
+    Confirming is final (UIX-070): there is no acknowledgment step, only a
+    direct way back into the sale flow.
     {% endcomment %}
     <div data-sale-cart-recovery-clear hidden></div>
     <div class="print-area bg-white rounded-lg shadow p-6">
       {% include "sales/partials/receipt_body.html" with show_bad=True %}
     </div>
-    {% if attempt.acknowledged_at %}
-    <a href="{% url 'sales:create' %}"
-       class="mt-4 block w-full text-center bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
-      Iniciar una nueva venta
-    </a>
-    {% else %}
-    <form method="post" action="{% url 'sales:resolve_confirmation' attempt.pk %}" class="mt-4">
+    <form method="post" action="{% url 'sales:new_sale' %}" hx-boost="false" class="mt-4">
       {% csrf_token %}
       <button type="submit"
               class="w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">
-        Reconocer y continuar
+        Iniciar una nueva venta
       </button>
     </form>
-    <p class="mt-2 text-center text-xs text-gray-500">
-      Al reconocer este comprobante podr&aacute;s iniciar una nueva venta.
-    </p>
-    {% endif %}
     {% endif %}
   </div>
 {% endblock %}

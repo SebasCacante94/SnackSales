@@ -37,7 +37,14 @@
     {# line, or a pending price difference) into the guard's binding: the #}
     {# endpoint refuses that confirmation either way, and the rule must   #}
     {# survive the binding instead of being erased by it on init.         #}
+    {# Confirming is the terminal step of the flow, not an in-page fragment. #}
+    {# It must leave the shell for a full page (UIX-069): htmx boosts forms  #}
+    {# by default and would follow the redirect by replacing only             #}
+    {# ``#main-content``, leaving the sidebar with the draft badge and guard  #}
+    {# it rendered before the cart was closed. A native POST loads the        #}
+    {# receipt - and a fresh sidebar - as a whole document.                   #}
     <form method="post" action="{% url 'sales:confirm' %}"
+          hx-boost="false"
           x-data="confirmSubmitGuard({% if not summary.lines or summary.unavailable or price_differences or not summary.client.is_active %}true{% else %}false{% endif %})">
       {% csrf_token %}
       <button type="submit" :disabled="sent || blocked"

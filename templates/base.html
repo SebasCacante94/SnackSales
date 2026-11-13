@@ -314,7 +314,7 @@
     {# the first card's top padding - underneath the header (UIX-031).       #}
     <main id="main-content" data-page-title="{{ page_title|default:'SnackSales' }}" data-active-nav="{{ active_nav|default:'' }}" data-sale-cart="{{ active_sale_cart|yesno:'true,false' }}" data-sale-cart-has-items="{{ active_sale_cart_has_items|yesno:'true,false' }}" class="scroll-mt-16 p-4 lg:p-6">
       {% if messages and not messages_below_greeting %}
-        {% include "components/messages.html" %}
+        {% include "components/messages.html" with auto_dismiss_ms=messages_auto_dismiss_ms %}
       {% endif %}
 
       {% block content %}{% endblock %}

@@ -8,11 +8,11 @@ place where ``confirmed``/``failed`` become durable facts. It stores no
 client, lines, prices or totals and is never a draft Sale.
 
 The database is part of the contract here: state/sale and state/resolution are
-single ``CheckConstraint``s with OR alternatives, presentation and
-acknowledgment have their own terminal-state rules, the timestamp order is
+single ``CheckConstraint``s with OR alternatives, the timestamp order is
 enforced, and a composite foreign key binds a confirmed attempt to its Sale's
 actor and key. Those are asserted with direct writes, because a hand-written
-row is exactly what the constraints exist to refuse.
+row is exactly what the constraints exist to refuse. Confirming is final
+(UIX-070): there is no presentation/acknowledgment state to constrain.
 
 Concurrency is exercised on the real test database with two connections: one
 holds the attempt lock while recovery asks for it, and the answer must be
@@ -170,8 +170,6 @@ class TestAttemptLifecycle:
             attempt.lease_expires_at - attempt.claimed_at == CONFIRMATION_ATTEMPT_LEASE
         )
         assert attempt.resolved_at is None
-        assert attempt.presented_at is None
-        assert attempt.acknowledged_at is None
         assert attempt.failure_code == ""
 
     def test_begin_should_resume_without_renewing_the_lease(self) -> None:
@@ -551,61 +549,6 @@ class TestDatabaseConstraints:
                 status=SaleConfirmationAttempt.Status.CONFIRMED,
                 sale=sale,
             )
-
-    def test_a_pending_attempt_should_not_be_presented(self) -> None:
-        """Presentation is a terminal-state event."""
-        attempt = SaleConfirmationAttemptFactory(idempotency_key=A_KEY)
-
-        _assert_update_violates(attempt.pk, presented_at=timezone.now())
-
-    def test_presentation_before_resolution_should_be_refused(self) -> None:
-        """The server cannot present a result before resolving it."""
-        vendor = cast(User, VendorFactory())
-        sale = SaleFactory(vendor=vendor, idempotency_key=A_KEY)
-        now = timezone.now()
-        attempt = SaleConfirmationAttemptFactory(
-            actor=vendor,
-            idempotency_key=A_KEY,
-            created_at=_just_before(now),
-            status=SaleConfirmationAttempt.Status.CONFIRMED,
-            sale=sale,
-            resolved_at=now,
-        )
-
-        _assert_update_violates(attempt.pk, presented_at=now - timedelta(seconds=1))
-
-    def test_acknowledgment_without_presentation_should_be_refused(self) -> None:
-        """Acknowledgment is only possible after the result was presented."""
-        vendor = cast(User, VendorFactory())
-        sale = SaleFactory(vendor=vendor, idempotency_key=A_KEY)
-        now = timezone.now()
-        attempt = SaleConfirmationAttemptFactory(
-            actor=vendor,
-            idempotency_key=A_KEY,
-            created_at=_just_before(now),
-            status=SaleConfirmationAttempt.Status.CONFIRMED,
-            sale=sale,
-            resolved_at=now,
-        )
-
-        _assert_update_violates(attempt.pk, acknowledged_at=now + timedelta(seconds=1))
-
-    def test_acknowledgment_before_presentation_should_be_refused(self) -> None:
-        """The acknowledgment can never predate what it acknowledges."""
-        vendor = cast(User, VendorFactory())
-        sale = SaleFactory(vendor=vendor, idempotency_key=A_KEY)
-        now = timezone.now()
-        attempt = SaleConfirmationAttemptFactory(
-            actor=vendor,
-            idempotency_key=A_KEY,
-            created_at=_just_before(now),
-            status=SaleConfirmationAttempt.Status.CONFIRMED,
-            sale=sale,
-            resolved_at=now,
-            presented_at=now,
-        )
-
-        _assert_update_violates(attempt.pk, acknowledged_at=now - timedelta(seconds=1))
 
     def test_claim_before_creation_should_be_refused(self) -> None:
         """``created_at <= claimed_at`` is enforced."""

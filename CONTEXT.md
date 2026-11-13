@@ -157,7 +157,7 @@ Copia local, en el dispositivo del vendedor, del último estado del Sale Cart qu
 _Avoid_: borrador local, venta guardada, carrito local como autoridad
 
 **Sale Confirmation Attempt**:
-Registro operativo de un intento de confirmación de venta. Identifica al actor y la clave de idempotencia, y su estado (`pending`, `confirmed`, `failed`). No contiene cliente, líneas, cantidades, precios ni totales; no es un borrador ni una venta. Sirve para resolver un resultado incierto, impedir una nueva venta mientras el resultado no esté resuelto y asociar la clave con la Sale confirmada. Un intento confirmado se conserva hasta que el vendedor reconoce el resultado; uno pendiente se resuelve bajo bloqueo; uno fallido se conserva por un tiempo limitado.
+Registro operativo de un intento de confirmación de venta. Identifica al actor y la clave de idempotencia, y su estado (`pending`, `confirmed`, `failed`). No contiene cliente, líneas, cantidades, precios ni totales; no es un borrador ni una venta. Sirve para resolver un resultado incierto, impedir una nueva venta mientras el resultado no esté resuelto y asociar la clave con la Sale confirmada. Solo un intento pendiente bloquea; uno confirmado es una venta cerrada y no exige reconocimiento ni bloquea la siguiente venta (UIX-070). Un intento pendiente se resuelve bajo bloqueo; uno confirmado se conserva 90 días como identificador de recuperación y uno fallido se conserva por un tiempo limitado.
 _Avoid_: borrador de venta, venta pendiente, intento de borrador
 
 **Modification Conflict Attempt**:

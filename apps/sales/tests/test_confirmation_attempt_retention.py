@@ -2,11 +2,10 @@
 
 A confirmation attempt is operational state, not the commercial record. The
 cleanup policy separates the two: a ``pending`` attempt is never deleted while
-it is pending, and a ``confirmed`` attempt whose result was never acknowledged
-is never deleted automatically either, because deleting it would silently
-unblock a Sale the Vendor has not seen. Only rows whose retention window has
-elapsed are removed - acknowledged confirmations after 90 days and failed
-attempts one year after resolution.
+it is pending, because its result is still unknown. Terminal attempts are
+removed once their own window has elapsed - confirmed attempts 90 days after
+resolution and failed attempts one year after resolution. Confirming is final
+(UIX-070), so there is no acknowledgment timestamp to measure from.
 
 Deleting an attempt never deletes the Sale it produced, its items, its receipt
 or any audit row. A failed attempt reserves its idempotency key only while the
@@ -36,10 +35,7 @@ from apps.sales.models import (
     SaleConfirmationAttempt,
     SaleItem,
 )
-from apps.sales.services import (
-    blocking_confirmation_attempt,
-    purge_confirmation_attempts,
-)
+from apps.sales.services import purge_confirmation_attempts
 from apps.sales.tests.attempts import (
     confirmed_attempt,
     failed_attempt,
@@ -61,10 +57,10 @@ def _exists(attempt: SaleConfirmationAttempt) -> bool:
 
 
 class TestNeverDeletedAttempts:
-    """States whose deletion would change what the Vendor can recover."""
+    """Pending is unresolved work, however old its claim window is."""
 
     def test_a_pending_attempt_when_old_should_never_be_deleted(self) -> None:
-        """Pending is unresolved work, however old its claim window is."""
+        """The result is still unknown, so cleanup must not remove the row."""
         now = timezone.now()
         attempt = pending_attempt(created_at=now - timedelta(days=800))
 
@@ -73,43 +69,16 @@ class TestNeverDeletedAttempts:
         assert deleted == 0
         assert _exists(attempt)
 
-    def test_a_confirmed_unacknowledged_attempt_when_old_should_not_be_deleted(
-        self,
-    ) -> None:
-        """The result was never acknowledged: it still blocks and recovers."""
-        now = timezone.now()
-        attempt = confirmed_attempt(
-            resolved_at=now - timedelta(days=800),
-            presented_at=now - timedelta(days=799),
-            acknowledged_at=None,
-        )
-
-        deleted = purge_confirmation_attempts(now=now)
-
-        assert deleted == 0
-        assert _exists(attempt)
-        blocking = blocking_confirmation_attempt(attempt.actor)
-        assert blocking is not None
-        assert blocking.pk == attempt.pk
-
 
 class TestRetentionWindows:
     """A terminal attempt is deleted only once its own window has elapsed."""
 
-    def test_a_confirmed_acknowledged_attempt_when_ninety_days_old_should_be_deleted(
-        self,
-    ) -> None:
-        """Acknowledgment starts the 90-day clock; one second less is kept."""
+    def test_a_confirmed_attempt_when_ninety_days_old_should_be_deleted(self) -> None:
+        """Resolution starts the 90-day clock; one second less is kept."""
         now = timezone.now()
-        due = confirmed_attempt(
-            resolved_at=now - timedelta(days=120),
-            presented_at=now - timedelta(days=100),
-            acknowledged_at=now - timedelta(days=90),
-        )
+        due = confirmed_attempt(resolved_at=now - timedelta(days=90))
         not_due = confirmed_attempt(
-            resolved_at=now - timedelta(days=800),
-            presented_at=now - timedelta(days=700),
-            acknowledged_at=now - timedelta(days=90) + timedelta(seconds=1),
+            resolved_at=now - timedelta(days=90) + timedelta(seconds=1)
         )
 
         deleted = purge_confirmation_attempts(now=now)
@@ -197,11 +166,7 @@ class TestCommercialRecord:
     ) -> None:
         """The Sale and its documents survive; its state is not rewritten."""
         now = timezone.now()
-        attempt = confirmed_attempt(
-            resolved_at=now - timedelta(days=120),
-            presented_at=now - timedelta(days=100),
-            acknowledged_at=now - timedelta(days=90),
-        )
+        attempt = confirmed_attempt(resolved_at=now - timedelta(days=120))
         sale = attempt.sale
         assert sale is not None
         item = cast(SaleItem, SaleItemFactory(sale=sale))
@@ -221,20 +186,14 @@ class TestCommercialRecord:
         assert (after.status, after.version, after.updated_at) == state
 
 
-class TestConcurrentAcknowledgment:
+class TestConcurrentResolution:
     """The cleanup never overtakes a row that became newer meanwhile."""
 
     @pytest.mark.django_db(transaction=True)
-    def test_purge_when_an_acknowledgment_commits_meanwhile_should_keep_it(
-        self,
-    ) -> None:
+    def test_purge_when_a_resolution_commits_meanwhile_should_keep_it(self) -> None:
         """A blocked DELETE re-evaluates the predicate on the committed row."""
         now = timezone.now()
-        attempt = confirmed_attempt(
-            resolved_at=now - timedelta(days=120),
-            presented_at=now - timedelta(days=100),
-            acknowledged_at=now - timedelta(days=100),
-        )
+        attempt = confirmed_attempt(resolved_at=now - timedelta(days=120))
         locked = Event()
         release = Event()
         purge_started = Event()
@@ -242,15 +201,15 @@ class TestConcurrentAcknowledgment:
         results: list[int] = []
         unexpected: list[BaseException] = []
 
-        def acknowledge_meanwhile() -> None:
+        def resolve_meanwhile() -> None:
             connections.close_all()
             try:
                 with transaction.atomic():
                     row = SaleConfirmationAttempt.objects.select_for_update().get(
                         pk=attempt.pk
                     )
-                    row.acknowledged_at = timezone.now()
-                    row.save(update_fields=["acknowledged_at"])
+                    row.resolved_at = timezone.now()
+                    row.save(update_fields=["resolved_at"])
                     locked.set()
                     if not release.wait(timeout=30):  # pragma: no cover - guard
                         raise AssertionError("the release signal never arrived")
@@ -271,7 +230,7 @@ class TestConcurrentAcknowledgment:
                 purge_finished.set()
                 connections.close_all()
 
-        holder = Thread(target=acknowledge_meanwhile)
+        holder = Thread(target=resolve_meanwhile)
         holder.start()
         try:
             assert locked.wait(timeout=30), "the holder never updated the row"
@@ -291,8 +250,8 @@ class TestConcurrentAcknowledgment:
         assert results == [0]
         assert _exists(attempt)
         attempt.refresh_from_db()
-        assert attempt.acknowledged_at is not None
-        assert attempt.acknowledged_at >= now
+        assert attempt.resolved_at is not None
+        assert attempt.resolved_at >= now
 
 
 class TestManagementCommand:

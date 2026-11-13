@@ -1,10 +1,10 @@
 """Delete resolved confirmation attempts whose retention window elapsed.
 
 The command is the operational entry point for the policy documented in ADR
-0017: it deletes only acknowledged confirmations older than 90 days and failed
-attempts older than one year. Pending and confirmed-unacknowledged attempts are
-never deleted, and no Sale, SaleItem, Receipt or AuditLog row is touched. It is
-safe to schedule and safe to run repeatedly.
+0017 and amended by ADR 0018: it deletes confirmed attempts resolved more than
+90 days ago and failed attempts older than one year. Pending attempts are never
+deleted, and no Sale, SaleItem, Receipt or AuditLog row is touched. It is safe
+to schedule and safe to run repeatedly.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ class Command(BaseCommand):
 
     help = (
         "Elimina los intentos de confirmación que ya cumplieron su retención: "
-        "confirmados y reconocidos hace 90 días, o fallidos hace un año."
+        "confirmados hace 90 días, o fallidos hace un año."
     )
 
     # Django passes positional args and parsed options to every command; this

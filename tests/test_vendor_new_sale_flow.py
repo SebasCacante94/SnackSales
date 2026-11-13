@@ -232,9 +232,9 @@ class TestTheWholeJourney:
             == 1
         )
 
-        # The receipt is the frozen snapshot (ADR 0010) and carries its three
+        # The receipt is the frozen snapshot (ADR 0010) and carries its two
         # closing actions, the action row marked as what print leaves out
-        # (tickets 01, 08).
+        # (tickets 01, 08; UIX-070).
         receipt_screen = screen_markup(http.get(accepted["Location"]))
         assert "Comprobante de venta" in receipt_screen
         assert number in receipt_screen
@@ -245,7 +245,7 @@ class TestTheWholeJourney:
         assert "shell-nav-actions no-print" in receipt_screen
         control_opening_tag(receipt_screen, "Nueva venta")
         control_opening_tag(receipt_screen, "Imprimir")
-        control_opening_tag(receipt_screen, "Ver en Mis ventas")
+        assert "Ver en Mis ventas" not in receipt_screen
 
         # Editing the live Client and Product afterwards never rewrites the
         # issued receipt, nor the sale's own entry in Mis ventas.

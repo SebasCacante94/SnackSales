@@ -85,9 +85,7 @@ from apps.sales.access import SaleAction, sale_action_decision
 from apps.sales.exceptions import (
     CannotModifyCancelledSaleError,
     ConfirmationAttemptFailedError,
-    ConfirmationAttemptNotConfirmedError,
     ConfirmationAttemptNotOwnedError,
-    ConfirmationAttemptNotPresentedError,
     ConfirmationAttemptRequiredError,
     EmptySaleItemsError,
     InactiveClientError,
@@ -103,7 +101,7 @@ from apps.sales.exceptions import (
     UnresolvablePriceForIncreaseError,
 )
 from apps.sales.models import (
-    CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION,
+    CONFIRMATION_ATTEMPT_CONFIRMED_RETENTION,
     CONFIRMATION_ATTEMPT_FAILED_RETENTION,
     CONFIRMATION_ATTEMPT_LEASE,
     MAX_ITEM_QUANTITY,
@@ -1166,129 +1164,32 @@ def begin_confirmation_attempt(
 def blocking_confirmation_attempt(actor: User) -> SaleConfirmationAttempt | None:
     """Return the oldest attempt that currently forbids another Sale.
 
-    A ``pending`` attempt is an unresolved confirmation: the original request
-    may still be running or may have left a Sale nobody has seen, so starting
-    or confirming another Sale must wait (ADR 0017). A ``confirmed`` attempt
-    keeps blocking until its result is acknowledged: the Vendor must see the
-    receipt before the next sale starts. A ``failed`` attempt blocks nothing -
-    it is the recorded answer that no Sale was registered. A confirmed
-    attempt whose acknowledgment was already written is historical and does
-    not block either.
+    Only a ``pending`` attempt blocks: its result is unresolved, so the
+    original request may still be running and may leave a Sale nobody has
+    seen. Starting or confirming another Sale must wait for that answer
+    (ADR 0017). A ``confirmed`` attempt is a finished sale and never blocks
+    navigation or the next sale (UIX-070): the user confirmed explicitly, the
+    receipt is available, and no second acknowledgment is required. A
+    ``failed`` attempt blocks nothing because it already records that no Sale
+    was registered.
 
     The lookup is actor-scoped, so another User's unresolved confirmation is
     invisible here. Oldest first so resolving one at a time is deterministic.
 
     Args:
-        actor: The User whose blocking attempt is being looked for.
+        actor: The User whose pending attempt is being looked for.
 
     Returns:
-        The oldest blocking attempt, or None when the actor may start a Sale.
+        The oldest pending attempt, or None when the actor may start a Sale.
     """
     return (
         SaleConfirmationAttempt.objects.filter(
-            Q(status=SaleConfirmationAttempt.Status.PENDING)
-            | Q(
-                status=SaleConfirmationAttempt.Status.CONFIRMED,
-                acknowledged_at__isnull=True,
-            ),
+            status=SaleConfirmationAttempt.Status.PENDING,
             actor=actor,
         )
         .order_by("created_at", "pk")
         .first()
     )
-
-
-def present_confirmation_attempt(
-    attempt: SaleConfirmationAttempt,
-) -> SaleConfirmationAttempt:
-    """Record that the server rendered this attempt's result, once.
-
-    ``presented_at`` means "the server put the result on screen for its
-    actor", never "the User read it" (ADR 0017). It is written by the first
-    render of a terminal result - confirmed or failed - and never moves
-    afterwards, so a reload cannot be mistaken for a new presentation. A
-    pending attempt has no result yet and is left untouched; the database
-    itself refuses a presentation timestamp on a pending row.
-
-    The conditional UPDATE is what makes concurrent renders idempotent: only
-    the first sets the value, the loser re-reads the winner's instant instead
-    of overwriting it.
-
-    Args:
-        attempt: The attempt whose result is being rendered.
-
-    Returns:
-        The same attempt, refreshed with the stored ``presented_at`` when one
-        exists.
-    """
-    if (
-        attempt.status == SaleConfirmationAttempt.Status.PENDING
-        or attempt.presented_at is not None
-    ):
-        return attempt
-    now = timezone.now()
-    updated = SaleConfirmationAttempt.objects.filter(
-        pk=attempt.pk,
-        presented_at__isnull=True,
-        status__in=[
-            SaleConfirmationAttempt.Status.CONFIRMED,
-            SaleConfirmationAttempt.Status.FAILED,
-        ],
-    ).update(presented_at=now)
-    if updated:
-        attempt.presented_at = now
-    else:
-        attempt.refresh_from_db(fields=["status", "presented_at"])
-    return attempt
-
-
-def acknowledge_confirmation_attempt(
-    *, attempt: SaleConfirmationAttempt, actor: User
-) -> SaleConfirmationAttempt:
-    """Acknowledge a presented, confirmed result and unblock new Sales.
-
-    The acknowledgment is the explicit authenticated POST the recovery screen
-    requires after the receipt was rendered. It only applies to a confirmed
-    attempt: a pending one has no result yet, and a failed one needs no
-    acknowledgment because it already stopped blocking. The presentation
-    timestamp is a precondition, not a formality - acknowledging a result the
-    server never put on screen would let the Vendor skip the only evidence
-    that the receipt was available to them.
-
-    The row is locked so a repeated POST cannot write two different
-    acknowledgment instants; an already-acknowledged attempt is returned
-    unchanged, which keeps the POST idempotent.
-
-    Args:
-        attempt: The attempt being acknowledged.
-        actor: The User acknowledging it; must be its actor.
-
-    Returns:
-        The acknowledged attempt.
-
-    Raises:
-        ConfirmationAttemptNotOwnedError: If the row no longer belongs to
-            ``actor`` (or vanished), so no other User can acknowledge it.
-        ConfirmationAttemptNotConfirmedError: If the attempt has no confirmed
-            Sale to acknowledge.
-        ConfirmationAttemptNotPresentedError: If the result was never
-            rendered, so the Vendor cannot have seen it.
-    """
-    with transaction.atomic():
-        try:
-            locked = SaleConfirmationAttempt.objects.select_for_update().get(
-                pk=attempt.pk, actor=actor
-            )
-        except SaleConfirmationAttempt.DoesNotExist:
-            raise ConfirmationAttemptNotOwnedError() from None
-        if locked.status != SaleConfirmationAttempt.Status.CONFIRMED:
-            raise ConfirmationAttemptNotConfirmedError()
-        if locked.presented_at is None:
-            raise ConfirmationAttemptNotPresentedError()
-        if locked.acknowledged_at is None:
-            locked.acknowledged_at = timezone.now()
-            locked.save(update_fields=["acknowledged_at"])
-    return locked
 
 
 def fail_confirmation_attempt(
@@ -1395,25 +1296,24 @@ def purge_confirmation_attempts(*, now: datetime | None = None) -> int:
     Cleanup is deliberately narrow, because deleting an attempt changes what
     the Vendor can recover. It never touches a ``pending`` attempt (an
     unresolved confirmation: the original request may still be running or may
-    have produced a Sale nobody has seen) and never touches a ``confirmed``
-    attempt without ``acknowledged_at`` (the result must stay recoverable and
-    must keep blocking new Sales until the Vendor sees it). Only two groups
-    are eligible:
+    have produced a Sale nobody has seen). Only two groups are eligible:
 
-    * ``confirmed`` attempts acknowledged at or before ``now - 90 days``;
+    * ``confirmed`` attempts resolved at or before ``now - 90 days``;
     * ``failed`` attempts resolved at or before ``now - 365 days``.
 
+    A confirmed attempt is no longer an acknowledgment gate (UIX-070): its
+    retention is measured from the moment the Sale was confirmed, and the Sale
+    itself, its receipt and its audit trail remain the commercial record.
     Deleting an attempt never deletes the Sale, its items, its receipt or any
-    audit row: the attempt is operational state (ADR 0017) and the commercial
-    record is independent. The attempt's globally unique key stops being
-    reserved with the row; if an inconsistent Sale carries the same key,
-    ``Sale.idempotency_key`` keeps it reserved on its own table.
+    audit row: the attempt is operational state (ADR 0017). The attempt's
+    globally unique key stops being reserved with the row; if an inconsistent
+    Sale carries the same key, ``Sale.idempotency_key`` keeps it reserved on
+    its own table.
 
     The policy is one ``DELETE`` statement. PostgreSQL re-evaluates the
-    predicate after any row-lock wait, so a concurrent acknowledgment or
-    recovery can never be overtaken: a row that becomes newer than the cutoff
-    is not deleted. Running it twice therefore deletes nothing the second
-    time.
+    predicate after any row-lock wait, so a concurrent resolution cannot be
+    overtaken: a row that becomes newer than the cutoff is not deleted. Running
+    it twice therefore deletes nothing the second time.
 
     Args:
         now: The instant the retention windows are measured from. Defaults to
@@ -1423,12 +1323,12 @@ def purge_confirmation_attempts(*, now: datetime | None = None) -> int:
         The number of attempt rows deleted.
     """
     reference = now if now is not None else timezone.now()
-    acknowledged_cutoff = reference - CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION
+    confirmed_cutoff = reference - CONFIRMATION_ATTEMPT_CONFIRMED_RETENTION
     failed_cutoff = reference - CONFIRMATION_ATTEMPT_FAILED_RETENTION
     _, deleted_by_model = SaleConfirmationAttempt.objects.filter(
         Q(
             status=SaleConfirmationAttempt.Status.CONFIRMED,
-            acknowledged_at__lte=acknowledged_cutoff,
+            resolved_at__lte=confirmed_cutoff,
         )
         | Q(
             status=SaleConfirmationAttempt.Status.FAILED,

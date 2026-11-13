@@ -4,16 +4,25 @@
 
 {% block content %}
   <div class="max-w-lg mx-auto" data-sale-cart-recovery-clear>
-    {# The row wears .shell-nav-actions and .no-print: both classes are named in base.html's @media print block, so on paper the receipt below is all that is left. #}
+    {% comment %}
+    The receipt is the closed document of a finished transaction (UIX-069).
+    Every action in this row is an exit from the sale flow, so each one opts
+    out of the shell's boosted navigation: a full page is what guarantees a
+    fresh sidebar (no draft badge or guard), an address bar that names the
+    receipt instead of the page the swap came from, and no layout or state
+    inherited from ``/registrar/``. Confirming is final (UIX-070), so the row
+    offers only the next sale and printing; the sidebar already owns access to
+    Inicio and Mis ventas. The row wears .shell-nav-actions and .no-print:
+    both classes are named in base.html's @media print block, so on paper the
+    receipt below is all that is left.
+    {% endcomment %}
     <div class="shell-nav-actions no-print mb-6 flex flex-wrap items-center gap-3">
-      <form method="post" action="{% url 'sales:new_sale' %}" class="flex-1 min-w-[8rem]">
+      <form method="post" action="{% url 'sales:new_sale' %}" hx-boost="false" class="flex-1 min-w-[8rem]">
         {% csrf_token %}
         <button type="submit" class="w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 text-sm font-medium">Nueva venta</button>
       </form>
       <button onclick="window.print()"
-              class="bg-gray-200 text-gray-700 px-4 py-3 rounded-lg hover:bg-gray-300 text-sm no-print">Imprimir</button>
-      <a href="{% url 'sales:my_sales' %}"
-         class="w-full text-center text-sm text-blue-600 hover:underline py-1">Ver en Mis ventas</a>
+              class="bg-white text-gray-700 border border-gray-300 px-4 py-3 rounded-lg hover:bg-gray-50 text-sm no-print">Imprimir</button>
     </div>
 
     <div class="print-area bg-white rounded-lg shadow p-6">

@@ -182,6 +182,32 @@ def submit_button_opening_tag(
     return matches[nth]
 
 
+def form_opening_tag(markup: str, action: str) -> str:
+    """Return the opening tag of the form posting to ``action``.
+
+    Some screen contracts live on the form itself rather than on its submit
+    control - opting a terminal flow out of the shell's boosted navigation is
+    one. Slicing the exact opening tag keeps that assertion bound to the form
+    whose ``action`` was named, not to another form that happens to contain
+    the same control label.
+
+    Args:
+        markup: The markup to search. Pass ``page_body(...)`` for a full shell
+            page, or the raw fragment for an HTMX response.
+        action: The form's ``action`` URL, exactly as Django renders it.
+
+    Returns:
+        The complete ``<form ...>`` opening tag.
+
+    Raises:
+        AssertionError: If no form posts to ``action``.
+    """
+    pattern = rf'<form\b[^>]*\baction="{re.escape(action)}"[^>]*>'
+    found = re.search(pattern, markup, re.DOTALL)
+    assert found is not None, f"no form posting to {action!r} in the markup"
+    return found.group(0)
+
+
 def control_opening_tag(markup: str, label: str) -> str:
     """Return the opening tag of the control whose visible text is ``label``.
 

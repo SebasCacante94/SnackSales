@@ -1,5 +1,12 @@
 # 0017 - Sale Cart Local Recovery and Confirmation Attempt
 
+> **Dated amendment 2026-11-12 (ADR 0018 / UIX-070):** the
+> presentation/acknowledgment gate described below is superseded. A confirmed
+> attempt is final, never blocks navigation, and retains no
+> `presented_at`/`acknowledged_at`; retention is 90 days from `resolved_at`.
+> Everything else in this ADR - the attempt as the mutex, uncertain-outcome
+> recovery, and the local recovery copy - remains in force.
+
 The Vendor sale flow already keeps the Sale Cart in the Django session, so a reload, a navigation, or reopening the browser does not lose the work while the session cookie survives. Two failures remain outside that guarantee. First, when the session or its cookie is lost (logout, cleared storage, expired session, another device), the cart is gone even though the Vendor was in the middle of a sale. Second, when a confirmation response is lost and the session is also gone, the idempotency key disappears with it: the system can no longer prove whether the Sale was registered, so starting over risks a duplicate. The business asked for a recovery path that survives logout and device-local storage loss without turning the cart into a server-side draft or creating a second sales mechanism. The same review also fixed the confirmation attempt's concurrency semantics: absence of a visible Sale never proves failure, because the original request may still be running.
 
 **Decision:**

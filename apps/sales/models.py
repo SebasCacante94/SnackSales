@@ -29,11 +29,11 @@ MAX_ITEM_QUANTITY = 999
 #: not a liveness proof - the row lock is what actually serializes writers.
 CONFIRMATION_ATTEMPT_LEASE = timedelta(minutes=5)
 
-#: How long an acknowledged, confirmed attempt is kept before cleanup. The
-#: acknowledgment is the terminal event the Vendor performed after seeing the
-#: receipt; the operational row exists only for recovery, so 90 days is long
-#: enough to reconstruct an outcome and short enough to bound growth.
-CONFIRMATION_ATTEMPT_ACKNOWLEDGED_RETENTION = timedelta(days=90)
+#: How long a confirmed attempt is kept before cleanup. The confirmation is
+#: final (UIX-070): the row is no longer an acknowledgment gate, only the
+#: recovery handle for a lost response, so 90 days is long enough to reconstruct
+#: an outcome and short enough to bound growth.
+CONFIRMATION_ATTEMPT_CONFIRMED_RETENTION = timedelta(days=90)
 
 #: How long a failed attempt is kept after resolution. One year is expressed
 #: as 365 days on purpose: the retention window is a fixed operational policy,
@@ -399,9 +399,6 @@ class SaleConfirmationAttempt(UUIDModel):
             window. ``claimed_at`` is fixed at creation and the five-minute
             lease is never renewed.
         resolved_at: When the attempt reached a terminal state.
-        presented_at: When the server rendered the confirmed result; it means
-            "presented", not "read".
-        acknowledged_at: The explicit acknowledgment that unblocks new sales.
     """
 
     class Status(models.TextChoices):
@@ -461,26 +458,17 @@ class SaleConfirmationAttempt(UUIDModel):
         null=True,
         blank=True,
     )
-    presented_at = models.DateTimeField(
-        "fecha de presentación",
-        null=True,
-        blank=True,
-    )
-    acknowledged_at = models.DateTimeField(
-        "fecha de reconocimiento",
-        null=True,
-        blank=True,
-    )
 
     class Meta:
         """Metadata and row-level guarantees for the attempt.
 
         The database, not only the service, is part of the contract: a
         ``pending`` or ``failed`` attempt has no Sale, a ``confirmed`` one
-        must have it, terminal states carry ``resolved_at``, presentation is
-        terminal-only and acknowledgment is confirmed-and-presented-only.
-        The timestamp order is enforced in one check so a hand-written row
-        cannot describe an impossible chronology.
+        must have it, terminal states carry ``resolved_at``, and the timestamp
+        order is enforced so a hand-written row cannot describe an impossible
+        chronology. There is deliberately no acknowledgment state (UIX-070):
+        once the Sale is confirmed the transaction is closed and the attempt is
+        only a recovery handle.
         """
 
         verbose_name = "intento de confirmación"
@@ -512,41 +500,11 @@ class SaleConfirmationAttempt(UUIDModel):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(presented_at__isnull=True)
-                    | (
-                        models.Q(status__in=["confirmed", "failed"])
-                        & models.Q(resolved_at__isnull=False)
-                        & models.Q(presented_at__gte=models.F("resolved_at"))
-                    )
-                ),
-                name="sale_attempt_presentation_consistent",
-            ),
-            models.CheckConstraint(
-                condition=(
-                    models.Q(acknowledged_at__isnull=True)
-                    | (
-                        models.Q(status="confirmed")
-                        & models.Q(presented_at__isnull=False)
-                        & models.Q(acknowledged_at__gte=models.F("presented_at"))
-                    )
-                ),
-                name="sale_attempt_acknowledgment_consistent",
-            ),
-            models.CheckConstraint(
-                condition=(
                     models.Q(claimed_at__gte=models.F("created_at"))
                     & models.Q(lease_expires_at__gt=models.F("claimed_at"))
                     & (
                         models.Q(resolved_at__isnull=True)
                         | models.Q(resolved_at__gte=models.F("created_at"))
-                    )
-                    & (
-                        models.Q(presented_at__isnull=True)
-                        | models.Q(presented_at__gte=models.F("resolved_at"))
-                    )
-                    & (
-                        models.Q(acknowledged_at__isnull=True)
-                        | models.Q(acknowledged_at__gte=models.F("presented_at"))
                     )
                 ),
                 name="sale_attempt_timestamp_order",

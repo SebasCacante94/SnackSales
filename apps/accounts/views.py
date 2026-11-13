@@ -1116,9 +1116,10 @@ class DashboardView(LoginRequiredMixin, View):
         # the one highlighted here (vendor-home ticket 02). Before it renders,
         # the server looks for the actor's unresolved confirmation attempts
         # without consulting the previous session or localStorage (ADR 0017):
-        # a pending result or a confirmed receipt the Vendor has not
-        # acknowledged blocks the next sale, so the hub sends them to the
-        # recovery screen that presents and resolves it.
+        # only a pending result blocks, because its original request may still
+        # be running. A confirmed attempt is a finished sale and never blocks
+        # navigation (UIX-070), so the hub sends the Vendor to the recovery
+        # screen only while the outcome is genuinely unknown.
         blocked = blocking_confirmation_attempt(user)
         if blocked is not None:
             return redirect("sales:resolve_confirmation", pk=blocked.pk)

@@ -409,7 +409,6 @@ class TestRestoreRefusals:
         attempt = SaleConfirmationAttempt.objects.get(
             idempotency_key=key, status=SaleConfirmationAttempt.Status.CONFIRMED
         )
-        assert attempt.acknowledged_at is not None
         fresh = _fresh_session(setup)
         payload = _payload(setup, idempotency_key=key)
 

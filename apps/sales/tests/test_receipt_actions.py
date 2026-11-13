@@ -1,9 +1,10 @@
 """Closing actions on the receipt the Vendor just created (ticket 08).
 
-The created page ends the Nueva venta flow with three ways out: start the
-next sale (the primary action), print this receipt through the browser's own
-print dialog over the existing print styles, and find the sale again later
-in Mis ventas. The receipt itself is untouched - still the internal, read-time
+The created page ends the Nueva venta flow with two ways out: start the next
+sale (the primary action) or print this receipt through the browser's own
+print dialog over the existing print styles. The sidebar already owns access
+to Inicio and Mis ventas, so the receipt does not repeat that navigation
+(UIX-070). The receipt itself is untouched - still the internal, read-time
 rendering of the frozen data - so this ticket adds the chrome around it and
 nothing else: no PDF, no fiscal data, no server-side generation, no sharing
 (US 65-71).
@@ -81,6 +82,25 @@ def _actions_row(markup: str) -> str:
     raise AssertionError("the action row is never closed")
 
 
+def _messages_region(markup: str) -> str | None:
+    """Return the receipt's transient message block, if it rendered one.
+
+    The block lives above the action row and carries a close control, so it is
+    a second region the print rule must hide. It is optional: the receipt only
+    shows it when the confirmation queued a message.
+    """
+    opening = re.search(r"<div[^>]*\bdata-messages\b[^>]*>", markup)
+    if opening is None:
+        return None
+    rest = markup[opening.start() :]
+    depth = 0
+    for token in re.finditer(r"</?div\b[^>]*>", rest):
+        depth += -1 if token.group(0).startswith("</") else 1
+        if depth == 0:
+            return rest[: token.end()]
+    raise AssertionError("the message region is never closed")
+
+
 def _new_sale_form_action(markup: str) -> str:
     """Return where the receipt's primary "Nueva venta" action posts.
 
@@ -114,13 +134,14 @@ def _created_body(setup: ArmedSaleCart) -> str:
 
 
 class TestTheReceiptOffersItsFlowClosingActions:
-    """The three ways out of the flow, on the screen that ends it (US 68-70)."""
+    """The two ways out of the flow, on the screen that ends it (US 68-70)."""
 
-    def test_the_created_page_offers_the_three_actions(self) -> None:
-        """Nueva venta first, Imprimir second, Mis ventas last.
+    def test_the_created_page_offers_the_two_actions(self) -> None:
+        """Nueva venta first and Imprimir second, with no third exit.
 
         Order is the layout contract: "Nueva venta" is the primary action of
         the screen and the one a thumb reaches first, so it leads the row.
+        The sidebar owns access to Inicio and Mis ventas (UIX-070).
         """
         setup = arm_sale_cart()
         setup.confirm()
@@ -129,7 +150,7 @@ class TestTheReceiptOffersItsFlowClosingActions:
         row = _actions_row(body)
 
         assert row.index("Nueva venta") < row.index("Imprimir")
-        assert row.index("Imprimir") < row.index("Ver en Mis ventas")
+        assert "Ver en Mis ventas" not in row
 
     def test_new_sale_is_the_primary_control_and_starts_a_new_sale(self) -> None:
         """The primary action is the filled one, and it posts to its own route.
@@ -169,29 +190,22 @@ class TestTheReceiptOffersItsFlowClosingActions:
         printing = control_opening_tag(body, "Imprimir")
 
         assert 'onclick="window.print()"' in printing
-
-    def test_mis_ventas_links_to_the_existing_sales_list(self) -> None:
-        """A secondary link to where the sale can be found again (US 70)."""
-        setup = arm_sale_cart()
-        setup.confirm()
-        body = _created_body(setup)
-
-        link = control_opening_tag(body, "Ver en Mis ventas")
-
-        assert f'href="{reverse("sales:my_sales")}"' in link
+        assert "border-gray-300" in printing
 
 
 class TestWhatThePrintedCopyCarries:
     """The printed receipt is the receipt, not the screen around it (US 69)."""
 
-    def test_the_only_controls_on_the_screen_live_in_the_print_hidden_row(
+    def test_the_only_controls_on_the_screen_live_in_print_hidden_regions(
         self,
     ) -> None:
         """A printed copy can carry no button, form or link.
 
-        The row is what the shell's print CSS hides, so removing it from the
-        screen is exactly the subtraction printing performs: whatever still
-        holds a control is a control that would reach the paper.
+        Two screen regions can carry controls: the action row and the transient
+        confirmation message, which has its own close button. Both declare the
+        class the shell's print rule hides, so removing them from the markup is
+        exactly the subtraction printing performs: whatever still holds a
+        control is a control that would reach the paper.
         """
         setup = arm_sale_cart()
         setup.confirm()
@@ -199,7 +213,10 @@ class TestWhatThePrintedCopyCarries:
         body = _created_body(setup)
 
         row = _actions_row(body)
-        printed = body.replace(row, "", 1)
+        messages = _messages_region(body)
+        assert messages is not None, "the confirmation message never rendered"
+        assert "no-print" in messages[: messages.index(">") + 1]
+        printed = body.replace(row, "", 1).replace(messages, "", 1)
 
         assert "shell-nav-actions" in row
         assert "<button" not in printed
@@ -357,15 +374,10 @@ class TestTheActionAlsoDiscardsTheCart:
         """A cart left in progress goes too, with its lines and its key.
 
         The receipt can stay open while the next sale has already begun -
-        another tab, or a Client picked after this receipt was acknowledged -
-        so what the action returns has to be the empty first step: that
-        attempt's client, lines and idempotency key must not outlive it
-        (US 68), or the "new" sale would start from the old one's state.
-
-        The acknowledgment comes first because ticket 07 blocks a new sale
-        while the confirmed result is unrecognized; the cart is then started
-        on legitimately resolved state, which is what makes this a test of
-        the endpoint's cart half rather than of the new block.
+        another tab, or a Client picked after this receipt was rendered - so
+        what the action returns has to be the empty first step: that attempt's
+        client, lines and idempotency key must not outlive it (US 68), or the
+        "new" sale would start from the old one's state.
         """
         setup = arm_sale_cart()
         setup.confirm()
@@ -401,10 +413,9 @@ class TestTheActionAlsoDiscardsTheCart:
         setup = arm_sale_cart(user=owner)
         setup.confirm()
         sale = Sale.objects.get()
-        # The result must be acknowledged before the next cart may exist
-        # (ticket 07); from there this is the same state as the test above - a
-        # cart born after the receipt was rendered - now handed to a different
-        # User by a disturbed session.
+        # From here this is the same state as the test above - a cart born
+        # after the receipt was rendered - now handed to a different User by a
+        # disturbed session.
         setup.http.get(reverse("sales:created", args=[sale.pk]))
         setup.http.post(reverse("sales:new_sale"))
         setup.http.post(reverse("sales:select_client", args=[setup.client_obj.pk]))

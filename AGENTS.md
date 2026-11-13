@@ -570,11 +570,10 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   (`price >= MIN_PRICE`, 50 COP) backs BR-012. `SaleConfirmationAttempt`
   carries one `CheckConstraint` for `status`/`sale` with OR alternatives
   (`pending` and `failed` without Sale, `confirmed` with Sale), one for
-  `status`/`resolved_at`, checks that `presented_at` exists only for a
-  terminal state and `acknowledged_at` only for a confirmed, presented
-  attempt, and the timestamp order `created_at <= claimed_at <
-  lease_expires_at`, `resolved_at >= created_at`, `presented_at >=
-  resolved_at`, `acknowledged_at >= presented_at`. Its `sale` is
+  `status`/`resolved_at`, and the timestamp order `created_at <= claimed_at <
+  lease_expires_at`, `resolved_at >= created_at`. There is deliberately no
+  presentation or acknowledgment state (ADR 0018 / UIX-070): a confirmed
+  attempt is final. Its `sale` is
   one-to-one, its idempotency key is globally unique, and a composite FK
   `(sale_id, actor_id, idempotency_key)` to
   `Sale(id, vendor_id, idempotency_key)` enforces the actor/key
@@ -1138,12 +1137,12 @@ treat these as non-negotiable coverage, not aspirational:
     14-day Django session, the separate 12-hour local-copy TTL,
     session/cart/local-copy expiry as different events, the lease/lock
     proof, late-request abort, actor/key
-    association, attempt retention (`pending` and confirmed-unacknowledged
-    never deleted, confirmed-acknowledged 90 days, failed one year with the
-    key reserved only while the row exists), logout recovery by actor,
-    structural versus commercial restore validation, `presented_at` versus
-    explicit `acknowledged_at`, and no duplicated stock, Receipt or audit on
-    replay; Q10 `updated_at`; and the 31 December / 1 January receipt-year
+    association, attempt retention (`pending` never deleted, confirmed 90
+    days after resolution, failed one year with the key reserved only while
+    the row exists), logout recovery by actor, structural versus commercial
+    restore validation, no acknowledgment state (ADR 0018 / UIX-070), and no
+    duplicated stock, Receipt or audit on replay; Q10 `updated_at`; and the
+    31 December / 1 January receipt-year
     boundary in `America/Bogota`. Lock/constraint/composite-FK seams run
     against real PostgreSQL.
 
@@ -1422,11 +1421,42 @@ floor, and nothing more.
   `DashboardView` sets `messages_below_greeting`, base suppresses its top block,
   and `workspace.html` includes the component after the greeting with
   `auto_dismiss_ms=4000`: every message gets a close button, success messages
-  fade and pause on hover/focus, and errors/warnings stay. The messages use
+  fade and pause on hover/focus, and errors/warnings stay. The receipt is the
+  other screen that opts into the same block (UIX-069); every other screen keeps
+  the historical top message block. The messages use
   `role="status"`/`role="alert"`. The no-client step renders the Local Cart
   Recovery panel only when `cart_recovery and not cart_recovery_clear`; the
   clear flag still ships so the shell purges `localStorage`, but a discarded
   draft is never offered back.
+- **The confirmation closes the flow on a full page (UIX-069).** Confirming a
+  Sale is a terminal transition, not an in-page fragment: both confirmation
+  forms (`cart_bar.html` and the price-difference acceptance in
+  `price_difference.html`) declare `hx-boost="false"`, and an htmx caller that
+  still reaches `sales:confirm` is answered with `HX-Redirect` instead of a
+  followable 302. The browser therefore loads the receipt as a whole document,
+  which is what rebuilds the sidebar from the session after `_finish_sale`
+  cleared the Sale Cart: `#sidebar-draft-badge` is inactive and the Nueva venta
+  entry carries no `data-confirm-open`, so no modal offers a draft that no
+  longer exists. The receipt owns the confirmation feedback:
+  `VendorConfirmSaleView` queues `SALE_REGISTERED_MESSAGE`,
+  `VendorSaleCreatedView` sets `messages_auto_dismiss_ms=4000`, and base
+  renders that block (marked `no-print`) so the flash is consumed on the
+  receipt and cannot reappear on a later screen. The receipt's exits are
+  independent navigations too: Nueva venta posts to `sales:new_sale` with
+  `hx-boost="false"`, while Imprimir stays a `window.print()` browser call.
+  Do not simplify the confirmation form back to a boosted one: the sidebar is
+  rendered once per full page, and a partial `#main-content` swap cannot
+  correct it.
+- **Confirming is final (UIX-070).** A confirmed Sale requires no
+  acknowledgment: `blocking_confirmation_attempt` returns only a `pending`
+  attempt, so Inicio, Nueva venta, Mis ventas and the sidebar open immediately
+  after the receipt. `VendorStartNewSaleView` only retires the recovery
+  reference, clears the cart and marks the local copy as spent; it never
+  acknowledges or inspects a confirmed attempt. The `SaleConfirmationAttempt`
+  has no `presented_at`/`acknowledged_at` state (ADR 0018); retention is 90
+  days from `resolved_at`. The receipt offers exactly two actions, Nueva venta
+  (primary blue) and Imprimir (outline); Mis ventas lives only in the sidebar,
+  so do not add a third receipt action back.
 - **Sidebar responsive behavior:** Desktop (>= 1024px): inline, 250px
   expanded / 72px collapsed, toggle at bottom, state in `localStorage`.
   Mobile/tablet (< 1024px): drawer overlay, 280px, state in Alpine.js

@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
-from apps.sales.models import Sale, SaleConfirmationAttempt
+from apps.sales.models import Sale
 from apps.sales.services import (
     begin_confirmation_attempt,
     fail_confirmation_attempt,
@@ -124,21 +124,17 @@ class TestBlockingAttemptPrecedesTheHome:
         )
         summary.assert_not_called()
 
-    def test_confirmed_attempt_when_hub_is_requested_should_redirect_before_summary(
+    def test_confirmed_attempt_when_hub_is_requested_should_render_the_home(
         self,
     ) -> None:
+        """A confirmed Sale is final and never intercepts Inicio (UIX-070)."""
         setup = arm_sale_cart()
         setup.confirm()
-        attempt = SaleConfirmationAttempt.objects.get(actor=setup.user)
 
-        with patch("apps.accounts.views.vendor_day_summary") as summary:
-            response = setup.http.get(reverse("accounts:dashboard"))
+        response = setup.http.get(reverse("accounts:dashboard"))
 
-        assert response.status_code == 302
-        assert response["Location"] == reverse(
-            "sales:resolve_confirmation", args=[attempt.pk]
-        )
-        summary.assert_not_called()
+        assert response.status_code == 200
+        assert _home_card_anchors(screen_markup(response))
 
     def test_failed_attempt_when_hub_is_requested_should_render_the_home(self) -> None:
         vendor = cast(User, VendorFactory())

@@ -39,8 +39,11 @@
       {# ones". The in-flight guard is the same one the plain confirmation #}
       {# carries (US 57): it is a visual courtesy over the idempotency the #}
       {# server already guarantees (US 59), and it releases itself if the  #}
-      {# request never ended in a navigation (US 58).                      #}
+      {# request never ended in a navigation (US 58). Like the plain       #}
+      {# confirmation, this action closes the flow and must leave the shell #}
+      {# for a full page (UIX-069).                                       #}
       <form method="post" action="{% url 'sales:confirm' %}"
+            hx-boost="false"
             x-data="confirmSubmitGuard()">
         {% csrf_token %}
         <input type="hidden" name="accept_prices" value="1">
