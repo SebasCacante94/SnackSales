@@ -93,6 +93,8 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 57. As an Administrator, I want to view the detail and Receipt of any individual Sale, so that I can inspect specific transactions
 58. As an Administrator, I want Sales to be queryable by status (active, modified, cancelled), so that I can filter operational vs voided transactions
 
+**Dated amendment 2026-11 (UIX-047).** The Administrator's sale detail is organized around the business identifier: the heading shows the Receipt number (`Venta #2026-00002`) with the status badge beside it, while the raw UUID stays as secondary monospaced data with a "Copiar ID" action. The metadata card is split into "Información de la venta" (date and time, Vendor, Receipt, status, payment method) and "Información del cliente" (business name, contact, NIT, phone, address, municipality and department), and the global actions - "Imprimir comprobante" (the standalone receipt route, opened in a new tab so the print layout is one click away), "Modificar" and "Anular" (behind the shared confirmation dialog) - live in the header instead of below the line-item table. A cancelled Sale keeps the print action and loses the write actions.
+
 ### Gestión de permisos
 
 59. As an Administrator, I want to view a user's effective permissions (inherited from Groups + direct permissions), so that I understand what they can do

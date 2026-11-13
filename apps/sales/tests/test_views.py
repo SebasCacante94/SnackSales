@@ -30,7 +30,8 @@ from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.forms import SalesFilterForm
 from apps.sales.models import Sale
-from apps.sales.services import register_sale
+from apps.sales.services import cancel_sale, register_sale
+from tests.markup import anchor_with_attribute, page_body
 
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "password123"
@@ -474,6 +475,95 @@ class TestAdminSaleDetail:
         content = response.content.decode()
         receipt_url = reverse("sales:admin_sale_receipt", args=[sale.pk])
         assert receipt_url in content
+
+    def test_detail_when_rendered_should_lead_with_receipt_number(self) -> None:
+        """UIX-047: the business identifier is the title, the UUID is secondary."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
+
+        body = page_body(
+            _login_admin()
+            .get(reverse("sales:admin_sale_detail", args=[sale.pk]))
+            .content.decode()
+        )
+
+        assert f"Venta #{sale.receipt.number}" in body
+        assert f"Venta #{sale.pk}" not in body
+        assert str(sale.pk) in body
+        assert "Copiar ID" in body
+
+    def test_detail_should_offer_print_action_in_the_header(self) -> None:
+        """UIX-047: the receipt action sits with the title, before the lines."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
+
+        body = page_body(
+            _login_admin()
+            .get(reverse("sales:admin_sale_detail", args=[sale.pk]))
+            .content.decode()
+        )
+        receipt_url = reverse("sales:admin_sale_receipt", args=[sale.pk])
+        print_action = anchor_with_attribute(body, f'href="{receipt_url}"')
+
+        assert "Imprimir comprobante" in print_action
+        assert 'target="_blank"' in print_action
+        assert 'rel="noopener"' in print_action
+        assert 'hx-boost="false"' in print_action
+        assert body.index("data-sale-detail-actions") < body.index(
+            "Detalle de productos"
+        )
+
+    def test_detail_should_group_transaction_and_client_information(self) -> None:
+        """UIX-047: the metadata card separates the Sale from the Client."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
+
+        body = page_body(
+            _login_admin()
+            .get(reverse("sales:admin_sale_detail", args=[sale.pk]))
+            .content.decode()
+        )
+
+        assert "Información de la venta" in body
+        assert "Información del cliente" in body
+        assert "Forma de pago" in body
+
+    def test_detail_when_cancelled_should_keep_print_and_hide_write_actions(
+        self,
+    ) -> None:
+        """UIX-047: a cancelled Sale is read-only but its receipt stays printable."""
+        vendor = VendorFactory()
+        client_obj = ClientFactory()
+        product = ProductFactory()
+        add_pricelist_item(client_obj.price_list, product, 1500)
+        sale = _make_sale(actor=vendor, client=client_obj, product=product)
+        client = _login_admin()
+        admin = User.objects.get(email=ADMIN_EMAIL)
+        cancel_sale(
+            sale=sale,
+            actor=admin,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        body = page_body(
+            client.get(
+                reverse("sales:admin_sale_detail", args=[sale.pk])
+            ).content.decode()
+        )
+
+        assert reverse("sales:admin_sale_receipt", args=[sale.pk]) in body
+        assert reverse("sales:modify", args=[sale.pk]) not in body
+        assert reverse("sales:cancel", args=[sale.pk]) not in body
+        assert "Cancelada" in body
 
 
 @pytest.mark.django_db

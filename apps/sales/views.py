@@ -4378,7 +4378,7 @@ class AdminSaleDetailView(View):
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render sale detail with all SaleItems."""
-        sale = _load_sale_for_actor(request, pk)
+        sale = _load_sale_for_actor(request, pk, related=("receipt",))
         user = cast(User, request.user)
         effective = get_effective_permissions(user)
         ctx = {

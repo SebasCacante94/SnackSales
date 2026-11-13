@@ -1,83 +1,199 @@
 {% extends "base.html" %}
 {% load money %}
 
-{% block title %}Venta #{{ sale.pk }} - SnackSales{% endblock %}
+{% block title %}Venta #{{ sale.receipt.number }} - SnackSales{% endblock %}
 
 {% block content %}
-  <div class="max-w-4xl mx-auto">
-    <div class="flex items-center gap-4 mb-6">
-      <a href="{% url 'sales:admin_sales_list' %}" class="text-blue-600 hover:underline text-sm">&larr; Volver</a>
-      <h2 class="text-2xl font-bold">Venta #{{ sale.pk }}</h2>
-    </div>
+  <div class="max-w-4xl mx-auto space-y-4">
+    <a href="{% url 'sales:admin_sales_list' %}"
+       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
+      &larr; Volver a Ventas
+    </a>
 
-    {% comment %}
-      Frozen Data (ADR 0010): the Administrator reads the same snapshots the
-      Vendor's detail and the Receipt do, so the two surfaces can never
-      disagree about a sale's history after a rename or a deactivation.
-    {% endcomment %}
-    <div class="bg-white rounded-lg shadow p-6 mb-6">
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
-        <div>
-          <span class="font-semibold text-gray-500">Fecha:</span>
-          <p class="text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</p>
-        </div>
-        <div>
-          <span class="font-semibold text-gray-500">Cliente:</span>
-          <p class="text-gray-900">{{ sale.client_business_name }}</p>
-        </div>
-        <div>
-          <span class="font-semibold text-gray-500">Vendedor:</span>
-          <p class="text-gray-900">{{ sale.vendor_full_name }}</p>
-        </div>
-        {% if sale.client_full_name %}
-        <div>
-          <span class="font-semibold text-gray-500">Contacto:</span>
-          <p class="text-gray-900">{{ sale.client_full_name }}</p>
-        </div>
-        {% endif %}
-        {% if sale.client_nit %}
-        <div>
-          <span class="font-semibold text-gray-500">NIT:</span>
-          <p class="text-gray-900">{{ sale.client_nit }}</p>
-        </div>
-        {% endif %}
-        {% if sale.client_address %}
-        <div>
-          <span class="font-semibold text-gray-500">Direcci&oacute;n:</span>
-          <p class="text-gray-900">{{ sale.client_address }}</p>
-        </div>
-        {% endif %}
-        {% if sale.client_municipality %}
-        <div>
-          <span class="font-semibold text-gray-500">Municipio:</span>
-          <p class="text-gray-900">
-            {{ sale.client_municipality }}{% if sale.client_department %} - {{ sale.client_department }}{% endif %}
-          </p>
-        </div>
-        {% endif %}
-        {% if sale.client_phone %}
-        <div>
-          <span class="font-semibold text-gray-500">Tel&eacute;fono:</span>
-          <p class="text-gray-900">{{ sale.client_phone }}</p>
-        </div>
-        {% endif %}
-        <div>
-          <span class="font-semibold text-gray-500">Estado:</span>
-          <p>
+    <div class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 px-4 py-4 sm:px-6">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            {# The business identifier leads; the UUID is technical data only. #}
+            <h1 class="text-xl font-semibold text-gray-900">Venta #{{ sale.receipt.number }}</h1>
             {% include "components/sale_status_badge.html" %}
-          </p>
+          </div>
+          <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-500"
+               x-data="{
+                 copied: false,
+                 copyFailed: false,
+                 copyId() {
+                   const value = this.$refs.saleId.textContent.trim();
+                   const legacy = () => {
+                     let ok = false;
+                     try {
+                       const area = document.createElement('textarea');
+                       area.value = value;
+                       area.setAttribute('readonly', '');
+                       area.style.position = 'absolute';
+                       area.style.left = '-9999px';
+                       document.body.appendChild(area);
+                       area.select();
+                       ok = document.execCommand('copy');
+                       document.body.removeChild(area);
+                     } catch (error) {
+                       ok = false;
+                     }
+                     this.copied = ok;
+                     this.copyFailed = !ok;
+                   };
+                   if (navigator.clipboard && window.isSecureContext) {
+                     navigator.clipboard.writeText(value).then(() => {
+                       this.copied = true;
+                       this.copyFailed = false;
+                     }).catch(legacy);
+                   } else {
+                     legacy();
+                   }
+                 }
+               }">
+            <span class="font-mono" x-ref="saleId">{{ sale.pk }}</span>
+            <button type="button"
+                    @click="copyId()"
+                    class="rounded border border-gray-300 px-2 py-0.5 font-medium text-gray-600 hover:bg-gray-50">
+              Copiar ID
+            </button>
+            <span role="status"
+                  aria-live="polite"
+                  x-text="copied ? 'Copiado' : (copyFailed ? 'No se pudo copiar' : '')"></span>
+          </div>
         </div>
-        <div>
-          <span class="font-semibold text-gray-500">Recibo:</span>
-          <p>
-            <a href="{% url 'sales:admin_sale_receipt' sale.pk %}" hx-boost="false" class="text-blue-600 hover:underline">{{ sale.receipt.number }}</a>
-          </p>
+
+        {# Global actions live with the title so they are reachable before the line items. #}
+        <div data-sale-detail-actions class="flex flex-wrap items-center justify-end gap-2">
+          <a href="{% url 'sales:admin_sale_receipt' sale.pk %}"
+             target="_blank"
+             rel="noopener"
+             hx-boost="false"
+             class="inline-flex items-center gap-2 rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            <svg class="h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0 1 10.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0 .229 2.523a1.125 1.125 0 0 1-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0 0 21 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 0 0-1.913-.247M6.34 18H5.25A2.25 2.25 0 0 1 3 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 0 1 1.913-.247m10.5 0a48.536 48.536 0 0 0-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5Zm-3 0h.008v.008H15V10.5Z"/>
+            </svg>
+            Imprimir comprobante
+          </a>
+          {% if sale.status != 'cancelled' %}
+            {% if can_update %}
+              <a href="{% url 'sales:modify' sale.pk %}"
+                 class="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
+                Modificar
+              </a>
+            {% endif %}
+            {% if can_cancel %}
+              {% comment %}
+                Same shared dialog and cancellation screen as the Vendor detail:
+                the trigger only opens the dialog, which then leads to the
+                reason form. The receipt action above stays available after
+                cancellation because the document is still the sale's record.
+              {% endcomment %}
+              <a href="{% url 'sales:cancel' sale.pk %}"
+                 hx-boost="false"
+                 data-confirm-open
+                 data-confirm-title="Anular venta"
+                 data-confirm-entity="Venta {{ sale.receipt.number }}"
+                 data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
+                 data-confirm-label="Continuar"
+                 data-confirm-cancel="Volver"
+                 data-confirm-url="{% url 'sales:cancel' sale.pk %}"
+                 data-confirm-method="GET"
+                 data-confirm-mode="form"
+                 data-confirm-tone="danger"
+                 data-confirm-icon="danger"
+                 data-confirm-initial-focus="cancel"
+                 class="rounded border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">
+                Anular
+              </a>
+            {% endif %}
+          {% endif %}
         </div>
+      </div>
+
+      {% comment %}
+        Frozen Data (ADR 0010): the Administrator reads the same snapshots the
+        Vendor's detail and the Receipt do, so the two surfaces can never
+        disagree about a sale's history after a rename or a deactivation.
+        The metadata is grouped by meaning (transaction vs. client) instead of
+        filling a single three-column grid in field order.
+      {% endcomment %}
+      <div class="grid grid-cols-1 divide-y divide-gray-200 md:grid-cols-2 md:divide-x md:divide-y-0">
+        <section class="p-4 sm:p-6">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-gray-500">Información de la venta</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Fecha y hora</dt>
+              <dd class="text-right text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</dd>
+            </div>
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Vendedor</dt>
+              <dd class="text-right text-gray-900">{{ sale.vendor_full_name }}</dd>
+            </div>
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Recibo</dt>
+              <dd class="text-right font-medium text-gray-900">{{ sale.receipt.number }}</dd>
+            </div>
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Estado</dt>
+              <dd class="text-right">
+                {% include "components/sale_status_badge.html" %}
+              </dd>
+            </div>
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Forma de pago</dt>
+              <dd class="text-right text-gray-900">{{ sale.get_payment_method_display }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="p-4 sm:p-6">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-gray-500">Información del cliente</h2>
+          <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex items-start justify-between gap-4">
+              <dt class="shrink-0 text-gray-500">Cliente</dt>
+              <dd class="text-right text-gray-900">{{ sale.client_business_name }}</dd>
+            </div>
+            {% if sale.client_full_name %}
+              <div class="flex items-start justify-between gap-4">
+                <dt class="shrink-0 text-gray-500">Contacto</dt>
+                <dd class="text-right text-gray-900">{{ sale.client_full_name }}</dd>
+              </div>
+            {% endif %}
+            {% if sale.client_nit %}
+              <div class="flex items-start justify-between gap-4">
+                <dt class="shrink-0 text-gray-500">NIT</dt>
+                <dd class="text-right text-gray-900">{{ sale.client_nit }}</dd>
+              </div>
+            {% endif %}
+            {% if sale.client_phone %}
+              <div class="flex items-start justify-between gap-4">
+                <dt class="shrink-0 text-gray-500">Tel&eacute;fono</dt>
+                <dd class="text-right text-gray-900">{{ sale.client_phone }}</dd>
+              </div>
+            {% endif %}
+            {% if sale.client_address %}
+              <div class="flex items-start justify-between gap-4">
+                <dt class="shrink-0 text-gray-500">Direcci&oacute;n</dt>
+                <dd class="text-right text-gray-900">{{ sale.client_address }}</dd>
+              </div>
+            {% endif %}
+            {% if sale.client_municipality %}
+              <div class="flex items-start justify-between gap-4">
+                <dt class="shrink-0 text-gray-500">Municipio</dt>
+                <dd class="text-right text-gray-900">
+                  {{ sale.client_municipality }}{% if sale.client_department %} - {{ sale.client_department }}{% endif %}
+                </dd>
+              </div>
+            {% endif %}
+          </dl>
+        </section>
       </div>
     </div>
 
     <div class="bg-white rounded-lg shadow overflow-hidden">
-      <h3 class="px-6 py-4 font-semibold border-b">Detalle de productos</h3>
+      <h2 class="px-6 py-4 font-semibold border-b">Detalle de productos</h2>
       <table class="min-w-full divide-y divide-gray-200">
         <thead class="bg-gray-50">
           <tr>
@@ -108,36 +224,5 @@
         </tfoot>
       </table>
     </div>
-
-    {% if sale.status != 'cancelled' %}
-      {% if can_update or can_cancel %}
-      <div class="flex gap-2 mb-6">
-        {% if can_update %}
-        <a href="{% url 'sales:modify' sale.pk %}"
-           class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm">Modificar</a>
-        {% endif %}
-        {% if can_cancel %}
-        {% comment %}
-        Same dedicated screen and same shared dialog as the Vendor detail
-        page: an Administrator cancels through the identical flow.
-        {% endcomment %}
-        <a href="{% url 'sales:cancel' sale.pk %}"
-           data-confirm-open
-           data-confirm-title="Anular venta"
-           data-confirm-entity="Venta {{ sale.receipt.number }}"
-           data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
-           data-confirm-label="Continuar"
-           data-confirm-cancel="Volver"
-           data-confirm-url="{% url 'sales:cancel' sale.pk %}"
-           data-confirm-method="GET"
-           data-confirm-mode="form"
-           data-confirm-tone="danger"
-           data-confirm-icon="danger"
-           data-confirm-initial-focus="cancel"
-           class="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 text-sm">Anular</a>
-        {% endif %}
-      </div>
-      {% endif %}
-    {% endif %}
   </div>
 {% endblock %}
