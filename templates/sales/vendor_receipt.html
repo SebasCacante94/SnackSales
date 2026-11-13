@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Comprobante {{ sale.receipt.number }} - SnackSales{% endblock %}
+
+{% block extra_head %}
+  <style>
+    @media print {
+      body { background: white !important; }
+      .print-area {
+        box-shadow: none !important;
+        border: none !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+    }
+  </style>
+{% endblock %}
+
+{% comment %}
+BUG-045: the Vendor's receipt lives inside the mobile Application Shell, not
+in the Administrator's standalone document. That keeps the hamburger menu and
+makes the back link return to the Vendor's own sale detail instead of
+``/ventas/``, which a Vendor cannot open. The receipt itself is the same
+shared partial as every other surface (one Sale, one Receipt), so a modified
+or cancelled Sale reads exactly as it does on the Administrator copy.
+
+``shell-nav-actions`` and ``no-print`` are the shell's print contract: the
+whole action row disappears from paper, leaving only the receipt. The row is
+a wrapping flex container so a future action (sharing, for instance) can join
+Imprimir without rebuilding the layout.
+{% endcomment %}
+
+{% block content %}
+  <div class="max-w-md mx-auto">
+    <div class="shell-nav-actions no-print mb-6 flex flex-wrap items-center gap-3">
+      <a href="{% url 'sales:detail' sale.pk %}"
+         class="inline-flex items-center px-4 py-4 -mx-4 -my-2 text-blue-600 text-sm">
+        &larr; Volver a la venta
+      </a>
+      <button type="button"
+              onclick="window.print()"
+              class="ml-auto bg-white text-gray-700 border border-gray-300 px-4 py-3 rounded-lg hover:bg-gray-50 text-sm">
+        Imprimir
+      </button>
+    </div>
+
+    <div class="print-area bg-white rounded-lg shadow p-6">
+      {% include "sales/partials/receipt_body.html" with show_bad=False %}
+    </div>
+  </div>
+{% endblock %}

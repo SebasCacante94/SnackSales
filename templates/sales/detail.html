@@ -12,10 +12,11 @@ Mobile-first detail of one Sale for the Vendor who registered it (PRD section
 * every control carries ``py-4``/``px-4`` or more, i.e. at least a 44px touch
   target. A link that is only as tall as its text is not pressable in the field.
 
-``hx-boost="false"`` on the receipt link is load-bearing: the Application Shell
-navigates with ``hx-select="#main-content"`` and the receipt is a standalone
-document with no such element, so a boosted link would filter the whole
-response away and land the Vendor on a blank page.
+The receipt link is a normal boosted navigation: BUG-045 moved the Vendor's
+receipt inside the Application Shell, so it has the ``#main-content`` region
+the shell swaps and must keep the mobile header. The cancellation link keeps
+``hx-boost="false"`` because the shared confirmation dialog opens it as a
+clean full page, not because the receipt is standalone.
 {% endcomment %}
 
 {% block content %}
@@ -181,8 +182,10 @@ response away and land the Vendor on a blank page.
   {% endif %}
 
   <div class="space-y-2 mb-4">
-    <a href="{% url 'sales:admin_sale_receipt' sale.pk %}"
-       hx-boost="false"
+    {# BUG-045: the Vendor's receipt is in-shell, so it keeps the mobile #}
+    {# header and the boosted navigation; it must not point at the Admin #}
+    {# standalone document or disable the shell boost.                   #}
+    <a href="{% url 'sales:receipt' sale.pk %}"
        class="block bg-white text-blue-700 border border-blue-300 rounded-lg px-4 py-4 text-center font-medium">
       Ver comprobante
     </a>

@@ -3543,8 +3543,9 @@ class VendorSaleDetailView(View):
     and the endpoints cannot disagree.
 
     Also the one place a Vendor can reach the Receipt of a sale they
-    registered: ``sales:admin_sale_receipt`` applies the same ownership rule
-    (BR-007), so the link is a navigation decision, not a new route.
+    registered: ``sales:receipt`` renders the same document inside the mobile
+    Application Shell (BUG-045), so the Vendor keeps the hamburger navigation
+    and the back link returns to this detail instead of the Administrator list.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
@@ -3571,6 +3572,39 @@ class VendorSaleDetailView(View):
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)
+
+
+@method_decorator(SALES_VIEW_OWN_PERMISSION, name="dispatch")
+class VendorSaleReceiptView(View):
+    """The receipt of one of the current Vendor's Sales, inside the mobile shell.
+
+    BUG-045: the Vendor detail used to link to ``sales:admin_sale_receipt``,
+    a standalone document with the Administrator's header and a back link to
+    ``/ventas/`` - a route the Vendor cannot open (403). The receipt itself is
+    the same document as on the Administrator surface (one Sale, one Receipt),
+    rendered through the shared ``receipt_body.html``; only its chrome differs:
+    this wrapper extends the Application Shell so the mobile header and its
+    hamburger survive, and its back link returns to the Vendor's own detail.
+
+    A Vendor reaches only the receipts they issued (BR-007), through the same
+    ``_load_sale_for_actor`` ownership rule as every other sale screen. The
+    ``sales.view_own`` gate is the Vendor capability; an Administrator reads
+    any receipt through ``sales:admin_sale_receipt``.
+
+    The receipt is a read-time rendering of the frozen Sale values (ADR 0010),
+    never a new document, so opening it after a modification or cancellation
+    shows the same indication and audit reference as the Administrator copy.
+    """
+
+    def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
+        """Render the Vendor's in-shell receipt for a Sale they registered."""
+        sale = _load_sale_for_actor(request, pk, related=("receipt",))
+        ctx = {
+            "sale": sale,
+            "transitions": _sale_transitions(sale),
+        }
+        ctx.update(_shell_context(request, "sales:my_sales", "Comprobante"))
+        return render(request, "sales/vendor_receipt.html", ctx)
 
 
 #: The two notices the modification screen can carry about a saved attempt.
@@ -4365,16 +4399,28 @@ class AdminSaleReceiptView(View):
     The receipt carries the customer's NIT, address and phone, so it follows
     the same ownership rule as every other sale screen (BR-007): a Vendor
     reaches only the receipts they issued, an Administrator any (FR-021).
+
+    BUG-045: this standalone document is the Administrator's copy. A Vendor
+    who reaches this URL - an old link or a typed address - is redirected to
+    their canonical in-shell receipt after the ownership check has passed, so
+    nobody but an Administrator ever lands on the Admin chrome and its
+    ``/ventas/`` back link. A non-owning Vendor still gets the 404 that keeps
+    the UUID from leaking.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
-        """Render the receipt for a given sale.
+        """Render the Administrator's standalone receipt for a given sale.
 
         The receipt is a print artifact rendered at read time from the frozen
         data on the Sale and its SaleItems (ADR 0010), so it intentionally
         stays outside the Application Shell and needs no sidebar or messages.
+        The Vendor's copy is ``VendorSaleReceiptView``; this route redirects
+        there once the shared ownership check has been applied.
         """
         sale = _load_sale_for_actor(request, pk, related=("receipt",))
+        user = cast(User, request.user)
+        if not has_permission(user, "sales.view_all"):
+            return redirect("sales:receipt", pk=sale.pk)
         return render(
             request,
             "sales/admin_sale_receipt.html",

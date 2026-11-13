@@ -6,7 +6,8 @@ detail, and receipt display), the Vendor's mobile sale-registration flow
 product list, cart, the Home's explicit discard, confirm, the
 post-confirmation receipt, and the confirmation recovery screen), and the
 Vendor's own-sales management
-("Mis ventas" list, detail, modify, addable-product fragment, and cancel).
+("Mis ventas" list, detail, receipt, modify, addable-product fragment, and
+cancel).
 """
 
 from django.urls import path
@@ -112,6 +113,11 @@ urlpatterns = [
         "mis-ventas/<uuid:pk>/",
         views.VendorSaleDetailView.as_view(),
         name="detail",
+    ),
+    path(
+        "mis-ventas/<uuid:pk>/comprobante/",
+        views.VendorSaleReceiptView.as_view(),
+        name="receipt",
     ),
     path(
         "mis-ventas/<uuid:pk>/modificar/",

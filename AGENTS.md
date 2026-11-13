@@ -601,7 +601,8 @@ There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
 project are either **Django Admin** (the technical-superuser-only console,
 including the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
-including its Administrator list/filter/detail views plus the
+including its Administrator list/filter/detail/receipt views, the Vendor's
+`sales:my_sales | detail | receipt` management screens, plus the
 `sales:restore_cart`, `sales:discard_cart` and `sales:resolve_confirmation`
 recovery endpoints,
 the client

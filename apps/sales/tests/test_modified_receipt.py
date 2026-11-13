@@ -11,8 +11,9 @@ document. This module pins the corrected contract:
   primary state and the modification as historical reference, because the
   audit query is not narrowed by the Sale's current status;
 * neither operation issues a second Receipt or consumes another number;
-* both receipt surfaces (the standalone document and the post-registration
-  page) render the same indication, inside their printable area.
+* every receipt wrapper (the Vendor's in-shell copy, the Administrator's
+  standalone document and the post-registration page) renders the same
+  indication, inside its printable area.
 
 Everything is asserted through the rendered receipt and the persisted rows,
 not through ``_sale_transitions`` or template internals.
@@ -49,11 +50,16 @@ CANCELLED_ON = datetime(2024, 7, 2, 9, 5, tzinfo=UTC)
 DECOY_UPDATED_AT = datetime(2025, 12, 25, 8, 0, tzinfo=UTC)
 
 
-def _receipt_markup(user: User, sale: Sale) -> str:
-    """GET the standalone receipt as ``user`` and return the rendered document."""
-    response = signed_in_as(user).get(
-        reverse("sales:admin_sale_receipt", args=[sale.pk])
-    )
+def _receipt_markup(user: User, sale: Sale, *, admin_receipt: bool = False) -> str:
+    """GET a receipt as ``user`` and return the rendered document.
+
+    The default is the Vendor's in-shell copy (``sales:receipt``, BUG-045);
+    ``admin_receipt=True`` reads the Administrator's standalone document. Both
+    wrappers include the same ``receipt_body.html``, which is exactly what the
+    Administrator test at the bottom pins.
+    """
+    url_name = "sales:admin_sale_receipt" if admin_receipt else "sales:receipt"
+    response = signed_in_as(user).get(reverse(url_name, args=[sale.pk]))
     assert response.status_code == 200
     return response.content.decode()
 
@@ -160,7 +166,7 @@ class TestModifiedReceipt:
         pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
         administrator = cast(User, AdministratorFactory())
 
-        body = _receipt_markup(administrator, modified)
+        body = _receipt_markup(administrator, modified, admin_receipt=True)
 
         assert "Venta modificada" in body
         assert local_stamp(pinned) in body

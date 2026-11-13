@@ -1,13 +1,14 @@
 """Ownership on the shared sale surfaces.
 
-``AdminSaleReceiptView`` and ``AdminSaleDetailView`` are reachable through
-either scope: ``sales.view_own`` (which the ``Usuario general`` group holds)
-or ``sales.view_all`` (the Administrator). Without an ownership filter any
-Vendor who learned or guessed a Sale UUID could read another Vendor's receipt
-and detail - NIT, address, phone and line items included - which contradicts
-BR-007. Both must reuse the semantics of ``_load_sale_for_actor``: an
-Administrator reaches any Sale, a Vendor only their own, and another Vendor's
-Sale is a 404 (never a 403, which would confirm the UUID exists).
+``AdminSaleReceiptView``, ``VendorSaleReceiptView`` and
+``AdminSaleDetailView`` are reachable through either scope: ``sales.view_own``
+(which the ``Usuario general`` group holds) or ``sales.view_all`` (the
+Administrator). Without an ownership filter any Vendor who learned or guessed
+a Sale UUID could read another Vendor's receipt and detail - NIT, address,
+phone and line items included - which contradicts BR-007. All three must reuse
+the semantics of ``_load_sale_for_actor``: an Administrator reaches any Sale,
+a Vendor only their own, and another Vendor's Sale is a 404 (never a 403,
+which would confirm the UUID exists).
 
 The same module pins two alignment fixes that ride along: the
 post-confirmation screen reads "the Sale just created" and is gated on the
@@ -121,12 +122,22 @@ class TestAdminSaleReceiptOwnership:
 
         assert _status(signed_in_as(admin), "sales:admin_sale_receipt", sale) == 200
 
-    def test_vendor_reads_own_sale_receipt(self) -> None:
-        """The Vendor still shows their customer the receipt they issued."""
+    def test_vendor_is_redirected_to_the_in_shell_receipt(self) -> None:
+        """BUG-045: the Admin URL never renders Admin chrome for a Vendor.
+
+        The ownership check still runs first, so this redirect only happens for
+        a Sale the Vendor may read; the canonical destination keeps the mobile
+        header and returns to the Vendor's own detail.
+        """
         vendor = _vendor()
         sale = registered_sale_for(vendor)
 
-        assert _status(signed_in_as(vendor), "sales:admin_sale_receipt", sale) == 200
+        response = signed_in_as(vendor).get(
+            reverse("sales:admin_sale_receipt", args=[sale.pk])
+        )
+
+        assert response.status_code == 302
+        assert response["Location"] == reverse("sales:receipt", args=[sale.pk])
 
     def test_vendor_receipt_of_another_vendors_sale_is_404(self) -> None:
         """A guessed UUID must not reveal another Vendor's customer data."""
@@ -148,6 +159,39 @@ class TestAdminSaleReceiptOwnership:
         response = signed_in_as(vendor).get(
             reverse("sales:admin_sale_receipt", args=[sale.pk])
         )
+
+        assert response.status_code == 404
+        assert "900" not in response.content.decode()
+
+
+class TestVendorSaleReceiptOwnership:
+    """The Vendor's canonical in-shell receipt has the same ownership rule."""
+
+    def test_vendor_reads_own_sale_receipt(self) -> None:
+        """The Vendor still shows their customer the receipt they issued."""
+        vendor = _vendor()
+        sale = registered_sale_for(vendor)
+
+        assert _status(signed_in_as(vendor), "sales:receipt", sale) == 200
+
+    def test_vendor_receipt_of_another_vendors_sale_is_404(self) -> None:
+        """A guessed UUID must not reveal another Vendor's customer data."""
+        vendor = _vendor()
+        sale = _sale_of_other_vendor()
+
+        assert _status(signed_in_as(vendor), "sales:receipt", sale) == 404
+
+    def test_vendor_with_sales_view_cannot_evade_ownership(self) -> None:
+        """Same endpoint-level enforcement on the Vendor's route.
+
+        The route is gated by ``sales.view_own`` and then scoped by the shared
+        ownership loader; a guessed UUID must not answer with someone else's
+        NIT, address or phone.
+        """
+        vendor = _vendor()
+        sale = _sale_of_other_vendor()
+
+        response = signed_in_as(vendor).get(reverse("sales:receipt", args=[sale.pk]))
 
         assert response.status_code == 404
         assert "900" not in response.content.decode()

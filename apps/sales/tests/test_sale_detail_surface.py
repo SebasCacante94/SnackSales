@@ -3,13 +3,12 @@
 Ticket 04 froze the identifying data on every sale surface; this module covers
 what the Vendor actually needs when they open one of their own sales:
 
-* a way to reach **the receipt**. It links to the existing
-  ``sales:admin_sale_receipt`` with ``hx-boost="false"`` - the receipt is a
-  standalone printable document outside the Application Shell (ADR 0006), and
-  the shell's boosted swap filters responses by ``#main-content``, so without
-  that attribute the receipt arrives filtered down to nothing. One Sale has
-  one Receipt; a Vendor-specific duplicate would be a second copy of the same
-  document to maintain.
+* a way to reach **the receipt**. It links to ``sales:receipt``, the Vendor's
+  in-shell copy (BUG-045): the Application Shell keeps the mobile header and
+  hamburger, and the receipt's own back link returns to this detail rather
+  than the Administrator's ``/ventas/`` list. The receipt body is still the
+  one shared partial, so "one Sale, one Receipt" holds even though the
+  Administrator keeps a separate standalone wrapper.
 * **"Modificada el ... por ..." / "Anulada el ... por ... Motivo: ..."**, read
   from ``AuditLog``. Not from new columns on ``Sale``: the trail already holds
   actor and timestamp for every transition and is append-only (ADR 0002), so
@@ -61,6 +60,7 @@ from apps.sales.tests.sale_setup import (
     cancel_with_reason,
     change_first_line_quantity,
 )
+from tests.markup import anchor_with_attribute
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -131,29 +131,33 @@ class TestReceiptLink:
 
         assert "Ver comprobante" in body
 
-    def test_the_receipt_link_points_at_the_existing_route(self) -> None:
-        """One Sale has one Receipt; a Vendor-specific copy would duplicate it."""
+    def test_the_receipt_link_points_at_the_vendor_receipt_route(self) -> None:
+        """The Vendor gets the in-shell copy, never the Admin standalone one."""
         vendor = _vendor()
         sale = _register(vendor)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
 
-        assert reverse("sales:admin_sale_receipt", args=[sale.pk]) in body
+        assert reverse("sales:receipt", args=[sale.pk]) in body
+        assert reverse("sales:admin_sale_receipt", args=[sale.pk]) not in body
 
-    def test_the_receipt_link_disables_the_shell_boost(self) -> None:
-        """The whole point of the attribute, not a nicety.
+    def test_the_receipt_link_keeps_the_shell_boost(self) -> None:
+        """The receipt is in the shell, so boosted navigation is correct.
 
-        The shell navigates with ``hx-boost`` plus
-        ``hx-select="#main-content"``. The receipt is a standalone document
-        that has no ``#main-content``, so the boosted swap would filter the
-        entire response away and the Vendor would land on a blank page.
+        BUG-045 moved the Vendor's receipt inside ``#main-content``: the link
+        must not opt out of the shell's boost the way the Administrator's
+        standalone document has to. Opting out here would turn the receipt
+        into a full page nobody asked for and lose the shell's navigation.
         """
         vendor = _vendor()
         sale = _register(vendor)
 
         body = screen_markup(_detail(signed_in_as(vendor), sale))
+        receipt_link = anchor_with_attribute(
+            body, f'href="{reverse("sales:receipt", args=[sale.pk])}"'
+        )
 
-        assert 'hx-boost="false"' in body
+        assert 'hx-boost="false"' not in receipt_link
 
     def test_the_receipt_link_does_not_point_at_the_just_created_screen(self) -> None:
         """``sales:created`` means "you just made this", not "the receipt"."""
@@ -169,9 +173,7 @@ class TestReceiptLink:
         vendor = _vendor()
         sale = _register(vendor)
 
-        response = signed_in_as(vendor).get(
-            reverse("sales:admin_sale_receipt", args=[sale.pk])
-        )
+        response = signed_in_as(vendor).get(reverse("sales:receipt", args=[sale.pk]))
 
         assert response.status_code == 200
         assert sale.receipt.number in response.content.decode()
@@ -182,9 +184,7 @@ class TestReceiptLink:
         sale = _register(vendor)
         cancel_with_reason(vendor, sale, reason=Sale.CancellationReason.VENTA_DUPLICADA)
 
-        response = signed_in_as(vendor).get(
-            reverse("sales:admin_sale_receipt", args=[sale.pk])
-        )
+        response = signed_in_as(vendor).get(reverse("sales:receipt", args=[sale.pk]))
 
         assert response.status_code == 200
 
@@ -547,7 +547,7 @@ class TestTouchTargets:
         receipt_link = next(
             attrs
             for attrs in self._controls(body)
-            if reverse("sales:admin_sale_receipt", args=[sale.pk]) in attrs
+            if reverse("sales:receipt", args=[sale.pk]) in attrs
         )
 
         self._assert_tappable(receipt_link)

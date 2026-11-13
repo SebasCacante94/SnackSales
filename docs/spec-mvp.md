@@ -460,6 +460,7 @@ Sale permissions are split by scope: `*_own` (a Vendor's own Sales, BR-007) belo
 - Numbers are never reused, even if the Sale is later cancelled
 - Receipt is HTML rendered via Django Template, optimized for screen and print (`@media print`)
 - Receipt accessible via URL; fields: receipt number, date/time, Client info, Vendor name, line items, total
+- The Vendor's canonical receipt is `sales:receipt` (`/mis-ventas/<uuid>/comprobante/`), rendered inside the Application Shell so the mobile header and the back link to the Vendor's own sale detail survive (BUG-045). The Administrator keeps `sales:admin_sale_receipt` as the standalone print document; both wrappers include the same `receipt_body.html`, so one Sale still has one Receipt.
 - A modified Sale's receipt shows the "Venta modificada" indication and the latest `SALE_MODIFIED` (date and author from AuditLog); a cancelled modified Sale keeps "Venta anulada" as the primary state and the modification as historical reference. No new receipt or number is issued by a modification.
 - No fiscal data, no QR, no PDF in MVP
 - Receipt generation decoupled from business logic to allow future PDF addition
