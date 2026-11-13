@@ -38,6 +38,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.tests.armed_cart import DEFAULT_UNIT_PRICE, ArmedSaleCart, arm_sale_cart
 from apps.sales.views import SESSION_CART_KEY
+from tests.markup import control_opening_tag
 from tests.sessions import screen_markup
 
 pytestmark = pytest.mark.django_db
@@ -106,13 +107,13 @@ def _money(amount: int) -> str:
 def _guard_blocked_flag(markup: str, label: str) -> str:
     """Return the double-submit guard's ``blocked`` flag for one control.
 
-    The confirm control is guarded by an Alpine component on its own form
-    (ticket 07), and the screen's own rule - an empty cart, an unavailable
-    line, a pending difference - is carried into that component as its
-    ``blocked`` argument, because the ``:disabled`` binding would otherwise
-    initialize the button back to enabled. So the flag is what decides
-    whether the control starts out dead; a substring test on ``disabled``
-    would match the binding on every button and prove nothing.
+    The price-acceptance control is guarded by an Alpine component on its own
+    form (ticket 07), and the screen's own rule - an empty cart, an
+    unavailable line, a pending difference - is carried into that component
+    as its ``blocked`` argument, because the ``:disabled`` binding would
+    otherwise initialize the button back to enabled. So the flag is what
+    decides whether the control starts out dead; a substring test on
+    ``disabled`` would match the binding on every button and prove nothing.
     """
     match = re.search(
         rf'x-data="confirmSubmitGuard\((?:(true|false))?\)"(?:(?!<form).)*'
@@ -532,17 +533,20 @@ class TestReconfirmationSurface:
 
         Disabling the plain confirmation is a UX layer over the server rule,
         not the rule itself - the endpoint refuses it either way - but leaving
-        two competing buttons would invite the tap that does nothing. Since
-        ticket 07 that state is carried by the double-submit guard's
-        ``blocked`` argument (the guard's ``:disabled`` binding would
-        otherwise initialize the button back to enabled), so that flag is
-        what is pinned here - on both controls.
+        two competing buttons would invite the tap that does nothing. The
+        plain control is a dialog trigger now (UIX-071), so its own
+        ``blocked`` flag starts it dead; the acceptance carries the
+        double-submit guard's ``blocked`` argument (its ``:disabled`` binding
+        would otherwise initialize the button back to enabled). Both are
+        pinned here.
         """
         setup = arm_sale_cart()
         _reprice(setup, setup.product, FIRST_RAISE)
         setup.confirm()
 
         body = screen_markup(setup.http.get(reverse("sales:create")))
+        trigger = control_opening_tag(body, "Confirmar venta")
 
-        assert _guard_blocked_flag(body, "Confirmar venta") == "true"
+        assert 'x-data="{ blocked: true }"' in trigger
+        assert ':disabled="blocked"' in trigger
         assert _guard_blocked_flag(body, ACCEPT_LABEL) == "false"

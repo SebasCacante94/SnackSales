@@ -49,7 +49,7 @@ from apps.sales.tests.armed_cart import (
     arm_sale_cart,
 )
 from apps.sales.views import LAST_CONFIRMED_SALE_KEY, SESSION_CART_KEY
-from tests.markup import page_head, submit_button_opening_tag
+from tests.markup import control_opening_tag, page_head, submit_button_opening_tag
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -373,21 +373,25 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
     """The guard disables the control in flight; the server keeps the rule."""
 
     def test_the_plain_confirm_carries_the_in_flight_guard(self) -> None:
-        """The confirm control disables itself while the request travels (US 57).
+        """The confirm trigger is guarded and opens the dialog (UIX-071).
 
-        Asserted as markup: ADR 0009 claims no browser-tested JS, so what is
-        pinned here is the wiring a reader can check - the Alpine component
-        on the control's own form and the binding on the button the Vendor
-        actually taps.
+        The plain control no longer posts: it opens the shared confirmation
+        dialog, and the dialog's own guard is what disables the real submit
+        while the request travels. The screen's blocked rule stays on the
+        trigger, so a cart that cannot be confirmed never opens the dialog
+        in the first place.
         """
         setup = arm_sale_cart()
 
         body = screen_markup(setup.http.get(reverse("sales:create")))
+        trigger = control_opening_tag(body, "Confirmar venta")
 
-        assert 'x-data="confirmSubmitGuard(false)"' in body
-        assert ':disabled="sent || blocked"' in submit_button_opening_tag(
-            body, label="Confirmar venta"
-        )
+        assert "data-confirm-guard-submit" in trigger
+        assert "data-confirm-terminal" in trigger
+        assert 'data-confirm-mode="form"' in trigger
+        assert 'x-data="{ blocked: false }"' in trigger
+        assert ':disabled="blocked"' in trigger
+        assert 'type="button"' in trigger
 
     def test_the_accept_control_carries_the_same_guard(self) -> None:
         """The reconfirmation action is a confirmation too, and guards itself.
@@ -405,9 +409,9 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
         assert ':disabled="sent"' in submit_button_opening_tag(body, label=ACCEPT_LABEL)
 
     def test_the_guard_carries_the_screen_rule_it_cannot_erase(self) -> None:
-        """A pending price difference still starts the confirm control dead.
+        """A pending price difference still starts the confirm trigger dead.
 
-        The server already refuses that confirmation; the guard folds the
+        The server already refuses that confirmation; the trigger folds the
         same rule into its own state (``blocked``) rather than leaving a
         ``:disabled`` binding free to initialize the button back to enabled.
         The acceptance, which is the one live way forward, stays untouched.
@@ -416,8 +420,10 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
         _pending_price_difference(setup)
 
         body = screen_markup(setup.http.get(reverse("sales:create")))
+        trigger = control_opening_tag(body, "Confirmar venta")
 
-        assert 'x-data="confirmSubmitGuard(true)"' in body
+        assert 'x-data="{ blocked: true }"' in trigger
+        assert ':disabled="blocked"' in trigger
         assert 'x-data="confirmSubmitGuard()"' in body
 
     def test_the_guard_releases_when_the_request_does_not_complete(self) -> None:
@@ -465,14 +471,13 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
         assert "function cartLineQuantity" in fragment_html
 
     def test_the_guard_is_never_a_static_disabled_attribute(self) -> None:
-        """The plain confirm stays submit-able without the binding.
+        """The plain confirm trigger stays clickable without the binding.
 
         The server refuses and explains an empty cart, an unavailable line or
         a pending difference either way, so baking the rule into a static
         ``disabled`` attribute would only make the control silently dead for
-        a browser that did not run the binding - which is what the previous
-        markup did. Pinned on the blocked state, since that is the one that
-        used to render the attribute.
+        a browser that did not run the binding. Pinned on the blocked state,
+        since that is the one that used to render the attribute.
         """
         setup = arm_sale_cart()
         _pending_price_difference(setup)
@@ -481,5 +486,5 @@ class TestDoubleSubmitGuardIsWiredAndHonest:
 
         assert not re.search(
             r"""[\s'"]disabled(?=[\s=>])""",
-            submit_button_opening_tag(body, label="Confirmar venta"),
+            control_opening_tag(body, "Confirmar venta"),
         )

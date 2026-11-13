@@ -12,8 +12,11 @@
 {# Trigger contract (presence-based data-confirm-open marks the trigger):   #}
 {# - data-confirm-title:     dialog heading                                #}
 {# - data-confirm-entity:    the display name, shown emphasized             #}
+{# - data-confirm-summary:   optional operational summary line (count and   #}
+{#                            amount); rendered emphasized when present     #}
 {# - data-confirm-body:      the consequence sentence (never repeats the    #}
 {#                            entity name, which is already above it)      #}
+{# - data-confirm-note:      optional supporting sentence below the body   #}
 {# - data-confirm-label:     confirm button label                          #}
 {# - data-confirm-cancel:    cancel button label (default "Cancelar")      #}
 {# - data-confirm-cancel-url: optional URL the cancel button navigates to   #}
@@ -39,11 +42,18 @@
 {# - data-confirm-guard-submit: presence enables the double-submit guard    #}
 {#                            for THIS trigger only, so a destructive or   #}
 {#                            session-ending POST is sent once. Opt-in on   #}
-{#                            purpose: the 11 state-change triggers keep   #}
+{#                            purpose: the state-change triggers keep      #}
 {#                            their current behavior untouched. The guard  #}
 {#                            fires on the form's submit event, not on a  #}
 {#                            button click, so it also covers a repeated  #}
 {#                            Enter key.                                    #}
+{# - data-confirm-terminal:   presence marks a terminal confirmation. The   #}
+{#                            native form is tagged and a screen-specific  #}
+{#                            progressive enhancement may replace the       #}
+{#                            history entry before the receipt loads. The  #}
+{#                            component itself changes nothing about the    #}
+{#                            request; without JavaScript the native POST  #}
+{#                            still runs.                                   #}
 {# - data-confirm-field-<name>: repeatable; each becomes a hidden POST      #}
 {#                            field named <name>                           #}
 <div
@@ -60,13 +70,16 @@
     target: 'this',
     title: '',
     entity: '',
+    summary: '',
     body: '',
+    note: '',
     label: '',
     cancel: 'Cancelar',
     cancelUrl: '',
     cancelTone: 'neutral',
     initialFocus: 'confirm',
     guardSubmit: false,
+    terminal: false,
     submitting: false,
     fields: [],
     handleDocumentClick(event) {
@@ -95,11 +108,14 @@
       this.target = trigger.dataset.confirmTarget || 'this';
       this.title = trigger.dataset.confirmTitle || '';
       this.entity = trigger.dataset.confirmEntity || '';
+      this.summary = trigger.dataset.confirmSummary || '';
       this.body = trigger.dataset.confirmBody || '';
+      this.note = trigger.dataset.confirmNote || '';
       this.label = trigger.dataset.confirmLabel || 'Confirmar';
       this.cancel = trigger.dataset.confirmCancel || 'Cancelar';
       this.initialFocus = trigger.dataset.confirmInitialFocus || 'confirm';
       this.guardSubmit = trigger.hasAttribute('data-confirm-guard-submit');
+      this.terminal = trigger.hasAttribute('data-confirm-terminal');
       this.submitting = false;
       this.fields = Array.from(trigger.attributes)
         .filter((attribute) => attribute.name.startsWith('data-confirm-field-'))
@@ -185,7 +201,9 @@
 
     <h2 id="status-modal-title" class="text-lg font-semibold text-gray-900" x-text="title"></h2>
     <p class="mt-2 text-sm font-medium text-gray-900" x-show="entity" x-text="entity"></p>
-    <p class="mt-2 text-sm text-gray-600" x-text="body"></p>
+    <p class="mt-2 text-sm font-semibold text-gray-900" x-show="summary" x-text="summary"></p>
+    <p class="mt-2 text-sm text-gray-600" x-show="body" x-text="body"></p>
+    <p class="mt-2 text-sm text-gray-600" x-show="note" x-text="note"></p>
 
     {# (a) HTMX: POST and swap the trigger's target fragment, then close. #}
     <form
@@ -227,6 +245,7 @@
       hx-boost="false"
       :action="url"
       :method="method"
+      :data-confirm-terminal="terminal ? '' : null"
       @submit="if (guardSubmit) { submitting = true; }"
       class="mt-5 flex justify-end gap-2"
     >

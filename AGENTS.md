@@ -1430,11 +1430,12 @@ floor, and nothing more.
   clear flag still ships so the shell purges `localStorage`, but a discarded
   draft is never offered back.
 - **The confirmation closes the flow on a full page (UIX-069).** Confirming a
-  Sale is a terminal transition, not an in-page fragment: both confirmation
-  forms (`cart_bar.html` and the price-difference acceptance in
-  `price_difference.html`) declare `hx-boost="false"`, and an htmx caller that
-  still reaches `sales:confirm` is answered with `HX-Redirect` instead of a
-  followable 302. The browser therefore loads the receipt as a whole document,
+  Sale is a terminal transition, not an in-page fragment: the dialog's native
+  form (`status_modal.html`, driven by the trigger in `cart_bar.html`) and the
+  price-difference acceptance in `price_difference.html` declare
+  `hx-boost="false"`, and an htmx caller that still reaches `sales:confirm` is
+  answered with `HX-Redirect` instead of a followable 302. The browser therefore
+  loads the receipt as a whole document,
   which is what rebuilds the sidebar from the session after `_finish_sale`
   cleared the Sale Cart: `#sidebar-draft-badge` is inactive and the Nueva venta
   entry carries no `data-confirm-open`, so no modal offers a draft that no
@@ -1448,6 +1449,29 @@ floor, and nothing more.
   Do not simplify the confirmation form back to a boosted one: the sidebar is
   rendered once per full page, and a partial `#main-content` swap cannot
   correct it.
+- **The sale confirms through the shared dialog and replaces its history entry
+  (UIX-071).** The green `Confirmar venta` control is a `data-confirm-open`
+  trigger, not a submit: it opens `templates/components/status_modal.html` with
+  `data-confirm-title`, `data-confirm-entity` (the Client), the new optional
+  `data-confirm-summary` (item count and total) and `data-confirm-note`, the
+  labels `Confirmar y emitir` / `Seguir editando`, and
+  `data-confirm-guard-submit`. Do not add a second modal for this; the shared
+  dialog only gained optional copy slots (`summary`, `note`) and a
+  presence-only `data-confirm-terminal` marker. The trigger starts disabled
+  through its own `blocked` state when there are no lines, an unavailable
+  line, an inactive Client or a pending price difference. The dialog's native
+  form carries the terminal marker; `cart_scripts.html` intercepts its submit,
+  sends the POST with `HX-Request: true` and navigates with
+  `window.location.replace` to the `HX-Redirect` destination, so the receipt
+  takes the place of `/registrar/` in the browser history and Back cannot
+  return to the closed cart. The acceptance form carries the same marker. The
+  header response never renders the destination, which keeps the flash message
+  queued for the final GET. This is progressive enhancement: without
+  JavaScript the native POST runs and every server rule still holds, with
+  idempotency as the duplicate guarantee. Consequently every redirect in
+  `VendorConfirmSaleView.post` goes through `_full_page_redirect`, including
+  rejections and the foreign-cart answer; do not reintroduce a plain
+  `redirect(...)` there.
 - **Confirming is final (UIX-070).** A confirmed Sale requires no
   acknowledgment: `blocking_confirmation_attempt` returns only a `pending`
   attempt, so Inicio, Nueva venta, Mis ventas and the sidebar open immediately

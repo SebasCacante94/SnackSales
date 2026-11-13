@@ -44,7 +44,9 @@ from apps.accounts.models import User
 _TRIGGER_ATTRIBUTES = (
     "confirmTitle",
     "confirmEntity",
+    "confirmSummary",
     "confirmBody",
+    "confirmNote",
     "confirmLabel",
     "confirmCancel",
     "confirmUrl",
@@ -209,7 +211,9 @@ class TestOperationAgnostic:
         for binding in (
             'x-text="title"',
             'x-text="entity"',
+            'x-text="summary"',
             'x-text="body"',
+            'x-text="note"',
             'x-text="label"',
         ):
             assert binding in html
@@ -251,6 +255,34 @@ class TestSubmitPaths:
         plain form submissions, while the htmx form carries its own hx-post
         and is therefore never boosted."""
         assert _render_modal().count('hx-boost="false"') == 1
+
+
+class TestTerminalConfirmation:
+    """An optional summary, a supporting note, and the terminal marker."""
+
+    def test_reads_the_optional_summary_and_note(self) -> None:
+        html = _render_modal()
+
+        assert "dataset.confirmSummary" in html
+        assert "dataset.confirmNote" in html
+        assert 'x-text="summary"' in html
+        assert 'x-text="note"' in html
+
+    def test_terminal_is_presence_only_and_marks_the_native_form(self) -> None:
+        """The marker travels on the form, never on the htmx path.
+
+        A screen-specific enhancement reads it to replace the history entry
+        after a full-page confirmation. It is bound on the native form only,
+        because the htmx path swaps a fragment and has no destination
+        document to replace.
+        """
+        html = _render_modal()
+
+        assert "trigger.hasAttribute('data-confirm-terminal')" in html
+        native_form = re.search(r'<form\b[^>]*:action="url"[^>]*>', html, re.DOTALL)
+        assert native_form is not None
+        assert ':data-confirm-terminal="terminal' in native_form.group(0)
+        assert html.count(":data-confirm-terminal=") == 1
 
 
 class TestPostFieldsFromTrigger:
@@ -458,7 +490,7 @@ class TestInitialFocusIsPerTrigger:
 class TestDoubleSubmitGuardIsOptIn:
     """The guard is per trigger, never a global flag on the shared dialog.
 
-    Only the sign-out trigger opts in. The eleven state-change triggers
+    Sign-out and the sale confirmation opt in; the state-change triggers
     keep exactly the behavior they had, so a shared component change
     cannot silently alter modules that are already covered by their own
     tests.
@@ -480,13 +512,14 @@ class TestDoubleSubmitGuardIsOptIn:
     def test_only_the_explicit_destructive_flows_opt_into_the_guard(
         self,
     ) -> None:
-        """The state-change triggers stay untouched; the three deliberate flows opt in.
+        """The state-change triggers stay untouched; the deliberate flows opt in.
 
         Sign-out must be sent once because it ends the session, the Vendor
         Home's "Descartar venta en curso" must be sent once because it destroys
-        the assembled draft, and its Nueva venta guard must be sent once
-        because it replaces that draft. None of these is a reason for the
-        Clients/Products/Pricing toggles to change behaviour.
+        the assembled draft, its Nueva venta guard must be sent once because it
+        replaces that draft, and the sale confirmation must be sent once
+        because it is the transaction itself (UIX-071). None of these is a
+        reason for the Clients/Products/Pricing toggles to change behaviour.
         """
         component = "templates/components/status_modal.html"
         offenders = [
@@ -499,6 +532,7 @@ class TestDoubleSubmitGuardIsOptIn:
         assert sorted(offenders) == [
             "templates/accounts/workspace.html",
             "templates/components/sidebar.html",
+            "templates/sales/partials/cart_bar.html",
         ]
 
 

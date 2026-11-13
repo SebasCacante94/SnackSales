@@ -34,23 +34,38 @@
       {% endif %}
     </button>
     {# ``blocked`` carries the screen's own rule (no lines, an unavailable #}
-    {# line, or a pending price difference) into the guard's binding: the #}
-    {# endpoint refuses that confirmation either way, and the rule must   #}
-    {# survive the binding instead of being erased by it on init.         #}
-    {# Confirming is the terminal step of the flow, not an in-page fragment. #}
-    {# It must leave the shell for a full page (UIX-069): htmx boosts forms  #}
-    {# by default and would follow the redirect by replacing only             #}
-    {# ``#main-content``, leaving the sidebar with the draft badge and guard  #}
-    {# it rendered before the cart was closed. A native POST loads the        #}
-    {# receipt - and a fresh sidebar - as a whole document.                   #}
-    <form method="post" action="{% url 'sales:confirm' %}"
-          hx-boost="false"
-          x-data="confirmSubmitGuard({% if not summary.lines or summary.unavailable or price_differences or not summary.client.is_active %}true{% else %}false{% endif %})">
-      {% csrf_token %}
-      <button type="submit" :disabled="sent || blocked"
-              class="whitespace-nowrap bg-green-600 text-white px-5 py-4 rounded-lg text-base font-semibold active:bg-green-700 disabled:opacity-50">
-        Confirmar venta
-      </button>
-    </form>
+    {# line, or a pending price difference) into the trigger: the endpoint #}
+    {# refuses that confirmation either way, and the rule must survive the #}
+    {# binding instead of being erased by it. A blocked trigger never opens #}
+    {# the dialog, so the Vendor cannot start a confirmation that must fail. #}
+    {#                                                                      #}
+    {# UIX-071: the green control opens the shared confirmation dialog with #}
+    {# a compact summary instead of posting straight away. The dialog owns   #}
+    {# the real submit; its native form opts out of the shell's boost and    #}
+    {# carries ``data-confirm-terminal``, which the sale script turns into a #}
+    {# history-replacing full-page navigation to the receipt. Without       #}
+    {# JavaScript the form still posts natively, so the flow never depends   #}
+    {# on the enhancement.                                                  #}
+    <button type="button"
+            data-confirm-open
+            data-confirm-title="¿Confirmar esta venta?"
+            data-confirm-entity="Cliente: {{ summary.client.business_name }}"
+            data-confirm-summary="{{ summary.item_count }} producto{{ summary.item_count|pluralize }} · Total: {{ summary.total|money }}"
+            data-confirm-note="Se registrará el comprobante y se descontarán las unidades del inventario."
+            data-confirm-label="Confirmar y emitir"
+            data-confirm-cancel="Seguir editando"
+            data-confirm-url="{% url 'sales:confirm' %}"
+            data-confirm-method="POST"
+            data-confirm-mode="form"
+            data-confirm-tone="primary"
+            data-confirm-guard-submit
+            data-confirm-terminal
+            x-data="{ blocked: {% if not summary.lines or summary.unavailable or price_differences or not summary.client.is_active %}true{% else %}false{% endif %} }"
+            :disabled="blocked"
+            aria-haspopup="dialog"
+            aria-controls="status-modal"
+            class="whitespace-nowrap bg-green-600 text-white px-5 py-4 rounded-lg text-base font-semibold active:bg-green-700 disabled:opacity-50">
+      Confirmar venta
+    </button>
   </div>
 </div>

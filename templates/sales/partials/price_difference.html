@@ -41,9 +41,13 @@
       {# server already guarantees (US 59), and it releases itself if the  #}
       {# request never ended in a navigation (US 58). Like the plain       #}
       {# confirmation, this action closes the flow and must leave the shell #}
-      {# for a full page (UIX-069).                                       #}
+      {# for a full page (UIX-069). ``data-confirm-terminal`` opts the     #}
+      {# submission into the history-replacing navigation (UIX-071): the   #}
+      {# receipt takes the place of /registrar/, so Back never returns to   #}
+      {# the cart that was just invoiced.                                  #}
       <form method="post" action="{% url 'sales:confirm' %}"
             hx-boost="false"
+            data-confirm-terminal
             x-data="confirmSubmitGuard()">
         {% csrf_token %}
         <input type="hidden" name="accept_prices" value="1">

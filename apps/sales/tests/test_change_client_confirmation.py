@@ -40,7 +40,9 @@ class TestChangeClientGuard:
         body = screen_markup(response)
         tag = _change_client_tag(body)
 
-        assert confirm_trigger_count(response.content.decode()) == 1
+        # Two triggers on an armed cart: the Change Client guard and the
+        # sale confirmation dialog that the green bar control opens (UIX-071).
+        assert confirm_trigger_count(response.content.decode()) == 2
         assert "data-confirm-open" in tag
         assert 'data-confirm-title="Cambiar cliente"' in tag
         assert setup.business_name in tag

@@ -190,7 +190,9 @@
   // cart, an unavailable line, a pending price difference) into the
   // binding: an Alpine ``:disabled`` initializing to "enabled" would
   // otherwise erase the ``disabled`` state the server rendered, so the rule
-  // is stated here instead of in the markup.
+  // is stated here instead of in the markup. The price-acceptance form is
+  // the remaining caller; the plain ``Confirmar venta`` control is a dialog
+  // trigger now (UIX-071) and states its own blocked flag.
   function confirmSubmitGuard(blocked) {
     return {
       sent: false,
@@ -206,4 +208,72 @@
       }
     };
   }
+
+  // UIX-071: a terminal confirmation replaces the page it came from.
+  //
+  // The native POST would push the receipt on top of ``/registrar/`` in the
+  // browser history, so Back would return to the registration screen after
+  // the Sale was already invoiced. Instead the form is sent with the htmx
+  // header, which makes the terminal endpoint answer ``200`` plus
+  // ``HX-Redirect`` for every outcome; the browser then performs that full
+  // GET with ``location.replace``, so the receipt takes the place of the
+  // closed cart. The header response never renders the destination, which is
+  // what keeps the server's flash message queued for that GET.
+  //
+  // This is progressive enhancement, not the transaction: without
+  // JavaScript the form still posts natively and every server rule holds.
+  // A non-redirect response or a lost connection falls back to a native
+  // submit; retrying is safe because the cart's idempotency key answers a
+  // replay with the same Sale (BR-020).
+  (function () {
+    if (window.saleTerminalConfirmationBound) return;
+    window.saleTerminalConfirmationBound = true;
+
+    document.addEventListener(
+      "submit",
+      function (event) {
+        var form = event.target;
+        if (
+          !form ||
+          !form.matches ||
+          !form.matches("form[data-confirm-terminal]") ||
+          !window.fetch
+        ) {
+          return;
+        }
+        event.preventDefault();
+        var buttons = form.querySelectorAll('button[type="submit"]');
+        for (var index = 0; index < buttons.length; index += 1) {
+          buttons[index].disabled = true;
+        }
+        // Hide the dialog and the mobile drawer before the request travels
+        // (UIX-068's hook), so the page snapshot never captures an overlay
+        // that no longer describes the state.
+        window.dispatchEvent(new CustomEvent("shell:before-navigation"));
+        function submitNatively() {
+          form.removeAttribute("data-confirm-terminal");
+          form.submit();
+        }
+        window
+          .fetch(form.action, {
+            method: "POST",
+            body: new FormData(form),
+            credentials: "same-origin",
+            headers: { "HX-Request": "true" }
+          })
+          .then(function (response) {
+            var target = response.headers.get("HX-Redirect");
+            if (target) {
+              window.location.replace(target);
+              return;
+            }
+            // 403/400/500 and any unexpected document keep the server's own
+            // answer: hand the submission back to the browser.
+            submitNatively();
+          })
+          .catch(submitNatively);
+      },
+      true
+    );
+  })();
 </script>

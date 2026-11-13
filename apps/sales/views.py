@@ -2442,12 +2442,27 @@ class VendorConfirmSaleView(View):
     this User's registers no Sale at all: it is dropped, the key leaves with
     it, and the Vendor is told to start a new sale without learning anything
     about the Sale the foreign cart would have produced.
+
+    Every outcome is a terminal navigation, even for an htmx caller
+    (UIX-069 / UIX-071): each redirect goes through ``_full_page_redirect``,
+    so an ``HX-Request`` receives ``200`` plus ``HX-Redirect`` instead of a
+    followed 302. The sale page's terminal form uses exactly that contract to
+    perform the navigation with ``location.replace`` and leave the receipt in
+    the place the closed cart occupied in the browser history. A rejection
+    keeps its message queued for the destination GET, because the header
+    response renders no screen at all.
     """
 
     def post(self, request: HttpRequest) -> HttpResponse:
         """Process the sale confirmation."""
         if _drop_foreign_cart(request):
-            return _foreign_cart_response(request)
+            # The confirmation is terminal even for a fragment-oriented
+            # caller, so it always answers with a full-page destination: the
+            # message is queued and the next screen renders it once. A bare
+            # fragment here would be filtered out by the shell's select and
+            # the control would read as dead (UIX-069 / UIX-071).
+            messages.error(request, FOREIGN_CART_MESSAGE)
+            return _full_page_redirect(request, reverse("sales:create"))
         cart = _get_cart(request)
         if cart is None:
             # Nothing in progress: either this is a retry of a confirmation
@@ -2458,7 +2473,9 @@ class VendorConfirmSaleView(View):
             recovered = _recovery_sale(request)
             if recovered is not None:
                 messages.info(request, RECOVERED_SALE_MESSAGE)
-                return redirect("sales:created", pk=recovered.pk)
+                return _full_page_redirect(
+                    request, reverse("sales:created", args=[recovered.pk])
+                )
             # A fresh session has no marker to read, but the server still
             # knows its actor's unresolved attempt: without this branch the
             # Vendor of a lost confirmation would be told nothing was in
@@ -2467,7 +2484,7 @@ class VendorConfirmSaleView(View):
             if blocked is not None:
                 return blocked
             messages.error(request, NO_SALE_IN_PROGRESS_MESSAGE)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         pending_attempt = blocking_confirmation_attempt(cast(User, request.user))
         if pending_attempt is not None and pending_attempt.idempotency_key != cart.get(
             "idempotency_key"
@@ -2484,7 +2501,7 @@ class VendorConfirmSaleView(View):
             # A cart without a selected Client never held a registerable
             # Sale, so there is nothing to recover either.
             messages.error(request, CART_WITHOUT_CLIENT_MESSAGE)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         if summary["unavailable"]:
             names = ", ".join(p.name for p in summary["unavailable"])
             messages.error(
@@ -2492,10 +2509,10 @@ class VendorConfirmSaleView(View):
                 "Estos productos ya no están disponibles para el cliente y "
                 f"deben quitarse de la venta: {names}.",
             )
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         if not summary["lines"]:
             messages.error(request, "Agrega al menos un producto a la venta.")
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         # Re-validation of the prices (ticket 06): the difference is decided
         # here, against the prices the domain just resolved, and only after
         # the Client and availability guards above - accepting a price is
@@ -2513,7 +2530,7 @@ class VendorConfirmSaleView(View):
             if _remember_presented_prices(cart, summary):
                 _set_cart(request, cart)
             messages.warning(request, PRICE_CHANGED_MESSAGE)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         if accepts_prices and _advance_accepted_prices(cart, summary):
             # The explicit accept is the second and last way the reference
             # moves, and it moves on the accept itself - so a registration
@@ -2536,7 +2553,7 @@ class VendorConfirmSaleView(View):
             # The key belongs to another User: never resolve or expose it.
             _clear_cart(request)
             messages.error(request, CONFIRMATION_ATTEMPT_REJECTED_MESSAGE)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         _set_cart(request, cart)
         try:
             sale = register_sale(
@@ -2557,7 +2574,7 @@ class VendorConfirmSaleView(View):
             # create page does not offer the discarded work straight back.
             _clear_cart(request)
             _mark_recovery_copy_for_clearing(request)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         except (InactiveProductForSaleError, InsufficientStockError) as exc:
             # Both sentences are the domain's own and already explain the
             # problem precisely: the Product that can no longer be sold, or
@@ -2570,7 +2587,7 @@ class VendorConfirmSaleView(View):
             _fail_attempt_after_rejection(request, idempotency_key)
             _retire_confirmation_key(request)
             messages.error(request, str(exc))
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         except ConfirmationAttemptFailedError as exc:
             # A late original lost the takeover race: recovery already
             # declared this attempt failed, so no Sale may be created. The
@@ -2578,7 +2595,7 @@ class VendorConfirmSaleView(View):
             # registered rather than being left with an unusable cart.
             _retire_confirmation_key(request)
             messages.error(request, str(exc))
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         except SaleOperationNotPermittedError as exc:
             # The service is the authority on ``sales.create``. A revocation
             # landing between the view gate and the call is a permission
@@ -2600,7 +2617,7 @@ class VendorConfirmSaleView(View):
             # anything about the Sale it points at.
             _clear_cart(request)
             messages.error(request, CONFIRMATION_ATTEMPT_REJECTED_MESSAGE)
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         except (
             UnresolvablePriceError,
             QuantityAboveMaximumError,
@@ -2613,7 +2630,7 @@ class VendorConfirmSaleView(View):
                 request,
                 f"{exc} Revise los productos del carrito.",
             )
-            return redirect("sales:create")
+            return _full_page_redirect(request, reverse("sales:create"))
         _finish_sale(request, sale)
         messages.success(request, SALE_REGISTERED_MESSAGE)
         return _full_page_redirect(request, reverse("sales:created", args=[sale.pk]))

@@ -58,32 +58,48 @@ def _created_markup(setup: ArmedSaleCart) -> str:
 class TestConfirmationLeavesTheShell:
     """The transaction closes on a full page, never on a partial shell swap."""
 
-    def test_the_confirmation_form_should_opt_out_of_boost(self) -> None:
-        """Confirming is a terminal navigation, not an in-page fragment.
+    def test_the_confirmation_should_open_a_terminal_dialog(self) -> None:
+        """Confirming is a terminal navigation, reached through the dialog.
 
-        The shell boosts every form by default. If the confirmation keeps that
-        inheritance, htmx follows the redirect and swaps only ``#main-content``;
-        the sidebar is left with the draft state it rendered before the cart was
-        closed. Declaring ``hx-boost="false"`` is what forces the browser to
-        load the receipt - and therefore a fresh sidebar - as a whole page.
+        The green control no longer posts by itself (UIX-071): it opens the
+        shared confirmation dialog with the client, the item count and the
+        total. The dialog's native form - the one that actually posts - opts
+        out of the shell's boost and is marked terminal, which is what forces
+        a full-page receipt and a clean history entry.
         """
         setup = arm_sale_cart()
 
-        body = page_body(setup.http.get(reverse("sales:create")).content.decode())
+        full_page = setup.http.get(reverse("sales:create")).content.decode()
+        body = page_body(full_page)
+        trigger = control_opening_tag(body, "Confirmar venta")
 
-        form = form_opening_tag(body, reverse("sales:confirm"))
-        assert 'method="post"' in form
-        assert 'hx-boost="false"' in form
+        assert "data-confirm-open" in trigger
+        assert 'data-confirm-title="¿Confirmar esta venta?"' in trigger
+        assert f"Cliente: {setup.business_name}" in trigger
+        assert 'data-confirm-mode="form"' in trigger
+        assert 'data-confirm-method="POST"' in trigger
+        assert "data-confirm-terminal" in trigger
+        assert f'data-confirm-url="{reverse("sales:confirm")}"' in trigger
+        assert 'type="button"' in trigger
+
+        dialog_form = re.search(
+            r'<form\b[^>]*:action="url"[^>]*>', full_page, re.DOTALL
+        )
+        assert dialog_form is not None
+        assert ':method="method"' in dialog_form.group(0)
+        assert 'hx-boost="false"' in dialog_form.group(0)
+        assert ':data-confirm-terminal="terminal' in dialog_form.group(0)
 
     def test_the_price_acceptance_confirmation_should_also_opt_out_of_boost(
         self,
     ) -> None:
         """Accepting changed prices is the same terminal confirmation.
 
-        The difference block renders a second form posting to ``sales:confirm``
-        with ``accept_prices=1``. Leaving it boosted would reintroduce the same
-        partial swap - and the same stale sidebar - on the price-change path,
-        so both confirmation forms must declare the opt-out.
+        The difference block renders the one remaining literal form posting
+        to ``sales:confirm`` with ``accept_prices=1``. Leaving it boosted
+        would reintroduce the same partial swap - and the same stale sidebar -
+        on the price-change path, so it declares the opt-out and joins the
+        history-replacing terminal navigation.
         """
         setup = arm_sale_cart()
         item = PriceListItem.objects.get(
@@ -99,8 +115,9 @@ class TestConfirmationLeavesTheShell:
             body,
             re.DOTALL,
         )
-        assert len(confirmations) == 2
-        assert all('hx-boost="false"' in form for form in confirmations)
+        assert len(confirmations) == 1
+        assert 'hx-boost="false"' in confirmations[0]
+        assert "data-confirm-terminal" in confirmations[0]
 
     def test_an_htmx_confirmation_should_still_be_sent_to_a_full_page(self) -> None:
         """A caller that arrives as htmx never swaps the receipt into a fragment.
