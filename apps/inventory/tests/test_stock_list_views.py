@@ -21,6 +21,7 @@ import pytest
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import (
@@ -161,6 +162,22 @@ class TestRowRendering:
         assert re.search(
             r'<th scope="col" class="[^"]*\bw-32\b[^"]*">Estado</th>', html
         )
+
+    def test_stock_table_should_reserve_the_product_column_width(self) -> None:
+        """UIX-086: the draft pill must not push the numeric columns right."""
+        ProductFactory(name="Papas")
+        html = _html(cast(User, AdministratorFactory()))
+        row = _row_for(html, "Papas")
+
+        assert re.search(
+            r'<th scope="col" class="[^"]*\bw-64\b[^"]*min-w-\[240px\][^"]*">'
+            r"Producto</th>",
+            html,
+        )
+        first_cell = re.search(r"<td[^>]*>", row)
+        assert first_cell is not None
+        assert "w-64" in first_cell.group(0)
+        assert "min-w-[240px]" in first_cell.group(0)
 
     def test_every_product_gets_a_row(self) -> None:
         ProductFactory(name="Papas Clásicas")
@@ -363,7 +380,61 @@ class TestCountDraftMarker:
         assert "data-count-draft-badge" in row
         assert f"hasDraft('{product.pk}')" in row
         assert "Borrador" in row
+        assert "Conteo en borrador" not in row
+        assert f'href="/inventario/{product.pk}/conteo/"' in row
+        assert 'title="Retomar conteo en borrador"' in row
+        assert 'aria-label="Retomar conteo en borrador"' in row
+        assert "hover:bg-amber-200" in row
+        assert "transition-colors" in row
+        conteo_link = re.search(r"<a\b[^>]*>\s*Conteo\b", row, re.DOTALL)
+        assert conteo_link is not None
+        assert "inline-flex" in conteo_link.group(0)
+        assert "items-center" in conteo_link.group(0)
+        assert "gap-1.5" in conteo_link.group(0)
+        dot = re.search(r"<span[^>]*data-count-draft-dot[^>]*>", row)
+        assert dot is not None, "the Conteo action must carry the amber dot"
+        assert "w-2" in dot.group(0)
+        assert "h-2" in dot.group(0)
+        assert "rounded-full" in dot.group(0)
+        assert "bg-amber-500" in dot.group(0)
+        assert "ml-1.5" not in dot.group(0)
+        assert "align-middle" not in dot.group(0)
         assert "sessionStorage" in body
+
+    def test_the_draft_shortcut_should_keep_the_filtered_list_state(self) -> None:
+        """The shortcut returns to the same list the operator was reading."""
+        administrator = _admin_with("inventory.view", "inventory.adjust")
+        product = ProductFactory(name="Papas Limón")
+        _controlled(product, 10, actor=AdministratorFactory())
+
+        html = _html(administrator, {"q": "papas", "state": "normal"})
+        row = _row_for(html, "Papas Limón")
+
+        assert (
+            f'href="/inventario/{product.pk}/conteo/?state=normal&amp;q=papas"' in row
+        )
+
+    def test_an_htmx_region_swap_should_re_render_the_shortcut_and_its_dot(
+        self,
+    ) -> None:
+        """The marker belongs to the swapped region, so Alpine rescans it."""
+        administrator = _admin_with(
+            "inventory.view", "inventory.adjust", "inventory.configure"
+        )
+        product = ProductFactory(name="Papas Limón")
+        _controlled(product, 10, actor=AdministratorFactory())
+
+        response = _login(administrator).get(
+            reverse("inventory:configure", args=[product.pk]),
+            HTTP_HX_REQUEST="true",
+        )
+        body = response.content.decode()
+
+        assert response.status_code == 200
+        assert "stockDrafts" in body
+        assert "data-count-draft-badge" in body
+        assert "data-count-draft-dot" in body
+        assert "Borrador" in body
 
     def test_view_only_holder_should_not_pay_for_the_draft_marker(self) -> None:
         administrator = _admin_with("inventory.view")
@@ -375,6 +446,7 @@ class TestCountDraftMarker:
 
         assert "stockDrafts" not in body
         assert "data-count-draft-badge" not in body
+        assert "data-count-draft-dot" not in body
         assert "sessionStorage" not in body
 
 

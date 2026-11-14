@@ -180,7 +180,7 @@ class TestCountPermissions:
 
         row = _row_for(_html(administrator), "Papas Clásicas")
         match = re.search(
-            r'<a\b([^>]*)href="([^"]*)"([^>]*)>\s*Conteo\s*</a>', row, re.DOTALL
+            r'<a\b([^>]*)href="([^"]*)"([^>]*)>\s*Conteo\b', row, re.DOTALL
         )
 
         assert match is not None
@@ -282,10 +282,9 @@ class TestOpeningTheCountPage:
         text = _text(_open_page(administrator, product))
 
         assert "Papas Clásicas" in body
-        assert re.search(
-            r"Existencia actual registrada:\s*<span[^>]*>1\.250</span>\s*unidades",
-            body,
-        ), "the current balance must render grouped and with its unit label"
+        assert "Existencia actual registrada 1.250 unidades" in text, (
+            "the current balance must render grouped and with its unit label"
+        )
         assert (
             "Saldo al abrir esta pantalla; el conteo que registres lo reemplazará."
             in text
@@ -293,6 +292,58 @@ class TestOpeningTheCountPage:
         assert "servidor" not in text.lower(), (
             "the screen speaks of inventory, never of backend architecture"
         )
+
+    def test_the_page_should_use_the_administrative_grid_and_a_top_back_link(
+        self,
+    ) -> None:
+        """UIX-083: the page stops floating as a narrow mobile column."""
+        administrator, product = _controlled_product()
+
+        body = page_body(_open_page(administrator, product))
+
+        assert "max-w-3xl w-full space-y-5" in body
+        assert "max-w-2xl" not in body
+        assert re.search(
+            r'<a\b[^>]*href="[^"]*"[^>]*>\s*&larr; Volver a Existencias', body
+        ), "the page opens with the same explicit return link as the other pages"
+        assert body.index("&larr; Volver a Existencias") < body.index(
+            "Registra la cantidad contada físicamente"
+        )
+
+    def test_the_product_card_should_show_balance_minimum_and_current_state(
+        self,
+    ) -> None:
+        """UIX-083: the summary carries the facts the projection is read with."""
+        administrator, product = _controlled_product(quantity=5, min_level=5)
+
+        body = page_body(_open_page(administrator, product))
+        text = _text(_open_page(administrator, product))
+
+        assert "Existencia actual registrada 5 unidades" in text
+        assert "Mínimo configurado 5 unidades" in text
+        assert "Estado actual" in text
+        assert 'data-stock-state="low"' in body
+        assert ">Existencia baja</span>" in body
+
+    def test_the_product_card_should_show_agotado_at_a_zero_balance(self) -> None:
+        administrator, product = _controlled_product(quantity=0, min_level=5)
+
+        body = page_body(_open_page(administrator, product))
+
+        assert 'data-stock-state="out_of_stock"' in body
+        assert ">Agotado</span>" in body
+
+    def test_an_uncontrolled_product_card_should_show_sin_control(self) -> None:
+        product = ProductFactory(name="Yogur Natural")
+        administrator = _admin_with(VIEW, ADJUST)
+
+        body = page_body(_open_page(administrator, product))
+        text = _text(_open_page(administrator, product))
+
+        assert "Existencia actual registrada —" in text
+        assert "Mínimo configurado Sin control" in text
+        assert 'data-stock-state="uncontrolled"' in body
+        assert ">Sin control</span>" in body
 
     def test_the_page_should_have_no_expected_quantity_field(self) -> None:
         """The count is authoritative at registration: no optimistic guard."""
@@ -317,7 +368,6 @@ class TestOpeningTheCountPage:
         assert "Existencia:" in body
         assert 'aria-hidden="true">→</span>' in body
         assert 'x-text="projectedLabel"' in body
-        assert "sm:flex-row" not in body
         assert "flex flex-wrap items-center gap-5 sm:gap-12" in body
         assert (
             "inline-flex flex-wrap items-center gap-2 rounded-md border "
@@ -425,6 +475,48 @@ class TestOpeningTheCountPage:
         assert not StockMovement.objects.filter(product=product).exists()
 
 
+class TestCountNote:
+    """UIX-083: the optional note is the same field Entrada and Merma use."""
+
+    def test_the_form_should_render_the_optional_note_with_its_ceiling(self) -> None:
+        administrator, product = _controlled_product()
+
+        body = page_body(_open_page(administrator, product))
+
+        assert 'name="note"' in body
+        assert "Nota (opcional)" in body
+        assert 'placeholder="Motivo o detalle del conteo"' in body
+        assert 'maxlength="500"' in body
+        assert 'data-char-counter="500"' in body
+        note_field = body.split('name="note"', 1)[1].split(">", 1)[0]
+        assert "required" not in note_field, "the note is optional"
+
+    def test_a_count_should_store_the_submitted_note(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+
+        response, _ = _submit_and_follow(
+            administrator,
+            product,
+            {"count": "10", "note": "Conteo de cierre de bodega"},
+        )
+
+        assert response.status_code == 302
+        movement = _last_movement(product)
+        assert movement.note == "Conteo de cierre de bodega"
+        assert movement.kind == StockMovement.Kind.COUNT_ADJUSTMENT
+
+    def test_an_overlong_note_should_be_refused_and_write_nothing(self) -> None:
+        administrator, product = _controlled_product(quantity=12)
+
+        response = _submit(administrator, product, {"count": "10", "note": "x" * 501})
+        body = page_body(response.content.decode())
+
+        assert response.status_code == 400
+        assert "La nota no puede superar los 500 caracteres" in body
+        assert StockLevel.objects.get(product=product).quantity == 12
+        assert len(_movements(product)) == 1, "only the activation movement"
+
+
 class TestSavingTheCount:
     """The applied result is reported against the balance the server had."""
 
@@ -437,7 +529,6 @@ class TestSavingTheCount:
         response, page = _submit_and_follow(
             administrator, product, {"count": "10", "operation_id": str(key)}
         )
-        body = page_body(page.content.decode())
         text = _text(page.content.decode())
 
         assert response.status_code == 302
@@ -447,9 +538,7 @@ class TestSavingTheCount:
         )
         # The page re-reads the balance at the result page's own open, so the
         # header shows the balance the operation actually left behind.
-        assert re.search(
-            r"Existencia actual registrada:\s*<span[^>]*>10</span>\s*unidades", body
-        )
+        assert "Existencia actual registrada 10 unidades" in text
         level = StockLevel.objects.get(product=product)
         assert level.quantity == 10
         assert level.quantity == _sum_of_deltas(product)
@@ -466,6 +555,16 @@ class TestSavingTheCount:
         assert audit.user_id == administrator.pk
         assert audit.old_value == "12"
         assert audit.new_value == "10"
+
+    def test_the_result_page_should_show_the_new_current_state(self) -> None:
+        """UIX-083: the summary reclassifies the balance the count left."""
+        administrator, product = _controlled_product(quantity=12, min_level=5)
+
+        _, page = _submit_and_follow(administrator, product, {"count": "3"})
+        body = page_body(page.content.decode())
+
+        assert 'data-stock-state="low"' in body
+        assert ">Existencia baja</span>" in body
 
     def test_a_count_that_creates_an_alert_should_refresh_the_sidebar_badge(
         self,
@@ -503,10 +602,8 @@ class TestSavingTheCount:
     ) -> None:
         """The physical count is authoritative: there is no expected-quantity guard."""
         administrator, product = _controlled_product(quantity=12)
-        opened = page_body(_open_page(administrator, product))
-        assert re.search(
-            r"Existencia actual registrada:\s*<span[^>]*>12</span>\s*unidades", opened
-        )
+        opened = _text(_open_page(administrator, product))
+        assert "Existencia actual registrada 12 unidades" in opened
         register_entry(
             product,
             quantity=3,
@@ -819,6 +916,57 @@ class TestCountDraftContract:
         assert 'role="status"' in banner
         assert "Se recuperó un conteo sin enviar." not in body
         assert re.search(r"submitted:\s*false", body), "a fresh page may restore"
+
+    def test_the_restored_banner_should_be_horizontal_with_the_action_on_the_right(
+        self,
+    ) -> None:
+        """UIX-083: one fixed row on desktop, stacked only on narrow screens."""
+        administrator, product = _controlled_product()
+
+        body = page_body(_open_page(administrator, product))
+        marker = body.index("data-count-draft-banner")
+        banner = body[body.rindex("<div", 0, marker) : body.index('name="count"')]
+
+        assert (
+            "flex flex-col sm:flex-row sm:items-center sm:justify-between "
+            "gap-3 rounded border border-blue-200 bg-blue-50 px-4 py-3 "
+            "text-sm text-blue-800" in banner
+        )
+        assert 'x-show="showDraftBanner"' in banner
+        assert "Descartar borrador" in banner
+
+    def test_a_live_save_should_report_in_the_form_header_not_in_a_banner(
+        self,
+    ) -> None:
+        """UIX-083: typing must not push the input down with a new banner."""
+        administrator, product = _controlled_product()
+
+        body = page_body(_open_page(administrator, product))
+        script = _draft_script(_open_page(administrator, product))
+        form_start = body.index("<form")
+        form_end = body.index("</form>")
+        status_start = body.index('id="draft-inline-status"')
+        status_end = body.index("</div>", status_start)
+
+        assert form_start < status_start < form_end
+        assert 'x-show="showInlineStatus"' in body[status_start:status_end]
+        assert "Borrador guardado" in body[status_start:status_end]
+        assert "Descartar" in body[status_start:status_end]
+        assert 'x-show="showDraftBanner"' not in body[status_start:status_end]
+        assert "saved: false" in script
+        assert "this.saved = true;" in script
+        assert "this.saved = false;" in script
+        assert re.search(
+            r"get showDraftBanner\(\) \{.*?return this\.hasDraft && "
+            r"\(this\.restored \|\| this\.submitted\);",
+            script,
+            re.DOTALL,
+        )
+        assert re.search(
+            r"get showInlineStatus\(\) \{\s*return this\.hasDraft && "
+            r"this\.saved && !this\.showDraftBanner;",
+            script,
+        )
 
     def test_a_refused_submission_should_not_claim_the_draft_was_never_sent(
         self,

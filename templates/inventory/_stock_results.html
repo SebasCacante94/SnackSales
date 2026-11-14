@@ -69,7 +69,7 @@
             <table class="min-w-full text-sm">
               <thead>
                 <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
-                  <th scope="col" class="px-3 py-2 font-semibold">Producto</th>
+                  <th scope="col" class="w-64 min-w-[240px] px-3 py-2 font-semibold">Producto</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Existencia</th>
                   <th scope="col" class="px-3 py-2 font-semibold">Mínimo</th>
                   <th scope="col" class="w-32 px-3 py-2 font-semibold">Estado</th>
@@ -81,24 +81,28 @@
                 {% for row in rows %}
                   {# A commercially inactive product keeps its stock visible #}
                   <tr class="border-b border-gray-100 last:border-0{% if not row.product.is_active %} opacity-60{% endif %}">
-                    <td class="px-3 py-2 text-gray-900">
+                    <td class="w-64 min-w-[240px] px-3 py-2 text-gray-900">
                       <span class="font-medium">{{ row.product.name }}</span>
                       {% if can_adjust %}
                         {% comment %}
                           A local count draft is invisible to the server, so
                           the row marks it from sessionStorage: the operator
                           sees which product has an unsent count without
-                          reopening the count page. The badge is hidden by
-                          x-cloak until the script has scanned the browser.
+                          reopening the count page. UIX-085 turns the marker
+                          into the shortcut it looks like: the link opens the
+                          count page directly, and its tooltip says what the
+                          visit will do. The badge is hidden by x-cloak until
+                          the script has scanned the browser.
                         {% endcomment %}
-                        <span x-show="hasDraft('{{ row.product.pk }}')"
-                              x-cloak
-                              data-count-draft-badge
-                              title="Hay un conteo sin enviar guardado en este navegador."
-                              aria-label="Conteo sin enviar guardado en este navegador"
-                              class="ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                        <a x-show="hasDraft('{{ row.product.pk }}')"
+                           x-cloak
+                           href="{% url 'inventory:count' row.product.pk %}{{ list_query }}"
+                           data-count-draft-badge
+                           title="Retomar conteo en borrador"
+                           aria-label="Retomar conteo en borrador"
+                           class="ml-2 inline-flex whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200">
                           Borrador
-                        </span>
+                        </a>
                       {% endif %}
                       {% if row.product.code %}
                         <span class="block text-xs text-gray-500">{{ row.product.code }}</span>
@@ -144,8 +148,12 @@
                           return lands on the same filtered list.
                         {% endcomment %}
                         <a href="{% url 'inventory:count' row.product.pk %}{{ list_query }}"
-                           class="mr-3 text-sm font-medium text-blue-600 hover:text-blue-800">
-                          Conteo
+                           class="mr-3 inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:text-blue-800">
+                          Conteo<span x-show="hasDraft('{{ row.product.pk }}')"
+                                      x-cloak
+                                      data-count-draft-dot
+                                      aria-hidden="true"
+                                      class="h-2 w-2 rounded-full bg-amber-500"></span>
                         </a>
                       {% endif %}
                       {% comment %}

@@ -1078,7 +1078,8 @@ treat these as non-negotiable coverage, not aspirational:
     retirement of Corrección (no trigger, no route, no filter option, while
     historical correction rows stay readable), and the inline "insufficient
     stock / frozen control / out-of-range quantity writes nothing" refusals;
-    individual count reported against the server's balance and the
+    individual count reported against the server's balance, its UIX-083
+    administrative grid, product summary and optional note, and the
     BR-032 `conflict` meaning only; batch counting with uncontrolled rows
     disabled, four result categories as badges, coloured summary counters, a
     successful POST answering 302 with a one-shot session-bound result token,
@@ -1087,7 +1088,10 @@ treat these as non-negotiable coverage, not aspirational:
     four-column table, the compact negative-count error with its full tooltip,
     the red invalid input, and the preventive min/step/keydown attributes;
     count-draft isolation, key reuse and
-    clearing; minimum audit on a real change with no write/no audit on a no-op
+    clearing, the clickable **Borrador** shortcut and the centered amber dot
+    on the row's **Conteo** action; minimum audit on a real change with no
+    write/no
+    audit on a no-op
     and refusal without active control; the activation page's explanation and
     frozen-balance bridge, a reactivation keeping the minimum, an
     already-active Product (lost race included) rendering the explanation with

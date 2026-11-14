@@ -322,6 +322,13 @@ class StockCountForm(forms.Form):
     without JavaScript: a double submission of the same rendered page replays
     the key. The client-side draft adopts that key rather than minting a
     second one; only a discarded draft starts a new operation.
+
+    ``note`` is the optional justification of the physical adjustment
+    (UIX-083), the same shape the Entrada and Merma panels ask for: a
+    free-text reason with the module's shared 500-character ceiling. The
+    service carries it into the ledger row and includes it in the BR-032
+    replay comparison, so two submissions that differ only by their note are
+    a conflict rather than a silent rewrite.
     """
 
     count = forms.IntegerField(
@@ -344,6 +351,7 @@ class StockCountForm(forms.Form):
             }
         ),
     )
+    note = _note_field(placeholder="Motivo o detalle del conteo")
     operation_id = forms.UUIDField(
         widget=forms.HiddenInput(attrs={"x-ref": "operationId"}),
     )

@@ -1569,6 +1569,10 @@ def _render_count(
         StockLevel.objects.filter(product=product).first() if is_controlled else None
     )
     system_balance: int | None = level.quantity if level is not None else None
+    min_level: int | None = level.min_level if level is not None else None
+    current_state = stock_state(
+        system_balance, min_level, is_control_active=is_controlled
+    )
     conflict = result is not None and result.outcome == CountOutcome.CONFLICT
     if result is not None and conflict:
         form = StockCountForm(
@@ -1585,7 +1589,9 @@ def _render_count(
         "page_title": "Conteo",
         "product": product,
         "system_balance": system_balance,
-        "min_level": level.min_level if level is not None else None,
+        "min_level": min_level,
+        "current_state": current_state,
+        "current_state_label": current_state.label,
         "is_controlled": is_controlled,
         "form": form,
         "show_form": show_form,
@@ -1617,12 +1623,14 @@ def _save_count(
     form = StockCountForm(request.POST)
     if form.is_valid():
         count_value = form.cleaned_data["count"]
+        note = form.cleaned_data["note"]
         operation_id = form.cleaned_data["operation_id"]
         try:
             result = register_count(
                 product,
                 count=count_value,
                 actor=user,
+                note=note,
                 operation_id=operation_id,
             )
         except InvalidStockCountError as exc:

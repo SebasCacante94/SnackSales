@@ -406,6 +406,22 @@ Page title: **Existencias**.
   bodega (0 o más)"**, its help text is "Reemplaza la existencia registrada.",
   and it renders the same one-slot feedback, red `:invalid` border and
   right-aligned **"Existencia: N → M und."** projection as Entrada and Merma.)*
+- *(Dated amendment 2026-11-14, UIX-083: the page leaves the narrow centered
+  column for the administrative grid (`max-w-3xl w-full`, no `mx-auto`) and
+  opens with the blue **← Volver a Existencias** link. The product card is a
+  responsive three-column summary - current existence, configured minimum
+  (or **Sin control** for an uncontrolled Product) and the current state badge
+  from `stock_state` - with the balance-replacement note below it. The local
+  draft now has two presentations: a draft restored on open, or kept after a
+  submission, keeps the top banner, now horizontal from `sm` up with its
+  discard action on the right; a draft saved during the visit reports
+  **"Borrador guardado · Descartar"** inside `#draft-inline-status` in the
+  form card's header, so the debounced save never moves the input. The form
+  adds the optional **Nota (opcional)** field ("Motivo o detalle del
+  conteo", 500 characters, the shared per-field counter) and carries it into
+  `register_count`, where the ledger row keeps it and the BR-032 replay
+  comparison includes it. The integer guard, `>= 0` rule, projection capsule
+  and the submit disabled on an empty field are unchanged.)*
 
 ## Conteo masivo (`inventory.batch_count`)
 
@@ -909,12 +925,36 @@ masivo deliberately keeps none (see its UIX-026/BUG-027/BUG-028 amendment).
   answer keeps it. The two notices are never stacked as separate blocks above
   the form.
 - The Existencias row of a Product with a local draft carries a small
-  **Borrador** badge (tooltip: "Hay un conteo sin enviar guardado en este
-  navegador."). A page-level Alpine component scans only the acting user's
+  **Borrador** pill (tooltip: "Retomar conteo en borrador") that is itself the
+  shortcut to that Product's count page, with an amber `hover:bg-amber-200`
+  transition. The row's **Conteo** action gains an 8px amber dot while the
+  draft exists, centered by the link's own `inline-flex items-center` row, so
+  the pending data is associated with the action it belongs to. A page-level
+  Alpine component scans only the acting user's
   `inventory.count.draft.<userId>.individual:` keys in `sessionStorage`; the
-  badge is presentation only, never a server read, and it is rendered only for
-  an `inventory.adjust` holder - the same permission that can open the count
-  page.
+  badge and the dot are presentation only, never a server read, and they are
+  rendered only for an `inventory.adjust` holder - the same permission that
+  can open the count page.
+- *(Dated amendment 2026-11-14, UIX-085: the draft marker becomes a direct
+  link to `inventory:count` (preserving the list's query string) instead of a
+  static `<span>`, and its text names the operation (**Conteo en borrador**)
+  rather than the generic "Borrador". The **Conteo** action in the same row
+  carries the amber dot. Both remain client-rendered from the same scanned
+  `sessionStorage` keys, so a partial HTMX swap of the results region
+  re-evaluates them without a server round-trip.)*
+- *(Dated amendment 2026-11-14, UIX-086: the badge text returns to
+  **Borrador** to keep the product cell compact; its link to
+  `inventory:count`, tooltip and hover treatment stay unchanged. The
+  PRODUCTO column declares `w-64 min-w-[240px]` on both its header and its
+  cells, so the client-rendered pill can appear without shifting EXISTENCIA
+  and the numeric columns. The pending-data marker on **Conteo** is a real
+  8px circle (`inline-block h-2 w-2 rounded-full bg-amber-500 ml-1.5
+  align-middle`), not a text glyph.)*
+- *(Dated amendment 2026-11-14, UIX-087: the **Conteo** link becomes the
+  `inline-flex items-center gap-1.5` container for its text and indicator, and
+  the amber circle drops `ml-1.5`/`align-middle` to sit as a flex item. The
+  8px circle is therefore centered on the text's optical axis without changing
+  the `mr-3` spacing between actions.)*
 - The operation key is **reused** on restore and on every retry of that same
   draft. A new draft is a new key; the same draft never mints a second one.
   Because the key is deduplicated per `(operation_id, product)`, resending a
@@ -1022,7 +1062,10 @@ Interfaces never assume a role, only effective permissions.
 | Uncontrolled row | "Sin control activo: actívelo primero." |
 | Restored draft | "Se restauró un borrador guardado en este navegador. Revísalo antes de guardarlo." |
 | Kept draft | "Borrador de este conteo guardado en el navegador." |
-| Draft badge | **Borrador** |
+| Draft saved while typing | **Borrador guardado · Descartar** (form card header) |
+| Draft badge | **Borrador** (link to the count page, tooltip "Retomar conteo en borrador") |
+| Draft action dot | 8px amber circle, vertically centered in the **Conteo** link, while a draft exists |
+| Count note | **Nota (opcional)**, placeholder "Motivo o detalle del conteo", 500 characters |
 | Batch summary | **Aplicados**, **Ya aplicados**, **Conflictos**, **Errores** |
 | Batch result badges | **Aplicado**, **Ya aplicado**, **Conflicto**, **Error** |
 | Negative count error | **Error** badge + "Debe ser mayor o igual a 0." (full sentence in the tooltip) |
@@ -1121,7 +1164,10 @@ form that creates `sale_return` or a sale-linked `receipt`.
 - **S2 - Existencias**: ordering, chips and their counters under a search,
   empty states, `Último movimiento` from the ledger with no per-row query,
   `Sin control` rendering with an empty balance (not `0`), inactive chip,
-  action visibility per effective permission on both row and expansion.
+  action visibility per effective permission on both row and expansion, and
+  the UIX-085 clickable **Borrador** shortcut (with the filtered list state)
+  plus the 8px amber dot centered in the row's **Conteo** action, and the
+  UIX-086 reserved PRODUCTO column width.
 - **S3 - expansion operations**: entry/loss field contracts,
   success re-render, inline domain error with no write, preserved filters and
   page, the non-HTMX PRG fallback, the deactivation confirmation through the
@@ -1135,7 +1181,10 @@ form that creates `sale_return` or a sale-linked `receipt`.
 - **S4 - counting**: individual count result reported against the server's
   balance, the shared UIX-075 quantity block and its live
   resulting-existence/state preview, zero delta kept, BR-032
-  `conflict` meaning only, and its draft
+  `conflict` meaning only, the UIX-083 administrative grid, top return link,
+  product-summary grid, optional note field (500-character counter and
+  ledger storage) and the split draft presentation (restored/kept banner
+  versus in-form live-save indicator), and its draft
   restore/key reuse/clearing rules. Batch counting: disabled rows for
   uncontrolled products, four categories as coloured badges, a repeated
   product refused, the coloured summary counters, a successful POST answering
