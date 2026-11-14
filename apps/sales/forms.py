@@ -249,6 +249,12 @@ class ModifySaleForm(forms.Form):
                         "max": str(MAX_ITEM_QUANTITY),
                         "inputmode": "numeric",
                         "data-line-qty": "",
+                        "aria-label": f"Cantidad de {item.product.name}",
+                        "class": (
+                            "h-10 w-14 rounded-lg border border-gray-300 bg-white "
+                            "px-1 text-center text-base font-semibold text-gray-900 "
+                            "focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        ),
                     }
                 ),
             )

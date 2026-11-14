@@ -416,7 +416,9 @@ class TestAdminModifyAnotherVendorSale:
         )
 
         assert response.status_code == 302
-        assert reverse("sales:detail", args=[sale.pk]) in response["Location"]
+        assert (
+            reverse("sales:admin_sale_detail", args=[sale.pk]) in response["Location"]
+        )
         sale.refresh_from_db()
         assert sale.status == Sale.Status.MODIFIED
         assert sale.total == 7500

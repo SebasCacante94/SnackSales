@@ -4,165 +4,248 @@
 {% block title %}Modificar venta - SnackSales{% endblock %}
 
 {% block content %}
-  <div class="max-w-md mx-auto pb-32">
-    <div class="flex items-center justify-between mb-4">
-      <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+  {# UIX-048: the editor uses the desktop width as a catalog + order layout. #}
+  {# The order card becomes a sticky right column on large screens and keeps #}
+  {# the fixed bottom bar on phones, so both surfaces stay reachable.       #}
+  <div class="mx-auto max-w-7xl pb-28 lg:pb-6">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <a href="{{ back_url }}" class="text-sm text-blue-600 hover:underline">&larr; Volver a la venta</a>
       <div>
         {% include "components/sale_status_badge.html" %}
       </div>
     </div>
 
     {% if conflict_notice == 'reapply' %}
-    <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-blue-50 border border-blue-300 text-blue-800">
+    <div role="status" class="mb-4 rounded border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-800">
       <p class="font-semibold">Estás reaplicando tu intento guardado</p>
       <p class="mt-1">El formulario usa la versión actual de la venta (versión {{ sale.version }}). Revisa las cantidades y el estado antes de guardar; nada se aplica hasta que confirmes.</p>
     </div>
     {% elif conflict_notice == 'pending' %}
-    <div role="status" class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+    <div role="status" class="mb-4 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
       <p class="font-semibold">Tienes un intento de modificación sin aplicar</p>
-      <p class="mt-1">No se precargó en este formulario. <a href="{% url 'sales:modify_conflict' sale.pk %}" class="underline font-medium">Revísalo y decide si quieres reaplicarlo</a>.</p>
+      <p class="mt-1">No se precargó en este formulario. <a href="{% url 'sales:modify_conflict' sale.pk %}" class="font-medium underline">Revísalo y decide si quieres reaplicarlo</a>.</p>
     </div>
     {% endif %}
 
     {% if inactive_client_message %}
-    <div class="mb-4 px-4 py-3 rounded text-sm bg-amber-50 border border-amber-300 text-amber-800">
+    <div class="mb-4 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
       {{ inactive_client_message }}
     </div>
     {% endif %}
 
-    <form id="modify-form" method="post" action="{% url 'sales:modify' sale.pk %}" class="mb-4">
-      {% csrf_token %}
-      {# The version this screen read; modify_sale rejects a stale save. #}
-      {{ version_field }}
-      {# Signed evidence of the lines this exact render showed; never a write grant. #}
-      <input type="hidden" name="{{ structure_field }}" value="{{ structure_token }}">
-      {% if conflict_notice == 'reapply' %}
-      {# Marks this save as the reviewed attempt, so even a no-op consumes it. #}
-      <input type="hidden" name="{{ reapply_conflict_field }}" value="1">
+    <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+      {% if client_can_add_products %}
+      <section class="order-2 lg:order-1 lg:col-span-7"
+               aria-labelledby="add-products-heading">
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div class="border-b border-gray-100 px-4 py-3">
+            <h2 id="add-products-heading" class="text-sm font-semibold text-gray-700">Agregar productos</h2>
+            <p class="mt-1 text-xs text-gray-500">Busca en el catálogo con precio vigente para este cliente. La existencia es informativa: el servidor vuelve a validarla al guardar.</p>
+          </div>
+          <div class="p-4">
+            {# The shell's hx-select="#main-content" is inherited; the results #}
+            {# fragment has no such element, so the trigger opts out (BUG-057). #}
+            {# ``submit`` joins the trigger so Enter runs the AJAX search too.   #}
+            <form hx-get="{% url 'sales:modify_products' sale.pk %}"
+                  hx-target="#available-products-list"
+                  hx-trigger="input changed delay:300ms, search, submit"
+                  hx-swap="innerHTML"
+                  hx-select="unset"
+                  role="search"
+                  class="mb-4">
+              <label for="modify-product-search" class="sr-only">Buscar producto</label>
+              <input id="modify-product-search"
+                     type="search"
+                     name="search"
+                     value="{{ search }}"
+                     placeholder="Buscar producto..."
+                     autocomplete="off"
+                     aria-controls="available-products-list"
+                     class="w-full rounded-lg border border-gray-300 px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-blue-500">
+            </form>
+
+            <div id="available-products-list"
+                 class="grid grid-cols-1 gap-3"
+                 aria-live="polite">
+              {% include "sales/partials/modify_products.html" with products=available_products search=search %}
+            </div>
+          </div>
+        </div>
+      </section>
       {% endif %}
-      {% if form.non_field_errors %}
-      <div class="mb-4">
-        {% for error in form.non_field_errors %}
-          <div class="px-4 py-3 rounded text-sm bg-red-50 border border-red-300 text-red-700 mb-2">{{ error }}</div>
-        {% endfor %}
-      </div>
-      {% endif %}
 
-      <div class="bg-white rounded-lg shadow-sm border border-gray-200 divide-y divide-gray-100">
-        <div class="px-4 py-3">
-          <h3 class="text-sm font-semibold text-gray-700">Productos de la venta</h3>
-          <p class="text-xs text-gray-500">El precio unitario de las líneas existentes queda congelado; solo cambia la cantidad. Las líneas nuevas se valoran con el precio vigente del cliente y se reconfirman si cambia antes de guardar. Puedes quitar líneas, pero la venta debe conservar al menos un producto.</p>
-        </div>
-        {% for row in existing_rows %}
-        <div class="js-sale-line flex items-center gap-3 px-4 py-3{% if row.is_removed %} bg-red-50{% endif %}"
-             data-price="{{ row.item.unit_price }}"
-             {% if row.is_removed %}data-removed="1"{% endif %}>
-          {# The checkbox is the removal intent: the server reads it and the line stays visible so it can be undone. #}
-          {{ row.remove_field }}
-          <div class="flex-1 min-w-0 peer-checked:line-through peer-checked:text-gray-400">
-            <p class="font-semibold text-gray-900 truncate">{{ row.item.product.name }}</p>
-            <p class="text-sm text-gray-500">{{ row.item.unit_price|money }} c/u</p>
-            {% if row.increase_block_message %}
-            <p class="text-xs text-amber-700 mt-1">{{ row.increase_block_message }}</p>
+      <aside class="order-1 {% if client_can_add_products %}lg:order-2 lg:col-span-5{% else %}lg:col-span-12{% endif %}">
+        <div class="space-y-4 lg:sticky lg:top-20">
+          <form id="modify-form" method="post" action="{{ modify_action }}">
+            {% csrf_token %}
+            {# The version this screen read; modify_sale rejects a stale save. #}
+            {{ version_field }}
+            {# Signed evidence of the lines this exact render showed; never a write grant. #}
+            <input type="hidden" name="{{ structure_field }}" value="{{ structure_token }}">
+            {% if conflict_notice == 'reapply' %}
+            {# Marks this save as the reviewed attempt, so even a no-op consumes it. #}
+            <input type="hidden" name="{{ reapply_conflict_field }}" value="1">
             {% endif %}
-            {% if row.field.errors %}
-            <p class="text-xs text-red-600 mt-1">{{ row.field.errors|join:", " }}</p>
+
+            {% if form.non_field_errors %}
+            <div class="mb-4">
+              {% for error in form.non_field_errors %}
+                <div class="mb-2 rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{{ error }}</div>
+              {% endfor %}
+            </div>
             {% endif %}
-          </div>
-          <label for="{{ row.field.id_for_label }}" class="text-sm text-gray-500">Cant.</label>
-          {{ row.field }}
-          <label for="{{ row.remove_field.id_for_label }}"
-                 class="text-sm text-red-600 hover:underline px-2 py-2 cursor-pointer select-none">Quitar</label>
-        </div>
-        {% endfor %}
 
-        {% for row in added_rows %}
-        <div class="js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50" data-price="{{ row.price }}">
-          <div class="flex-1 min-w-0">
-            <p class="font-semibold text-gray-900 truncate">{{ row.product.name }}</p>
-            <p class="text-sm text-gray-500">{{ row.price|money }} c/u &middot; nuevo</p>
-          </div>
-          <label class="text-sm text-gray-500">Cant.</label>
-          <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
-                 min="1" max="999" form="modify-form" data-line-qty
-                 class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">
-          {# The shown price is a comparison reference, never the amount to charge: modify_sale resolves it (BR-026). #}
-          <input type="hidden" name="new_price_{{ row.product.pk }}" value="{{ row.reference }}" form="modify-form">
-          <button type="button" onclick="removeModifyLine(this)"
-                  class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>
-        </div>
-        {% endfor %}
+            <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+              <div class="border-b border-gray-100 px-4 py-3">
+                <h2 class="text-sm font-semibold text-gray-700">Productos de la venta</h2>
+                <p class="mt-1 text-xs text-gray-500">El precio unitario de las líneas existentes queda congelado; solo cambia la cantidad. Las líneas nuevas se valoran con el precio vigente del cliente y se reconfirman si cambia antes de guardar. Puedes quitar líneas, pero la venta debe conservar al menos un producto.</p>
+              </div>
 
-        {# The difference block: text, previous -> current, updated total, one explicit acceptance (BR-026). #}
-        {% if price_differences %}
-        <div role="status" aria-live="polite" class="px-4 py-3 bg-amber-50 border-t border-amber-300">
-          <h3 class="text-sm font-semibold text-amber-800">Algunos precios cambiaron</h3>
-          <p class="text-sm text-amber-700 mt-1">
-            Estos productos nuevos ya no cuestan lo que viste al agregarlos:
-          </p>
-          <ul class="mt-3 space-y-2">
-            {% for difference in price_differences %}
-            <li class="flex items-center justify-between gap-3">
-              <span class="text-sm font-medium text-gray-900 truncate">{{ difference.quantity }} x {{ difference.product.name }}</span>
-              <span class="text-sm whitespace-nowrap">
-                {% if difference.previous %}
-                <span class="text-gray-500 line-through">{{ difference.previous|money }}</span>
-                {% else %}
-                <span class="text-gray-500">Precio anterior no disponible</span>
-                {% endif %}
-                <span class="text-gray-400">&rarr;</span>
-                <span class="font-semibold text-amber-800">{{ difference.current|money }}</span>
-              </span>
-              {# The prices this render showed, so an acceptance can tell "still these" from "moved again" (BR-026). #}
-              <input type="hidden" name="presented_price_{{ difference.product.pk }}" value="{{ difference.current }}" form="modify-form">
-            </li>
-            {% endfor %}
-          </ul>
-          <div class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-amber-200">
-            <span class="text-sm font-semibold text-amber-800">Total actualizado</span>
-            <span class="text-lg font-bold text-gray-900">{{ target_total|money }}</span>
-          </div>
-          <button type="submit" name="accept_prices" value="1"
-                  class="w-full mt-3 bg-amber-600 text-white px-6 py-3 rounded-lg text-base font-semibold active:bg-amber-700">
-            Guardar con estos precios
-          </button>
-        </div>
-        {% endif %}
-      </div>
-    </form>
+              <div class="divide-y divide-gray-100">
+                {% for row in existing_rows %}
+                <div class="js-sale-line px-4 py-3{% if row.is_removed %} bg-red-50{% endif %}"
+                     data-price="{{ row.item.unit_price }}"
+                     {% if row.is_removed %}data-removed="1"{% endif %}>
+                  <div class="flex items-start justify-between gap-3">
+                    {# The checkbox is the removal intent: the server reads it and the line stays visible so it can be undone. #}
+                    {{ row.remove_field }}
+                    <div class="min-w-0 flex-1 peer-checked:text-gray-400 peer-checked:line-through">
+                      <p class="truncate font-semibold text-gray-900">{{ row.item.product.name }}</p>
+                      <p class="text-sm text-gray-500">{{ row.item.unit_price|money }} c/u</p>
+                      {% if row.increase_block_message %}
+                      <p class="mt-1 text-xs text-amber-700">{{ row.increase_block_message }}</p>
+                      {% endif %}
+                      {% if row.field.errors %}
+                      <p class="mt-1 text-xs text-red-600">{{ row.field.errors|join:", " }}</p>
+                      {% endif %}
+                    </div>
+                    <label for="{{ row.remove_field.id_for_label }}"
+                           class="shrink-0 cursor-pointer select-none rounded px-2 py-1.5 text-sm text-red-600 hover:bg-red-50 hover:underline">Quitar</label>
+                  </div>
+                  <div class="mt-2 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-1">
+                      <button type="button"
+                              onclick="stepModifyQuantity(this, -1)"
+                              aria-label="Restar una unidad de {{ row.item.product.name }}"
+                              class="h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100">&minus;</button>
+                      {{ row.field }}
+                      <button type="button"
+                              onclick="stepModifyQuantity(this, 1)"
+                              aria-label="Sumar una unidad de {{ row.item.product.name }}"
+                              class="h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100">+</button>
+                    </div>
+                    <span class="text-sm font-semibold text-gray-900" data-line-subtotal>{{ row.subtotal|money }}</span>
+                  </div>
+                </div>
+                {% endfor %}
 
-    {% if client_can_add_products %}
-    <h3 class="text-sm font-semibold text-gray-700 mb-2">Agregar productos</h3>
-    {# The shell's hx-select="#main-content" would filter this fragment to  #}
-    {# nothing; the product results are not a shell page.                  #}
-    <form hx-get="{% url 'sales:modify_products' sale.pk %}"
-          hx-target="#available-products"
-          hx-trigger="input changed delay:300ms, search"
-          hx-swap="innerHTML"
-          hx-select="unset"
-          class="mb-3">
-      <input type="search" name="search" value="{{ search }}"
-             placeholder="Buscar producto..."
-             autocomplete="off"
-             class="w-full px-4 py-3 text-base border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-    </form>
-    <div id="available-products">
-      {% include "sales/partials/modify_products.html" with products=available_products %}
+                {% for row in added_rows %}
+                <div id="added-line-{{ row.product.pk }}"
+                     class="js-sale-line px-4 py-3 bg-blue-50"
+                     data-price="{{ row.price }}"
+                     data-product-id="{{ row.product.pk }}">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate font-semibold text-gray-900">{{ row.product.name }}</p>
+                      <p class="text-sm text-gray-500">{{ row.price|money }} c/u &middot; nuevo</p>
+                    </div>
+                    <button type="button" onclick="removeModifyLine(this)"
+                            class="shrink-0 rounded px-2 py-1.5 text-sm text-red-600 hover:bg-red-50 hover:underline">Quitar</button>
+                  </div>
+                  <div class="mt-2 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-1">
+                      <button type="button"
+                              onclick="stepModifyQuantity(this, -1)"
+                              aria-label="Restar una unidad de {{ row.product.name }}"
+                              class="h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100">&minus;</button>
+                      <input type="number" name="new_qty_{{ row.product.pk }}" value="{{ row.quantity }}"
+                             min="1" max="999" form="modify-form" data-line-qty
+                             aria-label="Cantidad de {{ row.product.name }}"
+                             class="h-10 w-14 rounded-lg border border-gray-300 bg-white px-1 text-center text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                      <button type="button"
+                              onclick="stepModifyQuantity(this, 1)"
+                              aria-label="Sumar una unidad de {{ row.product.name }}"
+                              class="h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100">+</button>
+                    </div>
+                    <span class="text-sm font-semibold text-gray-900" data-line-subtotal>{{ row.subtotal|money }}</span>
+                  </div>
+                  {# The shown price is a comparison reference, never the amount to charge: modify_sale resolves it (BR-026). #}
+                  <input type="hidden" name="new_price_{{ row.product.pk }}" value="{{ row.reference }}" form="modify-form">
+                </div>
+                {% endfor %}
+
+                <div id="added-lines" class="divide-y divide-gray-100"></div>
+              </div>
+
+              {# The difference block: text, previous -> current, updated total, one explicit acceptance (BR-026). #}
+              {% if price_differences %}
+              <div role="status" aria-live="polite" class="border-t border-amber-300 bg-amber-50 px-4 py-3">
+                <h3 class="text-sm font-semibold text-amber-800">Algunos precios cambiaron</h3>
+                <p class="mt-1 text-sm text-amber-700">
+                  Estos productos nuevos ya no cuestan lo que viste al agregarlos:
+                </p>
+                <ul class="mt-3 space-y-2">
+                  {% for difference in price_differences %}
+                  <li class="flex items-center justify-between gap-3">
+                    <span class="truncate text-sm font-medium text-gray-900">{{ difference.quantity }} x {{ difference.product.name }}</span>
+                    <span class="whitespace-nowrap text-sm">
+                      {% if difference.previous %}
+                      <span class="text-gray-500 line-through">{{ difference.previous|money }}</span>
+                      {% else %}
+                      <span class="text-gray-500">Precio anterior no disponible</span>
+                      {% endif %}
+                      <span class="text-gray-400">&rarr;</span>
+                      <span class="font-semibold text-amber-800">{{ difference.current|money }}</span>
+                    </span>
+                    {# The prices this render showed, so an acceptance can tell "still these" from "moved again" (BR-026). #}
+                    <input type="hidden" name="presented_price_{{ difference.product.pk }}" value="{{ difference.current }}" form="modify-form">
+                  </li>
+                  {% endfor %}
+                </ul>
+                <div class="mt-3 flex items-center justify-between gap-3 border-t border-amber-200 pt-3">
+                  <span class="text-sm font-semibold text-amber-800">Total actualizado</span>
+                  <span class="text-lg font-bold text-gray-900">{{ target_total|money }}</span>
+                </div>
+                <button type="submit" name="accept_prices" value="1"
+                        class="mt-3 w-full rounded-lg bg-amber-600 px-6 py-3 text-base font-semibold text-white active:bg-amber-700">
+                  Guardar con estos precios
+                </button>
+              </div>
+              {% endif %}
+
+              {# Desktop action row. On phones the fixed bar below carries the same total and save. #}
+              <div class="hidden items-center justify-between gap-4 border-t border-gray-200 px-4 py-4 lg:flex">
+                <div>
+                  <span class="block text-xs uppercase text-gray-500">Total</span>
+                  <span class="block text-2xl font-bold text-gray-900" data-modify-total>{{ target_total|money }}</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <a href="{{ back_url }}"
+                     class="rounded-lg border border-gray-300 px-4 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50">Cancelar</a>
+                  {# While a difference is pending the server refuses this save; disabling it avoids a dead tap. #}
+                  <button type="submit" form="modify-form"
+                          {% if price_differences %}disabled{% endif %}
+                          class="rounded-lg bg-green-600 px-5 py-3 text-sm font-semibold text-white active:bg-green-700 disabled:opacity-50">
+                    Guardar cambios
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </div>
+      </aside>
     </div>
 
-    <div id="added-lines"></div>
-    {% endif %}
-
-    <div class="fixed bottom-0 left-0 right-0 bg-white shadow-inner border-t border-gray-200 p-4 shell-nav-actions">
-      <div class="max-w-md mx-auto flex items-center justify-between gap-4">
+    <div class="fixed inset-x-0 bottom-0 border-t border-gray-200 bg-white p-4 shadow-inner shell-nav-actions lg:hidden">
+      <div class="mx-auto flex max-w-md items-center justify-between gap-4">
         <div>
           <span class="block text-xs uppercase text-gray-500">Total</span>
-          <span class="block text-2xl font-bold text-gray-900" id="modify-total">{{ target_total|money }}</span>
+          <span class="block text-2xl font-bold text-gray-900" data-modify-total>{{ target_total|money }}</span>
         </div>
         {# While a difference is pending the server refuses this save; disabling it avoids a dead tap. #}
         <button type="submit" form="modify-form"
                 {% if price_differences %}disabled{% endif %}
-                class="bg-green-600 text-white px-6 py-4 rounded-lg text-lg font-semibold active:bg-green-700 disabled:opacity-50">
+                class="rounded-lg bg-green-600 px-6 py-4 text-lg font-semibold text-white active:bg-green-700 disabled:opacity-50">
           Guardar cambios
         </button>
       </div>
@@ -180,7 +263,7 @@
     (``htmx.config.allowScriptTags``), so shipping the behavior with the
     markup is what keeps it defined on every path that can render this
     editor - the boosted arrival, the full page load, and the re-render of
-    a rejected submission. The two listeners are delegated on ``document``,
+    a rejected submission. The listeners are delegated on ``document``,
     which survives the swap, so each visit re-registers them; they stay
     idempotent by construction (a pure attribute write plus a total
     recomputed from the current DOM) rather than carrying per-visit state.
@@ -196,19 +279,28 @@
       return '$ ' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     }
 
+    function syncModifyTotals(total) {
+      var totals = document.querySelectorAll('[data-modify-total]');
+      for (var i = 0; i < totals.length; i++) {
+        totals[i].textContent = formatCOP(total);
+      }
+    }
+
     function recalcModifyTotal() {
       var total = 0;
       var rows = document.querySelectorAll('.js-sale-line');
       for (var i = 0; i < rows.length; i++) {
-        if (rows[i].getAttribute('data-removed') === '1') continue;
+        var removed = rows[i].getAttribute('data-removed') === '1';
         var price = parseFloat(rows[i].getAttribute('data-price')) || 0;
         var input = rows[i].querySelector('[data-line-qty]');
         var qty = input ? parseInt(input.value, 10) : 0;
         if (!(qty > 0)) qty = 0;
-        total += price * qty;
+        var subtotal = price * qty;
+        var subtotalEl = rows[i].querySelector('[data-line-subtotal]');
+        if (subtotalEl) subtotalEl.textContent = formatCOP(subtotal);
+        if (!removed) total += subtotal;
       }
-      var el = document.getElementById('modify-total');
-      if (el) el.textContent = formatCOP(total);
+      syncModifyTotals(total);
     }
 
     // A line marked for removal is not deleted from the DOM: the server has
@@ -229,34 +321,141 @@
       recalcModifyTotal();
     }
 
-    function addModifyLine(pk, name, price) {
+    // The catalog and the order share one stock ceiling (UIX-064): the input
+    // never climbs above the balance the card showed. The server still owns
+    // the final decision if stock moved after the read.
+    function stepModifyQuantity(btn, delta) {
+      var row = btn.closest('.js-sale-line');
+      if (!row) return;
+      var input = row.querySelector('[data-line-qty]');
+      if (!input) return;
+      var current = parseInt(input.value, 10);
+      if (!(current > 0)) current = 1;
+      var min = parseInt(input.getAttribute('min'), 10);
+      if (!(min > 0)) min = 1;
+      var max = parseInt(input.getAttribute('max'), 10);
+      if (!(max > 0)) max = 999;
+      var next = Math.min(max, Math.max(min, current + delta));
+      if (String(next) === input.value) return;
+      input.value = String(next);
+      recalcModifyTotal();
+    }
+
+    // Mark a catalog card as already added so a second tap cannot create a
+    // duplicate line, and restore it when the line is removed.
+    function syncModifyCatalogState() {
+      var cards = document.querySelectorAll('[data-modify-product-card]');
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i];
+        var button = card.querySelector('[data-add-product]');
+        if (!button) continue;
+        var pk = card.getAttribute('data-product-pk');
+        var added = pk && document.getElementById('added-line-' + pk);
+        var wasAdded = button.getAttribute('data-added') === '1';
+        var outOfStock = card.getAttribute('data-out-of-stock') === '1';
+        if (added) {
+          button.disabled = true;
+          button.setAttribute('data-added', '1');
+          button.textContent = 'Agregado';
+          button.className = 'shrink-0 whitespace-nowrap rounded-lg bg-gray-200 px-4 py-3 text-sm text-gray-500';
+        } else if (wasAdded) {
+          button.disabled = outOfStock;
+          button.removeAttribute('data-added');
+          button.textContent = '+ Agregar';
+          button.className = 'shrink-0 whitespace-nowrap rounded-lg bg-blue-600 px-4 py-3 text-sm text-white active:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40';
+        }
+      }
+    }
+
+    function addModifyLine(pk, name, price, maxQuantity) {
       var container = document.getElementById('added-lines');
       if (!container) return;
-      if (document.getElementById('added-line-' + pk)) return;
-      var div = document.createElement('div');
-      div.id = 'added-line-' + pk;
-      div.className = 'js-sale-line flex items-center gap-3 px-4 py-3 bg-blue-50';
-      div.setAttribute('data-price', price);
-      div.innerHTML =
-        '<div class="flex-1 min-w-0">' +
-          '<p class="font-semibold text-gray-900 truncate">' + name + '</p>' +
-          '<p class="text-sm text-gray-500">' + formatCOP(price) + ' c/u &middot; nuevo</p>' +
-        '</div>' +
-        '<label class="text-sm text-gray-500">Cant.</label>' +
-        '<input type="number" name="new_qty_' + pk + '" value="1" min="1" max="999"' +
-          ' form="modify-form" data-line-qty' +
-          ' class="w-16 px-2 py-2 text-center border border-gray-300 rounded text-base">' +
-        '<input type="hidden" name="new_price_' + pk + '" value="' + price + '" form="modify-form">' +
-        '<button type="button" onclick="removeModifyLine(this)"' +
-          ' class="text-red-600 hover:underline text-sm px-2 py-2">Quitar</button>';
-      container.appendChild(div);
+      var rowId = 'added-line-' + pk;
+      if (document.getElementById(rowId)) return;
+      var max = parseInt(maxQuantity, 10);
+      if (!(max > 0)) max = 999;
+
+      var row = document.createElement('div');
+      row.id = rowId;
+      row.className = 'js-sale-line px-4 py-3 bg-blue-50';
+      row.setAttribute('data-price', String(price));
+      row.setAttribute('data-product-id', String(pk));
+
+      var header = document.createElement('div');
+      header.className = 'flex items-start justify-between gap-3';
+      var info = document.createElement('div');
+      info.className = 'min-w-0 flex-1';
+      var nameEl = document.createElement('p');
+      nameEl.className = 'truncate font-semibold text-gray-900';
+      nameEl.textContent = name;
+      var priceEl = document.createElement('p');
+      priceEl.className = 'text-sm text-gray-500';
+      priceEl.textContent = formatCOP(price) + ' c/u \u00b7 nuevo';
+      info.appendChild(nameEl);
+      info.appendChild(priceEl);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'shrink-0 rounded px-2 py-1.5 text-sm text-red-600 hover:bg-red-50 hover:underline';
+      remove.textContent = 'Quitar';
+      remove.addEventListener('click', function () { removeModifyLine(remove); });
+      header.appendChild(info);
+      header.appendChild(remove);
+      row.appendChild(header);
+
+      var controls = document.createElement('div');
+      controls.className = 'mt-2 flex items-center justify-between gap-3';
+      var stepper = document.createElement('div');
+      stepper.className = 'flex items-center gap-1';
+      var minus = document.createElement('button');
+      minus.type = 'button';
+      minus.className = 'h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100';
+      minus.setAttribute('aria-label', 'Restar una unidad de ' + name);
+      minus.textContent = '\u2212';
+      minus.addEventListener('click', function () { stepModifyQuantity(minus, -1); });
+      var input = document.createElement('input');
+      input.type = 'number';
+      input.name = 'new_qty_' + pk;
+      input.value = '1';
+      input.min = '1';
+      input.max = String(max);
+      input.setAttribute('form', 'modify-form');
+      input.setAttribute('data-line-qty', '');
+      input.setAttribute('aria-label', 'Cantidad de ' + name);
+      input.className = 'h-10 w-14 rounded-lg border border-gray-300 bg-white px-1 text-center text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500';
+      var plus = document.createElement('button');
+      plus.type = 'button';
+      plus.className = 'h-10 w-10 shrink-0 rounded-lg border border-gray-300 bg-white text-lg font-semibold text-gray-700 hover:bg-gray-50 active:bg-gray-100';
+      plus.setAttribute('aria-label', 'Sumar una unidad de ' + name);
+      plus.textContent = '+';
+      plus.addEventListener('click', function () { stepModifyQuantity(plus, 1); });
+      stepper.appendChild(minus);
+      stepper.appendChild(input);
+      stepper.appendChild(plus);
+      var subtotal = document.createElement('span');
+      subtotal.className = 'text-sm font-semibold text-gray-900';
+      subtotal.setAttribute('data-line-subtotal', '');
+      subtotal.textContent = formatCOP(price);
+      controls.appendChild(stepper);
+      controls.appendChild(subtotal);
+      row.appendChild(controls);
+
+      var hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = 'new_price_' + pk;
+      hidden.value = String(price);
+      hidden.setAttribute('form', 'modify-form');
+      row.appendChild(hidden);
+
+      container.appendChild(row);
       recalcModifyTotal();
+      syncModifyCatalogState();
     }
 
     function removeModifyLine(btn) {
       var row = btn.closest('.js-sale-line');
       if (row) row.remove();
       recalcModifyTotal();
+      syncModifyCatalogState();
     }
 
     document.addEventListener('change', function (e) {
@@ -265,8 +464,16 @@
     document.addEventListener('input', function (e) {
       if (e.target && e.target.matches('[data-line-qty]')) recalcModifyTotal();
     });
+    // A search response replaces the catalog rows without a page load, so the
+    // "Agregado" state has to be reapplied to the fresh cards.
+    document.addEventListener('htmx:afterSwap', function (e) {
+      if (e.target && e.target.id === 'available-products-list') syncModifyCatalogState();
+    });
     window.addModifyLine = addModifyLine;
     window.removeModifyLine = removeModifyLine;
     window.recalcModifyTotal = recalcModifyTotal;
+    window.stepModifyQuantity = stepModifyQuantity;
+    window.syncModifyCatalogState = syncModifyCatalogState;
+    syncModifyCatalogState();
   </script>
 {% endblock %}

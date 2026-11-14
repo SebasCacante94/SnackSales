@@ -78,7 +78,7 @@
           </a>
           {% if sale.status != 'cancelled' %}
             {% if can_update %}
-              <a href="{% url 'sales:modify' sale.pk %}"
+              <a href="{% url 'sales:admin_modify' sale.pk %}"
                  class="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
                 Modificar
               </a>

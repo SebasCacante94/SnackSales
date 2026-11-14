@@ -131,7 +131,7 @@ class TestAdministratorVisibilityAndEndpoints:
         body = screen_markup(
             signed_in_as(admin).get(reverse("sales:admin_sale_detail", args=[sale.pk]))
         )
-        assert reverse("sales:modify", args=[sale.pk]) not in body
+        assert reverse("sales:admin_modify", args=[sale.pk]) not in body
 
         response = signed_in_as(admin).post(
             reverse("sales:modify", args=[sale.pk]), modify_payload(sale)
@@ -181,7 +181,7 @@ class TestAdministratorVisibilityAndEndpoints:
         body = screen_markup(
             signed_in_as(actor).get(reverse("sales:admin_sale_detail", args=[sale.pk]))
         )
-        assert reverse("sales:modify", args=[sale.pk]) not in body
+        assert reverse("sales:admin_modify", args=[sale.pk]) not in body
 
         response = signed_in_as(actor).post(
             reverse("sales:modify", args=[sale.pk]), modify_payload(sale)
@@ -204,7 +204,7 @@ class TestAdministratorVisibilityAndEndpoints:
             signed_in_as(admin).get(reverse("sales:admin_sale_detail", args=[sale.pk]))
         )
 
-        assert reverse("sales:modify", args=[sale.pk]) in body
+        assert reverse("sales:admin_modify", args=[sale.pk]) in body
         assert reverse("sales:cancel", args=[sale.pk]) in body
 
 

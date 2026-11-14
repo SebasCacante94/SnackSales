@@ -1,7 +1,8 @@
 """URL configuration for the sales application.
 
 Routes for the Administrator's sales query views (list with filters, sale
-detail, and receipt display), the Vendor's mobile sale-registration flow
+detail, receipt display) and its modification editor, the Vendor's mobile
+sale-registration flow
 (create, starting a new sale from the receipt, client search/selection,
 product list, cart, the Home's explicit discard, confirm, the
 post-confirmation receipt, and the confirmation recovery screen), and the
@@ -36,6 +37,14 @@ urlpatterns = [
         "ventas/<uuid:pk>/recibo/",
         views.AdminSaleReceiptView.as_view(),
         name="admin_sale_receipt",
+    ),
+    # The Administrator's canonical modification entry point. The editor is
+    # shared with the Vendor surface, but the Administrator reaches it under
+    # the sales module they came from instead of the Vendor's /mis-ventas/.
+    path(
+        "ventas/<uuid:pk>/modificar/",
+        views.VendorModifySaleView.as_view(),
+        name="admin_modify",
     ),
     # Vendor mobile sale-registration flow
     path(

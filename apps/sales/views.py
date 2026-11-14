@@ -36,7 +36,10 @@ from django.utils.decorators import method_decorator
 from django.views import View
 
 from apps.accounts.models import User
-from apps.accounts.navigation import sidebar_groups_for
+from apps.accounts.navigation import (
+    can_access_admin_dashboard,
+    sidebar_groups_for,
+)
 from apps.accounts.permissions import (
     ViewDecorator,
     get_effective_permissions,
@@ -2889,6 +2892,58 @@ def _addable_products(
     return addable_products_for_sale(sale, search=search, exclude=exclude)
 
 
+class _ModifyProductRowView(TypedDict):
+    """One addable Product as the modify screen's catalog card renders it.
+
+    ``availability`` is the informational stock figure of a Product under
+    active control (S10), or None when the system has no known stock to show.
+    The card renders its label ("Disponible: N", "Agotado" at zero) and
+    disables adding at zero. ``max_quantity`` is the highest quantity the
+    card may put on a new line: the real known balance (UIX-064) or the
+    domain's ``MAX_ITEM_QUANTITY`` when stock is unknown.
+    """
+
+    product: Product
+    price: int
+    availability: VendorAvailability | None
+    max_quantity: int
+
+
+def _modify_product_rows(
+    sale: Sale,
+    *,
+    search: str = "",
+    exclude: set[uuid.UUID] | None = None,
+) -> list[_ModifyProductRowView]:
+    """Build display rows for the Products addable to a Sale.
+
+    Delegates eligibility and price resolution to
+    ``addable_products_for_sale`` and pays one inventory read for the whole
+    listing (S10), never one per Product. The template renders the photo,
+    code, price and availability from this row, so it never queries or
+    compares a balance itself.
+    """
+    listing = _addable_products(sale, search=search, exclude=exclude)
+    balances = available_balances(product for product, _ in listing)
+    rows: list[_ModifyProductRowView] = []
+    for product, price in listing:
+        availability = vendor_availability(balances.get(product.pk))
+        max_quantity = (
+            min(MAX_ITEM_QUANTITY, max(1, availability.balance))
+            if availability is not None
+            else MAX_ITEM_QUANTITY
+        )
+        rows.append(
+            _ModifyProductRowView(
+                product=product,
+                price=price,
+                availability=availability,
+                max_quantity=max_quantity,
+            )
+        )
+    return rows
+
+
 def _added_products_for(added: list[AddedSaleLine]) -> dict[uuid.UUID, Product]:
     """Return the persisted Products behind the submitted new lines.
 
@@ -2913,12 +2968,15 @@ class _AddedProductRowView(TypedDict):
     ``price`` is the current resolved price the line will use; ``reference``
     is the amount the Vendor was shown for it, rendered as empty when the
     submission carried none so the pending acceptance cannot be lost.
+    ``subtotal`` is the display projection of price times quantity, so the
+    order card can show it without template-side arithmetic.
     """
 
     product: Product
     quantity: int
     price: int
     reference: str
+    subtotal: int
 
 
 def _added_product_rows(
@@ -2958,12 +3016,14 @@ def _added_product_rows(
             continue
         price = current_price_for(sale.client, product)
         reference = entry["price"]
+        effective_price = price or 0
         rows.append(
             _AddedProductRowView(
                 product=product,
                 quantity=entry["quantity"],
-                price=price or 0,
+                price=effective_price,
                 reference="" if reference is None else str(reference),
+                subtotal=effective_price * entry["quantity"],
             )
         )
     return rows
@@ -3635,7 +3695,7 @@ def _modify_context(
     sale: Sale,
     form: ModifySaleForm,
     added_rows: list[_AddedProductRowView],
-    available_products: list[tuple[Product, int]],
+    available_products: list[_ModifyProductRowView],
     *,
     search: str,
     request: HttpRequest,
@@ -3654,11 +3714,18 @@ def _modify_context(
     running total the Vendor sees matches the lines above it - the same
     number the difference block states when a price moved.
 
+    ``available_products`` are the catalog rows the left column renders;
+    they carry the photo, code, price and stock figure the screen shows.
+
     ``conflict_notice`` is either empty, ``pending`` (the ordinary editor
     points at a saved attempt it deliberately did not prefill) or ``reapply``
     (the render reached from the explicit reopen and using the Sale's current
     version). It is a notice, never a prefill: only the reopen route builds
     the form data from the attempt.
+
+    The sidebar entry follows the actor's role: an Administrator reviewing a
+    sale keeps "Ventas" highlighted, while a Vendor keeps "Mis ventas". The
+    route is shared, so the role - not the URL - is the signal.
     """
     editability = modification_editability(sale)
     blocks = {state.item.pk: state.increase_block for state in editability.lines}
@@ -3666,17 +3733,22 @@ def _modify_context(
     existing_rows = []
     for item in form.existing_items:
         block = blocks.get(item.pk)
-        quantity_field = form[f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"]
+        field_name = f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}"
+        quantity_field = form[field_name]
         max_quantity = item.quantity if block is not None else MAX_ITEM_QUANTITY
         quantity_field.field.widget.attrs["max"] = str(max_quantity)
+        display_quantity = _display_line_quantity(
+            form, field_name=field_name, fallback=item.quantity
+        )
         existing_rows.append(
             {
                 "item": item,
                 "field": quantity_field,
-                "field_name": f"{ITEM_QUANTITY_FIELD_PREFIX}{item.pk}",
+                "field_name": field_name,
                 "remove_field": form[f"{REMOVE_ITEM_FIELD_PREFIX}{item.pk}"],
                 "remove_field_name": f"{REMOVE_ITEM_FIELD_PREFIX}{item.pk}",
                 "is_removed": form.is_removed(item),
+                "subtotal": item.unit_price * display_quantity,
                 "increase_block_message": (
                     _increase_block_message(block, can_remove=can_remove)
                     if block is not None
@@ -3708,14 +3780,72 @@ def _modify_context(
             form,
             cast(User, request.user),
         ),
+        "back_url": _sale_detail_url(request, sale),
+        "modify_action": _modify_action_url(request, sale),
     }
     page_title = (
         "Reaplicar intento"
         if conflict_notice == MODIFY_CONFLICT_NOTICE_REAPPLY
         else "Modificar venta"
     )
-    ctx.update(_shell_context(request, "sales:my_sales", page_title))
+    active_nav = (
+        "sales:admin_sales_list"
+        if can_access_admin_dashboard(cast(User, request.user))
+        else "sales:my_sales"
+    )
+    ctx.update(_shell_context(request, active_nav, page_title))
     return ctx
+
+
+def _sale_detail_url(request: HttpRequest, sale: Sale) -> str:
+    """Return the sale detail URL of the actor's own surface.
+
+    The modify route is shared by both roles, but the way back must not
+    cross surfaces: an Administrator returns to the sale's Administration
+    detail, while a Vendor returns to "Mis ventas". The role decides, exactly
+    as it decides the sidebar entry.
+    """
+    url_name = (
+        "sales:admin_sale_detail"
+        if can_access_admin_dashboard(cast(User, request.user))
+        else "sales:detail"
+    )
+    return reverse(url_name, args=[sale.pk])
+
+
+def _modify_action_url(request: HttpRequest, sale: Sale) -> str:
+    """Return the modify URL the rendered form should post back to.
+
+    The Administrator has a canonical entry point under ``/ventas/`` while
+    the Vendor keeps ``/mis-ventas/``. The form posts to the surface that
+    rendered it, so a conflict re-render reached from the review screen keeps
+    posting to the ordinary modify endpoint rather than to a GET-only route.
+    """
+    resolver_match = request.resolver_match
+    url_name = (
+        "sales:admin_modify"
+        if resolver_match is not None and resolver_match.url_name == "admin_modify"
+        else "sales:modify"
+    )
+    return reverse(url_name, args=[sale.pk])
+
+
+def _display_line_quantity(
+    form: ModifySaleForm,
+    *,
+    field_name: str,
+    fallback: int,
+) -> int:
+    """Return the quantity a line's subtotal should display.
+
+    Mirrors :func:`_target_total_for`: a validated submission contributes the
+    quantity the Vendor typed, while an invalid one falls back to the line's
+    stored quantity, so the subtotal and the running total never disagree
+    about what the page is showing.
+    """
+    cleaned = getattr(form, "cleaned_data", None) or {}
+    value = cleaned.get(field_name)
+    return value if isinstance(value, int) else fallback
 
 
 @method_decorator(SALES_UPDATE_SHARED_PERMISSION, name="dispatch")
@@ -3746,7 +3876,7 @@ class VendorModifySaleView(View):
         """Render the modification form for a sale."""
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
-            return redirect("sales:detail", pk=sale.pk)
+            return redirect(_sale_detail_url(request, sale))
         form = ModifySaleForm(sale)
         conflict = _load_modification_conflict(request, sale)
         return render(
@@ -3756,7 +3886,7 @@ class VendorModifySaleView(View):
                 sale,
                 form,
                 [],
-                _addable_products(sale),
+                _modify_product_rows(sale),
                 search="",
                 request=request,
                 conflict_notice=(
@@ -3797,7 +3927,7 @@ class VendorModifySaleView(View):
                 request,
                 "Una venta cancelada es de solo lectura y no puede modificarse.",
             )
-            return redirect("sales:detail", pk=sale.pk)
+            return redirect(_sale_detail_url(request, sale))
         if not form.is_valid():
             if _store_stale_structure_conflict(request, sale, form) is not None:
                 return redirect("sales:modify_conflict", pk=sale.pk)
@@ -3871,7 +4001,7 @@ class VendorModifySaleView(View):
         if reapplying or modified.version != version_before:
             _clear_modification_conflict(request, sale_id=modified.pk)
         messages.success(request, "La venta fue modificada.")
-        return redirect("sales:detail", pk=modified.pk)
+        return redirect(_sale_detail_url(request, modified))
 
     def _render_invalid(
         self,
@@ -3922,7 +4052,7 @@ class VendorModifySaleView(View):
                 sale,
                 form,
                 _added_product_rows(sale, added, resolved_products),
-                _addable_products(sale, exclude=exclude),
+                _modify_product_rows(sale, exclude=exclude),
                 search="",
                 request=request,
                 price_differences=differences,
@@ -4146,7 +4276,7 @@ class ModificationConflictReopenView(View):
                 sale,
                 form,
                 _added_product_rows(sale, added, products),
-                _addable_products(
+                _modify_product_rows(
                     sale,
                     exclude={entry["product_pk"] for entry in added},
                 ),
@@ -4205,7 +4335,8 @@ class ModifyProductListView(View):
             "sales/partials/modify_products.html",
             {
                 "sale": sale,
-                "products": _addable_products(sale, search=query),
+                "products": _modify_product_rows(sale, search=query),
+                "search": query,
             },
         )
 
