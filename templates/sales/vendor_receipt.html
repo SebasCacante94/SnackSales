@@ -34,10 +34,8 @@ Imprimir without rebuilding the layout.
 {% block content %}
   <div class="max-w-md mx-auto">
     <div class="shell-nav-actions no-print mb-6 flex flex-wrap items-center gap-3">
-      <a href="{% url 'sales:detail' sale.pk %}"
-         class="inline-flex items-center px-4 py-4 -mx-4 -my-2 text-blue-600 text-sm">
-        &larr; Volver a la venta
-      </a>
+      {% url 'sales:detail' sale.pk as back_href %}
+      {% include "components/back_link.html" with href=back_href label="Volver a la venta" extra_classes="px-4 py-4 -mx-4 -my-2" %}
       <button type="button"
               onclick="window.print()"
               class="ml-auto bg-white text-gray-700 border border-gray-300 px-4 py-3 rounded-lg hover:bg-gray-50 text-sm">

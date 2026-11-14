@@ -9,7 +9,7 @@
   {# the fixed bottom bar on phones, so both surfaces stay reachable.       #}
   <div class="mx-auto max-w-7xl pb-28 lg:pb-6">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <a href="{{ back_url }}" class="inline-flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">&larr; Volver a la venta</a>
+      {% include "components/back_link.html" with href=back_url label="Volver a la venta" %}
       <div>
         {% include "components/sale_status_badge.html" %}
       </div>
@@ -116,7 +116,10 @@
                       <p class="mt-1 text-xs text-amber-700">{{ row.increase_block_message }}</p>
                       {% endif %}
                       {% if row.field.errors %}
-                      <p class="mt-1 text-xs text-red-600">{{ row.field.errors|join:", " }}</p>
+                      <p id="{{ row.field.auto_id }}_error"
+                         data-field-error
+                         data-field-for="{{ row.field.auto_id }}"
+                         class="mt-1 text-xs text-red-600">{{ row.field.errors|join:", " }}</p>
                       {% endif %}
                     </div>
                     <label for="{{ row.remove_field.id_for_label }}"

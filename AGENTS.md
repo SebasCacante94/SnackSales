@@ -1447,6 +1447,16 @@ floor, and nothing more.
   do not drop it in a detail redesign. The Administrator detail sets
   `messages_auto_dismiss_ms` so a successful modification is acknowledged by
   the shared transient banner rather than the historical static block.
+- **Every module's "← Volver a ..." link is one shared component (UIX-089).**
+  Form/detail screens and the inventory ledger pages include
+  `templates/components/back_link.html` with a resolved `href` and a Spanish
+  `label`; the partial owns the arrow and the Conteo reference palette
+  (`inline-flex items-center gap-1 text-sm font-medium text-blue-600
+  hover:text-blue-800 hover:underline`). A mobile surface may pass
+  `extra_classes` for its touch target, but no screen re-declares the palette
+  or falls back to gray secondary text. The assertion lives in
+  `tests/test_back_link_standard.py`; a new module screen includes the partial
+  instead of hand-writing the link.
 - **The confirmation closes the flow on a full page (UIX-069).** Confirming a
   Sale is a terminal transition, not an in-page fragment: the dialog's native
   form (`status_modal.html`, driven by the trigger in `cart_bar.html`) and the

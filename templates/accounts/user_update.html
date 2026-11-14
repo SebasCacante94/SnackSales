@@ -6,10 +6,8 @@
   <div class="max-w-2xl mx-auto space-y-6">
     {# ── Header with back link ─────────────────────────────────────── #}
     <div class="flex items-center justify-between">
-      <a href="{% url 'accounts:users_detail' target_user.pk %}"
-         class="text-sm text-gray-600 hover:text-gray-900">
-        ← Volver al detalle
-      </a>
+      {% url 'accounts:users_detail' target_user.pk as back_href %}
+      {% include "components/back_link.html" with href=back_href label="Volver al detalle" %}
     </div>
 
     {# ── Edit form ─────────────────────────────────────────────────── #}

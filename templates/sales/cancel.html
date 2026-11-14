@@ -6,7 +6,8 @@
 {% block content %}
   <div class="max-w-md mx-auto pb-8">
     <div class="flex items-center justify-between mb-4">
-      <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+      {% url 'sales:detail' sale.pk as back_href %}
+      {% include "components/back_link.html" with href=back_href label="Volver a la venta" %}
       <div>
         {% include "components/sale_status_badge.html" %}
       </div>
@@ -60,7 +61,10 @@
           {% endfor %}
         </div>
         {% if form.reason.errors %}
-        <div class="mt-2">
+        <div id="{{ form.reason.auto_id }}_error"
+             data-field-error
+             data-field-name="{{ form.reason.html_name }}"
+             class="mt-2">
           {% for error in form.reason.errors %}
             <p class="text-xs text-red-600">{{ error }}</p>
           {% endfor %}
@@ -73,7 +77,10 @@
         {{ form.notes }}
         <p class="text-xs text-gray-500 mt-1">{{ form.notes.help_text }}</p>
         {% if form.notes.errors %}
-        <div class="mt-2">
+        <div id="{{ form.notes.auto_id }}_error"
+             data-field-error
+             data-field-for="{{ form.notes.auto_id }}"
+             class="mt-2">
           {% for error in form.notes.errors %}
             <p class="text-xs text-red-600">{{ error }}</p>
           {% endfor %}

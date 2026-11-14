@@ -17,7 +17,8 @@
 {% block content %}
 <div class="max-w-md mx-auto pb-8">
   <div class="flex items-center justify-between mb-4">
-    <a href="{% url 'sales:detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+    {% url 'sales:detail' sale.pk as back_href %}
+    {% include "components/back_link.html" with href=back_href label="Volver a la venta" %}
     <div>
       {% include "components/sale_status_badge.html" %}
     </div>

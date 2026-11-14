@@ -1,0 +1,10 @@
+{# ── One way back for every module screen (UIX-089) ────────────────────── #}
+{# The blue interactive language of Conteo/Existencias lives here once.      #}
+{# Callers pass the resolved ``href`` and the visible ``label`` without the  #}
+{# arrow; ``extra_classes`` is reserved for layout-only additions such as a  #}
+{# mobile touch target. A new screen includes this partial instead of        #}
+{# re-declaring gray secondary text.                                         #}
+<a href="{{ href }}"
+   class="inline-flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline{% if extra_classes %} {{ extra_classes }}{% endif %}">
+  ← {{ label }}
+</a>

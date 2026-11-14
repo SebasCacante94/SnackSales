@@ -17,17 +17,13 @@
 
 {% block content %}
   <div class="max-w-6xl mx-auto space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="text-xl font-semibold text-gray-900">Movimientos</h2>
-        <p class="text-sm text-gray-500">
-          Movimientos del libro de existencias, con su cambio y su saldo resultante.
-        </p>
-      </div>
-      <a href="{% url 'inventory:stocks' %}"
-         class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-        Volver a Existencias
-      </a>
+    {% url 'inventory:stocks' as back_href %}
+    {% include "components/back_link.html" with href=back_href label="Volver a Existencias" %}
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Movimientos</h2>
+      <p class="text-sm text-gray-500">
+        Movimientos del libro de existencias, con su cambio y su saldo resultante.
+      </p>
     </div>
 
     {% include "inventory/_movement_filters.html" %}

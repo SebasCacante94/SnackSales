@@ -35,7 +35,8 @@
   </nav>
   <main class="max-w-lg mx-auto px-4 py-8">
     <div class="flex items-center gap-4 mb-6 no-print">
-      <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="text-blue-600 hover:underline text-sm">&larr; Volver a la venta</a>
+      {% url 'sales:admin_sale_detail' sale.pk as back_href %}
+      {% include "components/back_link.html" with href=back_href label="Volver a la venta" %}
       <button onclick="window.print()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm no-print">Imprimir</button>
     </div>
 

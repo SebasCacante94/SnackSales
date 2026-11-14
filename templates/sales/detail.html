@@ -22,8 +22,8 @@ clean full page, not because the receipt is standalone.
 {% block content %}
 <div class="max-w-md mx-auto">
   <div class="flex items-center justify-between mb-4">
-    <a href="{% url 'sales:my_sales' %}"
-       class="inline-flex items-center px-4 py-4 -mx-4 -my-2 text-blue-600 text-sm">Volver a mis ventas</a>
+    {% url 'sales:my_sales' as back_href %}
+    {% include "components/back_link.html" with href=back_href label="Volver a mis ventas" extra_classes="px-4 py-4 -mx-4 -my-2" %}
   </div>
 
   {% if pending_conflict %}

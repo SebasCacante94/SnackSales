@@ -304,9 +304,9 @@ class TestOpeningTheCountPage:
         assert "max-w-3xl w-full space-y-5" in body
         assert "max-w-2xl" not in body
         assert re.search(
-            r'<a\b[^>]*href="[^"]*"[^>]*>\s*&larr; Volver a Existencias', body
+            r'<a\b[^>]*href="[^"]*"[^>]*>\s*← Volver a Existencias', body
         ), "the page opens with the same explicit return link as the other pages"
-        assert body.index("&larr; Volver a Existencias") < body.index(
+        assert body.index("← Volver a Existencias") < body.index(
             "Registra la cantidad contada físicamente"
         )
 

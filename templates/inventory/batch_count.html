@@ -31,18 +31,13 @@
 
 {% block content %}
   <div class="max-w-6xl mx-auto space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="text-xl font-semibold text-gray-900">Conteo masivo</h2>
-        <p class="text-sm text-gray-500">
-          Recorre la bodega una vez: escribe la cantidad contada de cada
-          producto y registra todos los conteos juntos.
-        </p>
-      </div>
-      <a href="{{ return_url }}"
-         class="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-        ← Volver a Existencias
-      </a>
+    {% include "components/back_link.html" with href=return_url label="Volver a Existencias" %}
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Conteo masivo</h2>
+      <p class="text-sm text-gray-500">
+        Recorre la bodega una vez: escribe la cantidad contada de cada
+        producto y registra todos los conteos juntos.
+      </p>
     </div>
 
     {% if batch_counts %}

@@ -4,10 +4,8 @@
 
 {% block content %}
   <div class="max-w-2xl mx-auto space-y-4">
-    <a href="{% url 'customers:admin_list' %}"
-       class="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900">
-      &larr; Volver a Gestión de clientes
-    </a>
+    {% url 'customers:admin_list' as back_href %}
+    {% include "components/back_link.html" with href=back_href label="Volver a Gestión de clientes" %}
 
     <div class="rounded-lg border border-gray-200 bg-white shadow-sm">
       <div class="border-b border-gray-200 px-4 py-4">

@@ -58,10 +58,7 @@
        })"
        x-init="let rendered = $el.querySelector('[name=count]'); if (rendered && rendered.value !== '') value = rendered.value">
     <div class="space-y-2">
-      <a href="{{ return_url }}"
-         class="inline-flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">
-        &larr; Volver a Existencias
-      </a>
+      {% include "components/back_link.html" with href=return_url label="Volver a Existencias" %}
       <div>
         <h2 class="text-xl font-semibold text-gray-900">Conteo</h2>
         <p class="text-sm text-gray-500">
