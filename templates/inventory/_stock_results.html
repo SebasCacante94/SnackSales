@@ -109,15 +109,7 @@
                     <td class="px-3 py-2 whitespace-nowrap text-gray-700">{{ row.min_level|units }}</td>
                     <td class="w-32 px-3 py-2 align-top">
                       <div class="flex flex-col items-start gap-1">
-                        {% if row.state == "out_of_stock" %}
-                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ row.state_label }}</span>
-                        {% elif row.state == "low" %}
-                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ row.state_label }}</span>
-                        {% elif row.state == "normal" %}
-                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ row.state_label }}</span>
-                        {% else %}
-                          <span data-stock-state="{{ row.state }}" class="inline-flex max-w-full rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">{{ row.state_label }}</span>
-                        {% endif %}
+                        {% include "inventory/_stock_state_badge.html" with state=row.state label=row.state_label %}
                       {% if not row.product.is_active %}
                         <span data-catalog-state="inactive" class="inline-flex max-w-full rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-700">Producto inactivo</span>
                       {% endif %}
@@ -133,11 +125,12 @@
                     <td class="px-3 py-2 whitespace-nowrap">
                       {% if can_adjust and row.state != "uncontrolled" %}
                         {% comment %}
-                          The three physical operations (ticket 03). They
-                          share the expansion contract with Configurar: one
-                          region re-rendered by the server, so exactly one
-                          row is ever open. They are not offered on an
-                          uncontrolled row because no movement may be
+                          The two physical operations left after UIX-073
+                          retired the redundant Corrección action (ticket
+                          03). They share the expansion contract with
+                          Configurar: one region re-rendered by the server, so
+                          exactly one row is ever open. They are not offered
+                          on an uncontrolled row because no movement may be
                           written without active control.
                         {% endcomment %}
                         {% for panel in adjustment_panels %}

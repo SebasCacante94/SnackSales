@@ -324,6 +324,7 @@ class TestRowRendering:
         assert "Configurar" not in actions
         assert "Conteo" not in actions
         assert "Entrada" not in actions
+        assert "Corrección" not in actions
         assert "Activar control" not in actions
 
     def test_uncontrolled_row_should_offer_history_to_a_view_only_holder(self) -> None:

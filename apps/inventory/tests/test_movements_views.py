@@ -382,6 +382,50 @@ class TestMovementFilters:
 
         assert movement_notes(_movements_html(user, {"kind": "loss"})) == ["merma"]
 
+    def test_kind_selector_should_not_offer_correction_but_old_rows_stay_readable(
+        self,
+    ) -> None:
+        """UIX-073 removed the filter option, never the historical movement."""
+        user = _admin_with(VIEW)
+        product = ProductFactory(name="Papas Clásicas")
+        movement_at(
+            _at(9),
+            product=product,
+            kind=StockMovement.Kind.CORRECTION,
+            delta=1,
+            balance_after=11,
+            note="ajuste histórico",
+        )
+
+        body = page_body(_movements_html(user))
+        selector = re.search(
+            r'<select[^>]*id="id_kind"[^>]*>.*?</select>', body, re.DOTALL
+        )
+
+        assert selector is not None
+        assert 'value="correction"' not in selector.group(0)
+        assert "Corrección" in body
+        assert "ajuste histórico" in body
+
+    def test_a_legacy_correction_filter_should_degrade_to_the_unfiltered_list(
+        self,
+    ) -> None:
+        user = _admin_with(VIEW)
+        product = ProductFactory(name="Papas Clásicas")
+        movement_at(
+            _at(9),
+            product=product,
+            kind=StockMovement.Kind.CORRECTION,
+            delta=1,
+            balance_after=11,
+            note="ajuste histórico",
+        )
+
+        body = page_body(_movements_html(user, {"kind": "correction"}))
+
+        assert "ajuste histórico" in body
+        assert "Select a valid choice" not in body
+
     def test_date_bounds_are_inclusive_by_local_day(self) -> None:
         user = _admin_with(VIEW)
         product = ProductFactory(name="Papas Clásicas")
@@ -506,15 +550,15 @@ class TestMovementOrderingAndPagination:
             movement_at(
                 local_instant(TODAY, hour=0, minute=index),
                 product=product,
-                kind=StockMovement.Kind.CORRECTION,
-                delta=1,
-                balance_after=index + 1,
+                kind=StockMovement.Kind.LOSS,
+                delta=-1,
+                balance_after=index,
                 seq=index + 1,
                 note=f"mov-{index:02d}",
             )
         params = {
             "q": "papas",
-            "kind": "correction",
+            "kind": "loss",
             "date_from": TODAY.isoformat(),
             "date_to": TODAY.isoformat(),
         }
@@ -523,7 +567,7 @@ class TestMovementOrderingAndPagination:
         next_tag = control_opening_tag(body, "Siguiente")
 
         assert "q=papas" in next_tag
-        assert "kind=correction" in next_tag
+        assert "kind=loss" in next_tag
         assert f"date_from={TODAY.isoformat()}" in next_tag
         assert f"date_to={TODAY.isoformat()}" in next_tag
         assert "page=2" in next_tag

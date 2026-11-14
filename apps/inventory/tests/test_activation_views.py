@@ -734,7 +734,7 @@ class TestDeactivationTrigger:
     def test_the_physical_operation_panels_should_offer_no_deactivation(self) -> None:
         administrator, product = _controlled_product("Papas Clásicas", quantity=12)
 
-        for url_name in ("inventory:entry", "inventory:loss", "inventory:correction"):
+        for url_name in ("inventory:entry", "inventory:loss"):
             detail = _detail_for(
                 _open_panel(administrator, product, url_name=url_name), product
             )

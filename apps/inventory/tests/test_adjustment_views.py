@@ -1,4 +1,4 @@
-"""HTTP-seam tests for the Entrada, Merma and Corrección expansions (ticket 03).
+"""HTTP-seam tests for the Entrada and Merma expansions (ticket 03).
 
 The second family of row expansions reuses the contract ticket 02 established
 (seam S3 of ``docs/ui-specs/inventory-admin.md``): the row's ``<tr>`` becomes a
@@ -7,11 +7,13 @@ page survive, a domain rejection stays inline with nothing written, a success
 collapses the row and announces the resulting balance and state, and a plain
 POST falls back to a redirect.
 
-The operations themselves are shipped domain services; this suite proves the
-screen calls the right one with the right sign and that the rendered row and
-header counters follow the server's new classification. The balance/ledger
-invariant is asserted at this seam too, because the ticket's last promise is
-that these three forms cannot desynchronize it.
+UIX-073 retired the redundant Corrección operation from the screen: its route
+and form are gone, while historical ``correction`` movements remain readable
+in the ledger. The operations themselves are shipped domain services; this
+suite proves the screen calls the right one with the right sign and that the
+rendered row and header counters follow the server's new classification. The
+balance/ledger invariant is asserted at this seam too, because the ticket's
+last promise is that these two forms cannot desynchronize it.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from urllib.parse import urlencode
 
 import pytest
 from django.test import Client
-from django.urls import reverse
+from django.urls import NoReverseMatch, Resolver404, resolve, reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
@@ -61,8 +63,9 @@ _CURRENT_PAGE_RE = re.compile(r'<span aria-current="page"[^>]*>\s*(\d+)\s*</span
 #: can prove the quantity rule - not a generic form complaint - refused it.
 QUANTITY_ERROR = "La cantidad debe ser un número entero de unidades mayor que cero."
 
-#: The three expansion endpoints, keyed by the operation name the tests use.
-OPERATIONS = ("entry", "loss", "correction")
+#: The two remaining expansion endpoints, keyed by the operation name the
+#: tests use.
+OPERATIONS = ("entry", "loss")
 
 
 def _panel_url(
@@ -117,17 +120,18 @@ class TestAdjustmentPermissions:
 
         actions = _cells(_row_for(page, "Papas Clásicas"))[5]
 
-        for label in ("Entrada", "Merma", "Corrección"):
+        for label in ("Entrada", "Merma"):
             assert label not in actions
 
-    def test_adjust_holder_should_be_offered_the_three_actions(self) -> None:
+    def test_adjust_holder_should_be_offered_the_two_actions(self) -> None:
         _controlled_product()
 
         page = _html(_admin_with(VIEW, ADJUST))
         actions = _cells(_row_for(page, "Papas Clásicas"))[5]
 
-        for label in ("Entrada", "Merma", "Corrección"):
+        for label in ("Entrada", "Merma"):
             assert label in actions
+        assert "Corrección" not in actions, "UIX-073 retired the redundant action"
 
     @pytest.mark.parametrize("operation", OPERATIONS)
     def test_opening_without_adjust_should_be_forbidden(self, operation: str) -> None:
@@ -187,9 +191,15 @@ class TestAdjustmentPermissions:
         assert reverse("inventory:loss", args=[product.pk]) == (
             f"/inventario/{product.pk}/merma/"
         )
-        assert reverse("inventory:correction", args=[product.pk]) == (
-            f"/inventario/{product.pk}/correccion/"
-        )
+
+    def test_the_retired_correction_route_should_not_exist(self) -> None:
+        """UIX-073 removed the operation from the UI, not just its trigger."""
+        product = ProductFactory()
+
+        with pytest.raises(NoReverseMatch):
+            reverse("inventory:correction", args=[product.pk])
+        with pytest.raises(Resolver404):
+            resolve(f"/inventario/{product.pk}/correccion/")
 
 
 class TestOpeningAnAdjustmentPanel:
@@ -200,12 +210,6 @@ class TestOpeningAnAdjustmentPanel:
         [
             ("entry", "quantity", "Registrar entrada", "Unidades que ingresan"),
             ("loss", "quantity", "Registrar merma", "Unidades que salen"),
-            (
-                "correction",
-                "delta",
-                "Registrar corrección",
-                "Positivo para entrada",
-            ),
         ],
     )
     def test_each_operation_should_open_its_panel_with_the_opening_balance(
@@ -253,9 +257,24 @@ class TestOpeningAnAdjustmentPanel:
 
         assert 'x-data="stockProjection' in detail
         assert 'x-model="value"' in detail
-        assert "Existencia proyectada" in detail
-        assert 'data-stock-state="projected"' in detail
+        assert "Existencia resultante" in detail
+        assert 'x-text="projectedLabel"' in detail
+        assert "Estado resultante" in detail
         assert "Saldo no válido" in detail
+        for state in ("out_of_stock", "low", "normal", "uncontrolled"):
+            assert f'data-projected-state="{state}"' in detail
+
+    def test_the_preview_should_use_the_same_semantic_palette_as_the_table(
+        self,
+    ) -> None:
+        administrator, product = _controlled_product(quantity=12, min_level=5)
+
+        detail = _detail_for(_open_panel(administrator, product, "entry"), product)
+
+        assert "bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800" in detail
+        assert "bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800" in detail
+        assert "bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800" in detail
+        assert "bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700" in detail
 
     def test_invalid_field_error_should_be_marked_for_dismissal_on_retry(self) -> None:
         administrator, product = _controlled_product(quantity=12)
@@ -320,7 +339,7 @@ class TestOpeningAnAdjustmentPanel:
 
         actions = _cells(_row_for(_html(administrator), "Yogur Natural"))[5]
 
-        for label in ("Entrada", "Merma", "Corrección"):
+        for label in ("Entrada", "Merma"):
             assert label not in actions
 
     def test_opening_an_uncontrolled_row_should_explain_without_a_form(self) -> None:
@@ -346,8 +365,9 @@ class TestOpeningAnAdjustmentPanel:
             administrator, product, "entry", {"quantity": "2", "note": ""}
         )
 
-        for label in ("Entrada", "Merma", "Corrección"):
+        for label in ("Entrada", "Merma"):
             assert label in actions
+        assert "Corrección" not in actions
         assert response.status_code == 200
         assert StockLevel.objects.get(product=product).quantity == 12
         assert "Producto inactivo" in response.content.decode()
@@ -455,57 +475,6 @@ class TestSuccessfulAdjustments:
             "Sin control": 0,
         }
 
-    @pytest.mark.parametrize(
-        ("delta", "balance_after", "state_label"),
-        [("3", "13", "Normal"), ("-2", "8", "Existencia baja")],
-    )
-    def test_correction_should_record_the_signed_physical_difference(
-        self, delta: str, balance_after: str, state_label: str
-    ) -> None:
-        administrator, product = _controlled_product(quantity=10, min_level=8)
-
-        html = _submit(
-            administrator,
-            product,
-            "correction",
-            {"delta": delta, "note": "Conteo de pasillo"},
-        ).content.decode()
-        movement = _last_movement(product)
-
-        assert movement.kind == StockMovement.Kind.CORRECTION
-        assert movement.delta == int(delta)
-        assert movement.balance_after == int(balance_after)
-        assert movement.note == "Conteo de pasillo"
-        assert StockLevel.objects.get(product=product).quantity == int(balance_after)
-        assert _cells(_row_for(html, "Papas Clásicas"))[1] == balance_after
-        assert state_label in _cells(_row_for(html, "Papas Clásicas"))[3]
-        assert (
-            f"Corrección registrada. Existencia: {balance_after}. "
-            f"Estado: {state_label}." in html
-        )
-
-    def test_a_zero_correction_should_be_kept_and_reported_as_no_difference(
-        self,
-    ) -> None:
-        administrator, product = _controlled_product(quantity=10)
-        before = _movements(product).count()
-
-        html = _submit(
-            administrator, product, "correction", {"delta": "0", "note": ""}
-        ).content.decode()
-        movement = _last_movement(product)
-
-        assert _movements(product).count() == before + 1
-        assert movement.kind == StockMovement.Kind.CORRECTION
-        assert movement.delta == 0
-        assert movement.balance_after == 10
-        assert StockLevel.objects.get(product=product).quantity == 10
-        assert (
-            "Corrección registrada: sin diferencia. Existencia: 10. "
-            "Estado: Normal." in html
-        )
-        assert "no cambió" not in html
-
     def test_the_ledger_should_still_sum_to_the_balance_after_a_mixed_sequence(
         self,
     ) -> None:
@@ -513,8 +482,7 @@ class TestSuccessfulAdjustments:
 
         _submit(administrator, product, "entry", {"quantity": "5", "note": ""})
         _submit(administrator, product, "loss", {"quantity": "3", "note": ""})
-        _submit(administrator, product, "correction", {"delta": "-2", "note": ""})
-        _submit(administrator, product, "correction", {"delta": "0", "note": ""})
+        _submit(administrator, product, "loss", {"quantity": "2", "note": ""})
         level = StockLevel.objects.get(product=product)
 
         assert level.quantity == 10
@@ -525,7 +493,6 @@ class TestSuccessfulAdjustments:
         [
             ("entry", {"quantity": "5", "note": ""}, "15"),
             ("loss", {"quantity": "4", "note": ""}, "6"),
-            ("correction", {"delta": "-3", "note": ""}, "7"),
         ],
     )
     def test_non_htmx_post_should_redirect_and_show_the_result(
@@ -818,7 +785,6 @@ class TestAdjustmentNoteLimit:
         [
             ("entry", {"quantity": "5", "note": "a" * 501}),
             ("loss", {"quantity": "1", "note": "a" * 501}),
-            ("correction", {"delta": "1", "note": "a" * 501}),
         ],
     )
     def test_a_note_over_the_limit_should_be_refused_inline_and_write_nothing(
@@ -845,7 +811,6 @@ class TestAdjustmentNoteLimit:
         [
             ("entry", {"quantity": "5", "note": "n" * 500}),
             ("loss", {"quantity": "1", "note": "n" * 500}),
-            ("correction", {"delta": "1", "note": "n" * 500}),
         ],
     )
     def test_a_note_at_the_limit_should_be_accepted(

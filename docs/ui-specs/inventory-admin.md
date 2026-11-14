@@ -3,8 +3,9 @@
 Status: **specified and implemented through ticket 11 - pending product-owner
 review.** This is
 the interface and interaction specification of the Administrator inventory
-module (Existencias, Movimientos, entradas, mermas, correcciones, conteos,
-mínimo por producto, integridad y alertas) plus the Vendor-side availability
+module (Existencias, Movimientos, entradas, mermas, conteos y movimientos
+históricos de corrección, mínimo por producto, integridad y alertas) plus the
+Vendor-side availability
 information in the sale flow. The functional decisions were approved with the
 product owner over 2026-11 in two interview rounds, but **this consolidated
 version is still pending the product owner's final review**; the domain
@@ -101,8 +102,7 @@ The state of a product is one closed vocabulary, defined once in the domain
   balance in the list, no alert, no counter, no Vendor availability. The frozen
   row still carries `quantity`, `min_level`, `control_generation` and its
   movement history, which is why `Historial` and `Activar control` stay
-  available while counting, entry, loss, correction, minimum and integrity do
-  not.
+  available while counting, entry, loss, minimum and integrity do not.
 - The pure predicate receives the control flag explicitly:
   `stock_state(quantity: int | None, min_level: int | None, *, is_control_active: bool)`.
   It never infers `uncontrolled` from `quantity == 0`; the control flag is
@@ -182,7 +182,6 @@ Page title: **Existencias**.
 |---|---|---|
 | Entrada | `inventory.adjust` | row expansion |
 | Merma | `inventory.adjust` | row expansion |
-| Corrección | `inventory.adjust` | row expansion |
 | Conteo | `inventory.adjust` | page (`inventory.count`) |
 | Historial | `inventory.view` | page (`inventory.history`) |
 | Configurar mínimo | `inventory.configure` | row expansion |
@@ -195,17 +194,17 @@ Page title: **Existencias**.
   row (the endpoint still denies it with 403).
 - Uncontrolled rows offer only **Activar control** and **Historial**; the
   movements of a frozen generation remain readable. Counting, entry, loss,
-  correction, minimum and integrity require active control and are not offered.
+  minimum and integrity require active control and are not offered.
   A crafted request to the Configurar expansion of an uncontrolled Product
   shows the activate-first explanation and no field, and its POST is refused
   with `StockControlInactiveError`, never creating a balance row.
 - Commercially inactive rows keep every physical action the permissions allow
-  (entry, loss, correction, count, deactivation). Their inactivity is
-  commercial, not physical, and it never hides their stock.
+  (entry, loss, count, deactivation). Their inactivity is commercial, not
+  physical, and it never hides their stock.
 
 ### Row expansion
 
-- Entry, loss, correction and Configurar open **inside the table**: the row's
+- Entry, loss and Configurar open **inside the table**: the row's
   `<tr>` is replaced by a pair of rows (the summary plus a detail row) through a
   fragment response, so the filters, the search, the page and the surrounding
   table survive the interaction.
@@ -218,18 +217,17 @@ Page title: **Existencias**.
   attributes, preventing a close click from immediately reopening the panel.
 - Each form shows the **balance at the moment of opening** ("Existencia actual:
   12") and never claims it is live.
-- Entry, loss and correction forms show a client-side projected balance while
-  typing, including its projected stock state. A negative projection is
-  marked invalid immediately, but the server remains authoritative for all
-  writes and domain validation.
+- Entry and loss forms show a client-side projected balance while typing, with
+  the resulting stock state rendered as the same semantic pill as the Estado
+  column (Normal green, Existencia baja amber, Agotado red, Sin control gray).
+  The count page shows the same preview from the typed absolute count. A
+  negative projection is marked invalid immediately, but the server remains
+  authoritative for all writes and domain validation.
 - Field contract, mirroring the services exactly:
   - **Entrada**: `quantity` (whole, `> 0`), `note` (optional). Creates a
     `receipt` with `origin="general"`.
   - **Merma**: `quantity` (whole, `> 0`), `note` (optional). Creates a negative
     `loss`.
-  - **Corrección**: `delta` (whole, signed, `0` legal), `note` (optional).
-    Creates a `correction`; the screen explains that the sign is the physical
-    direction and that `0` records a verified balance.
   - **Configurar**: `min_level` (whole, `>= 0`, default the current value),
     plus the control and integrity actions of that product.
 - On success: the row returns collapsed, re-rendered with the new balance, state
@@ -241,17 +239,25 @@ Page title: **Existencias**.
 - Forms are HTMX posts; a non-HTMX submission falls back to a normal POST plus
   PRG redirect, so the screen works without the fragment path.
 - *(Dated amendment 2026-11, ticket 03 of `.scratch/inventory-admin-ui`: the
-  Entrada, Merma and Corrección panels are implemented as
-  `inventory:entry`, `inventory:loss` and `inventory:correction`. Each opens
-  the same row pair, records through the shipped service
-  (`register_entry(origin="general")`, `register_loss`,
-  `register_correction`), collapses with the new balance, state and last
-  movement, and announces the resulting balance and state. A zero correction
-  is stored and reported as a confirmed zero difference, never as a no-op.
-  The three actions are offered only on a row with active control and only to
-  a viewer holding `inventory.adjust`; the endpoint re-checks both.)*
-- *(Dated amendment 2026-11, UIX-029: the optional `note` of Entrada, Merma
-  and Corrección is a bounded justification of **500 characters**. The form
+  Entrada and Merma panels are implemented as `inventory:entry` and
+  `inventory:loss`. Each opens the same row pair, records through the shipped
+  service (`register_entry(origin="general")`, `register_loss`), collapses with
+  the new balance, state and last movement, and announces the resulting balance
+  and state. The two actions are offered only on a row with active control and
+  only to a viewer holding `inventory.adjust`; the endpoint re-checks both.)*
+- *(Dated amendment 2026-11-13, UIX-073: the redundant Corrección action is
+  retired from the screen. Its row trigger, form, URL (`inventory:correction`)
+  and visible option in the Movimientos kind filter are gone; Entrada, Merma
+  and Conteo cover the physical cases it used to express. Historical
+  `correction` movements remain in the ledger, keep their label, and are
+  readable under "Todos" and in each product's history. A legacy
+  `?kind=correction` filter degrades to the unfiltered list instead of failing.
+  The live preview of Entrada, Merma and Conteo now labels the arithmetic
+  "Existencia resultante: N und." and renders the resulting state with the
+  shared semantic pill, rather than a neutral text line.)*
+- *(Dated amendment 2026-11, UIX-029: the optional `note` of the physical-operation
+  forms (Entrada and Merma today) is a bounded justification of **500
+  characters**. The form
   field's `max_length` renders the native `maxlength` attribute, so the
   browser stops an excess before submission, and the server rejects a crafted
   over-limit post with "La nota no puede superar los 500 caracteres
@@ -455,7 +461,7 @@ Page title: **Existencias**.
   physical-operation panels never carry it - it belongs to Configurar alone.
   After the operation the Existencias row renders `Sin control`, an empty
   balance, the actions appropriate to the new state (`Activar control`
-  offered, entry/loss/correction/count hidden) and the last movement the
+  offered, entry/loss/count hidden) and the last movement the
   frozen generation left.)*
 
 ## Configurar mínimo
@@ -593,7 +599,7 @@ detail load and the inventory presentation both consult.
 | `sale_return` | Devolución de venta | `record_sale_return` (no screen in v1, still rendered) |
 | `receipt` | Entrada física | `register_entry` (Entrada form; the sale-linked origin has no screen in v1, still rendered) |
 | `loss` | Merma | Merma form |
-| `correction` | Corrección | Corrección form |
+| `correction` | Corrección | Historical only: the operation was retired by UIX-073, the rows stay rendered |
 | `initial` | Conteo inicial | Activar control page |
 | `count_adjustment` | Ajuste por conteo | Conteo and Conteo masivo |
 
@@ -879,7 +885,7 @@ classification rather than opening a second state vocabulary.
 | Inventario pages (Existencias, Movimientos, Historial) | `inventory.view` |
 | Dashboard inventory section | `inventory.view` |
 | Sidebar badge and entry | `inventory.view` |
-| Entrada, Merma, Corrección, Conteo, Conteo masivo, Reparar saldo | `inventory.adjust` |
+| Entrada, Merma, Conteo, Conteo masivo, Reparar saldo | `inventory.adjust` |
 | Configurar mínimo, Activar control, Desactivar control | `inventory.configure` |
 | Verificar integridad | `inventory.view` (service contract) |
 | Vendor availability in the sale flow | no inventory permission (rides the sale flow) |
@@ -904,9 +910,10 @@ Interfaces never assume a role, only effective permissions.
 | Sidebar entry | **Inventario** |
 | Page titles | **Existencias**, **Movimientos**, **Conteo**, **Conteo masivo**, **Activar control**, **Historial de existencias** |
 | States | **Agotado**, **Existencia baja**, **Normal**, **Sin control** |
+| Resulting preview | **Existencia resultante: N und.** / **Estado resultante:** + semantic state pill |
 | Product chip | **Producto inactivo** |
 | Balance noun | **Existencia** (never "stock" on screen) |
-| Actions | **Entrada**, **Merma**, **Corrección**, **Conteo**, **Conteo masivo**, **Configurar**, **Activar control**, **Desactivar control**, **Verificar integridad**, **Reparar saldo** |
+| Actions | **Entrada**, **Merma**, **Conteo**, **Conteo masivo**, **Configurar**, **Activar control**, **Desactivar control**, **Verificar integridad**, **Reparar saldo** |
 | Count balance | **Existencia actual registrada: N unidades** / "Saldo al abrir esta pantalla; el conteo que registres lo reemplazará." |
 | Count result | "Conteo registrado con éxito. Nueva existencia: N (Anterior: M \| Ajuste: ±K unidades)." / "Sin ajuste." |
 | Minimum field | **Mínimo**, help: "Si la existencia es igual o menor que este valor, el producto se marca como existencia baja. Un mínimo de 0 desactiva el aviso." |
@@ -979,9 +986,9 @@ the remaining tickets.
    `trend` only format).
 7. **The screens themselves**: URLconf, views, forms, templates and fragments in
    `apps/inventory`. **Shipped so far:** Existencias (`inventory:stocks`), the
-   Configurar minimum expansion (`inventory:configure`), the Entrada, Merma
-   and Corrección expansions (`inventory:entry`, `inventory:loss`,
-   `inventory:correction`), the individual count page (`inventory:count`)
+   Configurar minimum expansion (`inventory:configure`), the Entrada and Merma
+   expansions (`inventory:entry`, `inventory:loss`; UIX-073 retired the
+   redundant Corrección endpoint), the individual count page (`inventory:count`)
    with its per-user draft contract, the Conteo masivo shelf walk
    (`inventory:batch_count`) with its Post/Redirect/Get result handoff, the
    control lifecycle (`inventory:activate` and `inventory:deactivate`), the
@@ -1016,12 +1023,15 @@ form that creates `sale_return` or a sale-linked `receipt`.
   empty states, `Último movimiento` from the ledger with no per-row query,
   `Sin control` rendering with an empty balance (not `0`), inactive chip,
   action visibility per effective permission on both row and expansion.
-- **S3 - expansion operations**: entry/loss/correction field contracts,
-  success re-render, inline domain error with no write, no-op correction,
-  preserved filters and page, the non-HTMX PRG fallback, and the deactivation
-  confirmation through the shared dialog.
+- **S3 - expansion operations**: entry/loss field contracts,
+  success re-render, inline domain error with no write, preserved filters and
+  page, the non-HTMX PRG fallback, the deactivation confirmation through the
+  shared dialog, the semantic resulting-state pill, and the UIX-073 retirement
+  of Corrección (no trigger, no route, no filter option; historical rows still
+  rendered).
 - **S4 - counting**: individual count result reported against the server's
-  balance, zero delta kept, BR-032 `conflict` meaning only, and its draft
+  balance, its live resulting-existence/state preview, zero delta kept, BR-032
+  `conflict` meaning only, and its draft
   restore/key reuse/clearing rules. Batch counting: disabled rows for
   uncontrolled products, four categories as coloured badges, a repeated
   product refused, the coloured summary counters, a successful POST answering

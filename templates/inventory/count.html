@@ -27,6 +27,12 @@
 
   The form opts out of the shell's hx-boost: this is a page-level POST and its
   400 refusal must render in place, which an HTMX swap would not do.
+
+  UIX-073 added the live preview: while the Administrator types, the page
+  shows the resulting existence and the resulting state as the same semantic
+  pill the Existencias table uses. It is presentation only; the server keeps
+  every rule and the result of the save remains the redirect's definitive
+  facts.
 {% endcomment %}
 
 {% block title %}Conteo - SnackSales{% endblock %}
@@ -38,6 +44,7 @@
        x-data="countDraft({
          storageKey: '{{ draft_key }}',
          productId: '{{ product.pk }}',
+         minimum: {{ min_level|default:0 }},
          outcome: '{{ count_result.outcome|default:'' }}',
          operationId: '{{ count_result.operation_id|default:'' }}',
          submitted: {{ count_submitted|yesno:"true,false" }}
@@ -172,6 +179,19 @@
           {% for error in form.count.errors %}
             <p class="mt-1 text-sm text-red-600">{{ error }}</p>
           {% endfor %}
+          <div x-show="value !== ''" x-cloak data-stock-projection="true"
+               class="mt-3 rounded border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+            <p>Existencia resultante:
+              <span class="font-semibold text-gray-900" x-text="projectedLabel"></span> und.
+            </p>
+            <p x-show="invalid" class="mt-1 font-medium text-red-700">
+              Saldo no válido: la existencia no puede ser negativa.
+            </p>
+            <div x-show="!invalid" class="mt-1 flex flex-wrap items-center gap-2">
+              <span class="text-blue-800">Estado resultante:</span>
+              {% include "inventory/_projected_state_badge.html" %}
+            </div>
+          </div>
         </div>
         {% for error in form.non_field_errors %}
           <p class="text-sm text-red-600">{{ error }}</p>
@@ -240,11 +260,37 @@
       return {
         storageKey: config.storageKey,
         productId: config.productId,
+        minimum: config.minimum,
         outcome: config.outcome || "",
         operationId: config.operationId || "",
         submitted: !!config.submitted,
         restored: false,
         hasDraft: false,
+        value: "",
+        get parsed() {
+          return this.value === "" ? null : Number(this.value);
+        },
+        get projected() {
+          return this.parsed === null || !Number.isInteger(this.parsed)
+            ? ""
+            : this.parsed;
+        },
+        get invalid() {
+          if (this.parsed === null || !Number.isInteger(this.parsed)) return false;
+          return this.parsed < 0;
+        },
+        formatUnits(value) {
+          return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+        },
+        get projectedLabel() {
+          return this.projected === "" ? "" : this.formatUnits(this.projected);
+        },
+        get projectedStateKey() {
+          if (this.projected === "" || this.invalid) return "";
+          if (this.projected === 0) return "out_of_stock";
+          if (this.projected > 0 && this.projected <= this.minimum) return "low";
+          return "normal";
+        },
         init: function () {
           // A definitive answer resolves the only submitted row. Clear the
           // draft only when it is the one this operation resolved: reopening
@@ -268,8 +314,11 @@
             if (!this.submitted) {
               this.operationId = draft.operationId;
               var stored = draft.quantities ? draft.quantities[this.productId] : null;
-              if (typeof stored === "number" && this.$refs.count) {
-                this.$refs.count.value = String(stored);
+              if (typeof stored === "number") {
+                this.value = String(stored);
+                if (this.$refs.count) {
+                  this.$refs.count.value = this.value;
+                }
               }
               this.restored = true;
             }
@@ -324,6 +373,7 @@
           this.operationId = "";
           this.restored = false;
           this.hasDraft = false;
+          this.value = "";
           this.writeOperationId();
           if (this.$refs.count) {
             this.$refs.count.value = "";

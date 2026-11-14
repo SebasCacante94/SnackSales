@@ -10,13 +10,14 @@ a minimum, which belongs to the ``inventory`` services (ADR 0016).
 The second is the first row expansion, ``inventory:configure`` (ticket 02): a
 GET opens one row as a pair, and a POST saves the minimum through
 ``set_minimum_level`` - collapsed with the counters refreshed on success,
-still open with the message attached to the field on a rejection. The three
-physical operations arrive with ticket 03 as their own endpoints
-(``inventory:entry``, ``inventory:loss``, ``inventory:correction``): each
-opens the same row pair with the balance at the moment of opening, calls the
-shipped service that owns the rule (``register_entry`` with its ``general``
-origin, ``register_loss``, ``register_correction``), and answers with the row
-collapsed or with the service's sentence inline. Every render goes through
+still open with the message attached to the field on a rejection. The two
+physical operations of the row arrive with ticket 03 as their own endpoints
+(``inventory:entry``, ``inventory:loss``): each opens the same row pair with
+the balance at the moment of opening, calls the shipped service that owns the
+rule (``register_entry`` with its ``general`` origin, ``register_loss``), and
+answers with the row collapsed or with the service's sentence inline. UIX-073
+retired the redundant Corrección operation from the screen; historical
+``correction`` movements remain readable in the ledger. Every render goes through
 ``_render_stocks``, so the list, the panel and the save's answer can never
 disagree about what is on screen; the filters, the search and the page ride
 the query string through all of them. An HTMX interaction is answered with the
@@ -108,7 +109,6 @@ from apps.accounts.permissions import (
 from apps.inventory.exceptions import (
     InvalidMinimumLevelError,
     InvalidStockCountError,
-    InvalidStockDeltaError,
     InvalidStockQuantityError,
     StockBalanceWouldGoNegativeError,
     StockControlAlreadyActiveError,
@@ -116,11 +116,11 @@ from apps.inventory.exceptions import (
     StockLedgerCorruptError,
 )
 from apps.inventory.forms import (
+    FILTERABLE_MOVEMENT_KINDS,
     MinimumLevelForm,
     MovementFilterForm,
     StockActivationForm,
     StockBatchCountForm,
-    StockCorrectionForm,
     StockCountForm,
     StockEntryForm,
     StockLossForm,
@@ -152,7 +152,6 @@ from apps.inventory.services import (
     deactivate_stock_control,
     is_control_active,
     register_batch_counts,
-    register_correction,
     register_count,
     register_entry,
     register_loss,
@@ -174,15 +173,16 @@ STOCK_LIST_PAGE_SIZE = 25
 MOVEMENT_LIST_PAGE_SIZE = 25
 
 #: The panel kinds a row can open. ``configure`` is ticket 02's minimum; the
-#: other three are ticket 03's physical operations. The registry below is the
+#: other two are ticket 03's physical operations. The registry below is the
 #: one place that knows what each panel is made of, so adding a later
 #: in-row operation (Activar control) means one entry instead of a new dict in
 #: every helper and a new template branch. Conteo (ticket 04) is a page, not a
-#: panel, and deliberately does not live here.
+#: panel, and deliberately does not live here. Corrección was retired from the
+#: screen by UIX-073: Entrada, Merma and Conteo already cover its physical
+#: cases, and historical ``correction`` movements stay in the ledger.
 PANEL_CONFIGURE = "configure"
 PANEL_ENTRY = "entry"
 PANEL_LOSS = "loss"
-PANEL_CORRECTION = "correction"
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,8 +201,6 @@ class StockPanel:
         row_label: The visible label of the row trigger.
         tooltip: The concise operational explanation shown on hover.
         notice_code: The code of the success sentence this panel announces.
-        zero_delta_code: The alternative code for a zero correction, whose
-            movement is real evidence and must not be called a no-op.
         initial_field: A form field initialized from the row's stored value;
             Configurar alone starts from the current minimum.
         submit_label: The visible label of the panel's submit button.
@@ -226,7 +224,6 @@ class StockPanel:
     row_label: str
     tooltip: str
     notice_code: str
-    zero_delta_code: str
     initial_field: str
     submit_label: str
     empty_note: str
@@ -255,17 +252,7 @@ def _record_loss(product: Product, form: Form, actor: User) -> StockMovement:
     )
 
 
-def _record_correction(product: Product, form: Form, actor: User) -> StockMovement:
-    """Record a signed correction through ``register_correction``."""
-    return register_correction(
-        product,
-        delta=form.cleaned_data["delta"],
-        actor=actor,
-        note=form.cleaned_data["note"],
-    )
-
-
-#: The four panels a row can open. Each is a thin presentation over a shipped
+#: The three panels a row can open. Each is a thin presentation over a shipped
 #: service; the registry never carries a rule, only the pieces a panel is made
 #: of.
 STOCK_PANELS: dict[str, StockPanel] = {
@@ -279,7 +266,6 @@ STOCK_PANELS: dict[str, StockPanel] = {
         row_label="Configurar",
         tooltip="Configurar el mínimo y el control de existencias",
         notice_code="",
-        zero_delta_code="",
         initial_field="min_level",
         submit_label="Guardar",
         empty_note="Active el control para definir un mínimo.",
@@ -296,7 +282,6 @@ STOCK_PANELS: dict[str, StockPanel] = {
         row_label="Entrada",
         tooltip="Entrada: registrar unidades que ingresan al inventario",
         notice_code="entry_registered",
-        zero_delta_code="",
         initial_field="",
         submit_label="Registrar entrada",
         empty_note="Sin control activo: actívelo primero.",
@@ -311,33 +296,16 @@ STOCK_PANELS: dict[str, StockPanel] = {
         row_label="Merma",
         tooltip="Merma: registrar salida por daño, vencimiento o pérdida",
         notice_code="loss_registered",
-        zero_delta_code="",
         initial_field="",
         submit_label="Registrar merma",
         empty_note="Sin control activo: actívelo primero.",
     ),
-    PANEL_CORRECTION: StockPanel(
-        kind=PANEL_CORRECTION,
-        url_name="inventory:correction",
-        permission=INVENTORY_ADJUST_CODENAME,
-        form_class=StockCorrectionForm,
-        field_name="delta",
-        apply=_record_correction,
-        row_label="Corrección",
-        tooltip="Corrección: ajustar el saldo por un error de registro previo",
-        notice_code="correction_registered",
-        zero_delta_code="correction_zero",
-        initial_field="",
-        submit_label="Registrar corrección",
-        empty_note="Sin control activo: actívelo primero.",
-    ),
 }
 
-#: The three panels that write a physical movement, in the row's action order.
+#: The two panels that write a physical movement, in the row's action order.
 ROW_ADJUSTMENT_PANELS: tuple[StockPanel, ...] = (
     STOCK_PANELS[PANEL_ENTRY],
     STOCK_PANELS[PANEL_LOSS],
-    STOCK_PANELS[PANEL_CORRECTION],
 )
 
 #: One-shot operation messages a save carries over its redirect-after-post.
@@ -357,12 +325,6 @@ _STOCK_NOTICES: dict[str, str] = {
     ),
     "entry_registered": ("Entrada registrada. Existencia: {balance}. Estado: {state}."),
     "loss_registered": "Merma registrada. Existencia: {balance}. Estado: {state}.",
-    "correction_registered": (
-        "Corrección registrada. Existencia: {balance}. Estado: {state}."
-    ),
-    "correction_zero": (
-        "Corrección registrada: sin diferencia. Existencia: {balance}. Estado: {state}."
-    ),
     "balance_repaired": (
         "Saldo conciliado con el libro. Existencia: {balance}. Estado: {state}."
     ),
@@ -383,8 +345,6 @@ _STOCK_FACT_NOTICES: frozenset[str] = frozenset(
         "control_activated",
         "entry_registered",
         "loss_registered",
-        "correction_registered",
-        "correction_zero",
         "balance_repaired",
     )
 )
@@ -943,11 +903,12 @@ def stocks(request: HttpRequest) -> HttpResponse:
     empty ("Todavía no hay productos registrados."), while the same emptiness
     under a filter is a filter that matched nothing and points back to the
     full list. The ``Acciones`` column holds the row actions whose operation
-    exists (Entrada, Merma, Corrección and the Conteo page link under
+    exists (Entrada and Merma plus the Conteo page link under
     ``inventory.adjust``; Configurar under ``inventory.configure``) and nothing
     else: a control is rendered only for the viewers whose permission can
     complete it, and the physical operations only on a row whose control is
-    active.
+    active. Corrección was retired by UIX-073; the movement kind remains
+    display-only for historical rows.
     """
     state = StockListState.from_request(request)
     return _render_stocks(request, state, notice=_notice_text(request))
@@ -1197,8 +1158,7 @@ def _adjustment_outcome(
     The balance is the movement's own ``balance_after`` (what this operation
     produced, not a later concurrent read), while the state is classified by
     the one ``stock_state`` predicate from the balance row's current minimum
-    and control flag. A zero correction gets its own sentence: the movement
-    was really written, so calling it a no-op would be false.
+    and control flag.
     """
     level = StockLevel.objects.get(product=product)
     state = stock_state(
@@ -1206,18 +1166,13 @@ def _adjustment_outcome(
         level.min_level,
         is_control_active=level.is_active,
     )
-    code = (
-        panel.zero_delta_code
-        if panel.zero_delta_code and movement.delta == 0
-        else panel.notice_code
-    )
-    return code, movement.balance_after, state
+    return panel.notice_code, movement.balance_after, state
 
 
 def _save_adjustment(
     request: HttpRequest, product: Product, panel: StockPanel
 ) -> HttpResponse:
-    """Apply one Entrada, Merma or Corrección and answer the results region.
+    """Apply one Entrada or Merma and answer the results region.
 
     The same two-shape contract as the minimum's save: a valid submission
     collapses the row with the service's new balance, state and last movement
@@ -1230,15 +1185,14 @@ def _save_adjustment(
     user = cast(User, request.user)
     form = panel.form_class(request.POST)
     if form.is_valid():
-        # Only the three physical operations reach this function; Configurar
-        # keeps its own save (``_save_minimum``), whose result is not a
-        # movement.
+        # Only the two remaining physical operations reach this function;
+        # Configurar keeps its own save (``_save_minimum``), whose result is
+        # not a movement.
         assert panel.apply is not None
         try:
             movement = panel.apply(product, form, user)
         except (
             InvalidStockQuantityError,
-            InvalidStockDeltaError,
             StockBalanceWouldGoNegativeError,
         ) as exc:
             form.add_error(panel.field_name, str(exc))
@@ -1329,24 +1283,6 @@ def loss(request: HttpRequest, product_id: UUID) -> HttpResponse:
     """
     return _open_adjustment(
         request, get_object_or_404(Product, pk=product_id), STOCK_PANELS[PANEL_LOSS]
-    )
-
-
-@login_required
-@require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
-@require_catalog_permission(INVENTORY_ADJUST_CODENAME)
-@require_http_methods(["GET", "HEAD", "POST"])
-def correction(request: HttpRequest, product_id: UUID) -> HttpResponse:
-    """Open or save the Corrección panel of one Product (FR-039).
-
-    The delta keeps its physical sign, and zero is a legal, stored movement:
-    confirming that the balance already matched is evidence, so the answer
-    reports it as a confirmed zero difference rather than a no-op.
-    """
-    return _open_adjustment(
-        request,
-        get_object_or_404(Product, pk=product_id),
-        STOCK_PANELS[PANEL_CORRECTION],
     )
 
 
@@ -1606,6 +1542,7 @@ def _render_count(
         "page_title": "Conteo",
         "product": product,
         "system_balance": system_balance,
+        "min_level": level.min_level if level is not None else None,
         "is_controlled": is_controlled,
         "form": form,
         "show_form": show_form,
@@ -2056,10 +1993,11 @@ def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
 # Movimientos and per-product history (ticket 08)
 # ---------------------------------------------------------------------------
 
-#: The accepted ``kind`` values in the query string: the model's closed enum,
-#: nothing invented. An unknown value degrades to "no kind filter", so a
-#: crafted link never 400s and the screen never invents a ninth kind.
-_MOVEMENT_KIND_VALUES: frozenset[str] = frozenset(StockMovement.Kind.values)
+#: The accepted ``kind`` values in the query string: the kinds the selector
+#: still offers. Corrección was retired by UIX-073, so a legacy
+#: ``?kind=correction`` degrades to the unfiltered list instead of failing;
+#: historical correction rows stay visible under "Todos".
+_MOVEMENT_KIND_VALUES: frozenset[str] = frozenset(FILTERABLE_MOVEMENT_KINDS)
 
 
 def _movement_default_range() -> tuple[dt.date, dt.date]:
@@ -2318,6 +2256,12 @@ def _movement_state_and_form(
         request, include_product_search=include_product_search
     )
     data = request.GET.copy()
+    # A bookmarked filter for the retired Corrección operation is not an
+    # invalid choice the user has to fix: it is a filter the screen no longer
+    # offers. Drop it before binding so the list answers with its neutral
+    # state, while the ledger still renders every historical correction row.
+    if data.get("kind") == StockMovement.Kind.CORRECTION:
+        data.pop("kind")
     if not state.dates_in_url:
         assert state.date_from is not None, "default range always has a lower bound"
         assert state.date_to is not None, "default range always has an upper bound"
@@ -2332,16 +2276,18 @@ def _movement_state_and_form(
 @require_catalog_permission(INVENTORY_STOCKS_PERMISSION)
 @require_http_methods(["GET", "HEAD"])
 def movements(request: HttpRequest) -> HttpResponse:
-    """The read-only movement ledger: every kind, filterable and paged.
+    """The read-only movement ledger: every stored kind, filterable and paged.
 
-    The eight real kinds render their model labels, including both return
-    kinds even though no screen creates them in v1. There are no totals and
-    no counters: the ledger is a list of facts, not a second balance. The
-    default window is the current month; the bare URL and the two empty date
-    keys mean what they mean on the audit screen. An unrecognized ``kind`` is
-    dropped from the query and the invalid option renders the form's own
-    complaint beside the select, so a crafted link is told what is wrong
-    instead of silently pretending it named a kind.
+    The stored kinds render their model labels, including both return kinds
+    even though no screen creates them in v1, and historical ``correction``
+    rows even though UIX-073 retired that operation from the screen. The kind
+    selector offers every other kind. There are no totals and no counters: the
+    ledger is a list of facts, not a second balance. The default window is the
+    current month; the bare URL and the two empty date keys mean what they
+    mean on the audit screen. An unrecognized ``kind`` is dropped from the
+    query and the invalid option renders the form's own complaint beside the
+    select, so a crafted link is told what is wrong instead of silently
+    pretending it named a kind.
     """
     state, form = _movement_state_and_form(request)
     paginator: Paginator[StockMovement] = Paginator(

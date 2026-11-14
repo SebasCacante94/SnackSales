@@ -1,0 +1,22 @@
+{% comment %}
+  The live stock-state pill of a row-expansion preview. The surrounding Alpine
+  component computes ``projectedStateKey`` from the value being typed and the
+  balance row it was opened with; the four possible pills are rendered once
+  with the same partial and palette as the Estado column, and only the one
+  matching the projection is shown.
+
+  This is presentation only: the server remains the authority for every write
+  and domain rule.
+{% endcomment %}
+<span x-show="projectedStateKey === 'out_of_stock'" x-cloak data-projected-state="out_of_stock">
+  {% include "inventory/_stock_state_badge.html" with state="out_of_stock" label="Agotado" %}
+</span>
+<span x-show="projectedStateKey === 'low'" x-cloak data-projected-state="low">
+  {% include "inventory/_stock_state_badge.html" with state="low" label="Existencia baja" %}
+</span>
+<span x-show="projectedStateKey === 'normal'" x-cloak data-projected-state="normal">
+  {% include "inventory/_stock_state_badge.html" with state="normal" label="Normal" %}
+</span>
+<span x-show="projectedStateKey === 'uncontrolled'" x-cloak data-projected-state="uncontrolled">
+  {% include "inventory/_stock_state_badge.html" with state="uncontrolled" label="Sin control" %}
+</span>

@@ -303,6 +303,24 @@ class TestOpeningTheCountPage:
         assert "expected" not in body
         assert "esperad" not in body
 
+    def test_the_form_should_preview_the_resulting_existence_and_state(self) -> None:
+        """UIX-073: the typed count previews its balance and semantic state."""
+        administrator, product = _controlled_product(quantity=12, min_level=5)
+
+        body = page_body(_open_page(administrator, product))
+
+        assert "minimum: 5" in body
+        assert 'x-model="value"' in body
+        assert "Existencia resultante" in body
+        assert 'x-text="projectedLabel"' in body
+        assert "Estado resultante" in body
+        for state in ("out_of_stock", "low", "normal", "uncontrolled"):
+            assert f'data-projected-state="{state}"' in body
+        assert "bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800" in body
+        assert "bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800" in body
+        assert "bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800" in body
+        assert "bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700" in body
+
     def test_the_form_should_post_to_the_page_with_its_list_state(self) -> None:
         administrator, product = _controlled_product()
 

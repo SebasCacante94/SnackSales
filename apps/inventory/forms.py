@@ -8,9 +8,9 @@ physical truth the counting service registers, and a form's job ends at "this
 is not a whole number" or "this note is longer than the operational ceiling".
 That is why no field declares a ``min_value`` or a finite range: ``> 0``,
 ``>= 0`` and the available balance are business rules owned by
-``register_entry``, ``register_loss``, ``register_correction``,
-``register_count``, ``set_minimum_level`` and ``activate_stock_control``, and
-the screen must show their sentence rather than a generic shape complaint.
+``register_entry``, ``register_loss``, ``register_count``,
+``set_minimum_level`` and ``activate_stock_control``, and the screen must
+show their sentence rather than a generic shape complaint.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ NOTE_MAX_LENGTH = 500
 
 
 def _note_field(*, placeholder: str) -> forms.CharField:
-    """Build the optional note shared by the three physical-operation panels.
+    """Build the optional note shared by the two physical-operation panels.
 
     ``max_length`` does double duty: Django renders the HTML ``maxlength``
     attribute from it (the browser stops the excess before it is typed) and
@@ -219,6 +219,7 @@ class StockCountForm(forms.Form):
                 "class": _FIELD_CLASS,
                 "inputmode": "numeric",
                 "x-ref": "count",
+                "x-model": "value",
                 "x-on:input.debounce.300ms": "persist()",
             }
         ),
@@ -228,33 +229,25 @@ class StockCountForm(forms.Form):
     )
 
 
-class StockCorrectionForm(forms.Form):
-    """A Corrección: a signed physical difference, including zero.
+#: The movement kinds the selector offers, minus the retired Corrección
+#: operation (UIX-073). Historical ``correction`` rows stay readable in the
+#: ledger and keep their model label; only the filter option is gone.
+FILTERABLE_MOVEMENT_KINDS: tuple[str, ...] = tuple(
+    value
+    for value, _label in StockMovement.Kind.choices
+    if value != StockMovement.Kind.CORRECTION
+)
 
-    ``delta`` carries the physical direction - positive means merchandise
-    entered, negative means it left - and zero is legal because confirming
-    that the balance already matched is evidence (FR-039). Wholeness is the
-    field's shape; the sign convention and the zero-kept-as-evidence rule
-    belong to ``register_correction``.
-    """
-
-    delta = forms.IntegerField(
-        label="Diferencia",
-        help_text=(
-            "Positivo para entrada, negativo para salida. Un valor de 0 "
-            "registra que el saldo se verificó."
-        ),
-        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
-    )
-    note = _note_field(placeholder="Qué se encontró")
-
-
-#: The movement kinds the filter may name, plus the neutral "all" option. The
-#: eight values come from the model's closed vocabulary, so the screen can
-#: never invent a ninth kind such as a cancellation.
+#: The selector's options: the filterable kinds plus the neutral "all" value.
+#: The labels come from the model's closed vocabulary, so the screen can never
+#: invent a ninth kind such as a cancellation.
 MOVEMENT_KIND_CHOICES: list[tuple[str, str]] = [
     ("", "Todos"),
-    *StockMovement.Kind.choices,
+    *[
+        (value, label)
+        for value, label in StockMovement.Kind.choices
+        if value != StockMovement.Kind.CORRECTION
+    ],
 ]
 
 

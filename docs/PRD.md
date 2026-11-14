@@ -293,14 +293,14 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Precondiciones:** El producto existe en el catálogo.
 - **Flujo principal:**
   1. El Administrador abre **Existencias** y consulta el saldo, el mínimo, el estado y el último movimiento de cada producto.
-  2. Activa el control con un conteo físico inicial, o registra una entrada, una merma, una corrección o un conteo sobre un producto con control activo.
+  2. Activa el control con un conteo físico inicial, o registra una entrada, una merma o un conteo sobre un producto con control activo. *(Precisión datada 2026-11-13, UIX-073: la acción Corrección se retiró de la pantalla por redundante frente a Entrada, Merma y Conteo; el tipo de movimiento y sus registros históricos se conservan en el libro y siguen siendo legibles.)*
   3. Define o modifica el mínimo de existencias de un producto con control activo.
   4. Consulta el historial de movimientos del producto, de solo lectura.
 - **Flujos alternativos:**
   2a. Cuenta varios productos en un recorrido por lote: cada producto se procesa de forma independiente y el resultado se informa por fila.
   3a. Desactiva el control de un producto: el saldo y el historial se conservan; el mínimo se mantiene para una reactivación posterior.
   4a. Ejecuta una comprobación de integridad; si el saldo diverge y la cadena es coherente, puede repararlo mediante una acción explícita y auditada.
-- **Errores:** Un producto sin control activo no admite mínimo, conteo, entrada, merma, corrección ni verificación de integridad. Una cantidad inválida o un permiso insuficiente rechazan la operación sin escribir movimientos ni auditoría. El intento de reparar una cadena corrupta se informa como incidente y no se ejecuta.
+- **Errores:** Un producto sin control activo no admite mínimo, conteo, entrada, merma ni verificación de integridad. Una cantidad inválida o un permiso insuficiente rechazan la operación sin escribir movimientos ni auditoría. El intento de reparar una cadena corrupta se informa como incidente y no se ejecuta.
 - **Postcondiciones:** Cada operación aceptada queda registrada como movimiento inmutable con su auditoría asociada, y el saldo coincide con la suma del libro.
 
 ---
@@ -499,7 +499,7 @@ Administrador crea producto (nombre, descripción opcional, foto opcional) → p
 Administrador crea una lista → define precios por producto dentro de ella → asigna la lista a los clientes correspondientes → puede marcar una lista como predeterminada (fallback). La predeterminada es intocable (no se desactiva ni elimina) y una lista con clientes asignados tampoco puede desactivarse; a lo sumo existen 5 listas activas. Una lista sin clientes y no predeterminada puede desactivarse, preservando su historial, y reactivarse después si hay cupo disponible.
 
 ### Gestión de existencias *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*
-Administrador abre Existencias → consulta saldo, mínimo, estado y último movimiento por producto → activa el control con un conteo inicial o registra entrada, merma, corrección o conteo → define el mínimo de un producto con control activo → consulta el historial de movimientos de solo lectura. Los productos sin control se muestran como «Sin control» y nunca como agotados. La disponibilidad que ve el Vendedor en el flujo de venta es informativa y no reserva unidades.
+Administrador abre Existencias → consulta saldo, mínimo, estado y último movimiento por producto → activa el control con un conteo inicial o registra entrada, merma o conteo → define el mínimo de un producto con control activo → consulta el historial de movimientos de solo lectura. *(Precisión datada 2026-11-13, UIX-073: la acción Corrección se retiró de la pantalla; sus movimientos históricos siguen visibles en el libro.)* Los productos sin control se muestran como «Sin control» y nunca como agotados. La disponibilidad que ve el Vendedor en el flujo de venta es informativa y no reserva unidades.
 
 ### Registro de venta
 Vendedor selecciona cliente → sistema resuelve productos disponibles con precios (lista del cliente, con fallback a predeterminada) → vendedor agrega productos y cantidades → sistema calcula total → vendedor confirma → sistema registra venta y genera comprobante. Si la respuesta de la confirmación se pierde, el sistema conserva un intento operativo para determinar si la venta se registró, incluso después de cerrar sesión, y no permite iniciar otra venta mientras el resultado siga siendo incierto. Una copia local de recuperación puede restaurar el carrito cuando la sesión se pierde, pero el servidor sigue siendo la autoridad y revalida todo al confirmar.

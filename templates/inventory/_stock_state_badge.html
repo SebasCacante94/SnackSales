@@ -1,0 +1,18 @@
+{% comment %}
+  One stock-state pill, shared by the Estado column and the live projection
+  of the row expansions. The caller supplies the state key and the Spanish
+  label from the domain vocabulary, so this partial never classifies a
+  quantity nor re-translates a state.
+
+  The palette is the screen's established semantic one: Normal green,
+  Existencia baja amber, Agotado red, Sin control neutral gray.
+{% endcomment %}
+{% if state == "out_of_stock" %}
+  <span data-stock-state="{{ state }}" class="inline-flex max-w-full rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">{{ label }}</span>
+{% elif state == "low" %}
+  <span data-stock-state="{{ state }}" class="inline-flex max-w-full rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">{{ label }}</span>
+{% elif state == "normal" %}
+  <span data-stock-state="{{ state }}" class="inline-flex max-w-full rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{{ label }}</span>
+{% else %}
+  <span data-stock-state="{{ state }}" class="inline-flex max-w-full rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{{ label }}</span>
+{% endif %}

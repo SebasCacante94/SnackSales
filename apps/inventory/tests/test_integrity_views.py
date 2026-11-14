@@ -264,7 +264,7 @@ class TestIntegrityTrigger:
     def test_the_physical_operation_panels_should_offer_no_verification(self) -> None:
         administrator, product = _controlled_product()
 
-        for url_name in ("inventory:entry", "inventory:loss", "inventory:correction"):
+        for url_name in ("inventory:entry", "inventory:loss"):
             response = _login(administrator).get(
                 reverse(url_name, args=[product.pk]),
                 follow=True,

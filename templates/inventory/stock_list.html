@@ -20,8 +20,9 @@
   The Configurar expansion (ticket 02) - which also carries the control
   lifecycle's deactivation behind the shared dialog (ticket 06) and the
   per-product integrity diagnosis with its audited repair (ticket 07) - reuses
-  that very region, as do the Entrada, Merma and Corrección expansions
-  (ticket 03). The results region lives in its own partial: every row trigger
+  that very region, as do the Entrada and Merma expansions (ticket 03;
+  UIX-073 retired the redundant Corrección action). The results region lives
+  in its own partial: every row trigger
   and panel form names #stock-results, and an HTMX request to an expansion
   endpoint answers with the bare partial while a plain browser request gets it
   inside this page. Either way one answer carries the row pair, the recomputed

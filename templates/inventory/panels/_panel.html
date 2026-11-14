@@ -32,15 +32,16 @@
       {% if panel_config.kind != "configure" %}
         <div x-show="value !== ''" x-cloak data-stock-projection="true"
              class="rounded border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
-          <p>Existencia proyectada:
-            <span class="font-semibold" x-text="projected"></span>
+          <p>Existencia resultante:
+            <span class="font-semibold text-gray-900" x-text="projectedLabel"></span> und.
           </p>
           <p x-show="invalid" class="mt-1 font-medium text-red-700">
             Saldo no válido: la existencia no puede ser negativa.
           </p>
-          <p x-show="!invalid" class="mt-1 text-blue-800">
-            Estado proyectado: <span data-stock-state="projected" x-text="projectedState"></span>
-          </p>
+          <div x-show="!invalid" class="mt-1 flex flex-wrap items-center gap-2">
+            <span class="text-blue-800">Estado resultante:</span>
+            {% include "inventory/_projected_state_badge.html" %}
+          </div>
         </div>
       {% endif %}
       {% for error in open_form.non_field_errors %}
@@ -96,10 +97,17 @@
           if ((mode === "entry" || mode === "loss") && this.parsed <= 0) return true;
           return this.projected < 0;
         },
-        get projectedState() {
-          if (this.projected === 0) return "Agotado";
-          if (this.projected > 0 && this.projected <= minimum) return "Existencia baja";
-          return "Normal";
+        formatUnits(value) {
+          return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+        },
+        get projectedLabel() {
+          return this.projected === "" ? "" : this.formatUnits(this.projected);
+        },
+        get projectedStateKey() {
+          if (this.projected === "" || this.invalid) return "";
+          if (this.projected === 0) return "out_of_stock";
+          if (this.projected > 0 && this.projected <= minimum) return "low";
+          return "normal";
         }
       };
     }
