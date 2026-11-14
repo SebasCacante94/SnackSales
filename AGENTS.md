@@ -1423,12 +1423,22 @@ floor, and nothing more.
   and `workspace.html` includes the component after the greeting with
   `auto_dismiss_ms=4000`: every message gets a close button, success messages
   fade and pause on hover/focus, and errors/warnings stay. The receipt is the
-  other screen that opts into the same block (UIX-069); every other screen keeps
-  the historical top message block. The messages use
+  other screen that opts into the same block (UIX-069), and the Administrator
+  sale detail is the third (UIX-072): its post-modification success banner is
+  transient in exactly the same way. Every other screen keeps the historical
+  top message block. The messages use
   `role="status"`/`role="alert"`. The no-client step renders the Local Cart
   Recovery panel only when `cart_recovery and not cart_recovery_clear`; the
   clear flag still ships so the shell purges `localStorage`, but a discarded
   draft is never offered back.
+- **The sales module's action links share one interactive palette (UIX-072).**
+  The Administrator list's "Ver", the sale detail's `← Volver a Ventas` and the
+  clickable receipt number use `text-blue-600`, darken to `text-blue-800` and
+  underline on hover. The receipt number in "Información de la venta" is a real
+  link to the standalone receipt (new tab, `hx-boost="false"`), not plain text;
+  do not drop it in a detail redesign. The Administrator detail sets
+  `messages_auto_dismiss_ms` so a successful modification is acknowledged by
+  the shared transient banner rather than the historical static block.
 - **The confirmation closes the flow on a full page (UIX-069).** Confirming a
   Sale is a terminal transition, not an in-page fragment: the dialog's native
   form (`status_modal.html`, driven by the trigger in `cart_bar.html`) and the

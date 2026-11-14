@@ -289,10 +289,16 @@ RECOVERED_SALE_MESSAGE = "Tu última venta ya quedó registrada. Este es su comp
 #: longer describe what the Vendor is looking at.
 SALE_REGISTERED_MESSAGE = "Venta registrada correctamente."
 
-#: How long the receipt's success banner stays before it fades out (UIX-069).
-#: The receipt is a terminal confirmation screen, so the acknowledgement is
-#: soft: it is closable immediately, success fades, and errors/warnings stay.
-RECEIPT_MESSAGE_AUTO_DISMISS_MS = 4000
+#: What the Administrator is told after a real modification lands (UIX-072).
+#: It is queued by the modify POST and consumed by the sale detail in the very
+#: next response, so it never describes a later screen.
+SALE_MODIFIED_MESSAGE = "La venta fue modificada."
+
+#: How long a screen's success banner stays before it fades out (UIX-069 /
+#: UIX-072). Screens that own a transient acknowledgement - the receipt and the
+#: Administrator's sale detail - set this in their context: success fades,
+#: errors and warnings stay, and every message is closable immediately.
+SCREEN_MESSAGE_AUTO_DISMISS_MS = 4000
 
 #: What the Vendor is told when a confirmation arrives with nothing to
 #: confirm and no registered Sale to recover. Absorbing that into a silent
@@ -2699,9 +2705,10 @@ class VendorSaleCreatedView(View):
             "sale": sale,
             "transitions": _sale_transitions(sale),
             # UIX-069: the receipt consumes the confirmation's success message
-            # and lets it fade. No other screen sets this, so their historical
-            # static message block is unchanged.
-            "messages_auto_dismiss_ms": RECEIPT_MESSAGE_AUTO_DISMISS_MS,
+            # and lets it fade. UIX-072 extends the same transient lifecycle to
+            # the Administrator's sale detail; every other screen keeps the
+            # historical static message block.
+            "messages_auto_dismiss_ms": SCREEN_MESSAGE_AUTO_DISMISS_MS,
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Venta registrada"))
         return render(request, "sales/created.html", ctx)
@@ -4000,7 +4007,7 @@ class VendorModifySaleView(View):
         reapplying = bool(request.POST.get(REAPPLY_CONFLICT_FIELD))
         if reapplying or modified.version != version_before:
             _clear_modification_conflict(request, sale_id=modified.pk)
-        messages.success(request, "La venta fue modificada.")
+        messages.success(request, SALE_MODIFIED_MESSAGE)
         return redirect(_sale_detail_url(request, modified))
 
     def _render_invalid(
@@ -4514,6 +4521,11 @@ class AdminSaleDetailView(View):
         effective = get_effective_permissions(user)
         ctx = {
             "sale": sale,
+            # UIX-072: the modification POST redirects here with its success
+            # message. This screen owns a transient acknowledgement, so the
+            # shared message component gains its close control and the
+            # four-second fade; errors and warnings still wait to be dismissed.
+            "messages_auto_dismiss_ms": SCREEN_MESSAGE_AUTO_DISMISS_MS,
             "can_update": sale_action_decision(
                 user, sale, "update", effective=effective
             )

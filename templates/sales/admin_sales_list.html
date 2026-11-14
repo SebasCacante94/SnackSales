@@ -149,7 +149,7 @@
             </td>
             <td class="px-4 py-3 text-sm text-gray-900 text-right">{{ sale.total|money }}</td>
             <td class="px-4 py-3 text-sm text-center">
-              <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="text-blue-600 hover:underline">Ver</a>
+              <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver</a>
             </td>
           </tr>
           {% empty %}
