@@ -56,6 +56,11 @@ from apps.inventory.services import CountResult, StockState, stock_state
 from apps.products.models import Product
 from apps.sales.access import can_view_sale
 
+#: The sidebar entry the inventory alert badge belongs to. Declared here -
+#: not in every caller - because the shell, the template tag and the Out-of-Band
+#: refresh of the badge must all name the same navigation item.
+INVENTORY_NAV_URL_NAME = "inventory:stocks"
+
 
 def format_units(value: int | None) -> str:
     """Render a whole-unit quantity as ``1.250``, or ``—`` when absent.

@@ -7,7 +7,8 @@
             aria-controls="stock-detail-{{ row.product.pk }}"
             title="{{ tooltip }}"
             x-on:click="open = false; document.getElementById('stock-detail-{{ row.product.pk }}')?.remove()"
-            class="inline-flex items-center rounded bg-blue-50 px-1 text-sm font-semibold text-blue-800">
+            data-active-action="true"
+            class="inline-flex items-center rounded-md bg-blue-100 px-2.5 py-1 text-sm font-semibold text-blue-800 ring-1 ring-inset ring-blue-300">
       {{ label }}
     </button>
     <a x-cloak
@@ -20,7 +21,7 @@
        aria-expanded="false"
        aria-controls="stock-detail-{{ row.product.pk }}"
        title="{{ tooltip }}"
-       class="inline-flex items-center rounded px-1 text-sm font-medium text-blue-600 hover:text-blue-800">
+       class="inline-flex items-center rounded-md px-2.5 py-1 text-sm font-medium text-blue-600 hover:text-blue-800">
       {{ label }}
     </a>
   </span>
@@ -33,7 +34,7 @@
      aria-expanded="false"
      aria-controls="stock-detail-{{ row.product.pk }}"
      title="{{ tooltip }}"
-     class="mr-3 inline-flex items-center rounded px-1 text-sm font-medium text-blue-600 hover:text-blue-800">
+     class="mr-3 inline-flex items-center rounded-md px-2.5 py-1 text-sm font-medium text-blue-600 hover:text-blue-800">
     {{ label }}
   </a>
 {% endif %}

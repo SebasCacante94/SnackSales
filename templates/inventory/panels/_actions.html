@@ -4,9 +4,13 @@
   (unlike the panel's own fragment endpoints, which answer with the bare
   region and therefore carry hx-select="unset").
 {% endcomment %}
+{# The guard is the form's own contract: every inline panel disables its     #}
+{# submit while the typed value is missing or violates its rule (BUG-074,    #}
+{# BUG-081). Configurar carries its own ``minimumLevel`` component.          #}
 <div class="flex gap-2">
   <button type="submit"
-          class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+          :disabled="blocked"
+          class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
     {{ submit_label }}
   </button>
   <a href="{{ search_url }}{{ list_query }}"

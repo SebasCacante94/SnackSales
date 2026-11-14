@@ -306,3 +306,14 @@
     {% endif %}
   </script>
 {% endif %}
+{% comment %}
+  Badge refresh (BUG-074). A save answers with its row collapsed and the
+  counters re-read, but the shell does not re-render its sidebar in an HTMX
+  interaction. When the view marks the reply as a successful write, the badge
+  travels with the same payload as an Out-of-Band swap: the number follows the
+  movement instead of waiting for the next full page load. A GET that merely
+  opens a panel pays no count and renders nothing here.
+{% endcomment %}
+{% if sidebar_alert_oob %}
+  {% include "components/inventory_alert_badge.html" with badge=sidebar_alert oob=True %}
+{% endif %}

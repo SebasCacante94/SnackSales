@@ -304,22 +304,54 @@ class TestOpeningTheCountPage:
         assert "esperad" not in body
 
     def test_the_form_should_preview_the_resulting_existence_and_state(self) -> None:
-        """UIX-073: the typed count previews its balance and semantic state."""
+        """UIX-073 / UIX-075: the typed count previews its balance and state."""
         administrator, product = _controlled_product(quantity=12, min_level=5)
 
         body = page_body(_open_page(administrator, product))
 
         assert "minimum: 5" in body
         assert 'x-model="value"' in body
-        assert "Existencia resultante" in body
+        assert "Cantidad física contada" in body
+        assert "Reemplaza la existencia registrada." in body
+        assert 'id="cantidad-feedback"' in body
+        assert "Existencia:" in body
+        assert 'aria-hidden="true">→</span>' in body
         assert 'x-text="projectedLabel"' in body
-        assert "Estado resultante" in body
+        assert "sm:flex-row" not in body
+        assert "flex flex-wrap items-center gap-5 sm:gap-12" in body
+        assert (
+            "inline-flex flex-wrap items-center gap-2 rounded-md border "
+            "border-gray-200 bg-white px-3 py-1.5 text-sm shadow-sm" in body
+        )
+        assert "mt-1 text-xs text-gray-500" in body
+        assert "Estado resultante" not in body
         for state in ("out_of_stock", "low", "normal", "uncontrolled"):
             assert f'data-projected-state="{state}"' in body
         assert "bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800" in body
         assert "bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800" in body
         assert "bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800" in body
         assert "bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700" in body
+
+    def test_the_count_input_should_use_the_shared_invalid_palette(self) -> None:
+        """UIX-075: the count input mirrors the movement forms' states."""
+        administrator, product = _controlled_product(quantity=12)
+
+        body = page_body(_open_page(administrator, product))
+
+        assert 'min="0"' in body
+        assert ':aria-invalid="invalid"' in body
+        assert "invalid:border-red-500" in body
+        assert "invalid:bg-red-50/40" in body
+        assert "focus:outline-none focus:ring-2" in body
+        assert "focus:border-blue-500" in body
+        assert "focus:ring-blue-500/20" in body
+        assert "invalid:focus:border-red-500" in body
+        assert "invalid:focus:ring-red-500/25" in body
+        assert 'aria-describedby="cantidad-feedback"' in body
+        count_input = body.split('name="count"', 1)[1].split(">", 1)[0]
+        assert "required" not in count_input, (
+            "the untouched empty field must stay neutral, not natively invalid"
+        )
 
     def test_the_form_should_post_to_the_page_with_its_list_state(self) -> None:
         administrator, product = _controlled_product()
@@ -344,6 +376,20 @@ class TestOpeningTheCountPage:
         )
         assert "csrfmiddlewaretoken" in body
         assert "Guardar conteo" in body
+
+    def test_the_submit_should_be_disabled_until_the_count_is_valid(self) -> None:
+        """BUG-074: an empty, fractional or negative count cannot be submitted."""
+        administrator, product = _controlled_product(quantity=12)
+
+        body = page_body(_open_page(administrator, product))
+
+        assert ':disabled="blocked"' in body
+        assert "disabled:cursor-not-allowed" in body
+        assert "disabled:opacity-50" in body
+        assert "Debe ser un número entero mayor o igual a cero." in body
+        assert "x-on:keydown" in body
+        assert "preventDefault" in body
+        assert "if (blocked)" in body
 
     def test_the_page_should_extend_the_application_shell(self) -> None:
         administrator, product = _controlled_product()
@@ -420,6 +466,20 @@ class TestSavingTheCount:
         assert audit.user_id == administrator.pk
         assert audit.old_value == "12"
         assert audit.new_value == "10"
+
+    def test_a_count_that_creates_an_alert_should_refresh_the_sidebar_badge(
+        self,
+    ) -> None:
+        """BUG-074: the count's full-page redirect rebuilds the sidebar badge."""
+        administrator, product = _controlled_product(quantity=12, min_level=5)
+
+        response, page = _submit_and_follow(administrator, product, {"count": "3"})
+        markup = page.content.decode()
+
+        assert response.status_code == 302
+        assert 'id="sidebar-inventory-badge"' in markup
+        assert 'data-inventory-alert-count="1"' in markup
+        assert "1 producto requiere atención" in markup
 
     def test_a_zero_difference_should_be_reported_as_such_and_kept(self) -> None:
         administrator, product = _controlled_product(quantity=40)
@@ -504,7 +564,7 @@ class TestSavingTheCount:
 
         assert response.status_code == 400
         assert COUNT_ERROR in body
-        assert FIELD_ERROR in body
+        assert 'data-field-error="true"' in body
         assert 'name="count"' in body, "the form stays open to fix the value"
         assert StockLevel.objects.get(product=product).quantity == 12
         assert len(_movements(product)) == 1, "only the activation movement"
@@ -516,7 +576,7 @@ class TestSavingTheCount:
         body = page_body(response.content.decode())
 
         assert response.status_code == 400
-        assert FIELD_ERROR in body
+        assert 'data-field-error="true"' in body
         assert COUNT_ERROR not in body, "the field shape refused it before the domain"
         assert StockLevel.objects.get(product=product).quantity == 12
         assert len(_movements(product)) == 1
@@ -832,7 +892,10 @@ class TestCountDraftContract:
         # connection error or a lost response still leaves it (and its key)
         # available for the retry that the service answers idempotently. The
         # clearing side of the rule is pinned by the applied-result test.
-        assert 'x-on:submit="persist()"' in body
+        assert (
+            'x-on:submit="if (blocked) { $event.preventDefault(); } '
+            'else { persist(); }"' in body
+        )
         assert 'x-on:input.debounce.300ms="persist()"' in body
 
 

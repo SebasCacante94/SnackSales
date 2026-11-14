@@ -42,6 +42,7 @@ from apps.inventory.tests.stock_list_support import (
     _html,
     _last_movement,
     _movements,
+    _oob_badge,
     _row_for,
     _sum_of_deltas,
 )
@@ -52,9 +53,6 @@ pytestmark = pytest.mark.django_db
 
 VIEW = "inventory.view"
 ADJUST = "inventory.adjust"
-
-#: The house style for a form error rendered next to its field.
-FIELD_ERROR = 'class="mt-1 text-sm text-red-600"'
 
 #: The current-page marker of the paginator, used to prove a save keeps its page.
 _CURRENT_PAGE_RE = re.compile(r'<span aria-current="page"[^>]*>\s*(\d+)\s*</span>')
@@ -208,8 +206,8 @@ class TestOpeningAnAdjustmentPanel:
     @pytest.mark.parametrize(
         ("operation", "field", "button", "help_text"),
         [
-            ("entry", "quantity", "Registrar entrada", "Unidades que ingresan"),
-            ("loss", "quantity", "Registrar merma", "Unidades que salen"),
+            ("entry", "quantity", "Registrar entrada", "Se suman a la existencia"),
+            ("loss", "quantity", "Registrar merma", "Se descuentan de la existencia"),
         ],
     )
     def test_each_operation_should_open_its_panel_with_the_opening_balance(
@@ -246,9 +244,40 @@ class TestOpeningAnAdjustmentPanel:
         active_action = actions.split("<button", 1)[1].split("</button>", 1)[0]
         assert 'x-show="open"' in active_action
         assert 'data-inline-toggle="close"' in active_action
+        assert 'data-active-action="true"' in active_action
+        assert "bg-blue-100" in active_action
+        assert "text-blue-800" in active_action
+        assert "font-semibold" in active_action
+        assert "ring-1 ring-inset ring-blue-300" in active_action
+        assert "rounded-md" in active_action
+        assert "px-2.5 py-1" in active_action
+        inactive_action = actions.split("<a ", 1)[1].split("</a>", 1)[0]
+        assert "rounded-md" in inactive_action
+        assert "px-2.5 py-1" in inactive_action
+        assert "bg-blue-100" not in inactive_action
         assert 'hx-target="#stock-results"' not in active_action
         assert 'x-data="{ open: true }"' in actions
         assert 'x-show="!open"' in actions
+
+    def test_switching_actions_should_move_the_active_mark_and_keep_help_gray(
+        self,
+    ) -> None:
+        """BUG-076: Merma -> Entrada keeps the gray help and one active pill."""
+        administrator, product = _controlled_product(quantity=75)
+
+        loss = _open_panel(administrator, product, "loss")
+        entry = _open_panel(administrator, product, "entry")
+        actions = _cells(_row_for(entry, product.name))[5]
+
+        assert "Se descuentan de la existencia actual." in loss
+        assert "Se suman a la existencia actual." in entry
+        assert "mt-1 text-xs text-gray-500" in entry, (
+            "the swapped panel keeps its static gray help class"
+        )
+        assert actions.count('data-active-action="true"') == 1
+        active_action = actions.split("<button", 1)[1].split("</button>", 1)[0]
+        assert "Entrada" in active_action
+        assert "Merma" not in active_action
 
     def test_adjustment_panel_should_preview_projected_balance(self) -> None:
         administrator, product = _controlled_product(quantity=12, min_level=5)
@@ -257,12 +286,111 @@ class TestOpeningAnAdjustmentPanel:
 
         assert 'x-data="stockProjection' in detail
         assert 'x-model="value"' in detail
-        assert "Existencia resultante" in detail
+        assert "Cantidad a descontar" in detail
+        assert "(máx." not in detail, "the balance is not repeated in the label"
+        assert 'id="cantidad-feedback"' in detail
+        assert "Se descuentan de la existencia actual." in detail
+        assert "Existencia:" in detail
+        assert 'aria-hidden="true">→</span>' in detail
         assert 'x-text="projectedLabel"' in detail
-        assert "Estado resultante" in detail
-        assert "Saldo no válido" in detail
+        assert "und." in detail
+        assert "Estado resultante" not in detail, "the badge sits beside the projection"
+        assert "flex flex-wrap items-center gap-5 sm:gap-12" in detail
+        assert "sm:w-80" not in detail, "no wide column pushes the projection away"
+        assert (
+            "inline-flex flex-wrap items-center gap-2 rounded-md border "
+            "border-gray-200 bg-white px-3 py-1.5 text-sm shadow-sm" in detail
+        )
+        assert "invisible" in detail, "the preview line reserves its space"
+        assert "x-on:keydown" in detail
         for state in ("out_of_stock", "low", "normal", "uncontrolled"):
             assert f'data-projected-state="{state}"' in detail
+
+    def test_loss_submit_should_be_disabled_until_the_quantity_is_valid(self) -> None:
+        """UIX-075: an over-balance loss can never be submitted from the form."""
+        administrator, product = _controlled_product(quantity=26, min_level=12)
+
+        detail = _detail_for(_open_panel(administrator, product, "loss"), product)
+
+        assert ':disabled="blocked"' in detail
+        assert "disabled:cursor-not-allowed" in detail
+        assert "disabled:opacity-50" in detail
+        assert "x-on:submit" in detail
+        assert "Cantidad a descontar" in detail
+        assert "(máx." not in detail, "the balance is not repeated in the label"
+        assert 'max="26"' in detail
+        assert "No puede superar la existencia actual" in detail
+
+    def test_entry_submit_should_be_guarded_without_an_upper_bound(self) -> None:
+        administrator, product = _controlled_product(quantity=26)
+
+        detail = _detail_for(_open_panel(administrator, product, "entry"), product)
+
+        assert ':disabled="blocked"' in detail
+        assert "Cantidad a ingresar" in detail
+        assert "(mín." not in detail, "the lower bound is not repeated in the label"
+        assert 'min="1"' in detail
+        assert 'max="' not in detail
+
+    @pytest.mark.parametrize("operation", OPERATIONS)
+    def test_quantity_input_should_reject_fractional_and_signed_keys(
+        self, operation: str
+    ) -> None:
+        administrator, product = _controlled_product(quantity=26)
+
+        detail = _detail_for(_open_panel(administrator, product, operation), product)
+
+        assert 'inputmode="numeric"' in detail
+        assert "x-on:keydown" in detail
+        assert "preventDefault" in detail
+
+    @pytest.mark.parametrize(
+        ("operation", "label", "help_text"),
+        [
+            (
+                "entry",
+                "Cantidad a ingresar",
+                "Se suman a la existencia actual.",
+            ),
+            (
+                "loss",
+                "Cantidad a descontar",
+                "Se descuentan de la existencia actual.",
+            ),
+        ],
+    )
+    def test_quantity_field_should_use_concise_microcopy_and_invalid_palette(
+        self, operation: str, label: str, help_text: str
+    ) -> None:
+        """UIX-075 / UIX-080: one short label, one feedback slot, one error state."""
+        administrator, product = _controlled_product(quantity=12)
+
+        detail = _detail_for(_open_panel(administrator, product, operation), product)
+
+        assert label in detail
+        assert help_text in detail
+        assert detail.count('id="cantidad-feedback"') == 1
+        assert ':aria-invalid="invalid"' in detail
+        assert "invalid:border-red-500" in detail
+        assert "invalid:bg-red-50/40" in detail
+        assert "focus:outline-none focus:ring-2" in detail
+        assert "focus:border-blue-500" in detail
+        assert "focus:ring-blue-500/20" in detail
+        assert "invalid:focus:border-red-500" in detail
+        assert "invalid:focus:ring-red-500/25" in detail
+        assert 'aria-describedby="cantidad-feedback"' in detail
+        assert "mt-1 text-xs text-gray-500" in detail, (
+            "the default slot must keep its gray class across panel swaps"
+        )
+        assert "text-gray-500': !(invalid || fieldErrorVisible)" in detail
+        quantity_input = detail.split('name="quantity"', 1)[1].split(">", 1)[0]
+        assert "required" not in quantity_input, (
+            "the untouched empty field must stay neutral, not natively invalid"
+        )
+        assert 'x-text="feedback"' in detail
+        assert "La cantidad debe ser un número entero" not in detail, (
+            "the neutral state does not carry a stale error sentence"
+        )
 
     def test_the_preview_should_use_the_same_semantic_palette_as_the_table(
         self,
@@ -669,7 +797,7 @@ class TestRejectedAdjustments:
 
         assert response.status_code == 200
         assert detail != ""
-        assert FIELD_ERROR in detail
+        assert 'data-field-error="true"' in detail
         assert 'value="2.5"' in detail
         assert _movements(product).count() == before
         assert StockLevel.objects.get(product=product).quantity == 10
@@ -761,6 +889,63 @@ class TestAdjustmentRowActionsAreNotShownForUncontrolledProducts:
         assert "Sin control activo" in _detail_for(response.content.decode(), product)
         assert not StockLevel.objects.filter(product=product).exists()
         assert not StockMovement.objects.filter(product=product).exists()
+
+
+class TestSidebarAlertBadgeRefresh:
+    """BUG-074: a saved movement carries the refreshed sidebar badge by OOB.
+
+    The shell never re-renders its sidebar inside an HTMX interaction, so the
+    number that tells the Administrator a Product needs attention would
+    otherwise stay stale until a manual reload. Every successful write
+    answers the results region plus the badge as an Out-of-Band swap; an
+    opening or a rejection changes nothing and carries none.
+    """
+
+    def test_a_loss_that_creates_an_alert_should_refresh_the_badge(self) -> None:
+        administrator, product = _controlled_product(quantity=26, min_level=12)
+
+        badge = _oob_badge(
+            _submit(
+                administrator, product, "loss", {"quantity": "16", "note": ""}
+            ).content.decode()
+        )
+
+        assert badge != ""
+        assert 'hx-swap-oob="outerHTML"' in badge
+        assert 'data-inventory-alert-count="1"' in badge
+        assert 'data-inventory-alert-label="1 producto requiere atención"' in badge
+        assert "bg-red-600" in badge
+        assert ">1</span>" in badge
+
+    def test_an_entry_that_resolves_an_alert_should_quiet_the_badge(self) -> None:
+        administrator, product = _controlled_product(quantity=2, min_level=5)
+
+        badge = _oob_badge(
+            _submit(
+                administrator, product, "entry", {"quantity": "5", "note": ""}
+            ).content.decode()
+        )
+
+        assert badge != ""
+        assert 'data-inventory-alert-count="0"' in badge
+        assert 'data-inventory-alert-label=""' in badge
+        assert "bg-red-600" not in badge, "a zero count renders no pill"
+
+    def test_opening_a_panel_should_not_carry_a_badge(self) -> None:
+        administrator, product = _controlled_product(quantity=26, min_level=12)
+
+        html = _open_panel(administrator, product, "loss")
+
+        assert _oob_badge(html) == ""
+
+    def test_a_rejected_adjustment_should_not_carry_a_badge(self) -> None:
+        administrator, product = _controlled_product(quantity=10)
+
+        html = _submit(
+            administrator, product, "loss", {"quantity": "11", "note": ""}
+        ).content.decode()
+
+        assert _oob_badge(html) == ""
 
 
 class TestAdjustmentNoteLimit:

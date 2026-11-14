@@ -1,0 +1,33 @@
+{% load units %}
+{% comment %}
+  The sidebar's inventory alert badge, rendered in two places:
+
+  - inside the Inventario entry of `components/sidebar.html`, on a full page
+    load, when `inventory_alert_badge` resolved a positive count;
+  - as an Out-of-Band fragment of an inventory save (`oob=True`), so the
+    number follows an Entrada, Merma or minimum change without waiting for a
+    manual reload (BUG-074).
+
+  The wrapper is always present on the Inventario entry, even at zero, because
+  htmx swaps Out-of-Band fragments by id: a badge that disappeared entirely
+  would leave nothing for the zero-count answer to replace. The visible pill
+  is the only element that comes and goes, and it stays hidden from assistive
+  technology because the count is already part of the entry's accessible name.
+
+  `data-inventory-alert-label` carries the bare sentence ("3 productos
+  requieren atención") for the shell's `syncUI`, which refreshes the link's
+  aria-label after the swap without re-rendering the sidebar.
+{% endcomment %}
+<span id="sidebar-inventory-badge"
+      data-inventory-alert-count="{{ badge.count|default:0 }}"
+      data-inventory-alert-label="{{ badge.label|default:'' }}"
+      {% if oob %}hx-swap-oob="outerHTML"{% endif %}>
+  {% if badge %}
+    {# The number is already part of the link's accessible name, so the      #}
+    {# visual pill is hidden from assistive technology to keep the count    #}
+    {# from being announced twice. It rides the icon's corner because the   #}
+    {# collapsed sidebar (72px) has no room for a right-aligned pill.       #}
+    <span class="pointer-events-none absolute -right-2 -top-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white"
+          aria-hidden="true">{{ badge.count|units }}</span>
+  {% endif %}
+</span>

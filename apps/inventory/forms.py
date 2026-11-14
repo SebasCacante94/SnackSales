@@ -6,11 +6,15 @@ made here - the minimum is a threshold the domain validates, the quantity of
 an entry or a loss is a physical move the domain judges, a count is the
 physical truth the counting service registers, and a form's job ends at "this
 is not a whole number" or "this note is longer than the operational ceiling".
-That is why no field declares a ``min_value`` or a finite range: ``> 0``,
-``>= 0`` and the available balance are business rules owned by
+That is why no field declares a Django ``min_value``/``max_value`` business
+validation: ``> 0``, ``>= 0`` and the available balance are rules owned by
 ``register_entry``, ``register_loss``, ``register_count``,
 ``set_minimum_level`` and ``activate_stock_control``, and the screen must
-show their sentence rather than a generic shape complaint.
+show their sentence rather than a generic shape complaint. The native
+``min``/``max``/``step`` attributes of the movement quantity inputs are a
+presentation layer only (UIX-075): they let the browser paint the red invalid
+state and mirror the same boundary the Alpine guard checks, while the
+submitted value still reaches the service and is judged there.
 """
 
 from __future__ import annotations
@@ -41,6 +45,88 @@ _NOTE_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
 _FILTER_INPUT_CLASS = (
     "mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
 )
+
+#: Hide the browser's native number spinners. The module reads whole units
+#: and the operator types them; the stepper arrows add visual noise and invite
+#: accidental increments, so every numeric field uses the same clean box.
+_NO_SPINNER_CLASS = (
+    "[appearance:textfield] "
+    "[&::-webkit-inner-spin-button]:appearance-none "
+    "[&::-webkit-outer-spin-button]:appearance-none"
+)
+
+#: The focus treatment every numeric input in the module shares. The browser's
+#: native black outline would paint over the error border while the operator
+#: is still typing, so it is removed and replaced with a semantic ring: blue
+#: while the value is valid, red while it is invalid (UIX-082). The stacked
+#: ``invalid:focus:`` variants out-specify the blue focus classes, so the red
+#: halo wins only when the field is actually invalid.
+_FOCUS_RING_CLASS = (
+    "focus:outline-none focus:ring-2 "
+    "focus:border-blue-500 focus:ring-blue-500/20 "
+    "invalid:focus:border-red-500 invalid:focus:ring-red-500/25"
+)
+
+#: The quantity input every movement form shares. The native ``min``/``max``/
+#: ``step`` attributes (set per operation below) drive the ``:invalid``
+#: pseudo-class, so the red border and tint appear exactly when the browser
+#: considers the value out of range - the same rule the Alpine guard applies
+#: (UIX-075). The neutral empty field stays valid, hence gray.
+_QUANTITY_CLASS = (
+    "w-32 rounded border border-gray-300 px-3 py-2 text-sm "
+    "invalid:border-red-500 invalid:bg-red-50/40 "
+    + _NO_SPINNER_CLASS
+    + " "
+    + _FOCUS_RING_CLASS
+)
+
+#: The Configurar minimum input. Unlike a movement quantity, an empty minimum
+#: is invalid (the field is required), so the native ``:invalid`` state also
+#: drives the red border before the operator types (BUG-081).
+_MINIMUM_CLASS = (
+    "w-32 rounded border border-gray-300 px-3 py-2 text-sm "
+    "invalid:border-red-500 invalid:bg-red-50/40 "
+    + _NO_SPINNER_CLASS
+    + " "
+    + _FOCUS_RING_CLASS
+)
+
+#: The keystrokes a whole-unit movement never needs. A number input would
+#: otherwise accept an exponent (``e``), a decimal separator (``.`` or ``,``)
+#: and the signs, which are exactly the shapes every inventory quantity rule
+#: rejects. Blocking them at the keyboard keeps the value whole before the
+#: submit guard (BUG-074) even looks at it; a paste still meets the field and
+#: the service, so nothing is enforced only here.
+_INTEGER_KEYDOWN = (
+    "if ($event.ctrlKey || $event.metaKey || $event.altKey) return; "
+    "if (['.', ',', '-', '+', 'e', 'E'].includes($event.key)) "
+    "$event.preventDefault()"
+)
+
+#: Pasting a decimal, a sign or an exponent is refused whole. Sanitizing a
+#: pasted value would silently change what the operator tried to enter; a
+#: refusal leaves the field untouched and the client message explains the
+#: rule.
+_INTEGER_PASTE = (
+    "let text = ($event.clipboardData || window.clipboardData).getData('text'); "
+    "if (!/^\\d+$/.test(text.trim())) $event.preventDefault()"
+)
+
+
+class QuantityInput(forms.NumberInput):
+    """A quantity input whose empty state stays visually neutral.
+
+    The form still requires the value server-side, but Django's default would
+    render the native ``required`` attribute and the browser would paint an
+    empty field as ``:invalid`` before the operator types anything. UIX-075
+    reserves the red border for a typed value that violates the range, so the
+    empty field stays gray and only the disabled submit says "pick a number".
+    """
+
+    def use_required_attribute(self, _initial: Any) -> bool:
+        """Do not let the browser mark the untouched empty field invalid."""
+        return False
+
 
 #: The note is a short operational justification, not a document. The ceiling
 #: matches the sale-cancellation note (``apps/sales/forms.py``) so the business
@@ -105,7 +191,18 @@ class MinimumLevelForm(forms.Form):
             "Si la existencia es igual o menor que este valor, el producto "
             "se marca como existencia baja. Un mínimo de 0 desactiva el aviso."
         ),
-        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
+        widget=forms.NumberInput(
+            attrs={
+                "class": _MINIMUM_CLASS,
+                "inputmode": "numeric",
+                "min": "0",
+                "step": "1",
+                "aria-describedby": "minimo-feedback",
+                ":aria-invalid": "invalid",
+                "x-on:keydown": _INTEGER_KEYDOWN,
+                "x-on:paste": _INTEGER_PASTE,
+            }
+        ),
     )
 
 
@@ -163,9 +260,20 @@ class StockEntryForm(forms.Form):
     """
 
     quantity = forms.IntegerField(
-        label="Cantidad",
-        help_text="Unidades que ingresan al inventario. Debe ser mayor que cero.",
-        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
+        label="Cantidad a ingresar",
+        help_text="Se suman a la existencia actual.",
+        widget=QuantityInput(
+            attrs={
+                "class": _QUANTITY_CLASS,
+                "inputmode": "numeric",
+                "min": "1",
+                "step": "1",
+                "aria-describedby": "cantidad-feedback",
+                ":aria-invalid": "invalid",
+                "x-on:keydown": _INTEGER_KEYDOWN,
+                "x-on:paste": _INTEGER_PASTE,
+            }
+        ),
     )
     note = _note_field(placeholder="Motivo o detalle")
 
@@ -180,12 +288,20 @@ class StockLossForm(forms.Form):
     """
 
     quantity = forms.IntegerField(
-        label="Cantidad",
-        help_text=(
-            "Unidades que salen por daño, vencimiento o pérdida. "
-            "Debe ser mayor que cero."
+        label="Cantidad a descontar",
+        help_text="Se descuentan de la existencia actual.",
+        widget=QuantityInput(
+            attrs={
+                "class": _QUANTITY_CLASS,
+                "inputmode": "numeric",
+                "min": "1",
+                "step": "1",
+                "aria-describedby": "cantidad-feedback",
+                ":aria-invalid": "invalid",
+                "x-on:keydown": _INTEGER_KEYDOWN,
+                "x-on:paste": _INTEGER_PASTE,
+            }
         ),
-        widget=forms.NumberInput(attrs={"class": _FIELD_CLASS}),
     )
     note = _note_field(placeholder="Motivo de la merma")
 
@@ -209,18 +325,22 @@ class StockCountForm(forms.Form):
     """
 
     count = forms.IntegerField(
-        label="Conteo",
-        help_text=(
-            "Unidades contadas físicamente. Debe ser un número entero mayor "
-            "o igual a cero."
-        ),
-        widget=forms.NumberInput(
+        label="Cantidad física contada",
+        help_text="Reemplaza la existencia registrada.",
+        widget=QuantityInput(
             attrs={
-                "class": _FIELD_CLASS,
+                "class": _QUANTITY_CLASS,
                 "inputmode": "numeric",
+                "min": "0",
+                "step": "1",
+                "aria-describedby": "cantidad-feedback",
+                ":aria-invalid": "invalid",
                 "x-ref": "count",
                 "x-model": "value",
+                "x-on:input": "fieldErrorVisible = false",
                 "x-on:input.debounce.300ms": "persist()",
+                "x-on:keydown": _INTEGER_KEYDOWN,
+                "x-on:paste": _INTEGER_PASTE,
             }
         ),
     )

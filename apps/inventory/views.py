@@ -133,7 +133,9 @@ from apps.inventory.models import (
     StockMovement,
 )
 from apps.inventory.presentation import (
+    INVENTORY_NAV_URL_NAME,
     BatchRowResult,
+    build_alert_badge,
     build_batch_count_rows,
     build_batch_row_result,
     build_movement_rows,
@@ -148,6 +150,7 @@ from apps.inventory.services import (
     CountResult,
     StockState,
     activate_stock_control,
+    alert_count,
     check_stock_consistency,
     deactivate_stock_control,
     is_control_active,
@@ -743,6 +746,7 @@ def _render_stocks(
     integrity_error: str = "",
     status: int = 200,
     fragment: bool = False,
+    refresh_alert_badge: bool = False,
 ) -> HttpResponse:
     """Render the Existencias results - the one place their context is built.
 
@@ -782,6 +786,13 @@ def _render_stocks(
             everything else 200.
         fragment: Answer with the bare results region (an HTMX interaction)
             instead of the full shell page.
+        refresh_alert_badge: Whether this reply follows a successful write
+            and must carry the shell's inventory alert badge as an
+            Out-of-Band swap. The badge lives in the sidebar, which an HTMX
+            in-shell interaction never re-renders, so a save would otherwise
+            leave it stale until the next full page load (BUG-074). A plain
+            page render already builds the sidebar with a fresh count, so the
+            flag only has an effect on a fragment.
 
     Returns:
         The rendered page or fragment.
@@ -824,10 +835,21 @@ def _render_stocks(
     if (
         open_form is not None
         and panel is not None
-        and panel.kind != PANEL_CONFIGURE
         and panel.field_name in open_form.fields
     ):
-        open_form.fields[panel.field_name].widget.attrs["x-model"] = "value"
+        input_field = open_form.fields[panel.field_name]
+        input_field.widget.attrs["x-model"] = "value"
+        if (
+            panel.kind == PANEL_LOSS
+            and open_row is not None
+            and open_row.balance is not None
+        ):
+            # The native ``max`` mirrors the current balance, so the input's
+            # ``:invalid`` styling and the client guard agree on where the
+            # valid range ends. The label stays the clean operation name
+            # (UIX-080): the same balance is already visible above and the
+            # red client message states the ceiling only when it is exceeded.
+            input_field.widget.attrs["max"] = str(open_row.balance)
     if open_form is not None:
         for field in open_form.fields.values():
             field.widget.attrs["x-on:input"] = "fieldErrorVisible = false"
@@ -848,6 +870,16 @@ def _render_stocks(
             notice_tone = "error"
         elif integrity_result is not None:
             notice = _integrity_notice(integrity_result)
+    # Only a save pays the extra aggregate, and only for the fragment shape:
+    # a full page render builds the shell (and its badge) from a fresh count
+    # anyway. The badge travels as an Out-of-Band swap so an in-shell save can
+    # correct the sidebar it never re-renders (BUG-074).
+    sidebar_alert_oob = fragment and refresh_alert_badge
+    sidebar_alert = (
+        build_alert_badge(alert_count(), url_name=INVENTORY_NAV_URL_NAME)
+        if sidebar_alert_oob
+        else None
+    )
     context: dict[str, Any] = {
         "rows": rows,
         "chips": _chips(state, counts),
@@ -870,6 +902,8 @@ def _render_stocks(
         "integrity_error": integrity_error,
         "notice": notice,
         "notice_tone": notice_tone,
+        "sidebar_alert": sidebar_alert,
+        "sidebar_alert_oob": sidebar_alert_oob,
         "page_obj": page_obj,
         "page_links": _page_links(paginator, page_obj.number, state),
         "previous_url": (
@@ -941,7 +975,11 @@ def _save_minimum(request: HttpRequest, product: Product) -> HttpResponse:
             code = "minimum_saved" if result.changed else "minimum_unchanged"
             if htmx:
                 return _render_stocks(
-                    request, state, notice=_STOCK_NOTICES[code], fragment=True
+                    request,
+                    state,
+                    notice=_STOCK_NOTICES[code],
+                    fragment=True,
+                    refresh_alert_badge=True,
                 )
             return redirect(_redirect_url(state, notice=code, user_id=user.pk))
     # A rejection keeps the row open with the complaint on its field. A plain
@@ -1145,7 +1183,11 @@ def deactivate(request: HttpRequest, product_id: UUID) -> HttpResponse:
     notice = "control_deactivated"
     if _is_htmx(request):
         return _render_stocks(
-            request, state, notice=_STOCK_NOTICES[notice], fragment=True
+            request,
+            state,
+            notice=_STOCK_NOTICES[notice],
+            fragment=True,
+            refresh_alert_badge=True,
         )
     return redirect(_redirect_url(state, notice=notice, user_id=user.pk))
 
@@ -1213,6 +1255,7 @@ def _save_adjustment(
                         product=product,
                     ),
                     fragment=True,
+                    refresh_alert_badge=True,
                 )
             return redirect(
                 _redirect_url(
@@ -1976,6 +2019,7 @@ def repair(request: HttpRequest, product_id: UUID) -> HttpResponse:
                 product=product,
             ),
             fragment=True,
+            refresh_alert_badge=True,
         )
     return redirect(
         _redirect_url(

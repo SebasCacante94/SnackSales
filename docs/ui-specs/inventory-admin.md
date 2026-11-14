@@ -267,6 +267,83 @@ Page title: **Existencias**.
   at zero; the ceiling comes from the form field, never a second number in the
   template. The `StockMovement.note` column stays a `TextField`, because the
   ledger also carries service-generated notes.)*
+- *(Dated amendment 2026-11-13, BUG-074: the movement forms prevent an
+  operation that cannot succeed before it is sent. Entrada enables its submit
+  only for a whole quantity `>= 1`; Merma only for `1 <= quantity <=` the
+  balance the panel opened with, and while the typed value exceeds it states
+  in red **"No puede superar la existencia actual (N und.)"** with the same
+  balance the panel shows; Conteo only for a whole count `>= 0`. The quantity
+  inputs reject `.`, `,`, `-`, `+` and `e` at the keyboard, the disabled state
+  reduces the button's opacity, and the submit event is cancelled while the
+  value is blocked (an `Enter` included). This is prevention only: the server
+  keeps every rule and still refuses a crafted or JavaScript-free
+  submission.)*
+- *(Dated amendment 2026-11-13, UIX-075: the quantity block is refined around
+  one shared component, `templates/inventory/panels/_quantity_field.html`,
+  used by Entrada, Merma and the individual Conteo page. The label carries the
+  concise rule - **"Cantidad a ingresar (mín. 1)"**, **"Cantidad a descontar
+  (máx. N)"** with the balance at opening, **"Conteo físico real en bodega (0 o
+  más)"** - and the help text stays to one short sentence. A single
+  `#cantidad-feedback` slot alternates between the gray help text and the red
+  `font-medium` error, so a value never shows two messages; the server's field
+  error occupies the same slot and is dismissed on the first edit. The input
+  carries native `min`/`max`/`step`, so its `:invalid` state paints
+  `border-red-500 bg-red-50/40`; `:aria-invalid` exposes the Alpine predicate.
+  The input and projection share one compact row
+  (`flex flex-wrap items-center gap-4`) as **"Existencia: N → M und."** with
+  the projected figure bold and the shared semantic pill; the line reserves its
+  height while empty or invalid (`invisible`), so typing no longer pushes the
+  Note field or the products below. This supersedes the stacked "Existencia
+  resultante: N und." preview of UIX-073.)*
+- *(Dated amendment 2026-11-14, BUG-076 / UIX-076: the gray help class is
+  rendered statically on `#cantidad-feedback` and Alpine only toggles the red
+  state through an object binding, so a direct Merma → Entrada swap can never
+  leave the swapped help text inheriting the browser's black default while
+  the new subtree initializes. The input and projection sit in the same
+  compact `flex flex-wrap items-center gap-4` row: the projection starts one
+  gap after the field, never after a wide label column, and wraps below it on
+  narrow screens without changing the row's reserved height. The row's action
+  bar marks the open inline panel with exactly one soft pill
+  (`bg-blue-50 text-blue-700 font-semibold px-2 py-0.5 rounded`,
+  `data-active-action="true"`); inactive actions keep the same box size so
+  switching actions does not shift the bar.)*
+- *(Dated amendment 2026-11-14, UIX-077: the active pill gains real contrast
+  over the expanded row - `bg-blue-100 text-blue-800 ring-1 ring-inset
+  ring-blue-300 font-semibold` - and every row action, active or not, uses the
+  same `rounded-md px-2.5 py-1`, so the mark is unmistakable without moving the
+  bar. The projection gets its own white capsule
+  (`bg-white border border-gray-200 rounded-md px-3 py-1.5 shadow-sm`) and the
+  input-to-projection gap grows to `gap-5`, balancing proximity with a clear
+  seam between the editable field and the calculated result.)*
+- *(Dated amendment 2026-11-14, UIX-079: the desktop separation between the
+  quantity input and the projection capsule is widened to `sm:gap-12` (48px),
+  applied directly to the flex row that wraps both elements; narrow screens
+  keep `gap-5` (20px) so the capsule still wraps cleanly. The extra breathing
+  room stops the two bordered boxes from reading as one block and aligns the
+  capsule's start with the EXISTENCIA column above.)*
+- *(Dated amendment 2026-11-14, UIX-080: the quantity labels drop their
+  parenthetical bounds. They read **"Cantidad a ingresar"**, **"Cantidad a
+  descontar"** and **"Cantidad física contada"**; the current balance is
+  already visible in the row and above the form, and the client guard states
+  the violated bound only when it is exceeded. The native `min`/`max`/`step`
+  attributes, the help sentences and the rest of the layout are unchanged.)*
+- *(Dated amendment 2026-11-14, BUG-081 / UIX-081: the Configurar minimum
+  adopts the movement forms' integer guard. Its input carries `min="0"`,
+  `step="1"`, `inputmode="numeric"`, the shared keydown/paste rejection of
+  everything outside digits 0-9, and the spinner-free field class. Its
+  `minimumLevel` component disables **Guardar** while the value is empty,
+  fractional or negative, and the single `#minimo-feedback` slot keeps its
+  static gray help class, switching to red
+  **"Ingresa un número entero igual o mayor a 0."** only while invalid. The
+  required field makes the empty state natively `:invalid`, so the border also
+  turns `border-red-500 bg-red-50/40`; the server keeps the `>= 0` rule.)*
+- *(Dated amendment 2026-11-14, UIX-082: every numeric input in the module
+  (Entrada, Merma, Conteo and the Configurar minimum) drops the native focus
+  outline and uses one semantic ring. Valid focus is
+  `focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20`; invalid focus is
+  `invalid:focus:border-red-500 invalid:focus:ring-red-500/25`, which
+  out-specifies the blue classes, so the red border and halo remain visible
+  while the operator is still typing.)*
 
 ## Conteo individual (`inventory.count`)
 
@@ -324,6 +401,11 @@ Page title: **Existencias**.
   `sessionStorage` by the page's own Alpine component; the marker is
   presentation only, adds no query and is rendered only for an
   `inventory.adjust` holder.)*
+- *(Dated amendment 2026-11-13, UIX-075: the count field is the shared
+  `_quantity_field.html` block. Its label reads **"Conteo físico real en
+  bodega (0 o más)"**, its help text is "Reemplaza la existencia registrada.",
+  and it renders the same one-slot feedback, red `:invalid` border and
+  right-aligned **"Existencia: N → M und."** projection as Entrada and Merma.)*
 
 ## Conteo masivo (`inventory.batch_count`)
 
@@ -647,14 +729,16 @@ Three surfaces, one rule, no polling.
 1. **Sidebar badge** on the Inventario item: the count of products with control
    active, catalog-active, in `out_of_stock` or `low`. It is computed **only for
    viewers holding `inventory.view`** (a Vendor pays no query and sees no
-   inventory navigation), and only on **full page loads**. `0` renders no badge;
-   the count is exposed to assistive technology with an accessible label ("N
-   productos requieren atención"). **Shipped with ticket 09 of
-   `.scratch/inventory-admin-ui`:** `apps.inventory.services.alert_count`
+   inventory navigation), and computed on **full page loads**; the module's own
+   fragment writes refresh it Out-of-Band (see the BUG-074 note below). `0`
+   renders no badge; the count is exposed to assistive technology with an
+   accessible label ("N productos requieren atención"). **Shipped with ticket
+   09 of `.scratch/inventory-admin-ui`:** `apps.inventory.services.alert_count`
    (one aggregate over `with_stock_state`) feeds the shell's
    `inventory_alert_badge` template tag; the count is part of the Inventario
    link's accessible name, and a viewer whose navigation has no Inventario
-   entry - and every HTMX navigation - pays no stock query.
+   entry - and every HTMX navigation that is not an inventory write - pays no
+   stock query.
 2. **Dashboard section** (see `docs/ui-specs/dashboard-admin.md`): **Agotados**,
    **Existencia baja** and the note **"N productos con control activo"**, with
    each counter linking to Existencias already filtered (the two alert cards
@@ -681,11 +765,23 @@ Three surfaces, one rule, no polling.
    survives the round-trip in a signed, five-minute token bound to the acting
    user; a crafted, tampered, expired or forwarded URL announces nothing.
 
+**Badge refresh on the module's own writes (BUG-074).** Every successful
+inventory write answered as an in-place HTMX fragment - Entrada, Merma, a
+minimum change, Desactivar control, Reparar saldo - carries the refreshed
+badge as an Out-of-Band swap (`#sidebar-inventory-badge`,
+`hx-swap-oob="outerHTML"`). The wrapper is always rendered on the Inventario
+entry so a count that falls back to zero has an element to replace, and the
+link's accessible name follows the swapped sentence. Conteo and Conteo masivo
+end in a full-page redirect, so their sidebar is rebuilt with the fresh count
+by the ordinary full load.
+
 **Accepted staleness, documented on purpose:** the shell navigates with
-`hx-select="#main-content"`, so the sidebar is not re-rendered in-shell. The
-badge can therefore lag one navigation behind until the next full page load.
-That is the accepted cost of "no polling, no WebSockets, no refresh mechanism";
-the Existencias page header always shows its own freshly computed counters.
+`hx-select="#main-content"`, so the sidebar is not re-rendered in-shell. Any
+in-shell navigation that is not an inventory write (opening a panel, moving
+between modules) can therefore show a badge one navigation behind until the
+next full page load or inventory write. That is the accepted cost of "no
+polling, no WebSockets, no refresh mechanism"; the Existencias page header
+always shows its own freshly computed counters.
 
 ## Vendor availability (sale flow)
 
@@ -910,13 +1006,16 @@ Interfaces never assume a role, only effective permissions.
 | Sidebar entry | **Inventario** |
 | Page titles | **Existencias**, **Movimientos**, **Conteo**, **Conteo masivo**, **Activar control**, **Historial de existencias** |
 | States | **Agotado**, **Existencia baja**, **Normal**, **Sin control** |
-| Resulting preview | **Existencia resultante: N und.** / **Estado resultante:** + semantic state pill |
+| Resulting preview | **Existencia: N → M und.** + semantic state pill (UIX-075) |
+| Quantity fields | **Cantidad a ingresar** / **Cantidad a descontar** / **Cantidad física contada** |
+| Quantity help | "Se suman a la existencia actual." / "Se descuentan de la existencia actual." / "Reemplaza la existencia registrada." |
 | Product chip | **Producto inactivo** |
 | Balance noun | **Existencia** (never "stock" on screen) |
 | Actions | **Entrada**, **Merma**, **Conteo**, **Conteo masivo**, **Configurar**, **Activar control**, **Desactivar control**, **Verificar integridad**, **Reparar saldo** |
 | Count balance | **Existencia actual registrada: N unidades** / "Saldo al abrir esta pantalla; el conteo que registres lo reemplazará." |
 | Count result | "Conteo registrado con éxito. Nueva existencia: N (Anterior: M \| Ajuste: ±K unidades)." / "Sin ajuste." |
 | Minimum field | **Mínimo**, help: "Si la existencia es igual o menor que este valor, el producto se marca como existencia baja. Un mínimo de 0 desactiva el aviso." |
+| Minimum validation | "Ingresa un número entero igual o mayor a 0." (red, replaces the help while invalid) |
 | Empty values | `—` |
 | Empty list | "Todavía no hay productos registrados." / "No hay productos que coincidan con el filtro." |
 | Empty history | "Este producto no tiene movimientos." |
@@ -1026,11 +1125,16 @@ form that creates `sale_return` or a sale-linked `receipt`.
 - **S3 - expansion operations**: entry/loss field contracts,
   success re-render, inline domain error with no write, preserved filters and
   page, the non-HTMX PRG fallback, the deactivation confirmation through the
-  shared dialog, the semantic resulting-state pill, and the UIX-073 retirement
+  shared dialog, the semantic resulting-state pill, the UIX-075 concise
+  quantity labels, single help/error slot, native red invalid input, semantic
+  UIX-082 focus rings and space-reserving right-aligned projection, the
+  contrasting UIX-077 active action pill and white projection capsule with its
+  UIX-079 desktop gap, and the UIX-073 retirement
   of Corrección (no trigger, no route, no filter option; historical rows still
   rendered).
 - **S4 - counting**: individual count result reported against the server's
-  balance, its live resulting-existence/state preview, zero delta kept, BR-032
+  balance, the shared UIX-075 quantity block and its live
+  resulting-existence/state preview, zero delta kept, BR-032
   `conflict` meaning only, and its draft
   restore/key reuse/clearing rules. Batch counting: disabled rows for
   uncontrolled products, four categories as coloured badges, a repeated
@@ -1045,7 +1149,9 @@ form that creates `sale_return` or a sale-linked `receipt`.
   reactivation, already-active state instead of a crash.
 - **S6 - minimum**: audit row on a real change, no audit and no write on a
   no-op, refusal without active control, value preserved across
-  deactivation/reactivation, `inventory.configure` enforcement.
+  deactivation/reactivation, `inventory.configure` enforcement, and the
+  BUG-081 integer-only guard (empty/negative/fractional disables Guardar and
+  turns the single feedback slot red while the help stays gray).
 - **S7 - integrity**: verdict rendering for the four classes, verify available
   with `inventory.view`, repair only for `inventory.adjust` and only on
   `balance_divergence`, incidents with no action.
@@ -1054,10 +1160,11 @@ form that creates `sale_return` or a sale-linked `receipt`.
   page boundary), single-product history ordered by `seq DESC`, and the
   sale reference link rule (`sales.view_all`, or own Sale plus `sales.view_own`,
   plain text otherwise, never a link that 404s).
-- **S9 - alerts**: badge only with `inventory.view` and only on full loads,
-  dashboard counters linking to filtered Existencias with the total counting only
-  controlled catalog-active products, operation message as the only toast, and no
-  polling/refresh code.
+- **S9 - alerts**: badge only with `inventory.view`, computed on full loads and
+  refreshed as an Out-of-Band swap by the module's own fragment writes
+  (BUG-074), dashboard counters linking to filtered Existencias with the total
+  counting only controlled catalog-active products, operation message as the
+  only toast, and no polling/refresh code.
 - **S10 - Vendor availability**: **shipped with ticket 11.** Shown for
   controlled products only, `Agotado` at zero, the cart line summary
   distinguishing physical balance from

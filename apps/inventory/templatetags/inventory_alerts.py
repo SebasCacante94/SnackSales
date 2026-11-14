@@ -21,9 +21,11 @@ kept narrow on purpose:
 - **Only full page loads pay it.** The Application Shell navigates with
   ``hx-select="#main-content"``, so a boosted navigation never re-renders
   the sidebar. Counting on an HTMX request would compute a number the client
-  immediately discards, so the tag answers nothing there and the badge keeps
-  its last full-load value until the next full load - the accepted staleness
-  that buys "no polling, no timers, no sockets".
+  immediately discards, so the tag answers nothing there; an inventory save
+  carries its own refreshed badge as an Out-of-Band swap instead (BUG-074),
+  and every other in-shell interaction keeps the last full-load value until
+  the next full load. That is the accepted staleness that buys "no polling,
+  no timers, no sockets".
 - **One count, no writes.** The read is ``apps.inventory.services.alert_count``,
   a single aggregate over the same ``with_stock_state`` classification the
   Existencias list renders.
@@ -46,15 +48,14 @@ from django.http import HttpRequest
 from django.template.context import Context
 
 from apps.accounts.navigation import SidebarGroup
-from apps.inventory.presentation import InventoryAlertBadge, build_alert_badge
+from apps.inventory.presentation import (
+    INVENTORY_NAV_URL_NAME,
+    InventoryAlertBadge,
+    build_alert_badge,
+)
 from apps.inventory.services import alert_count
 
 register = template.Library()
-
-#: The sidebar URL name whose entry carries the badge. It is also the proof
-#: that the shell resolved ``inventory.view`` for this viewer: an entry
-#: without that codename is filtered out of ``sidebar_nav``.
-INVENTORY_NAV_URL_NAME = "inventory:stocks"
 
 
 def _is_htmx_request(request: HttpRequest) -> bool:

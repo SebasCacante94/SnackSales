@@ -173,6 +173,20 @@ def _chip_counts(html: str) -> dict[str, int]:
     return {label: int(count) for label, count in _CHIP_RE.findall(nav.group(0))}
 
 
+def _oob_badge(markup: str) -> str:
+    """Return the Out-of-Band sidebar badge of a save's fragment, or "".
+
+    An inventory save answers the bare results region with the refreshed
+    badge appended as its last element, so the slice from the badge's stable
+    id to the end of the answer is the badge and nothing else. Only fragment
+    answers carry it: a full page renders the badge inside the sidebar
+    instead, and a GET that merely opens a panel carries none.
+    """
+    marker = '<span id="sidebar-inventory-badge"'
+    start = markup.find(marker)
+    return markup[start:] if start != -1 else ""
+
+
 def _movements(product: Product) -> QuerySet[StockMovement]:
     """The Product's ledger, in the order the domain assigned it."""
     return StockMovement.objects.filter(product=product).order_by("seq")

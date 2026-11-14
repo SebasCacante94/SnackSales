@@ -67,6 +67,7 @@
       {% for item in group.items %}
         <a href="{% url item.url_name %}"
            data-nav-name="{{ item.url_name }}"
+           data-nav-label="{{ item.label }}"
            {% if item.url_name == "sales:create" %}data-sale-cart-link="true"{% endif %}
            class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-gray-700 hover:bg-gray-200 border-l-2 border-transparent"
            {% if "admin:" in item.url_name %}hx-boost="false"{% endif %}
@@ -114,14 +115,8 @@
             {% else %}
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5"><circle cx="12" cy="12" r="4"/></svg>
             {% endif %}
-            {% if inventory_alerts and item.url_name == inventory_alerts.url_name %}
-              {# The number is already part of the link's accessible name    #}
-              {# above, so the visual pill is hidden from assistive technology #}
-              {# to keep the count from being announced twice.                #}
-              {# It rides the icon's corner because the collapsed sidebar     #}
-              {# (72px) has no room for a right-aligned pill next to it.      #}
-              <span class="pointer-events-none absolute -right-2 -top-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white"
-                    aria-hidden="true">{{ inventory_alerts.count|units }}</span>
+            {% if item.url_name == "inventory:stocks" %}
+              {% include "components/inventory_alert_badge.html" with badge=inventory_alerts oob=False %}
             {% endif %}
           </span>
           <span data-sidebar-label>{{ item.label }}</span>

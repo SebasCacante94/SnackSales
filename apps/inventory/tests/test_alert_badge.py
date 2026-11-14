@@ -9,9 +9,12 @@ ticket's contract at the two seams it establishes:
   over the shared ``with_stock_state`` classification, never an uncontrolled
   Product and never a commercially inactive one, in one statement;
 - the **HTTP seam**: the number reaches the shell's Inventario entry with an
-  accessible label, disappears at zero, is never computed for a viewer
-  without ``inventory.view`` or on an in-shell HTMX navigation, and costs one
-  count on a full page load (S9 of ``docs/ui-specs/inventory-admin.md``).
+  accessible label, disappears at zero while keeping its Out-of-Band target,
+  is never computed for a viewer without ``inventory.view`` or on an in-shell
+  HTMX navigation, and costs one count on a full page load (S9 of
+  ``docs/ui-specs/inventory-admin.md``). The module's own fragment saves
+  refresh the badge Out-of-Band instead (BUG-074), pinned by the expansion and
+  adjustment suites.
 
 The full-page measurements use the Usuarios list rather than the Dashboard:
 it is a plain shell screen with no inventory aggregation of its own, so the
@@ -295,6 +298,32 @@ class TestBadgeOnTheShell:
         assert entry != ""
         assert _badge_label(entry) == ""
         assert _pill_count(entry) == ""
+
+    def test_entry_without_alerts_should_still_render_the_oob_target(self) -> None:
+        """BUG-074: a zero-count answer needs an element to replace.
+
+        The Out-of-Band swap finds the badge by its stable id, so the wrapper
+        must exist even when no pill is visible.
+        """
+        administrator = cast(User, AdministratorFactory())
+        _controlled(ProductFactory(name="Papas Normales"), 20, actor=administrator)
+
+        entry = _sidebar_entry(
+            _login(administrator).get(USERS_LIST_URL).content.decode()
+        )
+
+        assert 'id="sidebar-inventory-badge"' in entry
+        assert 'data-inventory-alert-count="0"' in entry
+        assert 'data-inventory-alert-label=""' in entry
+
+    def test_a_full_page_should_render_exactly_one_badge_target(self) -> None:
+        """The OOB fragment belongs to the save answer, never to a full page."""
+        administrator = cast(User, AdministratorFactory())
+        _controlled(ProductFactory(name="Papas Agotadas"), 0, actor=administrator)
+
+        html = _login(administrator).get(USERS_LIST_URL).content.decode()
+
+        assert html.count('id="sidebar-inventory-badge"') == 1
 
     def test_sidebar_when_inventory_view_is_revoked_should_remove_the_entry_and_badge(
         self,

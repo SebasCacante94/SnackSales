@@ -215,6 +215,21 @@
               saleCartLink.removeAttribute('data-confirm-open');
             }
           }
+
+          // 4. Sincronizar el badge de alertas de inventario (BUG-074): las
+          // respuestas de un movimiento traen el badge por OOB, con el
+          // conteo y su frase accesible. El enlace no se vuelve a renderizar,
+          // así que su aria-label se recompone desde el badge vigente.
+          const inventoryBadge = document.querySelector('#sidebar-inventory-badge');
+          const inventoryLink = inventoryBadge ? inventoryBadge.closest('a') : null;
+          if (inventoryBadge && inventoryLink) {
+            const badgeLabel = inventoryBadge.getAttribute('data-inventory-alert-label') || '';
+            const navLabel = inventoryLink.getAttribute('data-nav-label') || '';
+            inventoryLink.setAttribute(
+              'aria-label',
+              badgeLabel ? `${navLabel}, ${badgeLabel}` : navLabel
+            );
+          }
         }
       };
 

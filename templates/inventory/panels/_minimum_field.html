@@ -1,0 +1,31 @@
+{% comment %}
+  The Configurar minimum field (BUG-081 / UIX-081). It uses the same
+  single-feedback contract as the movement quantity block:
+
+  - the help text keeps its static gray class, so an HTMX swap between
+    operations cannot leave it inheriting the browser's black default;
+  - the slot switches to the red client sentence while the value is empty,
+    fractional or negative;
+  - the native ``min``/``step`` attributes (plus the required field) paint
+    the input's red ``:invalid`` border and tint;
+  - the keyboard and paste handlers reject everything outside digits 0-9.
+
+  The form's ``minimumLevel`` component supplies ``invalid`` and ``feedback``;
+  the widget carries ``x-model="value"`` and ``:aria-invalid="invalid"``. The
+  server keeps the real ``>= 0`` rule.
+{% endcomment %}
+<div x-data="{ fieldErrorVisible: {% if field.errors %}true{% else %}false{% endif %} }">
+  <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ field.label }}</label>
+  {{ field }}
+  <p id="minimo-feedback"
+     data-minimum-feedback
+     aria-live="polite"
+     class="mt-1 text-xs text-gray-500"
+     :class="{ 'font-medium text-red-600': invalid || fieldErrorVisible, 'text-gray-500': !(invalid || fieldErrorVisible) }">
+    {% for error in field.errors %}
+      <span data-field-error="true" x-show="fieldErrorVisible">{{ error }}</span>
+    {% endfor %}
+    <span x-show="!fieldErrorVisible && !invalid">{{ field.help_text }}</span>
+    <span x-show="!fieldErrorVisible && invalid" x-text="feedback"></span>
+  </p>
+</div>

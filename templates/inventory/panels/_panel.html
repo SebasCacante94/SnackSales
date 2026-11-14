@@ -7,7 +7,9 @@
   A controlled row renders every field the form declares in order, with the
   server's inline errors; an uncontrolled row offers no field and keeps only
   the non-field refusal a rejected post may carry (for example the frozen
-  control error, which must stay visible even though the form is gone).
+  control error, which must stay visible even though the form is gone). The
+  movement quantity is the shared ``_quantity_field.html`` block (UIX-075),
+  which places its projection beside the input and owns the one feedback slot.
 
   The form is an operation of the panel's own codename, so it is rendered only
   for a viewer who can operate it (``can_operate_panel``). A viewer holding
@@ -18,7 +20,7 @@
 {% if can_operate_panel %}
   {% if row.state != "uncontrolled" and open_form %}
     <form method="post"
-          {% if panel_config.kind != "configure" %}x-data="stockProjection({{ row.balance }}, {{ row.min_level }}, '{{ panel_config.kind }}')"{% endif %}
+          {% if panel_config.kind == "configure" %}x-data="minimumLevel()" x-init="let rendered = $el.querySelector('[name=min_level]'); if (rendered) value = rendered.value" x-on:submit="if (blocked) $event.preventDefault()"{% else %}x-data="stockProjection({{ row.balance }}, {{ row.min_level }}, '{{ panel_config.kind }}')" x-init="let rendered = $el.querySelector('[name={{ panel_config.field_name }}]'); if (rendered && rendered.value !== '') value = rendered.value" x-on:submit="if (blocked) $event.preventDefault()"{% endif %}
           action="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
           hx-post="{% url panel_config.url_name row.product.pk %}{{ list_query }}"
           hx-target="#stock-results"
@@ -27,23 +29,14 @@
           class="mt-3 space-y-3">
       {% csrf_token %}
       {% for field in open_form %}
-        {% include "inventory/panels/_field.html" with field=field %}
+        {% if panel_config.kind == "configure" and field.name == panel_config.field_name %}
+          {% include "inventory/panels/_minimum_field.html" with field=field %}
+        {% elif panel_config.kind != "configure" and field.name == panel_config.field_name %}
+          {% include "inventory/panels/_quantity_field.html" with field=field balance=row.balance %}
+        {% else %}
+          {% include "inventory/panels/_field.html" with field=field %}
+        {% endif %}
       {% endfor %}
-      {% if panel_config.kind != "configure" %}
-        <div x-show="value !== ''" x-cloak data-stock-projection="true"
-             class="rounded border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
-          <p>Existencia resultante:
-            <span class="font-semibold text-gray-900" x-text="projectedLabel"></span> und.
-          </p>
-          <p x-show="invalid" class="mt-1 font-medium text-red-700">
-            Saldo no válido: la existencia no puede ser negativa.
-          </p>
-          <div x-show="!invalid" class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-blue-800">Estado resultante:</span>
-            {% include "inventory/_projected_state_badge.html" %}
-          </div>
-        </div>
-      {% endif %}
       {% for error in open_form.non_field_errors %}
         <p class="mt-1 text-sm text-red-600">{{ error }}</p>
       {% endfor %}
@@ -92,10 +85,52 @@
           if (this.parsed === null || !Number.isInteger(this.parsed)) return "";
           return mode === "loss" ? base - this.parsed : base + this.parsed;
         },
+        get notWhole() {
+          return this.parsed !== null && !Number.isInteger(this.parsed);
+        },
+        get nonPositive() {
+          return (
+            this.parsed !== null &&
+            Number.isInteger(this.parsed) &&
+            this.parsed <= 0
+          );
+        },
+        get overBalance() {
+          return (
+            mode === "loss" &&
+            this.parsed !== null &&
+            Number.isInteger(this.parsed) &&
+            this.parsed > base
+          );
+        },
         get invalid() {
-          if (this.parsed === null || !Number.isInteger(this.parsed)) return false;
-          if ((mode === "entry" || mode === "loss") && this.parsed <= 0) return true;
-          return this.projected < 0;
+          // UIX-075: an empty field is neutral, not an error. The submit
+          // guard separately uses ``blocked`` so the button is disabled from
+          // the start without painting the field red before the operator
+          // types anything.
+          return this.value !== "" && this.blocked;
+        },
+        get blocked() {
+          return (
+            this.parsed === null ||
+            this.notWhole ||
+            this.nonPositive ||
+            this.overBalance
+          );
+        },
+        get feedback() {
+          // The one message the shared feedback slot shows in place of the
+          // help text while the typed quantity cannot be stored.
+          if (this.notWhole) return "Escribe un número entero.";
+          if (this.nonPositive) return "La cantidad debe ser mayor que cero.";
+          if (this.overBalance) {
+            return (
+              "No puede superar la existencia actual (" +
+              this.formatUnits(base) +
+              " und.)."
+            );
+          }
+          return "";
         },
         formatUnits(value) {
           return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
@@ -108,6 +143,34 @@
           if (this.projected === 0) return "out_of_stock";
           if (this.projected > 0 && this.projected <= minimum) return "low";
           return "normal";
+        }
+      };
+    }
+  </script>
+{% endif %}
+{% if panel_config and panel_config.kind == "configure" %}
+  <script>
+    function minimumLevel() {
+      return {
+        value: "",
+        get parsed() {
+          return this.value === "" ? null : Number(this.value);
+        },
+        get blocked() {
+          // An empty minimum is invalid here: unlike a movement quantity,
+          // there is no "neutral" submission - the field always carries the
+          // product's threshold (BUG-081).
+          return (
+            this.parsed === null ||
+            !Number.isInteger(this.parsed) ||
+            this.parsed < 0
+          );
+        },
+        get invalid() {
+          return this.blocked;
+        },
+        get feedback() {
+          return "Ingresa un número entero igual o mayor a 0.";
         }
       };
     }

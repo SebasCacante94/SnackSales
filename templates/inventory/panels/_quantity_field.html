@@ -1,0 +1,71 @@
+{% load units %}
+{% comment %}
+  The quantity field shared by the movement forms (UIX-075): one flex row on
+  desktop, with the projection beside the input instead of stacked below it.
+
+  Everything the operator reads while typing lives here:
+
+  - the label carries the concise rule and, for a Merma, the current ceiling;
+  - one feedback slot alternates between the short help text and the client
+    error, so an invalid value never shows two messages at once;
+  - the projection line reserves its space even while empty, so typing cannot
+    grow or shift the open row;
+  - the input's native ``min``/``max``/``step`` drive its red ``:invalid``
+    border, while ``:aria-invalid`` exposes the same state to assistive
+    technology.
+
+  The server keeps every rule: this partial only makes the client agree with it.
+  The component in scope (``stockProjection`` for the row panels, ``countDraft``
+  for the count page) supplies ``value``, ``invalid``, ``feedback``,
+  ``projectedLabel`` and ``projectedStateKey``.
+{% endcomment %}
+<div x-data="{ fieldErrorVisible: {% if field.errors %}true{% else %}false{% endif %} }">
+  {% comment %}
+    The server's field error stays visible until the operator edits the input
+    (the widget carries ``x-on:input="fieldErrorVisible = false"``), which is
+    the historical contract of the shared field partial.
+  {% endcomment %}
+  <div>
+    <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ field.label }}</label>
+    {% comment %}
+      The input and the projection share one flex row: 20px apart on narrow
+      screens and 48px apart from ``sm`` up (UIX-079), so the two bordered
+      boxes breathe without detaching from each other. The spacing sits on the
+      immediate flex container, never on a wide label column (BUG-076). On
+      narrow screens the capsule wraps below the input without changing
+      height, because the line is always present and only toggles visibility.
+    {% endcomment %}
+    <div class="flex flex-wrap items-center gap-5 sm:gap-12">
+      {{ field }}
+      <div class="min-h-[2rem]" data-stock-projection="true">
+        <div x-cloak
+             class="inline-flex flex-wrap items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-1.5 text-sm shadow-sm"
+             :class="(value === '' || invalid) ? 'invisible' : ''">
+          <span class="text-gray-500">Existencia:</span>
+          <span class="font-medium tabular-nums text-gray-700">{{ balance|units }}</span>
+          <span class="text-gray-400" aria-hidden="true">→</span>
+          <span class="text-base font-semibold tabular-nums text-gray-900" x-text="projectedLabel"></span>
+          <span class="text-gray-500">und.</span>
+          {% include "inventory/_projected_state_badge.html" %}
+        </div>
+      </div>
+    </div>
+    {% comment %}
+      The slot keeps its default gray class statically, so an HTMX swap from
+      one operation to another can never leave the help text inheriting the
+      browser's black default while Alpine re-initializes the subtree
+      (BUG-076). Alpine only toggles the red state.
+    {% endcomment %}
+    <p id="cantidad-feedback"
+       data-quantity-feedback
+       aria-live="polite"
+       class="mt-1 text-xs text-gray-500"
+       :class="{ 'font-medium text-red-600': invalid || fieldErrorVisible, 'text-gray-500': !(invalid || fieldErrorVisible) }">
+      {% for error in field.errors %}
+        <span data-field-error="true" x-show="fieldErrorVisible">{{ error }}</span>
+      {% endfor %}
+      <span x-show="!fieldErrorVisible && !invalid">{{ field.help_text }}</span>
+      <span x-show="!fieldErrorVisible && invalid" x-text="feedback"></span>
+    </p>
+  </div>
+</div>

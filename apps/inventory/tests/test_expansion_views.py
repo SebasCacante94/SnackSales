@@ -44,6 +44,7 @@ from apps.inventory.tests.stock_list_support import (
     _controlled_product,
     _detail_for,
     _html,
+    _oob_badge,
     _row_for,
     _screen,
 )
@@ -64,9 +65,9 @@ MINIMUM_ERROR = (
     "El mínimo de existencias debe ser un número entero mayor o igual a cero."
 )
 
-#: The inline complaint the panel renders next to the field - the house style
-#: for form errors, rather than Django's own ``errorlist`` markup.
-FIELD_ERROR = 'class="mt-1 text-sm text-red-600"'
+#: The inline complaint the panel renders next to the field - the same
+#: ``data-field-error`` marker the movement panels use.
+FIELD_ERROR_MARKER = 'data-field-error="true"'
 
 
 def _panel_url(product: Product, params: dict[str, str] | None = None) -> str:
@@ -263,6 +264,53 @@ class TestOpeningTheExpansion:
         assert 'name="min_level"' in detail
         assert "Si la existencia es igual o menor que este valor" in detail
 
+    def test_the_minimum_field_should_guard_its_value_and_keep_the_help_gray(
+        self,
+    ) -> None:
+        """BUG-081: the minimum shares the movement forms' integer-only guard."""
+        administrator, product, _ = self._two_products()
+
+        detail = _detail_for(_open_panel(administrator, product), product)
+        input_tag = detail.split('name="min_level"', 1)[1].split(">", 1)[0]
+
+        assert 'min="0"' in input_tag
+        assert 'step="1"' in input_tag
+        assert 'inputmode="numeric"' in input_tag
+        assert "required" in input_tag, "an empty minimum is invalid and red"
+        assert "x-on:keydown" in input_tag
+        assert "x-on:paste" in input_tag
+        assert "invalid:border-red-500" in input_tag
+        assert "invalid:bg-red-50/40" in input_tag
+        assert "focus:outline-none focus:ring-2" in input_tag
+        assert "focus:border-blue-500" in input_tag
+        assert "focus:ring-blue-500/20" in input_tag
+        assert "invalid:focus:border-red-500" in input_tag
+        assert "invalid:focus:ring-red-500/25" in input_tag
+        assert "[appearance:textfield]" in input_tag
+        assert "appearance-none" in input_tag
+        assert 'aria-describedby="minimo-feedback"' in input_tag
+        assert ':aria-invalid="invalid"' in input_tag
+        assert 'x-model="value"' in input_tag
+        assert 'x-data="minimumLevel()"' in detail
+        assert 'x-on:submit="if (blocked) $event.preventDefault()"' in detail
+        assert ':disabled="blocked"' in detail
+        assert 'id="minimo-feedback"' in detail
+        assert 'class="mt-1 text-xs text-gray-500"' in detail
+        assert "Ingresa un número entero igual o mayor a 0." in detail
+
+    def test_switching_to_configure_should_keep_the_minimum_help_gray(self) -> None:
+        """BUG-076 regression guard for the threshold help slot."""
+        administrator, product, _ = self._two_products()
+
+        loss = _login(administrator).get(
+            reverse("inventory:loss", args=[product.pk]), HTTP_HX_REQUEST="true"
+        )
+        detail = _detail_for(_open_panel(administrator, product), product)
+
+        assert loss.status_code == 200
+        assert 'class="mt-1 text-xs text-gray-500"' in detail
+        assert "Si la existencia es igual o menor que este valor" in detail
+
     def test_opening_without_htmx_should_render_the_whole_page(self) -> None:
         """A plain browser request gets the same panel inside the shell."""
         administrator, product, _ = self._two_products()
@@ -392,6 +440,34 @@ class TestSavingTheMinimum:
             "Sin control": 0,
         }
 
+    def test_saving_a_minimum_that_creates_an_alert_should_refresh_the_sidebar_badge(
+        self,
+    ) -> None:
+        """BUG-074: the threshold change follows the sidebar without a reload."""
+        administrator, product = _controlled_product(quantity=3)
+
+        badge = _oob_badge(
+            _save_minimum(administrator, product, min_level="5").content.decode()
+        )
+
+        assert badge != ""
+        assert 'hx-swap-oob="outerHTML"' in badge
+        assert 'data-inventory-alert-count="1"' in badge
+        assert 'data-inventory-alert-label="1 producto requiere atención"' in badge
+
+    def test_saving_a_minimum_that_resolves_an_alert_should_quiet_the_badge(
+        self,
+    ) -> None:
+        administrator, product = _controlled_product(quantity=3, min_level=5)
+
+        badge = _oob_badge(
+            _save_minimum(administrator, product, min_level="0").content.decode()
+        )
+
+        assert badge != ""
+        assert 'data-inventory-alert-count="0"' in badge
+        assert "bg-red-600" not in badge, "a zero count renders no pill"
+
     def test_saving_should_announce_the_result_in_the_status_region(self) -> None:
         administrator, product = _controlled_product()
 
@@ -459,7 +535,7 @@ class TestSavingTheMinimum:
         # still lands on the field and nothing is written. The minimum-specific
         # domain error is pinned for both values at the service seam, in
         # ``TestSetMinimumLevel``.
-        assert FIELD_ERROR in detail
+        assert FIELD_ERROR_MARKER in detail
         assert MINIMUM_ERROR not in detail
         assert 'value="2.5"' in detail
         assert StockLevel.objects.get(product=product).min_level == 0
@@ -473,7 +549,7 @@ class TestSavingTheMinimum:
 
         assert response.status_code == 200
         assert detail != ""
-        assert FIELD_ERROR in detail
+        assert FIELD_ERROR_MARKER in detail
         assert StockLevel.objects.get(product=product).min_level == 0
 
     def test_saving_without_active_control_should_refuse_and_create_no_row(
