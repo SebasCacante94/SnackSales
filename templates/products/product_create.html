@@ -33,7 +33,10 @@
               </label>
               <div class="mt-1">{{ field }}</div>
               {% for error in field.errors %}
-                <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+                <p {% if forloop.first %}id="{{ field.auto_id }}_error"{% endif %}
+                   data-field-error
+                   data-field-for="{{ field.auto_id }}"
+                   class="mt-1 text-xs text-red-600">{{ error }}</p>
               {% endfor %}
             </div>
           {% endif %}

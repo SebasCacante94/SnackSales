@@ -51,6 +51,7 @@
       <input type="hidden" name="product_id" value="{{ row.product.pk }}">
       <div class="flex items-center gap-2">
         <input type="text"
+               id="price-list-item-input-{{ row.product.pk }}"
                name="price"
                value="{{ row.price_value }}"
                x-model="formattedPrice"
@@ -60,7 +61,8 @@
                inputmode="numeric"
                autocomplete="off"
                aria-label="Precio en pesos de {{ row.product.name }}"
-               class="w-32 rounded border px-3 py-1.5 text-sm {% if row.error %}border-red-400{% else %}border-gray-300{% endif %}">
+               {% if row.error %}aria-invalid="true" aria-describedby="price-list-item-error-{{ row.product.pk }}"{% endif %}
+               class="w-32 rounded border px-3 py-1.5 text-sm {% if row.error %}border-red-500 bg-red-50/30{% else %}border-gray-300{% endif %}">
         <button type="submit"
                 class="rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
           {% if row.item %}Guardar{% else %}Crear{% endif %}
@@ -73,7 +75,11 @@
         <p class="text-xs text-gray-500">Sin precio en esta lista</p>
       {% endif %}
       {% if row.error %}
-        <p role="alert" class="break-words text-xs text-red-600">{{ row.error }}</p>
+        <p id="price-list-item-error-{{ row.product.pk }}"
+           role="alert"
+           data-field-error
+           data-field-for="price-list-item-input-{{ row.product.pk }}"
+           class="break-words text-xs text-red-600">{{ row.error }}</p>
       {% endif %}
       {% if row.price_flash %}
         {# Self-hiding outcome of this submission: the next save or removal  #}

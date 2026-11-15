@@ -143,7 +143,10 @@
                       </p>
                     {% endif %}
                     {% for error in row.field.errors %}
-                      <p class="mt-1 text-sm text-red-600">{{ error }}</p>
+                      <p {% if forloop.first %}id="{{ row.field.auto_id }}_error"{% endif %}
+                         data-field-error
+                         data-field-for="{{ row.field.auto_id }}"
+                         class="mt-1 text-sm text-red-600">{{ error }}</p>
                     {% endfor %}
                   </td>
                   <td class="px-3 py-2 align-top break-words">

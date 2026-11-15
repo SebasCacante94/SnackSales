@@ -51,6 +51,7 @@ class ProfileIdentityForm(forms.Form):
         label="Nombre",
         max_length=150,
         strip=True,
+        error_messages={"required": "El nombre es obligatorio."},
         widget=forms.TextInput(
             attrs={"class": INPUT_CLASS, "autocomplete": "given-name"}
         ),
@@ -59,6 +60,7 @@ class ProfileIdentityForm(forms.Form):
         label="Apellido",
         max_length=150,
         strip=True,
+        error_messages={"required": "El apellido es obligatorio."},
         widget=forms.TextInput(
             attrs={"class": INPUT_CLASS, "autocomplete": "family-name"}
         ),

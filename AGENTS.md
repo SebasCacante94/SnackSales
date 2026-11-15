@@ -1769,6 +1769,23 @@ floor, and nothing more.
   for page-level navigation.
 - Forms render server-side errors inline, next to the field - no toast-only
   error handling for form validation.
+- **Form error state is one transversal contract (UIX-088).** A rejected
+  control is server-rendered with `aria-invalid="true"` (Django 6.1 already
+  does this for a bound field with errors; a hand-written control such as the
+  territory combobox, the audit/inventory search input, the password card and
+  the price-grid row declares it explicitly). Its message carries
+  `data-field-error` plus `data-field-for="<control id>"` (or
+  `data-field-name` when one message belongs to a radio group), so the shared
+  controller in `templates/components/form_validation.html` can link the two.
+  `templates/components/form_validation_styles.html` paints the standard
+  `border-red-500`/`bg-red-50/30` state and its red focus ring from the
+  `aria-invalid` attribute before JavaScript runs. The controller, loaded once
+  by the shell and by the standalone login/reset pages, adds the class list,
+  hides the field's own message on the first `input`/`change`, and sets
+  `aria-invalid="false"`; it re-scans after every `htmx:afterSwap` and never
+  duplicates a live rule (Alpine's inventory quantity validation stays
+  authoritative). A new form field must ship this markup; do not add a second
+  modal, toast-only error or per-screen clearing script.
 - No client-side state management library. If a screen feels like it needs
   one, that is a signal to reconsider the interaction, not to add React.
 

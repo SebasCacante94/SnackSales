@@ -6,6 +6,7 @@
   <title>Iniciar sesión - SnackSales</title>
   <script src="https://cdn.tailwindcss.com"></script>
   {% include "components/password_field_styles.html" %}
+  {% include "components/form_validation_styles.html" %}
   {# This page is standalone (no Application Shell) but the password field is #}
   {# an Alpine interaction, so Alpine is loaded here too - core only, since    #}
   {# there is no dialog to focus-trap on this screen.                          #}
@@ -118,5 +119,7 @@
     }
   </script>
   {% endif %}
+
+  {% include "components/form_validation.html" %}
 </body>
 </html>

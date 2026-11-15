@@ -24,6 +24,7 @@
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   {% include "components/password_field_styles.html" %}
+  {% include "components/form_validation_styles.html" %}
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {% include "components/alpine.html" with focus=True %}
   <style>
@@ -350,5 +351,10 @@
   {# localStorage, clears it on logout or a confirmed result, and defines the #}
   {# explicit restore component used by the no-client step (ADR 0017).        #}
   {% include "sales/partials/cart_recovery_script.html" %}
+
+  {# ── Form error state ──────────────────────────────────────────────────── #}
+  {# Loaded once with the shell; boosted navigation does not re-run it, so it #}
+  {# rescans every HTMX swap instead (UIX-088).                              #}
+  {% include "components/form_validation.html" %}
 </body>
 </html>

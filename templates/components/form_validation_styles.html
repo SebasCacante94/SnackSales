@@ -1,0 +1,22 @@
+{# ── UIX-088: one visual contract for an invalid form control ────────────── #}
+{# Django 6.1 already emits ``aria-invalid="true"`` on a bound field with     #}
+{# errors, and the custom controls (the territory combobox, the audit and     #}
+{# inventory search inputs and the password card) declare the same attribute. #}
+{# Keying the paint off that attribute means the red border and tint exist    #}
+{# before JavaScript runs and survive a page opened without it; the script    #}
+{# only has to clear the attribute (and the field's message) on the first     #}
+{# correction. ``!important`` is deliberate and narrow: it arbitrates between #}
+{# this one global state and each form's own focus utilities (for example     #}
+{# ``focus:border-black``), where equal specificity would let source order    #}
+{# decide. It never changes layout, sizing or the control's other classes.    #}
+<style>
+  [aria-invalid="true"] {
+    border-color: #ef4444 !important;
+    background-color: rgb(254 242 242 / 0.3) !important;
+  }
+  [aria-invalid="true"]:focus {
+    outline: none !important;
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 2px rgb(239 68 68 / 0.25) !important;
+  }
+</style>

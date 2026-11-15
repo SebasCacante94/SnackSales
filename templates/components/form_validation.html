@@ -1,0 +1,203 @@
+{% comment %}
+  UIX-088: one global controller for the error state of form controls.
+
+  The server is the authority for validation, and Django 6.1 already renders
+  ``aria-invalid="true"`` on a bound field with errors. The custom controls
+  (the territory combobox, the audit and inventory search inputs, the password
+  card and the price-grid row) declare the same attribute, and every
+  server-rendered field message carries ``data-field-error`` plus the id or
+  the name of the control it belongs to. This script does three things:
+
+  1. paints every invalid control with the shared error classes, including
+     controls rendered by an HTMX fragment (``htmx:afterSwap``);
+  2. on the first ``input``/``change`` of an invalid control, clears the
+     classes, sets ``aria-invalid="false"`` and hides its own server message,
+     so the warning stops floating after the user starts correcting it;
+  3. leaves a live validation that Alpine owns untouched: clearing an
+     attribute only removes the server's stale state; a reactive control such
+     as the inventory quantity field re-applies ``aria-invalid`` from its own
+     model after the event, so the red border still follows its real rule.
+
+  ``input``/``change`` are registered in the capture phase on purpose. The
+  field's own listeners (Alpine's ``x-on:input``, the sale line handlers)
+  run afterwards and stay authoritative; there is no second validation rule
+  in this file. A control without a server error has nothing to clear and is
+  skipped.
+{% endcomment %}
+<script>
+  (function () {
+    'use strict';
+
+    var INVALID_CLASSES = [
+      'border-red-500',
+      'bg-red-50/30',
+      'focus:outline-none',
+      'focus:ring-2',
+      'focus:ring-red-500/25',
+      'focus:border-red-500',
+    ];
+    //: Classes that only mean "error", whatever their origin: the price-grid
+    //: row renders its own red border server-side, and the rest were added by
+    //: this controller. The optional focus classes are tracked separately so
+    //: clearing never strips a base utility such as ``focus:ring-2`` that the
+    //: form already owned (for example the inventory quantity field).
+    var ERROR_ONLY_CLASSES = [
+      'border-red-500',
+      'bg-red-50/30',
+      'focus:ring-red-500/25',
+      'focus:border-red-500',
+    ];
+    var NEUTRAL_BORDER_CLASS = 'border-gray-300';
+    var addedClasses = new WeakMap();
+
+    function errorNodesFor(control) {
+      if (!control) {
+        return [];
+      }
+      var form = control.form || document;
+      return Array.prototype.filter.call(
+        form.querySelectorAll('[data-field-error]'),
+        function (node) {
+          if (node.hidden) {
+            return false;
+          }
+          if (
+            control.id
+            && node.getAttribute('data-field-for') === control.id
+          ) {
+            return true;
+          }
+          return Boolean(
+            control.name
+            && node.getAttribute('data-field-name') === control.name
+          );
+        }
+      );
+    }
+
+    function controlsForError(node) {
+      var form = node.closest('form') || document;
+      var controls = [];
+      var id = node.getAttribute('data-field-for');
+      var name = node.getAttribute('data-field-name');
+
+      if (id) {
+        var byId = document.getElementById(id);
+        if (byId) {
+          controls.push(byId);
+        }
+      }
+      if (!controls.length && name && form.elements) {
+        var named = form.elements.namedItem(name);
+        if (named) {
+          if (typeof named.length === 'number' && !named.tagName) {
+            controls = Array.prototype.slice.call(named);
+          } else {
+            controls.push(named);
+          }
+        }
+      }
+      return controls;
+    }
+
+    function markInvalid(control) {
+      if (!control || control.type === 'hidden') {
+        return;
+      }
+      var added = addedClasses.get(control);
+      if (!added) {
+        added = [];
+        addedClasses.set(control, added);
+      }
+      INVALID_CLASSES.forEach(function (name) {
+        if (!control.classList.contains(name)) {
+          control.classList.add(name);
+          added.push(name);
+        }
+      });
+      control.setAttribute('aria-invalid', 'true');
+    }
+
+    function clearInvalid(control) {
+      (addedClasses.get(control) || []).forEach(function (name) {
+        control.classList.remove(name);
+      });
+      addedClasses.delete(control);
+      ERROR_ONLY_CLASSES.forEach(function (name) {
+        control.classList.remove(name);
+      });
+      if (!control.classList.contains(NEUTRAL_BORDER_CLASS)) {
+        control.classList.add(NEUTRAL_BORDER_CLASS);
+      }
+      control.setAttribute('aria-invalid', 'false');
+      errorNodesFor(control).forEach(function (node) {
+        node.hidden = true;
+        // Some messages are Alpine ``x-show`` targets, which may hold an
+        // inline display value; hiding the node must win in both worlds.
+        node.style.display = 'none';
+      });
+    }
+
+    function scan(root) {
+      var scope = root && root.querySelectorAll ? root : document;
+      if (scope.matches && scope.matches('[aria-invalid="true"]')) {
+        markInvalid(scope);
+      }
+      scope.querySelectorAll('[aria-invalid="true"]').forEach(markInvalid);
+      scope.querySelectorAll('[data-field-error]').forEach(function (node) {
+        if (node.hidden) {
+          return;
+        }
+        controlsForError(node).forEach(markInvalid);
+      });
+    }
+
+    function handleEdit(event) {
+      var control = event.target;
+      if (!control || control.nodeType !== 1) {
+        return;
+      }
+      if (!control.matches('input, select, textarea')) {
+        return;
+      }
+      if (control.type === 'hidden') {
+        return;
+      }
+
+      var marked = control.getAttribute('aria-invalid') === 'true'
+        || INVALID_CLASSES.some(function (name) {
+          return control.classList.contains(name);
+        });
+      if (!marked && !errorNodesFor(control).length) {
+        return;
+      }
+      clearInvalid(control);
+    }
+
+    document.addEventListener('input', handleEdit, true);
+    document.addEventListener('change', handleEdit, true);
+
+    // A browser-native complaint (a standalone page without ``novalidate``)
+    // gets the same visual state; the next keystroke clears it.
+    document.addEventListener('invalid', function (event) {
+      if (event.target.matches('input, select, textarea')) {
+        markInvalid(event.target);
+      }
+    }, true);
+
+    // The shell survives boosted navigation, so a fragment that arrives with
+    // a rejected field must be scanned too. OOB swaps are outside the event
+    // target, so the whole document is checked - these forms are small.
+    document.addEventListener('htmx:afterSwap', function () {
+      scan(document);
+    });
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () {
+        scan(document);
+      }, { once: true });
+    } else {
+      scan(document);
+    }
+  })();
+</script>

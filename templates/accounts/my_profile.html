@@ -59,7 +59,11 @@
           </label>
           {{ form.first_name }}
           {% if form.first_name.errors %}
-            <p class="mt-1 text-sm text-red-600" role="alert">
+            <p id="{{ form.first_name.auto_id }}_error"
+               data-field-error
+               data-field-for="{{ form.first_name.auto_id }}"
+               class="mt-1 text-sm text-red-600"
+               role="alert">
               {{ form.first_name.errors.0 }}
             </p>
           {% endif %}
@@ -73,7 +77,11 @@
           </label>
           {{ form.last_name }}
           {% if form.last_name.errors %}
-            <p class="mt-1 text-sm text-red-600" role="alert">
+            <p id="{{ form.last_name.auto_id }}_error"
+               data-field-error
+               data-field-for="{{ form.last_name.auto_id }}"
+               class="mt-1 text-sm text-red-600"
+               role="alert">
               {{ form.last_name.errors.0 }}
             </p>
           {% endif %}

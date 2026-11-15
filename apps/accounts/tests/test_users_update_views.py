@@ -292,7 +292,7 @@ class TestUpdatePostInvalid:
 
         vendor.refresh_from_db()
         assert vendor.email != other.email
-        assert "Ya existe un usuario con este correo electrónico." in content
+        assert "Ya existe un usuario registrado con este correo electrónico." in content
         # The submitted values are preserved on the re-rendered form.
         assert 'name="first_name" value="Ana"' in content
 
@@ -311,8 +311,29 @@ class TestUpdatePostInvalid:
         vendor.refresh_from_db()
         assert vendor.first_name != ""
         # Whitespace-only collapses to an empty value before the field is
-        # cleaned, so the required error (localized or custom) renders inline.
-        assert "obligatorio" in content
+        # cleaned, so the field-specific required error renders inline.
+        assert "El nombre es obligatorio." in content
+        assert "Este campo es obligatorio." not in content
+
+    def test_post_when_all_fields_are_blank_should_name_each_required_field(
+        self,
+    ) -> None:
+        """The edit form inherits UIX-090's field-specific messages."""
+        vendor = cast(User, VendorFactory())
+        actor = _admin_with("users.update")
+        content = (
+            _login(actor)
+            .post(
+                _update_url(vendor),
+                data={"first_name": "", "last_name": "", "email": ""},
+            )
+            .content.decode()
+        )
+
+        assert "El nombre es obligatorio." in content
+        assert "El apellido es obligatorio." in content
+        assert "El correo electrónico es obligatorio." in content
+        assert "Este campo es obligatorio." not in content
 
     def test_post_when_form_is_invalid_should_not_persist_and_keep_values(
         self,
@@ -330,4 +351,6 @@ class TestUpdatePostInvalid:
 
         vendor.refresh_from_db()
         assert vendor.email != "no-es-un-correo"
+        assert "Ingresa un correo electrónico válido." in content
+        assert "Este campo es obligatorio." not in content
         assert content.count('name="first_name"') == 1

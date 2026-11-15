@@ -61,6 +61,7 @@
            aria-expanded="false"
            x-bind:aria-expanded="openMenu === '{{ role }}' ? 'true' : 'false'"
            aria-controls="{{ field.auto_id }}-listbox"
+           {% if field.errors %}aria-invalid="true" aria-describedby="{{ field.auto_id }}_error"{% endif %}
            x-bind:aria-activedescendant="openMenu === '{{ role }}' && options.length ? '{{ field.auto_id }}-option-' + highlight : null"
            x-bind:placeholder="isDisabled('{{ role }}') ? 'Selecciona primero el departamento' : '{{ field.field.widget.attrs.placeholder|default:'' }}'"
            @input="type('{{ role }}')"
@@ -117,6 +118,9 @@
   </ul>
 
   {% for error in field.errors %}
-    <p class="mt-1 text-xs text-red-600">{{ error }}</p>
+    <p {% if forloop.first %}id="{{ field.auto_id }}_error"{% endif %}
+       data-field-error
+       data-field-for="{{ field.auto_id }}"
+       class="mt-1 text-xs text-red-600">{{ error }}</p>
   {% endfor %}
 </div>

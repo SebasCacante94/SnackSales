@@ -685,17 +685,25 @@ class UserCreateView(View):
         return render(request, "accounts/user_create.html", context)
 
 
+USER_EMAIL_DUPLICATE_MESSAGE = (
+    "Ya existe un usuario registrado con este correo electrónico."
+)
+
+
 class UserCreateForm(forms.Form):
     """Form for creating a new General User (invitation flow).
 
     Validates required Nombre, Apellido and unique Correo. No password field;
-    the service sets an unusable password.
+    the service sets an unusable password. Every validation message names the
+    field it belongs to (UIX-090), so the Administrator can scan a rejected
+    form without reading the same generic sentence three times.
     """
 
     first_name = forms.CharField(
         label="Nombre",
         max_length=150,
         required=True,
+        error_messages={"required": "El nombre es obligatorio."},
         widget=forms.TextInput(
             attrs={
                 "class": INPUT_CLASS,
@@ -709,6 +717,7 @@ class UserCreateForm(forms.Form):
         label="Apellido",
         max_length=150,
         required=True,
+        error_messages={"required": "El apellido es obligatorio."},
         widget=forms.TextInput(
             attrs={
                 "class": INPUT_CLASS,
@@ -720,6 +729,10 @@ class UserCreateForm(forms.Form):
     email = forms.EmailField(
         label="Correo electrónico",
         required=True,
+        error_messages={
+            "required": "El correo electrónico es obligatorio.",
+            "invalid": "Ingresa un correo electrónico válido.",
+        },
         widget=forms.EmailInput(
             attrs={
                 "class": INPUT_CLASS,
@@ -733,9 +746,7 @@ class UserCreateForm(forms.Form):
         """Ensure the email is unique."""
         email = str(self.cleaned_data["email"]).strip().lower()
         if User.objects.filter(email__iexact=email).exists():
-            raise forms.ValidationError(
-                "Ya existe un usuario con este correo electrónico."
-            )
+            raise forms.ValidationError(USER_EMAIL_DUPLICATE_MESSAGE)
         return email
 
     def clean_first_name(self) -> str:
@@ -785,9 +796,7 @@ class UserUpdateForm(UserCreateForm):
         if self.instance is not None:
             duplicates = duplicates.exclude(pk=self.instance.pk)
         if duplicates.exists():
-            raise forms.ValidationError(
-                "Ya existe un usuario con este correo electrónico."
-            )
+            raise forms.ValidationError(USER_EMAIL_DUPLICATE_MESSAGE)
         return email
 
 

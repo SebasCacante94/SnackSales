@@ -23,7 +23,10 @@
      class="mt-1 text-xs text-gray-500"
      :class="{ 'font-medium text-red-600': invalid || fieldErrorVisible, 'text-gray-500': !(invalid || fieldErrorVisible) }">
     {% for error in field.errors %}
-      <span data-field-error="true" x-show="fieldErrorVisible">{{ error }}</span>
+      <span {% if forloop.first %}id="{{ field.auto_id }}_error"{% endif %}
+            data-field-error="true"
+            data-field-for="{{ field.auto_id }}"
+            x-show="fieldErrorVisible">{{ error }}</span>
     {% endfor %}
     <span x-show="!fieldErrorVisible && !invalid">{{ field.help_text }}</span>
     <span x-show="!fieldErrorVisible && invalid" x-text="feedback"></span>
