@@ -369,9 +369,15 @@ RECOVERY_COPY_INVALID_MESSAGE = (
     "No se pudo recuperar la venta guardada. Inicia una nueva venta."
 )
 
-#: Sales per page on ``/mis-ventas/``. Enough to scan a page, few enough that
-#: the endpoint does not return a Vendor's whole history on every GET.
-MY_SALES_PAGE_SIZE = 20
+#: Sales per page on ``/mis-ventas/``. The same 25 the table lists share
+#: (UIX-091): enough to scan a page, few enough that the endpoint does not
+#: return a Vendor's whole history on every GET.
+MY_SALES_PAGE_SIZE = 25
+
+#: Sales per page on the Administrator's Ventas list. It shares the table
+#: standard (UIX-091) and paginates before the table reaches the browser, so
+#: a growing history never renders in one response.
+ADMIN_SALES_LIST_PAGE_SIZE = 25
 
 #: The relative periods the date chips offer. ``all`` is the absence of a time
 #: axis, not a separate query: the other filters still apply.
@@ -4446,26 +4452,97 @@ def _compute_totals(queryset: QuerySet[Sale]) -> dict[str, int]:
     return {"count": int(agg["count"] or 0), "total": int(agg["total"] or 0)}
 
 
+def _admin_sales_page_url(request: HttpRequest, page: int) -> str:
+    """Return the list URL for ``page`` keeping every active filter.
+
+    The date range, client, vendor and status are the filters the screen
+    offers; rebuilding the URL from ``request.GET`` keeps all of them without
+    spelling each parameter a second time. Page 1 stays implicit, like every
+    other list state in the system, so a clean list URL has no ``page``.
+    """
+    params = request.GET.copy()
+    if page <= 1:
+        params.pop("page", None)
+    else:
+        params["page"] = str(page)
+    query = params.urlencode()
+    base = reverse("sales:admin_sales_list")
+    return f"{base}?{query}" if query else base
+
+
+def _admin_sales_page_links(
+    request: HttpRequest, paginator: Paginator[Sale], current_page: int
+) -> list[dict[str, Any]]:
+    """Return the elided page links of the Administrator's sales list.
+
+    Same bounded window as the other lists (two neighbours per side, one page
+    per end), and every link carries the filters through
+    :func:`_admin_sales_page_url`.
+    """
+    links: list[dict[str, Any]] = []
+    for item in paginator.get_elided_page_range(
+        current_page, on_each_side=1, on_ends=1
+    ):
+        if str(item) == str(paginator.ELLIPSIS):
+            links.append(
+                {"number": None, "href": "", "is_current": False, "is_ellipsis": True}
+            )
+        else:
+            number = int(item)
+            links.append(
+                {
+                    "number": number,
+                    "href": _admin_sales_page_url(request, number),
+                    "is_current": number == current_page,
+                    "is_ellipsis": False,
+                }
+            )
+    return links
+
+
 @method_decorator(SALES_VIEW_ALL_PERMISSION, name="dispatch")
 class AdminSalesListView(View):
     """Administrator's view of all sales with filters and aggregated totals.
 
     Displays every sale in the system (not scoped to a single vendor)
     with filters for date range, client, vendor, and status. Shows
-    aggregated sale count and total amount for the current filter.
+    aggregated sale count and total amount for the current filter. The table
+    paginates at ``ADMIN_SALES_LIST_PAGE_SIZE`` on a deterministic
+    ``-created_at, -pk`` order (UIX-091), so a page boundary never repeats or
+    skips a sale.
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """Render the filtered sales list."""
+        """Render the filtered, paginated sales list."""
         form = SalesFilterForm(request.GET or None)
-        queryset = Sale.objects.select_related("client", "vendor").all()
+        queryset = (
+            Sale.objects.select_related("client", "vendor")
+            .all()
+            .order_by("-created_at", "-pk")
+        )
         if form.is_valid():
             queryset = _apply_filters(queryset, form)
         totals = _compute_totals(queryset)
+        paginator: Paginator[Sale] = Paginator(queryset, ADMIN_SALES_LIST_PAGE_SIZE)
+        raw_page = request.GET.get("page", "1")
+        page_number = raw_page if raw_page.isdigit() and int(raw_page) > 0 else "1"
+        page_obj = paginator.get_page(page_number)
         user = cast(User, request.user)
         ctx = {
             "form": form,
-            "sales": queryset,
+            "sales": page_obj.object_list,
+            "page_obj": page_obj,
+            "page_links": _admin_sales_page_links(request, paginator, page_obj.number),
+            "previous_url": (
+                _admin_sales_page_url(request, page_obj.previous_page_number())
+                if page_obj.has_previous()
+                else ""
+            ),
+            "next_url": (
+                _admin_sales_page_url(request, page_obj.next_page_number())
+                if page_obj.has_next()
+                else ""
+            ),
             "totals": totals,
             # Hiding an action that cannot succeed is not a security control -
             # the endpoint enforces ``sales.export`` itself. This only avoids

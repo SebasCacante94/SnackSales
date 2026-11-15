@@ -243,7 +243,7 @@ def _is_htmx(request: HttpRequest) -> bool:
 
 ACTIVE_NAV = "accounts:users_list"
 
-USERS_LIST_PAGE_SIZE = 10
+USERS_LIST_PAGE_SIZE = 25
 DEFAULT_USER_STATUS = "activos"
 DAY_IN_SECONDS = 86400
 

@@ -126,40 +126,44 @@
       {% endif %}
     </div>
 
-    <div class="bg-white rounded-lg shadow overflow-hidden">
-      <table class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
-          <tr>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Fecha</th>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Cliente</th>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vendedor</th>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Estado</th>
-            <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Total</th>
-            <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Acciones</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-gray-200">
-          {% for sale in sales %}
-          <tr class="hover:bg-gray-50">
-            <td class="px-4 py-3 text-sm text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</td>
-            <td class="px-4 py-3 text-sm text-gray-900">{{ sale.client.display_name }}</td>
-            <td class="px-4 py-3 text-sm text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</td>
-            <td class="px-4 py-3 text-sm">
-              {% include "components/sale_status_badge.html" %}
-            </td>
-            <td class="px-4 py-3 text-sm text-gray-900 text-right">{{ sale.total|money }}</td>
-            <td class="px-4 py-3 text-sm text-center">
-              <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver</a>
-            </td>
-          </tr>
-          {% empty %}
-          <tr>
-            <td colspan="6" class="px-4 py-8 text-center text-gray-500">No se encontraron ventas.</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    <section id="sales-results" aria-live="polite" class="space-y-4">
+      <div class="bg-white rounded-lg shadow overflow-hidden">
+        <table class="min-w-full divide-y divide-gray-200">
+          <thead class="bg-gray-50">
+            <tr>
+              <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Fecha</th>
+              <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Cliente</th>
+              <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vendedor</th>
+              <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Estado</th>
+              <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Total</th>
+              <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Acciones</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-200">
+            {% for sale in sales %}
+            <tr class="hover:bg-gray-50">
+              <td class="px-4 py-3 text-sm text-gray-900">{{ sale.created_at|date:"d/m/Y H:i" }}</td>
+              <td class="px-4 py-3 text-sm text-gray-900">{{ sale.client.display_name }}</td>
+              <td class="px-4 py-3 text-sm text-gray-900">{{ sale.vendor.first_name }} {{ sale.vendor.last_name }}</td>
+              <td class="px-4 py-3 text-sm">
+                {% include "components/sale_status_badge.html" %}
+              </td>
+              <td class="px-4 py-3 text-sm text-gray-900 text-right">{{ sale.total|money }}</td>
+              <td class="px-4 py-3 text-sm text-center">
+                <a href="{% url 'sales:admin_sale_detail' sale.pk %}" class="font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver</a>
+              </td>
+            </tr>
+            {% empty %}
+            <tr>
+              <td colspan="6" class="px-4 py-8 text-center text-gray-500">No se encontraron ventas.</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% include "components/pagination.html" with pagination_target="#sales-results" %}
+    </section>
 
     {% comment %}
       This screen-specific dialog stays inside #main-content so HTMX includes

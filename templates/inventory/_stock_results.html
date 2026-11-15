@@ -210,41 +210,7 @@
             </table>
           </div>
 
-          {% if page_obj.paginator.num_pages > 1 %}
-            <nav aria-label="Paginación" class="flex items-center justify-between">
-              {% if previous_url %}
-                <a href="{{ previous_url }}"
-                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                  Anterior
-                </a>
-              {% else %}
-                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Anterior</span>
-              {% endif %}
-
-              <div class="flex items-center gap-1">
-                {% for link in page_links %}
-                  {% if link.is_ellipsis %}
-                    <span class="px-2 text-gray-400">...</span>
-                  {% elif link.is_current %}
-                    <span aria-current="page"
-                          class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">{{ link.number }}</span>
-                  {% else %}
-                    <a href="{{ link.href }}"
-                       class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">{{ link.number }}</a>
-                  {% endif %}
-                {% endfor %}
-              </div>
-
-              {% if next_url %}
-                <a href="{{ next_url }}"
-                   class="rounded border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                  Siguiente
-                </a>
-              {% else %}
-                <span class="rounded border border-gray-200 px-3 py-1.5 text-sm font-medium text-gray-300">Siguiente</span>
-              {% endif %}
-            </nav>
-          {% endif %}
+          {% include "components/pagination.html" with pagination_target="#stock-results" %}
         {% else %}
           {% comment %}
             The filter or the search matched nothing. There is no way for an

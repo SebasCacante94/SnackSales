@@ -77,7 +77,7 @@ PRODUCT_TOGGLE_PERMISSION: list[ViewDecorator] = [
 DEFAULT_STATUS = "activos"
 DEFAULT_SORT = "nombre"
 DEFAULT_DIRECTION = "asc"
-ADMIN_PRODUCT_LIST_PAGE_SIZE = 12
+ADMIN_PRODUCT_LIST_PAGE_SIZE = 24
 
 # (value, Spanish label) for the status filter select; "activos" is default.
 ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (

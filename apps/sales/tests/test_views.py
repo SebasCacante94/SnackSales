@@ -31,7 +31,9 @@ from apps.products.tests.factories import ProductFactory
 from apps.sales.forms import SalesFilterForm
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, register_sale
-from tests.markup import anchor_with_attribute, page_body
+from apps.sales.tests.factories import SaleFactory
+from apps.sales.views import ADMIN_SALES_LIST_PAGE_SIZE
+from tests.markup import anchor_with_attribute, control_opening_tag, page_body
 
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "password123"
@@ -407,6 +409,75 @@ class TestAdminSalesAggregatedTotals:
         assert totals["count"] == 0
         assert totals["total"] == 0
         assert isinstance(totals["total"], int)
+
+
+@pytest.mark.django_db
+class TestAdminSalesListPagination:
+    """The Ventas table follows the shared pagination standard (UIX-091)."""
+
+    def test_the_constant_should_match_the_table_standard(self) -> None:
+        assert ADMIN_SALES_LIST_PAGE_SIZE == 25
+
+    def test_first_page_should_hold_twenty_five_sales(self) -> None:
+        SaleFactory.create_batch(30)
+        admin = _login_admin()
+
+        response = admin.get(reverse("sales:admin_sales_list"))
+        content = response.content.decode()
+
+        assert len(response.context["sales"]) == 25
+        assert response.context["page_obj"].paginator.num_pages == 2
+        assert "Mostrando registros 1-25 de 30" in content
+        assert 'aria-label="Paginación"' in content
+        assert "page=2" in content
+
+    def test_second_page_should_hold_the_rest(self) -> None:
+        SaleFactory.create_batch(30)
+        admin = _login_admin()
+
+        response = admin.get(reverse("sales:admin_sales_list"), {"page": "2"})
+        content = response.content.decode()
+
+        assert len(response.context["sales"]) == 5
+        assert "Mostrando registros 26-30 de 30" in content
+        assert "Anterior" in content
+
+    def test_a_short_list_should_hide_the_whole_bar(self) -> None:
+        SaleFactory.create_batch(3)
+        admin = _login_admin()
+
+        content = admin.get(reverse("sales:admin_sales_list")).content.decode()
+
+        assert "Mostrando registros" not in content
+        assert 'aria-label="Paginación"' not in content
+
+    def test_page_links_should_preserve_the_active_filter(self) -> None:
+        SaleFactory.create_batch(30)
+        admin = _login_admin()
+
+        response = admin.get(
+            reverse("sales:admin_sales_list"),
+            {"status": Sale.Status.ACTIVE},
+        )
+
+        next_url = response.context["next_url"]
+        assert "status=active" in next_url
+        assert "page=2" in next_url
+        next_tag = control_opening_tag(
+            page_body(response.content.decode()), "Siguiente"
+        )
+        assert 'hx-target="#sales-results"' in next_tag
+        assert 'hx-select="#sales-results"' in next_tag
+        assert 'hx-push-url="true"' in next_tag
+
+    def test_out_of_range_page_should_clamp_to_the_last_one(self) -> None:
+        SaleFactory.create_batch(30)
+        admin = _login_admin()
+
+        response = admin.get(reverse("sales:admin_sales_list"), {"page": "99"})
+
+        assert response.context["page_obj"].number == 2
+        assert len(response.context["sales"]) == 5
 
 
 @pytest.mark.django_db

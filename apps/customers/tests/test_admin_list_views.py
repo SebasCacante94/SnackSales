@@ -369,7 +369,7 @@ class TestSorting:
 
     def test_sorting_from_page_gt_1_resets_to_page_1(self) -> None:
         """Sort column links drop page param, so navigating resets to page 1."""
-        for i in range(15):
+        for i in range(27):
             ClientFactory(business_name=f"Tienda {i:02d}")
         admin = _admin_with("customers.view")
         http = _login(admin)
@@ -390,7 +390,7 @@ class TestSorting:
 
     def test_filter_change_from_page_gt_1_resets_to_page_1(self) -> None:
         """Filter form links drop page param, so navigating resets to page 1."""
-        for i in range(15):
+        for i in range(27):
             ClientFactory(business_name=f"Tienda Activa {i:02d}")
         ClientFactory(business_name="Tienda Inactiva", is_active=False)
         admin = _admin_with("customers.view")
@@ -441,22 +441,24 @@ class TestSorting:
 
 
 class TestPagination:
-    def test_first_page_shows_ten_clients_and_next_link(self) -> None:
-        for index in range(12):
+    def test_first_page_shows_twenty_five_clients_and_next_link(self) -> None:
+        for index in range(27):
             ClientFactory(business_name=f"Tienda {index:02d}")
         admin = _admin_with("customers.view")
 
         content = _login(admin).get(reverse("customers:admin_list")).content.decode()
 
         visible = [
-            name for index in range(12) if (name := f"Tienda {index:02d}") in content
+            name for index in range(27) if (name := f"Tienda {index:02d}") in content
         ]
-        assert len(visible) == 10
+        assert len(visible) == 25
         assert "Siguiente" in content
         assert "page=2" in content
+        assert 'hx-target="#client-results"' in content
+        assert 'hx-select="#client-results"' in content
 
     def test_second_page_has_the_remaining_clients(self) -> None:
-        for index in range(12):
+        for index in range(27):
             ClientFactory(business_name=f"Tienda {index:02d}")
         admin = _admin_with("customers.view")
 
@@ -466,14 +468,14 @@ class TestPagination:
             .content.decode()
         )
 
-        assert "Tienda 10" in content
-        assert "Tienda 11" in content
+        assert "Tienda 25" in content
+        assert "Tienda 26" in content
         assert "Tienda 00" not in content
         assert "Anterior" in content
 
     def test_out_of_range_page_clamps_to_last(self) -> None:
         """Django 6+ ``Paginator.get_page`` clamps out-of-range to the last page."""
-        for index in range(12):
+        for index in range(27):
             ClientFactory(business_name=f"Tienda {index:02d}")
         admin = _admin_with("customers.view")
 
@@ -483,8 +485,8 @@ class TestPagination:
             .content.decode()
         )
 
-        assert "Tienda 10" in content
-        assert "Tienda 11" in content
+        assert "Tienda 25" in content
+        assert "Tienda 26" in content
         assert "Tienda 00" not in content
 
     def test_forms_never_carry_a_page_parameter(self) -> None:

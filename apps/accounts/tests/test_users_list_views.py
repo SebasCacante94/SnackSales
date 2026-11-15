@@ -266,8 +266,8 @@ class TestListState:
 
 
 class TestPagination:
-    def test_paginates_ten_per_page(self) -> None:
-        for _ in range(12):
+    def test_paginates_twenty_five_per_page(self) -> None:
+        for _ in range(27):
             VendorFactory()
         admin = _admin_with("users.view")
 
@@ -275,11 +275,14 @@ class TestPagination:
         second = _login(admin).get(reverse("accounts:users_list"), {"page": "2"})
 
         assert first.context["page_obj"].paginator.num_pages == 2
-        assert len(first.context["rows"]) == 10
+        assert len(first.context["rows"]) == 25
         assert len(second.context["rows"]) == 2
+        first_content = first.content.decode()
+        assert 'hx-target="#user-list-results"' in first_content
+        assert 'hx-select="#user-list-results"' in first_content
 
     def test_search_result_resets_to_first_page(self) -> None:
-        for _ in range(12):
+        for _ in range(27):
             VendorFactory()
         admin = _admin_with("users.view")
 

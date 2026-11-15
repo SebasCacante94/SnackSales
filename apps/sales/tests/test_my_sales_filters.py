@@ -640,7 +640,7 @@ class TestQueryStringRoundTrip:
     def test_explicit_page_survives_a_reload(self) -> None:
         """Pagination is the one parameter that is not reset by a reload."""
         vendor = _vendor()
-        for day in range(25):
+        for day in range(30):
             _sale_on(vendor, _days_ago(day))
 
         body = screen_markup(_list(signed_in_as(vendor), page="2"))

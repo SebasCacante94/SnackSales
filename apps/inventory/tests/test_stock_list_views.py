@@ -683,6 +683,9 @@ class TestPagination:
         assert "q=papas" in next_tag
         assert "state=normal" in next_tag
         assert "page=2" in next_tag
+        assert 'hx-target="#stock-results"' in next_tag
+        assert 'hx-select="#stock-results"' in next_tag
+        assert 'hx-push-url="true"' in next_tag
 
     def test_page_beyond_the_range_should_render_the_last_one(self) -> None:
         administrator = cast(User, AdministratorFactory())

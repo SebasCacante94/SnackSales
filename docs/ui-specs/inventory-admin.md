@@ -171,7 +171,7 @@ Page title: **Existencias**.
   **Sin control**. Chip counters reflect the active search and the same base
   queryset, so the number shown is the number the filter would return.
 - Search: case-insensitive substring over product name and `code`.
-- Pagination: the same pattern and page size as the Auditoría and Ventas lists.
+- Pagination: the shared `components/pagination.html` component and the same page size as the Auditoría and Ventas lists (25, UIX-091). The bar hides while the filtered set fits on one page; its links preserve the search and chip and swap only `#stock-results`, so the draft markers re-initialize with the rows.
 - Empty states: no products in the catalog ("Todavía no hay productos
   registrados.") versus no rows for the filter/search ("No hay productos que
   coincidan con el filtro.").

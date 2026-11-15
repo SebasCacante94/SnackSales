@@ -1,8 +1,9 @@
 """Pagination and touchable cards on ``/mis-ventas/``.
 
 Ticket 01 made the list filterable; that only pays off if the result set is
-paginated. Twenty sales per page is enough to scan on a phone and few enough
-that the endpoint stops returning a Vendor's whole history on every GET.
+paginated. Twenty-five sales per page is enough to scan on a phone and few
+enough that the endpoint stops returning a Vendor's whole history on every GET
+(the shared table standard of UIX-091).
 
 Two things are pinned here that a green page count would miss:
 
@@ -146,14 +147,14 @@ def _chip_links(body: str) -> list[str]:
 
 
 class TestPageSize:
-    """Twenty per page, from a named constant rather than a literal."""
+    """Twenty-five per page, from a named constant rather than a literal."""
 
-    def test_the_constant_is_twenty(self) -> None:
-        assert MY_SALES_PAGE_SIZE == 20
+    def test_the_constant_is_twenty_five(self) -> None:
+        assert MY_SALES_PAGE_SIZE == 25
 
-    def test_a_full_page_holds_exactly_twenty_sales(self) -> None:
+    def test_a_full_page_holds_exactly_twenty_five_sales(self) -> None:
         vendor = _vendor()
-        sales = _many(vendor, 25)
+        sales = _many(vendor, 30)
 
         body = screen_markup(_list(signed_in_as(vendor)))
 
@@ -164,7 +165,7 @@ class TestPageSize:
 
     def test_the_second_page_holds_the_rest(self) -> None:
         vendor = _vendor()
-        sales = _many(vendor, 25)
+        sales = _many(vendor, 30)
 
         body = screen_markup(_list(signed_in_as(vendor), page="2"))
 
@@ -270,8 +271,10 @@ class TestPageLinksPreserveTheFilters:
         noisier. The assertion therefore reconstructs the effective page from
         each ``href`` rather than looking for the literal text "1".
         """
-        body = self._on_page_two()
+        vendor = _vendor()
+        _many(vendor, 60)
 
+        body = screen_markup(_list(signed_in_as(vendor), page="2"))
         reached = {
             _query_of(href)["page"][0] if "page" in _query_of(href) else "1"
             for href in _page_links(body)
@@ -280,9 +283,21 @@ class TestPageLinksPreserveTheFilters:
         assert reached == {"1", "3"}
 
     def test_the_current_page_is_marked_not_linked(self) -> None:
-        body = self._on_page_two()
+        vendor = _vendor()
+        _many(vendor, 45)
+
+        body = screen_markup(_list(signed_in_as(vendor), page="2"))
 
         assert 'aria-current="page"' in body
+
+    def test_a_page_link_should_swap_only_the_results_region(self) -> None:
+        body = self._on_page_two()
+        start = body.index('aria-label="Paginación"')
+        nav = body[start : body.index("</nav>", start)]
+
+        assert 'hx-target="#my-sales-results"' in nav
+        assert 'hx-select="#my-sales-results"' in nav
+        assert 'hx-push-url="true"' in nav
 
 
 class TestPageClamping:
@@ -290,7 +305,7 @@ class TestPageClamping:
 
     def test_a_page_past_the_end_lands_on_the_last_page(self) -> None:
         vendor = _vendor()
-        _many(vendor, 25)
+        _many(vendor, 30)
 
         response = _list(signed_in_as(vendor), page="99")
 
@@ -305,7 +320,7 @@ class TestPageClamping:
         the Vendor lands where they meant to go.
         """
         vendor = _vendor()
-        _many(vendor, 25)
+        _many(vendor, 30)
 
         response = _list(signed_in_as(vendor), page="0")
 
@@ -314,7 +329,7 @@ class TestPageClamping:
 
     def test_a_negative_page_lands_on_the_first_page(self) -> None:
         vendor = _vendor()
-        _many(vendor, 25)
+        _many(vendor, 30)
 
         response = _list(signed_in_as(vendor), page="-3")
 
@@ -536,7 +551,7 @@ class TestOrdering:
         the database's whim, so one page can show a sale another also shows.
         """
         vendor = _vendor()
-        sales = _many(vendor, 45)
+        sales = _many(vendor, 60)
         client = signed_in_as(vendor)
 
         pages = [
@@ -545,7 +560,7 @@ class TestOrdering:
         flattened = [pk for page in pages for pk in page]
 
         assert flattened == [str(sale.pk) for sale in reversed(sales)]
-        assert len(set(flattened)) == 45
+        assert len(set(flattened)) == 60
 
     def test_the_same_url_rebuilds_the_same_page(self) -> None:
         vendor = _vendor()

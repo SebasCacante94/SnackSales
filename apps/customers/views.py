@@ -79,7 +79,7 @@ CLIENT_UPDATE_PERMISSION: list[ViewDecorator] = [
 DEFAULT_STATUS = "activos"
 DEFAULT_SORT = "cliente"
 DEFAULT_DIRECTION = "asc"
-ADMIN_CLIENT_LIST_PAGE_SIZE = 10
+ADMIN_CLIENT_LIST_PAGE_SIZE = 25
 
 # (value, Spanish label) for the status filter select; "activos" is default.
 ADMIN_STATUS_CHOICES: tuple[tuple[str, str], ...] = (

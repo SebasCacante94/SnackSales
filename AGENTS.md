@@ -1457,6 +1457,21 @@ floor, and nothing more.
   or falls back to gray secondary text. The assertion lives in
   `tests/test_back_link_standard.py`; a new module screen includes the partial
   instead of hand-writing the link.
+- **Every list paginates through one shared component (UIX-091).**
+  `templates/components/pagination.html` owns the Auditoría footer shape:
+  `Mostrando registros X-Y de Z` on the left, and Anterior + the elided page
+  numbers + Siguiente in one block on the right. It renders nothing while
+  `page_obj.paginator.num_pages <= 1`, so a short list shows no dead controls.
+  Every link comes from the view's own state builder, so paging preserves the
+  active search, filters, sort and dates and page 1 stays implicit. Table lists
+  paginate at 25 (Ventas, Mis ventas, Existencias, Movimientos, Historial de
+  producto, Clientes, Usuarios and Auditoría); the Product card grid at 24 on a
+  four-column grid from the extra-large breakpoint (three at large, two from the
+  small breakpoint), keeping whole rows. Lists with a partial results
+  region pass `pagination_target` and get `hx-get`/`hx-target`/`hx-select`/
+  `hx-push-url`; the rest ride boosted navigation. The shared contract is
+  asserted in `tests/test_pagination_standard.py`; do not hand-write a
+  pagination nav again. Price lists are exempt from the page-size rule.
 - **The confirmation closes the flow on a full page (UIX-069).** Confirming a
   Sale is a terminal transition, not an in-page fragment: the dialog's native
   form (`status_modal.html`, driven by the trigger in `cart_bar.html`) and the

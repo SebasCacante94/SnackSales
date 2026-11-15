@@ -1,9 +1,11 @@
 <article id="product-card-{{ product.pk }}"
          class="relative flex flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
   {# ── Photo or inline SVG placeholder ───────────────────────────── #}
-  <div class="flex h-40 items-center justify-center bg-gray-100">
+  {# UIX-092: the frame is fixed and padded, and the photo is contained #}
+  {# instead of cropped, so a tall bag keeps its logo and brand name.   #}
+  <div class="flex h-40 items-center justify-center bg-gray-50 p-3">
     {% if product.photo %}
-      <img src="{{ product.photo.url }}" alt="{{ product.name }}" class="h-full w-full object-cover">
+      <img src="{{ product.photo.url }}" alt="{{ product.name }}" class="h-full w-full object-contain">
     {% else %}
       {% include "components/product_placeholder.html" %}
     {% endif %}

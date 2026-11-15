@@ -7,12 +7,11 @@
   from the server's classification - the template never compares a quantity
   against a minimum and never decides a state.
 
-  The chips and the pagination are plain GET links and therefore ride the
-  shell's boosted navigation (hx-select="#main-content"): they must NOT grow
-  an hx-select of their own, because a page-level response filtered by one
-  would be swallowed by that boost. The search field is the one place that
-  swaps a fragment instead (#stock-results), with its own explicit hx-select,
-  so typing keeps focus. The chip counters live inside that swapped region
+  The chips are plain GET links and therefore ride the shell's boosted
+  navigation (hx-select="#main-content"). The search field swaps a fragment
+  instead (#stock-results), and the shared pagination bar (UIX-091) does the
+  same with its own explicit hx-select, so typing keeps focus and paging never
+  reloads the shell. The chip counters live inside that swapped region
   because they move with the search, while the form carrying the active chip
   stays outside it and is refreshed by the boosted navigation a chip click
   performs.

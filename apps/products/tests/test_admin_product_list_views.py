@@ -11,6 +11,7 @@ detail/create routes. Client-side HTMX/Alpine behavior is not tested. The
 Vendor catalog (``products:list``) is an independent surface.
 """
 
+import re
 from typing import cast
 
 import pytest
@@ -21,6 +22,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory, AdministratorFactory
 from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import _admin_with, _login
+from apps.products.tests.photo import make_photo
 from tests.markup import confirm_trigger_count
 
 pytestmark = pytest.mark.django_db
@@ -285,22 +287,24 @@ class TestSorting:
 
 
 class TestPagination:
-    def test_first_page_shows_twelve_products_and_next_link(self) -> None:
-        for index in range(13):
+    def test_first_page_shows_twenty_four_products_and_next_link(self) -> None:
+        for index in range(26):
             ProductFactory(name=f"Producto {index:02d}")
         admin = _admin_with("products.view")
 
         content = _login(admin).get(reverse("products:admin_list")).content.decode()
 
         visible = [
-            name for index in range(13) if (name := f"Producto {index:02d}") in content
+            name for index in range(26) if (name := f"Producto {index:02d}") in content
         ]
-        assert len(visible) == 12
+        assert len(visible) == 24
         assert "Siguiente" in content
         assert "page=2" in content
+        assert 'hx-target="#product-grid"' in content
+        assert 'hx-select="#product-grid"' in content
 
     def test_second_page_has_the_remaining_products(self) -> None:
-        for index in range(13):
+        for index in range(26):
             ProductFactory(name=f"Producto {index:02d}")
         admin = _admin_with("products.view")
 
@@ -310,12 +314,13 @@ class TestPagination:
             .content.decode()
         )
 
-        assert "Producto 12" in content
+        assert "Producto 24" in content
+        assert "Producto 25" in content
         assert "Producto 00" not in content
         assert "Anterior" in content
 
     def test_out_of_range_page_clamps_to_last(self) -> None:
-        for index in range(13):
+        for index in range(26):
             ProductFactory(name=f"Producto {index:02d}")
         admin = _admin_with("products.view")
 
@@ -325,7 +330,8 @@ class TestPagination:
             .content.decode()
         )
 
-        assert "Producto 12" in content
+        assert "Producto 24" in content
+        assert "Producto 25" in content
         assert "Producto 00" not in content
 
     def test_forms_never_carry_a_page_parameter(self) -> None:
@@ -520,6 +526,35 @@ class TestLiveSearchSwap:
         content = _login(admin).get(reverse("products:admin_list")).content.decode()
 
         assert content.index('id="product-grid"') > content.index('name="q"')
+
+
+class TestCardLayout:
+    """UIX-092: compact four-column shelf and uncropped packaging."""
+
+    def test_grid_uses_four_columns_at_the_desktop_breakpoint(self) -> None:
+        ProductFactory(name="Producto Retícula")
+        admin = _admin_with("products.view")
+
+        content = _login(admin).get(reverse("products:admin_list")).content.decode()
+
+        assert (
+            "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5"
+            in content
+        )
+
+    def test_photo_is_contained_inside_the_fixed_frame(self) -> None:
+        product = ProductFactory(name="Papas Limón", photo=make_photo(name="limon"))
+        admin = _admin_with("products.view")
+
+        content = _login(admin).get(reverse("products:admin_list")).content.decode()
+        image = re.search(
+            rf'<img[^>]*src="{re.escape(product.photo.url)}"[^>]*>', content
+        )
+
+        assert image is not None
+        assert "object-contain" in image.group(0)
+        assert "object-cover" not in image.group(0)
+        assert "flex h-40 items-center justify-center bg-gray-50 p-3" in content
 
 
 class TestShellIntegration:

@@ -571,6 +571,9 @@ class TestMovementOrderingAndPagination:
         assert f"date_from={TODAY.isoformat()}" in next_tag
         assert f"date_to={TODAY.isoformat()}" in next_tag
         assert "page=2" in next_tag
+        assert 'hx-target="#movement-results"' in next_tag
+        assert 'hx-select="#movement-results"' in next_tag
+        assert 'hx-push-url="true"' in next_tag
 
 
 class TestHistory:
