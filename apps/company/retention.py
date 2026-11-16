@@ -7,8 +7,8 @@ margin: a fresh version gets one year, an old one only what is left, and an
 expired version or a missing row is ``no-store``. The cache never promises
 more than the retention guarantees (ADR 0019).
 
-The arithmetic lives here, not in the view, so the public response, the future
-pruning command and their tests share one definition of the window.
+The arithmetic lives here, not in the view, so the public response, the prune
+in ``pruning.py`` and their tests share one definition of the window.
 """
 
 from __future__ import annotations

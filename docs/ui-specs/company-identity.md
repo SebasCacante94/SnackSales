@@ -3,9 +3,9 @@
 **Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
 visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
 maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
-04 (forma, conflicto de versión y eliminación) y 05 (encabezado de identidad
-del comprobante) implementados. Retención/poda, limpieza de huérfanos, SVG y
-filtro de auditoría pendientes.
+04 (forma, conflicto de versión y eliminación), 05 (encabezado de identidad
+del comprobante) y 06 (retención, poda y limpieza de huérfanos) implementados.
+SVG y filtro de auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -221,8 +221,9 @@ bajo un token UUID, guarda los nombres reales devueltos, crea la fila de
 versión, actualiza el singleton y audita dentro de la transacción. Si falla una
 escritura, borra las variantes ya escritas y deja intacto el logo anterior; si
 falla la base después de escribir, los archivos quedan huérfanos bajo un token
-no referenciado y un reintento usa un token nuevo. La poda pertenece al ticket
-06.
+no referenciado y un reintento usa un token nuevo. **Ticket 06 (2026-11-16):**
+el paso 8 se ejecuta con `transaction.on_commit` desde el guardado y desde la
+eliminación, mediante `prune_company_logo_versions`.
 
 ### 5.3 Fallos y recuperación
 
@@ -261,6 +262,18 @@ modificaciones.
 - Si no se vuelve a guardar el logo, las versiones antiguas pueden permanecer
   más tiempo.
 
+**Implementado en el ticket 06 (2026-11-16):** `prune_company_logo_versions`
+vive en `apps/company/pruning.py`, junto a la aritmética de retención. Se
+programa con `transaction.on_commit` desde `_store_processed_version` (guardado
+de imagen y cambio solo de forma) y desde `remove_company_logo`; un no-op no
+programa nada. Elimina solo versiones con `created_at` estrictamente anterior a
+`now - 395 días`, excluye siempre la versión vigente del singleton y nunca toca
+`AuditLog`. Intenta borrar los tres nombres reales; un archivo que ya no existe
+se tolera, y si otro borrado falla, la fila y sus nombres se conservan para el
+siguiente guardado. Si el singleton no existe, no poda nada porque no puede
+excluir la versión vigente. La poda es de mejor esfuerzo y nunca convierte un
+guardado ya confirmado en un error para el Administrador.
+
 ### 5.5 Eliminación del logo
 
 `remove_company_logo(actor)`:
@@ -285,11 +298,14 @@ bloquea el singleton, incrementa la versión, vacía `master`/`display`/`small`,
 vuelve la forma a `circle`, deja `updated_at` vacío y audita `logo` con
 `vN → ""` y, solo si la forma cambió, `shape`. No borra ninguna fila de
 `CompanyLogoVersion` ni ningún archivo: las URL versionadas anteriores siguen
-respondiendo 200 y la poda sigue siendo responsabilidad del ticket 06. Sin
-logo y con forma circular no escribe versión, archivos ni auditoría. El
-endpoint POST `company:remove_logo` es el destino del diálogo compartido; el
-mensaje es «Logo eliminado. Se muestra la inicial de la empresa.» y una
-petición directa sin logo informa «La empresa no tiene logo.» sin escribir.
+respondiendo 200. **Ticket 06 (2026-11-16):** la eliminación programa la misma
+poda en `on_commit`, de modo que una versión vencida se limpia tras la
+eliminación aunque la identidad ya no tenga logo; dentro de la retención las
+versiones y sus metadatos permanecen. Sin logo y con forma circular no escribe
+versión, archivos, auditoría ni poda. El endpoint POST `company:remove_logo` es
+el destino del diálogo compartido; el mensaje es «Logo eliminado. Se muestra la
+inicial de la empresa.» y una petición directa sin logo informa «La empresa no
+tiene logo.» sin escribir.
 
 ### 5.6 Limpieza de huérfanos
 
@@ -306,6 +322,22 @@ Comando de gestión `cleanup_company_logo_orphans`:
   borrar nada.
 - No se ejecuta periódicamente; es una herramienta de recuperación. No usa
   `mtime` para decidir retención.
+
+**Implementado en el ticket 06 (2026-11-16):** el comando de gestión
+`cleanup_company_logo_orphans` llama a `cleanup_company_logo_orphans()` en
+`apps/company/pruning.py`, que abre una transacción, bloquea el singleton con
+`select_for_update` y lista `company/logo/`. Antes de borrar nada verifica que
+cada fila de versión tenga sus tres nombres dentro de
+`company/logo/<token>/` y que la identidad vigente, si tiene logo, apunte a la
+fila de su versión y al mismo token; si el singleton falta, la fila vigente
+falta o una referencia no se puede verificar, aborta con
+`CompanyLogoOrphanCleanupError` y el comando responde `CommandError` sin haber
+tocado el almacenamiento. Solo considera tokens los directorios cuyo nombre es
+un UUID; cualquier otro directorio se conserva y se informa como omitido. Un
+fallo al borrar un token se informa por `stderr` y el token se conserva para un
+intento posterior. `--dry-run` informa «Simulación» y no borra nada. La raíz
+inexistente (despliegue nuevo) cuenta como cero tokens; un backend sin
+`listdir` funcional o cuyo listado falla se rechaza como caso inseguro.
 
 ---
 
@@ -933,6 +965,23 @@ registrada antes de almacenar el logo muestra la identidad actual. La
 comprobación visual de pantalla, color y blanco y negro es manual, como el
 resto de las superficies de marca.
 
+**Implementado en el ticket 06 (2026-11-16):** `apps/company/tests/
+test_pruning.py` fija la poda y la limpieza de huérfanos. Cubre la versión
+vencida que pierde fila y tres archivos mientras la vigente se conserva; la
+versión dentro de la retención y la que está exactamente en el borde; la
+versión vigente vencida que nunca se elimina; la poda parcial donde un borrado
+falla y conserva la fila con sus nombres, con reintento posterior que tolera los
+archivos ya ausentes; la auditoría intacta; el singleton ausente que no poda
+nada; la poda programada en `on_commit` tras un guardado y tras una eliminación;
+la retención tras la eliminación con la URL antigua todavía `200`; y la URL
+podada que responde `404 no-store`. Para la limpieza: el token no referenciado
+que se borra sin tocar el vigente ni los referenciados, `--dry-run` que informa
+sin borrar, el directorio que no es token que se omite, el fallo de borrado que
+conserva el token y lo informa, el backend sin `listdir` y las referencias
+inverificables (fila vigente ausente o nombre fuera de su token) que abortan sin
+eliminar nada. Las pruebas de SVG y filtro de auditoría corresponden a los
+tickets 07-08.
+
 ---
 
 ## 13. Criterios de aceptación
@@ -1124,7 +1173,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-05). |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-06). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |
@@ -1146,8 +1195,9 @@ valores anterior/nuevo y autor, sin bytes de imagen
 - El SVG se procesa en el navegador; el servidor no puede garantizar la
   resolución original ni la sanitización del SVG.
 - El procesamiento con Pillow es síncrono y ocasional; se acepta.
-- La poda solo ocurre al guardar. Si no se modifica el logo, las versiones
-  antiguas pueden permanecer más tiempo.
+- La poda solo ocurre al guardar o al quitar el logo. Si no se modifica la
+  identidad, las versiones antiguas pueden permanecer más tiempo; la limpieza de
+  huérfanos es manual y no sustituye a la poda.
 - El radio del 22 % es un valor visual por defecto; se puede ajustar sin cambiar
   la arquitectura.
 - El README tiene desactualizaciones ajenas a esta capacidad; no se corrigen en

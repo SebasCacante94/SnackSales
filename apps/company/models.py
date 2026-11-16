@@ -3,8 +3,8 @@
 The visible issuer identity is global runtime configuration, not Sale data.
 The commercial name lives in deployment configuration (``COMPANY_NAME``); the
 logo is a single row - the :class:`CompanyLogo` singleton - plus the retained
-version metadata the public view, the cache and (in a later ticket) the pruning
-command read.
+version metadata the public view, the cache, the retention prune and the orphan
+cleanup read.
 
 ``CompanyLogo`` is never created or deleted by a service: a data migration
 creates the one row with the fixed UUID, and every write path locks and

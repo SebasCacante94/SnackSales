@@ -31,6 +31,13 @@ LOGO_VERSION_CONFLICT_MESSAGE = (
 LOGO_MASTER_UNAVAILABLE_MESSAGE = (
     "No se pudo leer el logo actual. Vuelve a subir una imagen."
 )
+LOGO_LISTING_UNAVAILABLE_MESSAGE = (
+    "El almacenamiento del logo no permite listar sus archivos; no se eliminó nada."
+)
+LOGO_REFERENCES_UNVERIFIABLE_MESSAGE = (
+    "No se pudieron verificar las referencias de las versiones del logo; "
+    "no se eliminó nada."
+)
 
 
 class CompanyLogoPermissionDeniedError(SnackSalesError):
@@ -117,3 +124,14 @@ class CompanyLogoMasterUnavailableError(SnackSalesError):
     def __init__(self) -> None:
         """Initialize with the canonical master message."""
         super().__init__(LOGO_MASTER_UNAVAILABLE_MESSAGE)
+
+
+class CompanyLogoOrphanCleanupError(SnackSalesError):
+    """Raised when orphan cleanup cannot prove that deleting is safe.
+
+    The command only deletes token directories the version table does not
+    reference. Before touching storage it must be able to list the logo root
+    and to verify that every stored version - and the current singleton - point
+    inside their own token directory. When either check cannot be completed,
+    this error aborts the run with nothing deleted instead of guessing.
+    """

@@ -27,7 +27,7 @@ storage. Two failure paths are explicit:
 - a database failure after the three files were written rolls the transaction
   back and leaves the files as unreferenced orphans under a token no version
   row points at. A retry uses a fresh token, so it can never collide with the
-  orphan, and the manual cleanup command (a later ticket) can remove it.
+  orphan, and the manual orphan-cleanup command can remove it.
 
 The service never deletes or recreates the singleton: the row exists from its
 data migration and every write path locks and updates it.
@@ -68,6 +68,10 @@ from apps.company.models import (
     COMPANY_LOGO_ID,
     CompanyLogo,
     CompanyLogoVersion,
+)
+from apps.company.pruning import (
+    LOGO_STORAGE_ROOT,
+    prune_company_logo_versions,
 )
 from apps.company.shapes import (
     COMPANY_LOGO_SHAPE_LABELS,
@@ -227,9 +231,9 @@ def remove_company_logo(*, actor: User | None = None) -> LogoChange:
 
     The version increments and the current fields are emptied, but no version
     row and no file is deleted: earlier versions stay served by their
-    versioned URLs until their retention expires (the pruning belongs to a
-    later ticket and runs after this success too). The shape returns to the
-    documented circular default.
+    versioned URLs until their retention expires. The same post-commit prune as
+    a normal save then removes only the versions already past that window. The
+    shape returns to the documented circular default.
 
     Args:
         actor: The Administrator performing the removal. ``None`` is never
@@ -293,7 +297,29 @@ def remove_company_logo(*, actor: User | None = None) -> LogoChange:
                 new_value=COMPANY_LOGO_SHAPE_LABELS[DEFAULT_LOGO_SHAPE],
             )
 
+        _schedule_logo_prune()
+
     return LogoChange(logo=logo, changed=True)
+
+
+def _schedule_logo_prune() -> None:
+    """Queue the retention prune for after this write transaction commits.
+
+    A save must never advertise a retained version it already deleted (or keep
+    a file whose row no longer exists), so pruning waits for the commit.
+    Retention is best effort: a prune that fails must not turn a committed save
+    into an error for the Administrator, and the next successful save retries.
+    """
+    transaction.on_commit(_run_logo_prune)
+
+
+def _run_logo_prune() -> None:
+    """Run the prune without letting a maintenance failure escape the request."""
+    # The save and its audit rows already committed. Version rows survive a
+    # failed filesystem deletion, so leftovers are retried by the next
+    # successful save; surfacing this would only confuse the Administrator.
+    with contextlib.suppress(Exception):
+        prune_company_logo_versions()
 
 
 def _stored_shape() -> LogoShape:
@@ -395,6 +421,8 @@ def _store_processed_version(
             new_value=COMPANY_LOGO_SHAPE_LABELS[shape],
         )
 
+    _schedule_logo_prune()
+
     return logo
 
 
@@ -448,7 +476,7 @@ def _write_variants(
     names: dict[str, str] = {}
     try:
         for key in _VARIANT_KEYS:
-            requested = f"company/logo/{token}/{key}.png"
+            requested = f"{LOGO_STORAGE_ROOT}/{token}/{key}.png"
             names[key] = default_storage.save(requested, ContentFile(payloads[key]))
     except Exception as exc:
         # Storage backends signal failures with their own exception types
