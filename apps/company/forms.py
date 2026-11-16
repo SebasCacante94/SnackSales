@@ -26,10 +26,10 @@ from django import forms
 from apps.company.exceptions import LOGO_INVALID_SHAPE_MESSAGE
 from apps.company.shapes import COMPANY_LOGO_SHAPE_CHOICES
 
-#: The formats the browser may pick. SVG is deliberately absent: it is
-#: rasterized in the browser by a later ticket and never reaches this server
-#: (ADR 0019).
-COMPANY_LOGO_ACCEPT = "image/png,image/jpeg,image/webp"
+#: The formats the browser may pick. SVG is accepted by the file input but is
+#: inspected and rasterized in the browser (ticket 07); it never reaches this
+#: server, which validates only the PNG the editor exports.
+COMPANY_LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/svg+xml"
 
 COMPANY_LOGO_REQUIRED_MESSAGE = "Selecciona una imagen para el logo."
 

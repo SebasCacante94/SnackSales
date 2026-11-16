@@ -144,8 +144,12 @@ explains how to build the system correctly.
   (2026-11-16):** the 395-day prune scheduled on commit after a successful save
   or removal (`apps/company/pruning.py`), and the manual
   `cleanup_company_logo_orphans` command with `--dry-run` and its fail-safe
-  storage/reference checks. SVG inspection and the "Empresa" audit filter
-  remain pending. Specification:
+  storage/reference checks. **Ticket 07 shipped (2026-11-16):** the browser
+  accepts SVG in the Empresa file picker, parses it as XML, rejects active
+  structure/external references/limits, serializes the validated DOM and
+  rasterizes that result to a 1024 square PNG with honest quality copy; the
+  original SVG never reaches the server. The "Empresa" audit filter remains
+  pending. Specification:
   `docs/ui-specs/company-identity.md`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
@@ -352,7 +356,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
-| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews and local Cropper raster editor, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module (ADR 0019; tickets 01-06 shipped, SVG and the audit filter still pending) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows |
+| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews, local Cropper raster editor and browser-only SVG inspection/rasterization, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module (ADR 0019; tickets 01-07 shipped, the "Empresa" audit filter still pending) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows; the browser inspects SVG structurally, serializes the validated DOM and rasterizes it to a 1024 square PNG with honest quality copy while the server only validates and re-encodes that PNG |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment / no-restock-on-cancellation (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the eight-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
@@ -505,8 +509,15 @@ executable checks in services, not as comments:
   never registered in Django Admin. The server never trusts the browser's
   validation: it decodes with Pillow, rejects non-raster/SVG content,
   animation and fully transparent images, normalizes to RGBA, strips metadata
-  and re-encodes. SVG is inspected structurally in the browser and rasterized
-  there; it is never stored or served.
+  and re-encodes. SVG is accepted only by the browser picker: it is parsed as
+  `image/svg+xml`, rejected when it carries `<!DOCTYPE`/`<!ENTITY`, active
+  elements, `on*` attributes, external `href`/`xlink:href`, external CSS
+  `url()`/`@import`/`image()`/`image-set()`, `<a href>` or exceeds 5,000
+  nodes/20,000 px per `<svg>` element (nested ones included), then the validated
+  DOM is serialized and rasterized to a 1024 square PNG. The original SVG is
+  never inserted inline, parsed as HTML, stored or served; the server receives
+  only the PNG. This browser inspection is a browser defense, not a server
+  security guarantee, and the page says so.
 - A logo change is audited as `COMPANY_LOGO_UPDATED` with one row per changed
   field (`logo`, `shape`), the actor, old/new version or shape label, and no
   image bytes. The company name is not audited because it is a deployment
@@ -1348,9 +1359,10 @@ treat these as non-negotiable coverage, not aspirational:
     `expected_version` and its conflict, the last-saved-wins image replacement
     and the logo removal behind the shared dialog; ticket 05 (2026-11-16)
     shipped the shared receipt identity header; ticket 06 (2026-11-16) shipped
-    the retention prune and the manual orphan cleanup. SVG inspection
-    and the "Empresa" audit filter
-    remain pending. **Shipped ticket 02 coverage:** the fixed-UUID singleton,
+    the retention prune and the manual orphan cleanup; ticket 07 (2026-11-16)
+    shipped the browser-only SVG inspection, validated serialization and 1024
+    rasterization with honest quality. The "Empresa" audit filter
+    remains pending. **Shipped ticket 02 coverage:** the fixed-UUID singleton,
     `CheckConstraint` and seeded row; `CompanyLogoVersion` real names/token/
     `created_at`; the permission seed (32/28) and its `CompanyLogo` anchor; the
     service's permission and image contract (PNG/JPEG/WebP, 5 MB, square
@@ -1422,6 +1434,24 @@ treat these as non-negotiable coverage, not aspirational:
     unsupported `listdir` backend and unverifiable references (missing current
     version row or a name outside its token) aborting with nothing deleted, and
     the command translating that refusal to `CommandError`.
+    **Shipped ticket 07 coverage:** `apps/company/tests/
+    test_identity_page.py` pins the browser-only SVG seam without adding a
+    JavaScript harness: the four-format `accept`, the server-owned
+    `data-max-bytes` and the copy that declares the browser conversion;
+    `DOMParser` with `image/svg+xml`, `parsererror` and the
+    `<!DOCTYPE`/`<!ENTITY` rejection; the fifteen active elements; `on*`
+    attributes; the `href`/`xlink:href` rules (internal `#id` refs, data
+    PNG/JPEG/WebP only in `<image>`, no `<a>` with href); CSSOM inspection
+    (`CSSStyleSheet`, `replaceSync`, `CSSRule.IMPORT_RULE`, `image(`,
+    `image-set(`, external `url()`, `javascript:`, `expression(`); the
+    `fill`/`stroke`/`filter`/`clip-path`/`mask`/`marker-*`/`cursor`
+    references; the 5 MB, 1,000,000-character, 5,000-node and 20,000-px limits
+    on every `<svg>`; `XMLSerializer` and the validated-DOM blob; the
+    1024 x 1024 canvas with `drawImage`, `contain` and `toBlob`; the exact
+    "SVG rasterizado a 1024 px." message and the embedded-bitmap warning; and
+    the Spanish read/parse/structure/limit/CSSOM/rasterization errors. At the
+    HTTP boundary, a directly posted SVG is rejected with no version row, file
+    or audit row, and the server validates only the PNG.
     Required coverage across the whole capability:
     the name contract
     (default `Snacksales`, production `Snacho's`, normalization, invalid value
@@ -2122,10 +2152,38 @@ floor, and nothing more.
   around the initial; removal never deletes retained versions or files.
   Without JavaScript the file is submitted uncropped,
   so the `<noscript>` note explains that only a square 512-1024 px file can
-  satisfy the server instead of the browser's editor.
-  SVG is inspected structurally in the browser (DOM walk, URL/CSS checks,
-  limits), serialized after validation and rasterized; it never reaches the
-  server, and the server re-encodes the PNG. Validation/domain errors that
+  satisfy the server instead of the browser's editor and that SVG files need
+  JavaScript to become PNG.
+  **Ticket 07 (2026-11-16) ships the SVG input:** the picker accepts
+  `image/svg+xml` alongside the three raster formats. The browser reads the SVG
+  as text (5 MB and 1,000,000 characters), rejects `<!DOCTYPE`/`<!ENTITY`,
+  parses with `DOMParser` as `image/svg+xml`, rejects `parsererror` and a
+  non-`svg` root, caps at 5,000 nodes and 20,000 px per `<svg>` element
+  (nested ones included), and walks every
+  element rejecting the fifteen active elements (`script`, `foreignObject`,
+  `iframe`, `object`, `embed`, `audio`, `video`, `canvas`, `animate`,
+  `animateMotion`, `animateTransform`, `set`, `discard`, `handler`,
+  `listener`), every `on*` attribute, external `href`/`xlink:href` (internal
+  `#id` refs elsewhere, data PNG/JPEG/WebP only in `<image>`), every
+  `<a href>`, and any
+  `style`/`<style>`/`fill`/`stroke`/`filter`/`clip-path`/`mask`/`marker-*`/
+  `cursor` whose CSSOM analysis finds `@import`, `image(`, `image-set(`, an
+  external `url()`, `javascript:` or `expression(`. The 5 MB ceiling arrives
+  from the server as `data-max-bytes`, so the browser guard and
+  `MAX_COMPANY_LOGO_BYTES` cannot drift. A browser without
+  `CSSStyleSheet`/`CSSRule` gets a specific Spanish message instead of a false
+  "unsafe structure". The validated DOM is
+  serialized with `XMLSerializer` and that blob is loaded as an `<img>`; the
+  original bytes are never inserted inline or parsed as HTML. It is drawn into
+  a transparent 1024 x 1024 canvas with `contain` and exported to PNG, so the
+  cropper and the form only ever handle that PNG and the server only ever
+  receives it. A tainted canvas, a failed image load or an empty export shows a
+  Spanish error, clears the file and enables nothing. Quality says exactly "SVG
+  rasterizado a 1024 px." without comparing intrinsic dimensions to a photo or
+  promising print sharpness, and adds the embedded bitmap warning when an
+  `<image>` carries a data raster. The page and docs state that this inspection
+  is a browser defense, not a server security guarantee. Validation/domain
+  errors that
   render feedback answer `200` with the fragment; auth is `403`; success is
   `200 + HX-Redirect`; the no-JS fallback is `400` full page on validation and
   `302` on success. The identity block replaces visible `SnackSales` in the

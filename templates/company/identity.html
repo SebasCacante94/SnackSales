@@ -85,6 +85,7 @@
             method="post"
             action="{% url 'company:identity' %}"
             enctype="multipart/form-data"
+            data-max-bytes="{{ logo_max_bytes }}"
             hx-post="{% url 'company:identity' %}"
             hx-encoding="multipart/form-data"
             hx-target="#company-logo-feedback"
@@ -104,13 +105,15 @@
           </label>
           {{ form.image }}
           <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">
-            PNG, JPEG o WebP de hasta {{ logo_max_mb }} MB. El recorte se guarda cuadrado de {{ logo_master_size }} × {{ logo_master_size }} px.
+            PNG, JPEG, WebP o SVG de hasta {{ logo_max_mb }} MB. El recorte se guarda cuadrado de {{ logo_master_size }} × {{ logo_master_size }} px.
+            Un SVG se revisa y se convierte a PNG en el navegador; el servidor solo recibe el PNG recortado.
             {% if company.has_logo %}Si no eliges una imagen, se guarda solo la forma.{% endif %}
           </p>
           <noscript>
             <p class="mt-1 text-xs text-amber-700">
               El editor de recorte requiere JavaScript. Sin él, el archivo se envía
               tal cual y debe ser cuadrado de {{ logo_min_side }} a {{ logo_max_side }} px.
+              Los archivos SVG necesitan JavaScript para convertirse a PNG.
             </p>
           </noscript>
           {% for error in form.image.errors %}
@@ -214,7 +217,8 @@
                class="hidden rounded border px-3 py-2 text-sm"></div>
           <p class="text-xs text-gray-500">
             La calidad se estima en tu navegador a partir de la imagen original y es orientativa.
-            El servidor solo valida y recodifica el PNG recortado; no verifica la resolución original.
+            El servidor solo valida y recodifica el PNG recortado; no verifica la resolución original ni la inspección del SVG:
+            la inspección del SVG ocurre en el navegador y no es una garantía de seguridad del servidor.
           </p>
         </div>
 
@@ -317,7 +321,39 @@
       var ZOOM_STEP = 0.1;
       var MIN_ALLOWED_SIDE = 128;
       var MIN_RECOMMENDED_SIDE = 256;
-      var ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+      var SVG_MIME = 'image/svg+xml';
+      var SVG_MAX_TEXT_LENGTH = 1000000;
+      var SVG_MAX_NODES = 5000;
+      var SVG_MAX_SIDE = 20000;
+      var SVG_RASTER_SIZE = 1024;
+
+      // PNG, JPEG and WebP are cropped as-is. SVG is accepted by the picker
+      // but goes through the structural inspection below: it is parsed as XML,
+      // checked, serialized and rasterized here, so the server receives only
+      // the resulting PNG. The inspection is a browser defense, not a server
+      // security guarantee (ADR 0019, section 7.2).
+      var RASTER_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+      var FORBIDDEN_SVG_ELEMENTS = [
+        'script', 'foreignobject', 'iframe', 'object', 'embed', 'audio',
+        'video', 'canvas', 'animate', 'animatemotion', 'animatetransform',
+        'set', 'discard', 'handler', 'listener'
+      ];
+      var SVG_URL_ATTRIBUTES = [
+        'fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker-start',
+        'marker-mid', 'marker-end', 'cursor'
+      ];
+
+      var FILE_TOO_LARGE_MESSAGE = 'El logo no puede superar los 5 MB.';
+      var FILE_FORMAT_MESSAGE = 'El logo debe estar en formato PNG, JPEG, WebP o SVG.';
+      var SVG_READ_ERROR_MESSAGE = 'No se pudo leer el SVG. Prueba con otro archivo.';
+      var SVG_PARSE_ERROR_MESSAGE = 'El SVG no es válido o no se pudo interpretar.';
+      var SVG_TOO_COMPLEX_MESSAGE = 'El SVG es demasiado grande o complejo para procesarlo.';
+      var SVG_UNSAFE_MESSAGE = 'El SVG contiene elementos o referencias no permitidas.';
+      var SVG_RASTER_ERROR_MESSAGE = 'No se pudo convertir el SVG en una imagen. Prueba con otro archivo.';
+      var SVG_RASTERIZED_MESSAGE = 'SVG rasterizado a 1024 px.';
+      var SVG_EMBEDDED_RASTER_MESSAGE = ' Contiene imágenes rasterizadas; su nitidez depende de esos recursos.';
+      var SVG_CONVERTING_MESSAGE = 'Convirtiendo el SVG a PNG…';
+      var SVG_BROWSER_UNSUPPORTED_MESSAGE = 'Este navegador no puede revisar el SVG. Prueba con otro navegador o sube un PNG.';
 
       // The fixed editor template: the selection is square and covers the
       // frame; only the image is moved and zoomed. The selection is never
@@ -332,13 +368,20 @@
       var QUALITY_CLASSES = {
         error: 'rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700',
         warning: 'rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800',
-        good: 'rounded border border-green-300 bg-green-50 px-3 py-2 text-sm text-green-700'
+        good: 'rounded border border-green-300 bg-green-50 px-3 py-2 text-sm text-green-700',
+        progress: 'rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-700'
       };
 
       function init() {
         var form = document.getElementById('company-logo-form');
         if (!form) {
           return;
+        }
+        // The server owns the 5 MB ceiling (MAX_COMPANY_LOGO_BYTES); the page
+        // receives it as data so the browser guard cannot drift from it.
+        var maxFileBytes = parseInt(form.getAttribute('data-max-bytes'), 10);
+        if (!Number.isFinite(maxFileBytes) || maxFileBytes <= 0) {
+          maxFileBytes = 5 * 1024 * 1024;
         }
 
         var editor = document.getElementById('company-logo-editor');
@@ -358,6 +401,7 @@
         var objectURL = null;
         var selectedFile = null;
         var fileReady = false;
+        var processingSvg = false;
         var dirty = false;
         var pendingSubmit = false;
         var pageListenersAttached = false;
@@ -488,6 +532,7 @@
           teardownCropper();
           releaseObjectURL();
           fileReady = false;
+          processingSvg = false;
           selectedFile = null;
           pendingSubmit = false;
           input.value = '';
@@ -589,8 +634,355 @@
           }
         }
 
-        function isAllowedFile(file) {
-          return ALLOWED_TYPES.indexOf(file.type) !== -1;
+        function isSvgFile(file) {
+          return file.type === SVG_MIME || /\.svg$/i.test(file.name);
+        }
+
+        function isRasterFile(file) {
+          return RASTER_TYPES.indexOf(file.type) !== -1;
+        }
+
+        function isEmbeddedRasterData(value) {
+          return /^data:image\/(png|jpeg|webp)[;,]/i.test(String(value || '').trim());
+        }
+
+        function readFileText(file) {
+          // Promise.resolve().then defers the call so a browser without
+          // Blob.text() lands on the same Spanish read error as a failed read.
+          return Promise.resolve().then(function () {
+            return file.text();
+          });
+        }
+
+        // ── SVG structural inspection (browser defense, never a server       ──
+        //     guarantee). The parsed DOM is validated as XML and the serialized
+        //     result is what gets rasterized; the original bytes are never
+        //     inserted inline, parsed as HTML or sent to the server.
+
+        function exceedsSvgDimensions(root) {
+          var dimensions = [root.getAttribute('width'), root.getAttribute('height')];
+          var viewBox = root.getAttribute('viewBox');
+          if (viewBox) {
+            var parts = viewBox.trim().split(/[\s,]+/);
+            if (parts.length === 4) {
+              dimensions.push(parts[2], parts[3]);
+            }
+          }
+          for (var index = 0; index < dimensions.length; index += 1) {
+            var value = parseFloat(dimensions[index]);
+            if (Number.isFinite(value) && Math.abs(value) > SVG_MAX_SIDE) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        function isSafeHref(tag, value) {
+          var target = String(value || '').trim();
+          if (tag === 'a') {
+            return false;
+          }
+          if (tag === 'image') {
+            return isEmbeddedRasterData(target);
+          }
+          return target.charAt(0) === '#';
+        }
+
+        function hasUnsafeCssValue(value) {
+          var text = String(value || '');
+          var lower = text.toLowerCase();
+          if (lower.indexOf('expression(') !== -1 || lower.indexOf('javascript:') !== -1) {
+            return true;
+          }
+          // image-set() and image() can fetch a string URL without url(), so
+          // they are outside the logo contract and rejected as a whole.
+          if (lower.indexOf('image(') !== -1 || lower.indexOf('image-set(') !== -1) {
+            return true;
+          }
+          var urlPattern = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
+          var match = urlPattern.exec(text);
+          while (match) {
+            var target = match[2].trim();
+            if (target.charAt(0) !== '#' && !isEmbeddedRasterData(target)) {
+              return true;
+            }
+            match = urlPattern.exec(text);
+          }
+          return false;
+        }
+
+        function hasUnsafeStyleDeclaration(style) {
+          for (var index = 0; index < style.length; index += 1) {
+            if (hasUnsafeCssValue(style.getPropertyValue(style[index]))) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        function areCssRulesSafe(rules) {
+          for (var index = 0; index < rules.length; index += 1) {
+            var rule = rules[index];
+            if (rule.type === CSSRule.IMPORT_RULE) {
+              return false;
+            }
+            if (rule.cssRules && !areCssRulesSafe(rule.cssRules)) {
+              return false;
+            }
+            if (rule.style && hasUnsafeStyleDeclaration(rule.style)) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        function isSafeCssText(text) {
+          if (!window.CSSStyleSheet || !window.CSSRule) {
+            return false;
+          }
+          try {
+            var sheet = new CSSStyleSheet();
+            sheet.replaceSync(text || '');
+            return areCssRulesSafe(sheet.cssRules);
+          } catch (error) {
+            return false;
+          }
+        }
+
+        function isSafeInlineStyle(text) {
+          return isSafeCssText('*{' + (text || '') + '}');
+        }
+
+        function svgName(element) {
+          return String(element.localName || element.nodeName).toLowerCase();
+        }
+
+        function svgAttributeName(attribute) {
+          return String(attribute.localName || attribute.name).toLowerCase();
+        }
+
+        function isSafeSvgElement(element) {
+          var tag = svgName(element);
+          if (FORBIDDEN_SVG_ELEMENTS.indexOf(tag) !== -1) {
+            return false;
+          }
+          // A nested <svg> carries its own coordinate system, so the dimension
+          // cap is applied to every one of them, not only to the root.
+          if (tag === 'svg' && exceedsSvgDimensions(element)) {
+            return false;
+          }
+          if (tag === 'style' && !isSafeCssText(element.textContent || '')) {
+            return false;
+          }
+          var attributes = element.attributes;
+          for (var index = 0; index < attributes.length; index += 1) {
+            var attribute = attributes[index];
+            var name = svgAttributeName(attribute);
+            if (name.indexOf('on') === 0) {
+              return false;
+            }
+            if (name === 'href' && !isSafeHref(tag, attribute.value)) {
+              return false;
+            }
+            if (name === 'style' && !isSafeInlineStyle(attribute.value)) {
+              return false;
+            }
+            if (
+              SVG_URL_ATTRIBUTES.indexOf(name) !== -1
+              && hasUnsafeCssValue(attribute.value)
+            ) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        function validateSvgDocument(svgDocument) {
+          var root = svgDocument.documentElement;
+          if (!root || svgName(root) !== 'svg') {
+            return SVG_PARSE_ERROR_MESSAGE;
+          }
+          var elements = svgDocument.getElementsByTagName('*');
+          if (elements.length > SVG_MAX_NODES) {
+            return SVG_TOO_COMPLEX_MESSAGE;
+          }
+          for (var index = 0; index < elements.length; index += 1) {
+            if (!isSafeSvgElement(elements[index])) {
+              return SVG_UNSAFE_MESSAGE;
+            }
+          }
+          return null;
+        }
+
+        function svgHasEmbeddedBitmap(svgDocument) {
+          var images = svgDocument.getElementsByTagName('image');
+          for (var index = 0; index < images.length; index += 1) {
+            var attributes = images[index].attributes;
+            for (var attributeIndex = 0; attributeIndex < attributes.length; attributeIndex += 1) {
+              var attribute = attributes[attributeIndex];
+              if (
+                svgAttributeName(attribute) === 'href'
+                && isEmbeddedRasterData(attribute.value)
+              ) {
+                return true;
+              }
+            }
+          }
+          return false;
+        }
+
+        function parseSvgFile(file) {
+          return readFileText(file).then(function (text) {
+            if (typeof text !== 'string' || text.length > SVG_MAX_TEXT_LENGTH) {
+              return { error: SVG_TOO_COMPLEX_MESSAGE };
+            }
+            if (!window.CSSStyleSheet || !window.CSSRule) {
+              return { error: SVG_BROWSER_UNSUPPORTED_MESSAGE };
+            }
+            if (/<!doctype|<!entity/i.test(text)) {
+              return { error: SVG_UNSAFE_MESSAGE };
+            }
+            var svgDocument;
+            try {
+              svgDocument = new DOMParser().parseFromString(text, SVG_MIME);
+            } catch (error) {
+              return { error: SVG_PARSE_ERROR_MESSAGE };
+            }
+            if (
+              !svgDocument
+              || svgDocument.getElementsByTagName('parsererror').length > 0
+            ) {
+              return { error: SVG_PARSE_ERROR_MESSAGE };
+            }
+            var problem = validateSvgDocument(svgDocument);
+            if (problem) {
+              return { error: problem };
+            }
+            return {
+              document: svgDocument,
+              hasEmbeddedBitmap: svgHasEmbeddedBitmap(svgDocument)
+            };
+          }, function () {
+            return { error: SVG_READ_ERROR_MESSAGE };
+          });
+        }
+
+        function drawSvgToPng(image) {
+          var canvas = window.document.createElement('canvas');
+          canvas.width = SVG_RASTER_SIZE;
+          canvas.height = SVG_RASTER_SIZE;
+          var context = canvas.getContext('2d');
+          if (!context) {
+            throw new Error('canvas unavailable');
+          }
+          var width = image.naturalWidth || image.width || SVG_RASTER_SIZE;
+          var height = image.naturalHeight || image.height || SVG_RASTER_SIZE;
+          var scale = Math.min(SVG_RASTER_SIZE / width, SVG_RASTER_SIZE / height);
+          var drawWidth = width * scale;
+          var drawHeight = height * scale;
+          context.clearRect(0, 0, SVG_RASTER_SIZE, SVG_RASTER_SIZE);
+          context.drawImage(
+            image,
+            (SVG_RASTER_SIZE - drawWidth) / 2,
+            (SVG_RASTER_SIZE - drawHeight) / 2,
+            drawWidth,
+            drawHeight
+          );
+          return new Promise(function (resolve, reject) {
+            // A tainted canvas and a failed encode both reject here, so the
+            // editor reports the failure and nothing is submitted.
+            canvas.toBlob(function (blob) {
+              if (!blob) {
+                reject(new Error('empty svg raster'));
+                return;
+              }
+              resolve(blob);
+            }, 'image/png');
+          });
+        }
+
+        function rasterizeSvg(svgDocument) {
+          return new Promise(function (resolve, reject) {
+            var serialized = new XMLSerializer().serializeToString(svgDocument);
+            var safeUrl = window.URL.createObjectURL(
+              new Blob([serialized], { type: SVG_MIME })
+            );
+            var image = new Image();
+            image.onload = function () {
+              window.URL.revokeObjectURL(safeUrl);
+              try {
+                resolve(drawSvgToPng(image));
+              } catch (error) {
+                reject(error);
+              }
+            };
+            image.onerror = function () {
+              window.URL.revokeObjectURL(safeUrl);
+              reject(new Error('svg image failed'));
+            };
+            image.src = safeUrl;
+          });
+        }
+
+        function showRasterFile(raster, displayName, qualityKind, qualityMessage) {
+          teardownCropper();
+          releaseObjectURL();
+          objectURL = window.URL.createObjectURL(raster);
+          source.setAttribute('src', objectURL);
+          if (fileName) {
+            fileName.textContent = displayName;
+          }
+          initCropper();
+          fileReady = true;
+          setQuality(qualityKind, qualityMessage);
+          updateSubmitState();
+        }
+
+        function handleSvgFile(file) {
+          selectedFile = file;
+          fileReady = false;
+          processingSvg = true;
+          teardownCropper();
+          releaseObjectURL();
+          if (fileName) {
+            fileName.textContent = file.name;
+          }
+          setQuality('progress', SVG_CONVERTING_MESSAGE);
+          refreshDirty();
+          updateSubmitState();
+          parseSvgFile(file).then(function (result) {
+            if (selectedFile !== file) {
+              return null;
+            }
+            if (result.error) {
+              resetEditor();
+              setQuality('error', result.error);
+              return null;
+            }
+            return rasterizeSvg(result.document).then(function (blob) {
+              if (selectedFile !== file) {
+                return;
+              }
+              var raster = new File([blob], 'logo-svg.png', {
+                type: 'image/png'
+              });
+              processingSvg = false;
+              showRasterFile(
+                raster,
+                file.name,
+                result.hasEmbeddedBitmap ? 'warning' : 'good',
+                SVG_RASTERIZED_MESSAGE
+                  + (result.hasEmbeddedBitmap ? SVG_EMBEDDED_RASTER_MESSAGE : '')
+              );
+            });
+          }).catch(function () {
+            if (selectedFile !== file) {
+              return;
+            }
+            processingSvg = false;
+            resetEditor();
+            setQuality('error', SVG_RASTER_ERROR_MESSAGE);
+          });
         }
 
         function measureQuality(file, url) {
@@ -637,9 +1029,18 @@
             resetEditor();
             return;
           }
-          if (!isAllowedFile(file)) {
+          if (isSvgFile(file)) {
+            if (file.size > maxFileBytes) {
+              resetEditor();
+              setQuality('error', FILE_TOO_LARGE_MESSAGE);
+              return;
+            }
+            handleSvgFile(file);
+            return;
+          }
+          if (!isRasterFile(file)) {
             resetEditor();
-            setQuality('error', 'El logo debe estar en formato PNG, JPEG o WebP.');
+            setQuality('error', FILE_FORMAT_MESSAGE);
             return;
           }
 
@@ -647,6 +1048,7 @@
           releaseObjectURL();
           selectedFile = file;
           fileReady = false;
+          processingSvg = false;
           objectURL = window.URL.createObjectURL(file);
           source.setAttribute('src', objectURL);
           if (fileName) {
@@ -704,6 +1106,10 @@
           }
           event.preventDefault();
           event.stopImmediatePropagation();
+          if (processingSvg) {
+            setQuality('progress', SVG_CONVERTING_MESSAGE);
+            return;
+          }
           if (!cropper || !fileReady || submit.disabled) {
             setQuality('error', 'Selecciona una imagen con resolución suficiente.');
             return;

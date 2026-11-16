@@ -4,8 +4,9 @@
 visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
 maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
 04 (forma, conflicto de versión y eliminación), 05 (encabezado de identidad
-del comprobante) y 06 (retención, poda y limpieza de huérfanos) implementados.
-SVG y filtro de auditoría pendientes.
+del comprobante), 06 (retención, poda y limpieza de huérfanos) y 07 (inspección
+estructural de SVG y calidad honesta) implementados. El filtro de auditoría
+«Empresa» queda pendiente.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -425,6 +426,35 @@ La inspección del navegador es una defensa del navegador; **no se presenta como
 garantía de seguridad del servidor**. El servidor solo confía en el PNG que
 decodifica y recodifica.
 
+**Implementado en el ticket 07 (2026-11-16):** el selector de archivo de
+`/empresa/` acepta `image/svg+xml` además de PNG, JPEG y WebP. Un SVG se lee
+como texto (límite de 1.000.000 de caracteres y 5 MB de archivo), se rechaza si
+contiene `<!DOCTYPE` o `<!ENTITY`, se parsea con `DOMParser` como
+`image/svg+xml` y se rechaza ante `parsererror` o una raíz que no sea `svg`.
+Sobre el documento parseado se aplican los límites de 5.000 nodos y 20.000 px
+por lado a **cada** elemento `svg` (`width`, `height` y las dos últimas
+componentes de `viewBox`, incluidos los `svg` anidados), se rechazan los quince
+elementos activos enumerados en §7.2 y cada atributo `on*`, `href`/`xlink:href`
+externo, `style` y `<style>` que no pase el análisis CSSOM (`@import`,
+`image()`, `image-set(`, `url()` externo, `javascript:` o `expression(`), y las
+referencias externas de `fill`, `stroke`, `filter`, `clip-path`, `mask`,
+`marker-*` y `cursor`. Las referencias internas `#id` se admiten en el resto de
+elementos; en `<image>` solo se aceptan `data:image/png`,
+`data:image/jpeg` o `data:image/webp` y todo `<a>` con `href` se rechaza. La
+implementación es más estricta que la regla general de §7.2 para los data URI
+CSS: también allí solo permite PNG, JPEG o WebP, no cualquier `data:image/...`.
+Si el navegador no expone `CSSStyleSheet`/`CSSRule`, el SVG con CSS se rechaza
+con un mensaje propio en lugar de acusar una estructura no permitida. El
+documento validado se serializa con `XMLSerializer` y **ese** resultado se
+carga como `<img>` desde un blob URL, nunca los bytes originales y nunca
+insertado inline; el SVG resultante solo se carga en modo imagen estático, que
+no ejecuta scripts. La imagen se dibuja en un canvas transparente de
+1024 × 1024 con ajuste `contain` (sin deformar), se exporta a PNG y solo ese
+PNG entra al editor y al formulario. Un canvas contaminado, una imagen que no
+carga o una exportación vacía muestran un error en español y no envían nada.
+El servidor sigue recibiendo solo el PNG y conserva la validación Pillow; no
+verifica la resolución original ni la inspección del SVG.
+
 ### 7.3 Servidor
 
 - Nunca confía en extensión ni MIME.
@@ -469,6 +499,16 @@ forma y CSS. La forma servida sigue aplicándose en el servidor.
   imprimir»; `≥256` bueno.
 - El servidor solo valida el PNG recibido y no afirma haber verificado la
   resolución original.
+
+**Implementado en el ticket 07 (2026-11-16):** un SVG válido muestra «SVG
+rasterizado a 1024 px.» sin comparar su dimensión intrínseca con una fotografía
+rasterizada. Si el SVG contiene un `<image>` con un PNG, JPEG o WebP embebido,
+se añade el aviso «Contiene imágenes rasterizadas; su nitidez depende de esos
+recursos». Un SVG rechazado por estructura, límites, lectura o rasterización
+muestra su mensaje en la misma región de calidad, limpia el archivo y no
+habilita el guardado. La página declara que la estimación es del navegador, que
+el servidor solo valida y recodifica el PNG recortado y que no verifica la
+resolución original ni la inspección del SVG.
 
 ---
 
@@ -553,6 +593,17 @@ conflicto de sesión. «Quitar logo» abre el diálogo compartido en modo
 formulario, hace PRG y deja la inicial circular; no borra versiones ni
 archivos. Una forma elegida sin guardar cuenta como cambio pendiente para el
 guard de `beforeunload`, igual que un archivo recortado.
+
+**Implementado en el ticket 07 (2026-11-16):** el selector de archivo muestra
+PNG, JPEG, WebP o SVG y la ayuda explica que un SVG se revisa y se convierte a
+PNG en el navegador y que el servidor solo recibe el PNG recortado. Al elegir
+un SVG, el editor lo inspecciona, lo rasteriza a 1024 × 1024 y usa ese PNG como
+origen del recorte; el archivo original nunca se envía. Mientras la
+inspección o la conversión están en curso el botón de guardar permanece
+deshabilitado, y un fallo limpia el archivo rechazado, restaura el editor del
+logo vigente si existe y muestra el mensaje en español en la región de calidad.
+El bloque `<noscript>` advierte que los SVG necesitan JavaScript para
+convertirse a PNG.
 
 ### 8.3 Cropper.js 2.3.1
 
@@ -955,8 +1006,8 @@ maestro ausente o corrupto sin escritura, el fallo de almacenamiento sin tocar
 el logo anterior, la eliminación con PRG, HX-Redirect, GET `405` y Vendedor
 `403`, la retención de versiones y archivos con la URL antigua todavía `200`,
 la auditoría `logo` (`vN → ""`) y `shape`, el no-op sin escritura y el estado
-sin logo de la página. Las pruebas de SVG y filtro de auditoría
-corresponden a los tickets 07-08.
+sin logo de la página. Las pruebas del filtro de auditoría corresponden al
+ticket 08.
 
 **Implementado en el ticket 05 (2026-11-16):** `apps/company/tests/
 test_receipt_header.py` recorre las cuatro superficies
@@ -987,8 +1038,27 @@ nuevo sin raíz que informa cero tokens, la limpieza sin logo, el singleton
 ausente que aborta, el directorio con una entrada anidada que se conserva, el
 fallo de borrado que conserva el token y lo informa, el backend sin `listdir` y
 las referencias inverificables (fila vigente ausente o nombre fuera de su token)
-que abortan sin eliminar nada. Las pruebas de SVG y filtro de auditoría
-corresponden a los tickets 07-08.
+que abortan sin eliminar nada. Las pruebas del filtro de auditoría corresponden
+al ticket 08.
+
+**Implementado en el ticket 07 (2026-11-16):** `apps/company/tests/
+test_identity_page.py` fija el contrato del camino SVG sin introducir un arnés
+JavaScript: el `accept` con los cuatro formatos y la ayuda que declara la
+conversión en el navegador; `DOMParser` con `image/svg+xml`, `parsererror` y el
+rechazo de `<!DOCTYPE`/`<!ENTITY`; los quince elementos activos; los atributos
+`on*`; las reglas de `href`/`xlink:href` (`#id` en `<use>`, data PNG/JPEG/WebP
+en `<image>`, ningún `<a>` con href); el análisis CSSOM con `CSSStyleSheet`,
+`replaceSync`, `CSSRule.IMPORT_RULE`, `image-set(`, `url()` externo,
+`javascript:` y `expression(`; los atributos `fill`, `stroke`, `filter`,
+`clip-path`, `mask`, `marker-*` y `cursor`; los límites de 5 MB recibidos del
+servidor como `data-max-bytes`, 1.000.000 de caracteres, 5.000 nodos y
+20.000 px también en `svg` anidados; la serialización con `XMLSerializer` y el
+blob del DOM validado; el canvas de 1024 × 1024 con `drawImage`, `contain` y
+`toBlob`; el mensaje exacto «SVG rasterizado a 1024 px.» y el aviso de mapas de
+bits embebidos; y los mensajes en español de lectura, parseo, estructura,
+límites, navegador sin CSSOM y rasterización. En el borde HTTP se comprueba que
+un SVG enviado directamente al servidor se rechaza sin escribir versión,
+archivo ni auditoría, y que el servidor solo valida el PNG.
 
 ---
 
@@ -1181,7 +1251,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-06). |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-07). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |

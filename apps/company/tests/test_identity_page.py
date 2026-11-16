@@ -75,6 +75,12 @@ def _logo() -> CompanyLogo:
     return CompanyLogo.objects.get(pk=COMPANY_LOGO_ID)
 
 
+@pytest.fixture
+def template() -> str:
+    """Return the Empresa page source the script-contract assertions read."""
+    return IDENTITY_TEMPLATE.read_text(encoding="utf-8")
+
+
 def _revoke_logo_permission(user: User) -> None:
     """Record a standing revoke of the one logo codename."""
     UserPermissionOverride.objects.create(
@@ -244,10 +250,6 @@ class TestPage:
 class TestTemplateContract:
     """The editor contract the ticket pins, without a JavaScript test harness."""
 
-    @pytest.fixture
-    def template(self) -> str:
-        return IDENTITY_TEMPLATE.read_text(encoding="utf-8")
-
     def test_when_page_renders_should_load_cropper_locally(self) -> None:
         response = signed_in_as(administrator()).get(_url())
 
@@ -327,12 +329,160 @@ class TestTemplateContract:
         assert "updateSubmitState();" in template
         assert "shapeChanged()" in template
 
-    def test_when_page_renders_should_accept_only_raster_formats(self) -> None:
+    def test_when_page_renders_should_accept_the_four_supported_formats(self) -> None:
         response = signed_in_as(administrator()).get(_url())
 
         body = _body(response)
-        assert 'accept="image/png,image/jpeg,image/webp"' in body
-        assert "SVG" not in body
+        assert 'accept="image/png,image/jpeg,image/webp,image/svg+xml"' in body
+        assert 'data-max-bytes="5242880"' in body
+        assert "PNG, JPEG, WebP o SVG" in body
+        assert "Un SVG se revisa y se convierte a PNG en el navegador" in body
+        assert "el servidor solo recibe el PNG recortado" in body
+
+
+class TestSvgInput:
+    """The browser-only SVG inspection and rasterization (ticket 07).
+
+    There is no JavaScript test harness in this project (spec section 12), so
+    the executable contract is pinned as script markup: the parser and its
+    structural checks, the serialization that is rasterized instead of the
+    original bytes, the 1024 square canvas, the honest quality copy and the
+    Spanish error path. The interaction itself remains a manual browser seam.
+    """
+
+    def test_when_the_file_is_svg_should_parse_it_as_an_xml_image(
+        self, template: str
+    ) -> None:
+        assert "SVG_MIME = 'image/svg+xml'" in template
+        assert "new DOMParser().parseFromString(text, SVG_MIME)" in template
+        assert "svgDocument.getElementsByTagName('parsererror').length > 0" in template
+        assert "<!doctype|<!entity" in template
+        assert "svgName(root) !== 'svg'" in template
+
+    def test_when_inspecting_should_reject_every_active_element(
+        self, template: str
+    ) -> None:
+        for element in (
+            "'script'",
+            "'foreignobject'",
+            "'iframe'",
+            "'object'",
+            "'embed'",
+            "'audio'",
+            "'video'",
+            "'canvas'",
+            "'animate'",
+            "'animatemotion'",
+            "'animatetransform'",
+            "'set'",
+            "'discard'",
+            "'handler'",
+            "'listener'",
+        ):
+            assert element in template
+
+    def test_when_inspecting_should_reject_event_and_external_references(
+        self, template: str
+    ) -> None:
+        assert "name.indexOf('on') === 0" in template
+        assert "name === 'href'" in template
+        assert "attribute.localName || attribute.name" in template
+        assert "tag === 'a'" in template
+        assert "tag === 'image'" in template
+        assert "target.charAt(0) === '#'" in template
+        assert "isEmbeddedRasterData" in template
+        assert "data:image\\/(png|jpeg|webp)" in template
+
+    def test_when_inspecting_css_should_use_the_cssom(self, template: str) -> None:
+        assert "new CSSStyleSheet()" in template
+        assert "sheet.replaceSync" in template
+        assert "CSSRule.IMPORT_RULE" in template
+        assert "hasUnsafeCssValue" in template
+        assert "lower.indexOf('image(') !== -1" in template
+        assert "lower.indexOf('image-set(') !== -1" in template
+        assert "expression(" in template
+        assert "javascript:" in template
+        assert "isSafeInlineStyle" in template
+
+    def test_when_inspecting_should_cover_the_url_attributes_and_limits(
+        self, template: str
+    ) -> None:
+        for attribute in (
+            "'fill'",
+            "'stroke'",
+            "'filter'",
+            "'clip-path'",
+            "'mask'",
+            "'marker-start'",
+            "'marker-mid'",
+            "'marker-end'",
+            "'cursor'",
+        ):
+            assert attribute in template
+        assert "SVG_MAX_TEXT_LENGTH = 1000000" in template
+        assert "SVG_MAX_NODES = 5000" in template
+        assert "SVG_MAX_SIDE = 20000" in template
+        assert "tag === 'svg' && exceedsSvgDimensions(element)" in template
+        assert "parseInt(form.getAttribute('data-max-bytes'), 10)" in template
+
+    def test_when_valid_should_serialize_the_validated_dom_before_rasterizing(
+        self, template: str
+    ) -> None:
+        assert "new XMLSerializer().serializeToString(svgDocument)" in template
+        assert "new Blob([serialized], { type: SVG_MIME })" in template
+        assert "image.src = safeUrl" in template
+        assert "new File([blob], 'logo-svg.png'" in template
+        # The final submission replaces the chosen file with a PNG crop.
+        assert "new File([blob], 'logo.png', { type: 'image/png' })" in template
+
+    def test_when_rasterizing_should_produce_a_1024_square_png(
+        self, template: str
+    ) -> None:
+        assert "SVG_RASTER_SIZE = 1024" in template
+        assert "canvas.width = SVG_RASTER_SIZE" in template
+        assert "canvas.height = SVG_RASTER_SIZE" in template
+        assert "context.drawImage" in template
+        assert "canvas.toBlob" in template
+        assert "'image/png'" in template
+
+    def test_when_svg_is_rasterized_should_show_the_honest_quality_copy(
+        self, template: str
+    ) -> None:
+        assert "Convirtiendo el SVG a PNG…" in template
+        assert "SVG_RASTERIZED_MESSAGE = 'SVG rasterizado a 1024 px.'" in template
+        assert "Se verá nítido al imprimir" not in template
+        assert (
+            "Contiene imágenes rasterizadas; su nitidez depende de esos recursos"
+            in template
+        )
+        assert "svgHasEmbeddedBitmap" in template
+        assert "hasEmbeddedBitmap" in template
+
+    def test_when_the_svg_fails_should_explain_it_in_spanish_and_send_nothing(
+        self, template: str
+    ) -> None:
+        assert "No se pudo leer el SVG. Prueba con otro archivo." in template
+        assert "El SVG no es válido o no se pudo interpretar." in template
+        assert "El SVG contiene elementos o referencias no permitidas." in template
+        assert "El SVG es demasiado grande o complejo para procesarlo." in template
+        assert (
+            "No se pudo convertir el SVG en una imagen. Prueba con otro archivo."
+            in template
+        )
+        assert (
+            "Este navegador no puede revisar el SVG. Prueba con otro navegador "
+            "o sube un PNG." in template
+        )
+        assert "El logo no puede superar los 5 MB." in template
+
+    def test_when_the_page_renders_should_state_where_the_inspection_happens(
+        self,
+    ) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert "no verifica la resolución original ni la inspección del SVG" in body
+        assert "la inspección del SVG ocurre en el navegador" in body
+        assert "Los archivos SVG necesitan JavaScript para convertirse a PNG" in body
 
 
 class TestHtmxSave:
@@ -393,9 +543,10 @@ class TestHtmxSave:
             action=AuditLog.Action.COMPANY_LOGO_UPDATED
         ).exists()
 
-    def test_when_wrong_format_should_answer_200_feedback_and_write_nothing(
-        self,
+    def test_when_svg_reaches_the_server_should_reject_and_write_nothing(
+        self, media_root: Path
     ) -> None:
+        """The server only ever accepts the PNG the browser rasterized."""
         svg = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
 
         response = signed_in_as(administrator()).post(
@@ -411,6 +562,11 @@ class TestHtmxSave:
         assert response.status_code == 200
         assert "El archivo no es una imagen válida." in _html(response)
         assert _logo().version == 0
+        assert not CompanyLogoVersion.objects.exists()
+        assert not (media_root / "company" / "logo").exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED
+        ).exists()
 
     def test_when_missing_file_should_answer_200_feedback_and_write_nothing(
         self,
@@ -539,6 +695,24 @@ class TestNoJavaScript:
 
         assert response.status_code == 400
         assert "Selecciona una imagen para el logo." in _body(response)
+
+    def test_when_svg_is_posted_without_javascript_should_render_400(self) -> None:
+        response = signed_in_as(administrator()).post(
+            _url(),
+            {
+                "image": SimpleUploadedFile(
+                    "logo.svg",
+                    b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+                    content_type="image/svg+xml",
+                )
+            },
+        )
+
+        body = _body(response)
+        assert response.status_code == 400
+        assert "El archivo no es una imagen válida." in body
+        assert _logo().version == 0
+        assert not CompanyLogoVersion.objects.exists()
 
 
 class TestShapeSelector:
