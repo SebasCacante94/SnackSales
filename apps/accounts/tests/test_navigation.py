@@ -220,6 +220,7 @@ class TestNavItemFields:
         assert labels["Productos"] == "CATÁLOGO"
         assert labels["Clientes"] == "CLIENTES"
         assert labels["Usuarios"] == "ADMINISTRACIÓN"
+        assert labels["Empresa"] == "ADMINISTRACIÓN"
 
     def test_sidebar_clientes_points_to_admin_list(self) -> None:
         """Client management stays inside the shell (ADR 0007)."""
@@ -263,6 +264,17 @@ class TestNavItemFields:
 
         assert labels["Usuarios"] == "accounts:users_list"
 
+    def test_sidebar_empresa_points_to_the_identity_page(self) -> None:
+        """Company identity is a shell page, not a Django Admin module (ADR 0019)."""
+        labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
+
+        assert labels["Empresa"] == "company:identity"
+
+    def test_sidebar_empresa_is_gated_by_the_logo_codename(self) -> None:
+        empresa = next(item for item in SIDEBAR_ADMIN_NAV if item.label == "Empresa")
+
+        assert empresa.codename == "company.manage_logo"
+
     def test_sidebar_auditoria_points_to_audit_list(self) -> None:
         """Audit query stays inside the shell (ADR 0012)."""
         labels = {item.label: item.url_name for item in SIDEBAR_ADMIN_NAV}
@@ -292,6 +304,7 @@ class TestSidebarGroups:
             "Listas de precios",
             "Clientes",
             "Usuarios",
+            "Empresa",
             "Auditoría",
         ]
 
@@ -502,6 +515,20 @@ class TestSidebarGroups:
 
         assert "Inventario" not in labels
         assert "Productos" in labels
+
+    def test_empresa_hides_when_company_manage_logo_is_revoked(
+        self, administrador: User
+    ) -> None:
+        """The identity entry follows its one catalog codename (ADR 0019)."""
+        UserPermissionOverride.objects.create(
+            user=administrador,
+            permission=Permission.objects.get(codename="company.manage_logo"),
+        )
+
+        labels = self._flatten(sidebar_groups_for(administrador))
+
+        assert "Empresa" not in labels
+        assert "Usuarios" in labels
 
     def test_superuser_gets_full_sidebar(self) -> None:
         groups = sidebar_groups_for(AdminFactory())

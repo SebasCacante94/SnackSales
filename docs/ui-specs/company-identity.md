@@ -1,10 +1,10 @@
 # Company Identity (nombre y logo de la empresa)
 
 **Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
-visibles) y 02 (singleton, permiso, servicio de escritura, vistas pública y
-maestra, caché y auditoría) implementados. Página Empresa, edición de forma,
-eliminación, retención/poda, encabezado del comprobante, SVG y filtro de
-auditoría pendientes.
+visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
+maestra, caché y auditoría) y 03 (página Empresa y editor raster con Cropper)
+implementados. Edición de forma, eliminación, retención/poda, encabezado del
+comprobante, SVG y filtro de auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -427,6 +427,16 @@ decodifica y recodifica.
 - Sin tarjeta en el dashboard.
 - Sin lápiz sobre el logo; el logo conserva su enlace a Inicio.
 
+**Implementado en el ticket 03 (2026-11-16):** `/empresa/` es una página
+completa del shell con `active_nav="company:identity"`, título «Identidad de la
+empresa» y «Volver al panel» mediante el componente compartido. La entrada
+«Empresa» vive en ADMINISTRACIÓN, se filtra por `company.manage_logo` y no tiene
+tarjeta en el dashboard. Declara `hx-boost="false"`: el bundle local de Cropper
+se sirve en el `<head>` de esta página, así que entrar por la barra lateral
+siempre carga un documento completo (el editor no se reconstruye en un swap
+parcial). El logo de la barra lateral conserva su enlace a Inicio y no se añadió
+un lápiz.
+
 ### 8.2 Estados
 
 - **Sin logo**: nombre en solo lectura; vista previa de la inicial circular;
@@ -448,6 +458,23 @@ decodifica y recodifica.
   eliminado. Se muestra la inicial de la empresa.»
 - **Sin cambios**: sin versión, sin auditoría.
 - **Cambios sin guardar**: `beforeunload`.
+
+**Implementado en el ticket 03 (2026-11-16), sin selector de forma:** la página
+muestra el nombre en un campo de solo lectura, el estado sin logo (la inicial y
+el selector de archivo) o el logo actual (variante display, versión y forma
+vigente) con el editor alimentado por el maestro. Al elegir un archivo aparece el
+cropper cuadrado con los controles de acercar, alejar y restablecer; el botón
+guardar permanece deshabilitado hasta que la calidad orientativa del navegador
+permite el recorte. Guardar deshabilita el botón y muestra «Guardando…». Un error
+de validación o de almacenamiento reemplaza solo la región de feedback: el
+cropper y el archivo elegido siguen en pantalla. Como no hay selector, la página
+no inventa una forma: sin logo usa la circular documentada y con un logo
+existente conserva la forma almacenada, de modo que reemplazar la imagen no
+vuelve a enmascarar un logo redondeado o cuadrado ni escribe una auditoría de
+forma. El selector de forma, el cambio de forma sin re-subida, el conflicto de
+versión, «Quitar logo» y las previsualizaciones de sidebar/comprobante
+pertenecen al ticket 04. La sustitución de imagen no tiene un estado «sin
+cambios»: cada archivo nuevo es un cambio real.
 
 ### 8.3 Cropper.js 2.3.1
 
@@ -492,6 +519,20 @@ la versión 2.3.1:
   5. Limpiar el input de archivo y el estado del editor.
 - Si `destroy()` se invoca como optimización, no sustituye los pasos anteriores.
 
+**Implementado en el ticket 03 (2026-11-16):** Cropper.js 2.3.1 se vendoriza
+en `static/vendor/cropperjs/2.3.1/` con su licencia MIT, su SHA-256 y una nota
+de procedencia; solo `/empresa/` lo carga. El template del editor declara
+`<cropper-image translatable scalable>` y una `<cropper-selection
+initial-coverage="1" aspect-ratio="1" outlined theme-color="#2563eb">` sin
+`movable`, `resizable`, handles ni teclado propio. El teclado del contenedor
+enfocable mueve (`$move`) y amplía (`$zoom`) la imagen; `0`, «Restablecer» y el
+botón equivalente llaman a `$resetTransform()` y `$center("contain")`. La
+exportación usa `selection.$toCanvas({ width: 1024, height: 1024 })`.
+El desmontaje explícito elimina el `<cropper-canvas>` generado, restaura el
+`<img>` original, retira el listener de teclado, revoca todos los object URLs y
+limpia el input de archivo y el estado del editor; también se ejecuta antes de
+una navegación parcial y en `pagehide`. `destroy()` no se usa como contrato.
+
 ### 8.4 HTMX y códigos HTTP
 
 | Situación | Código | Comportamiento |
@@ -514,6 +555,22 @@ la versión 2.3.1:
 - Cropper sigue siendo responsable de la edición visual; el servidor de la
   validación y persistencia. HTMX solo transporta el formulario y los errores.
 
+**Implementado en el ticket 03 (2026-11-16):** el formulario declara los
+atributos contractuales (`hx-post`, `hx-encoding="multipart/form-data"`,
+`hx-target="#company-logo-feedback"`, `hx-swap="innerHTML"` y
+`hx-select="unset"` para no heredar el `#main-content` del shell). La captura
+del `submit` sustituye el archivo original por el PNG exportado en un
+`DataTransfer` antes de que HTMX envíe el formulario; una segunda fase deja
+pasar la petición. La validación y los errores de dominio responden `200` con
+el fragmento de feedback; la autorización conserva `403`; el éxito responde
+`200 + HX-Redirect` y encola el mensaje «Logo actualizado.»; sin JavaScript el
+mismo formulario es un POST nativo con `400` y la página completa en validación
+y `302` en éxito. Sin JavaScript no hay recorte en el navegador: el archivo se
+envía tal cual, así que el `302` solo se alcanza cuando ese archivo ya cumple el
+contrato del servidor (cuadrado de 512 a 1024 px). La página lo advierte en un
+bloque `<noscript>` y el archivo no se conserva ante un error del servidor en
+ese camino, porque el navegador no permite repoblarlo.
+
 ### 8.5 Accesibilidad y responsive
 
 - Botones de al menos 44 px en táctil.
@@ -526,6 +583,18 @@ la versión 2.3.1:
 - El bundle de Cropper solo se carga en `/empresa/`.
 - La exportación se verifica con una imagen de prueba que tiene un marcador
   fuera de la selección: el PNG exportado no debe contenerlo.
+
+**Implementado en el ticket 03 (2026-11-16):** los botones de zoom y
+restablecer tienen 44 px de alto (`min-h-11`), el editor es un grupo enfocable
+con etiqueta y la calidad se comunica con texto, no solo con color (región
+`role="status"`/`alert`). El error de archivo marcado por el servidor usa la
+pareja de UIX-088 (`aria-invalid` en el control, `data-field-error` y
+`data-field-for` en el mensaje) y el controlador global lo pinta también tras el
+swap. En móvil el editor ocupa el ancho disponible y las acciones quedan al
+final; la página no es un modal ni atrapa el foco. Las vistas previas de las
+tres formas y de los soportes (sidebar desplegada/contraída y comprobante)
+pertenecen al ticket 04. La interacción del cropper se verifica manualmente en
+navegador; no se introduce un arnés JavaScript.
 
 ---
 
@@ -576,7 +645,7 @@ de 56 px y el nombre, o solo el nombre sin logo.
 
 - Asunto y cuerpo del restablecimiento usan el nombre.
 - Sin imágenes remotas.
-- `base.html` compone los títulos del shell; las 42 plantillas dejan de repetir
+- `base.html` compone los títulos del shell; las 43 plantillas dejan de repetir
   el sufijo literal.
 - Las páginas públicas y el comprobante standalone usan el nombre.
 - No queda `SnackSales` como identidad visible. Los identificadores técnicos se
@@ -624,25 +693,27 @@ resolver pertenecen al ticket 08.
 
 | Superficie | Cantidad | Tratamiento |
 |---|---:|---|
-| Plantillas del shell con `{% block title %}` | **42** | El bloque queda con la etiqueta de página; `base.html` añade ` - {{ company.name }}`. |
+| Plantillas del shell con `{% block title %}` | **43** | El bloque queda con la etiqueta de página; `base.html` añade ` - {{ company.name }}`. La página Empresa (ticket 03) es la 43. |
 | `base.html` | **1** | Título por defecto y dos fallbacks de `page_title` / `data-page-title`; pasan a `company.name`. |
 | Páginas independientes | **6** | Login, cuatro pantallas de restablecimiento y la página legacy `/ventas/<uuid>/recibo/`; cada una compone su propio `<title>` y su bloque de identidad. |
 | `<h1>` de identidad técnica sustituidos | **6** | Login, cuatro restablecimientos y la barra de la página legacy del recibo. |
 | Correo | **2** | `password_reset_email.html` y `password_reset_subject.txt`. |
 | Sidebar | **1** | `templates/components/sidebar.html`. |
 | Cuerpo del comprobante | **1** | `templates/sales/partials/receipt_body.html`. |
-| Coincidencias de identidad técnica en el inventario previo | **62** | 43 archivos con título (42 + base), 6 h1 y el resto en sidebar, recibo, correo y fallbacks. |
+| Coincidencias de identidad técnica en el inventario previo | **62** | 43 archivos con título (42 + base) en el inventario previo, 6 h1 y el resto en sidebar, recibo, correo y fallbacks; la página Empresa del ticket 03 añade un bloque de título más. |
 
-**Implementado en el ticket 01 (2026-11-15):** las 42 plantillas llevan solo la
-etiqueta de página y `base.html` compone el nombre; las seis páginas
-independientes, el correo, la sidebar y el comprobante leen `company.name`. El
-barrido de `templates/` no encuentra `SnackSales` ni `COMPANY_NAME`.
+**Implementado en el ticket 01 (2026-11-15):** las plantillas del shell (42 en
+ese ticket; 43 desde la página Empresa del ticket 03) llevan solo la etiqueta de
+página y `base.html` compone el nombre; las seis páginas independientes, el
+correo, la sidebar y el comprobante leen `company.name`. El barrido de
+`templates/` no encuentra `SnackSales` ni `COMPANY_NAME`.
 
-Desglose de las 42 plantillas del shell:
+Desglose de las 43 plantillas del shell:
 
 - `accounts`: 8 (`my_profile`, `user_activation`, `user_create`, `user_detail`,
   `user_list`, `user_permissions`, `user_update`, `workspace`).
 - `audit`: 1.
+- `company`: 1 (`identity`, ticket 03).
 - `customers`: 5.
 - `inventory`: 6.
 - `pricing`: 5.
@@ -652,7 +723,7 @@ Desglose de las 42 plantillas del shell:
   `confirmation_result`, `create`, `created`, `detail`, `modify_conflict`,
   `modify`, `my_sales`, `vendor_receipt`).
 
-**Identidad comercial visible que cambia:** los 42 bloques de título, el bloque
+**Identidad comercial visible que cambia:** los 43 bloques de título, el bloque
 por defecto y los fallbacks de `base.html`, los 6 `<h1>`, las 6 páginas
 independientes, el correo, la sidebar y el cuerpo del comprobante. También la
 línea «Marca» de `docs/ui-specs/vendor-home.md` y la aserción de marca de
@@ -727,7 +798,7 @@ y de las páginas independientes.
 
 **Plantillas**
 - Barrido de `templates/` sin `SnackSales`.
-- 42 bloques de shell sin el nombre comercial.
+- 43 bloques de shell sin el nombre comercial.
 - `base.html` compone el título.
 - 6 páginas independientes, correo, sidebar y comprobante con el nombre.
 - Referencias técnicas intactas.
@@ -740,8 +811,21 @@ parciales, el reintento con token nuevo, los nombres reales de un backend con
 sufijo, la validación y recodificación PNG, las tres máscaras, los dos tramos
 de la caché, los 404 `no-store`, la vista maestra protegida, la exención del
 superusuario solo para la ruta pública, las superficies de sidebar/login y el
-presupuesto 14 del dashboard. Las pruebas de Cropper, SVG, poda, eliminación y
-filtro de auditoría corresponden a los tickets 03-08.
+presupuesto 14 del dashboard. **Implementado en el ticket 03 (2026-11-16):** la
+suite de la página Empresa cubre el acceso (anónimo, Vendedor, Administrador,
+permiso revocado y superusuario), el estado sin logo y con logo, el nombre en
+solo lectura, el enlace de vuelta, la entrada de sidebar y su navegación
+completa, la carga local de Cropper (y su ausencia en otras pantallas), el
+contrato del template (selección fija, `selection.$toCanvas`, imagen movida y
+ampliada, teardown, umbrales 128/256 y aviso honesto), la persistencia y la
+auditoría del guardado, el feedback HTMX `200`, la autorización `403`, el éxito
+`HX-Redirect` con el mensaje y el nuevo logo en la sidebar, el fallo de
+almacenamiento que conserva la versión anterior y el camino sin JavaScript
+`400`/`302` sin repoblación del archivo. La interacción real de Cropper
+(teclado, táctil, exportación con marcador fuera de la selección y desmontaje
+en el navegador) sigue siendo una prueba manual; no se introduce arnés
+JavaScript. Las pruebas de SVG, poda, eliminación y filtro de auditoría
+corresponden a los tickets 04-08.
 
 ---
 
@@ -904,7 +988,7 @@ When el usuario cambia de imagen o sale de la página
 Then se elimina el cropper-canvas generado, se restaura el img original,
 se retiran los listeners y se revocan los object URLs
 
-Given las 42 plantillas del shell
+Given las 43 plantillas del shell
 When se ejecuta la prueba de inventario
 Then ninguna contiene SnackSales y base.html compone el nombre una sola vez
 
@@ -934,7 +1018,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación pendiente. |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-03). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |

@@ -148,6 +148,17 @@ SIDEBAR_ADMIN_NAV: tuple[NavItem, ...] = (
         "user-circle",
         "ADMINISTRACIÓN",
     ),
+    # Company identity administration (ADR 0019). The entry is a shell page,
+    # not a Django Admin module, and is gated by its only catalog codename.
+    # There is deliberately no dashboard module card: the identity is
+    # configuration, not a module to advertise.
+    NavItem(
+        "company.manage_logo",
+        "Empresa",
+        "company:identity",
+        "building-storefront",
+        "ADMINISTRACIÓN",
+    ),
     NavItem(
         "audit.view",
         "Auditoría",

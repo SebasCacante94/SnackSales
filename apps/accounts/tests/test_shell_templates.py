@@ -285,6 +285,7 @@ class TestSidebarNavItems:
             "Listas de precios",
             "Clientes",
             "Usuarios",
+            "Empresa",
             "Auditoría",
         ):
             assert label in html

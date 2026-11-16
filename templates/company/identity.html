@@ -1,0 +1,642 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Identidad de la empresa{% endblock %}
+
+{% block extra_head %}
+  {# Cropper.js 2.3.1 is vendored locally (MIT, SHA-256 recorded) and loaded    #}
+  {# only by this page. No CDN and no Node toolchain are introduced; the       #}
+  {# sidebar entry forces a full navigation so this head bundle is always      #}
+  {# present when the editor initializes (ADR 0019).                           #}
+  <script src="{% static 'vendor/cropperjs/2.3.1/cropper.min.js' %}" defer></script>
+  <style>
+    /* The cropper canvas fills its square wrapper. The wrapper owns the size  */
+    /* so the generated canvas never depends on the source image dimensions.   */
+    .company-cropper canvas,
+    .company-cropper cropper-canvas {
+      display: block;
+      height: 100%;
+      width: 100%;
+    }
+  </style>
+{% endblock %}
+
+{% block content %}
+  <div class="mx-auto max-w-3xl space-y-4">
+    {% include "components/back_link.html" with href=back_url label="Volver al panel" %}
+
+    <div>
+      <h2 class="text-xl font-semibold text-gray-900">Identidad de la empresa</h2>
+      <p class="text-sm text-gray-500">
+        Nombre comercial y logo visibles en la barra lateral, el inicio de sesión y los comprobantes.
+      </p>
+    </div>
+
+    {# ── Commercial name ──────────────────────────────────────────────── #}
+    <section class="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
+      <h3 class="text-base font-medium text-gray-900">Nombre comercial</h3>
+      <div>
+        <label for="company-name" class="block text-sm font-medium text-gray-700">Nombre</label>
+        <input type="text"
+               id="company-name"
+               name="company_name_display"
+               value="{{ company.name }}"
+               readonly
+               aria-describedby="company-name-help"
+               class="mt-1 block w-full rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+        <p id="company-name-help" class="mt-1 text-xs text-gray-500">
+          Se configura en el despliegue y no se edita desde aquí.
+        </p>
+      </div>
+    </section>
+
+    {# ── Logo state and editor ────────────────────────────────────────── #}
+    <section class="space-y-4 rounded-lg border border-gray-200 bg-white p-4">
+      <div class="flex flex-wrap items-center gap-4">
+        {% if company.has_logo %}
+          <img src="{{ company.logo_url }}"
+               alt=""
+               width="64"
+               height="64"
+               class="h-16 w-16 object-cover">
+          <div>
+            <p class="text-sm font-medium text-gray-900">Logo actual</p>
+            <p class="text-xs text-gray-500">
+              Versión {{ company.version }} · Forma {{ company.shape_label }}
+            </p>
+          </div>
+        {% else %}
+          <span class="flex h-16 w-16 items-center justify-center bg-blue-600 text-xl font-bold text-white {{ company.fallback_shape_class }}">
+            {{ company.initial }}
+          </span>
+          <div>
+            <p class="text-sm font-medium text-gray-900">Sin logo</p>
+            <p class="text-xs text-gray-500">
+              Se muestra la inicial «{{ company.initial }}» de la empresa.
+            </p>
+          </div>
+        {% endif %}
+      </div>
+
+      <form id="company-logo-form"
+            method="post"
+            action="{% url 'company:identity' %}"
+            enctype="multipart/form-data"
+            hx-post="{% url 'company:identity' %}"
+            hx-encoding="multipart/form-data"
+            hx-target="#company-logo-feedback"
+            hx-swap="innerHTML"
+            hx-select="unset"
+            class="space-y-4">
+        {% csrf_token %}
+
+        <div>
+          <label for="{{ form.image.id_for_label }}"
+                 class="block text-sm font-medium text-gray-700">
+            {% if company.has_logo %}Cambiar imagen{% else %}Imagen del logo{% endif %}
+          </label>
+          {{ form.image }}
+          <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">
+            PNG, JPEG o WebP de hasta {{ logo_max_mb }} MB. El recorte se guarda cuadrado de {{ logo_master_size }} × {{ logo_master_size }} px.
+          </p>
+          <noscript>
+            <p class="mt-1 text-xs text-amber-700">
+              El editor de recorte requiere JavaScript. Sin él, el archivo se envía
+              tal cual y debe ser cuadrado de {{ logo_min_side }} a {{ logo_max_side }} px.
+            </p>
+          </noscript>
+          {% for error in form.image.errors %}
+            <p data-field-error="true"
+               data-field-for="{{ form.image.auto_id }}"
+               class="mt-2 text-sm text-red-600">{{ error }}</p>
+          {% endfor %}
+        </div>
+
+        <div class="space-y-2">
+          <p id="company-logo-empty"
+             class="rounded border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-500{% if company.has_logo %} hidden{% endif %}">
+            Selecciona una imagen para comenzar el recorte.
+          </p>
+
+          {# The generated cropper canvas travels next to this hidden source    #}
+          {# image. Cropper restores the <img> when the editor is torn down.   #}
+          <div id="company-logo-editor"
+               class="company-cropper relative mx-auto aspect-square w-full max-w-md overflow-hidden rounded-lg border border-gray-200{% if not company.has_logo %} hidden{% endif %}"
+               tabindex="0"
+               role="group"
+               aria-label="Editor del logo">
+            <img id="company-logo-source"
+                 {% if company.has_logo %}src="{% url 'company:logo_master' %}"{% endif %}
+                 alt=""
+                 class="hidden">
+          </div>
+
+          <div id="company-logo-controls"
+               class="flex flex-wrap items-center justify-center gap-2{% if not company.has_logo %} hidden{% endif %}">
+            <button type="button"
+                    data-cropper-action="zoom-in"
+                    aria-controls="company-logo-editor"
+                    class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Acercar
+            </button>
+            <button type="button"
+                    data-cropper-action="zoom-out"
+                    aria-controls="company-logo-editor"
+                    class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Alejar
+            </button>
+            <button type="button"
+                    data-cropper-action="reset"
+                    aria-controls="company-logo-editor"
+                    class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Restablecer
+            </button>
+          </div>
+
+          <p id="company-logo-file-name" class="text-center text-xs text-gray-500"></p>
+          <div id="company-logo-quality"
+               role="status"
+               aria-live="polite"
+               class="hidden rounded border px-3 py-2 text-sm"></div>
+          <p class="text-xs text-gray-500">
+            La calidad se estima en tu navegador a partir de la imagen original y es orientativa.
+            El servidor solo valida y recodifica el PNG recortado; no verifica la resolución original.
+          </p>
+        </div>
+
+        <div id="company-logo-feedback" role="status" aria-live="polite">
+          {% if form.non_field_errors %}
+            <div role="alert" class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {% for error in form.non_field_errors %}
+                <p>{{ error }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="submit"
+                  id="company-logo-submit"
+                  class="min-h-11 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+            Guardar logo
+          </button>
+          <a href="{{ back_url }}"
+             class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            Cancelar
+          </a>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  {# ── Raster editor (Cropper.js 2.3.1, local) ─────────────────────────── #}
+  <script>
+    (function () {
+      'use strict';
+
+      var MOVE_STEP = 12;
+      var ZOOM_STEP = 0.1;
+      var MIN_ALLOWED_SIDE = 128;
+      var MIN_RECOMMENDED_SIDE = 256;
+      var ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+      // The fixed editor template: the selection is square and covers the
+      // frame; only the image is moved and zoomed. The selection is never
+      // movable, resizable and has no handles or keyboard behavior of its
+      // own (ADR 0019, section 8.3).
+      var TEMPLATE = '<cropper-canvas background>'
+        + '<cropper-image translatable scalable></cropper-image>'
+        + '<cropper-shade hidden></cropper-shade>'
+        + '<cropper-selection initial-coverage="1" aspect-ratio="1" outlined theme-color="#2563eb"></cropper-selection>'
+        + '</cropper-canvas>';
+
+      var QUALITY_CLASSES = {
+        error: 'rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700',
+        warning: 'rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800',
+        good: 'rounded border border-green-300 bg-green-50 px-3 py-2 text-sm text-green-700'
+      };
+
+      function init() {
+        var form = document.getElementById('company-logo-form');
+        if (!form) {
+          return;
+        }
+
+        var editor = document.getElementById('company-logo-editor');
+        var source = document.getElementById('company-logo-source');
+        var input = document.getElementById('company-logo-image');
+        var submit = document.getElementById('company-logo-submit');
+        var feedback = document.getElementById('company-logo-feedback');
+        var quality = document.getElementById('company-logo-quality');
+        var fileName = document.getElementById('company-logo-file-name');
+        var empty = document.getElementById('company-logo-empty');
+        var controls = document.getElementById('company-logo-controls');
+        if (!editor || !source || !input || !submit || !quality || !feedback) {
+          return;
+        }
+
+        var cropper = null;
+        var objectURL = null;
+        var selectedFile = null;
+        var dirty = false;
+        var pendingSubmit = false;
+        var pageListenersAttached = false;
+        var initialSubmitLabel = submit.textContent;
+        var currentMasterUrl = source.getAttribute('src') || '';
+
+        if (!window.Cropper) {
+          feedback.innerHTML = '<div role="alert" class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">'
+            + 'No se pudo cargar el editor de recorte. Recarga la página para intentarlo de nuevo.'
+            + '</div>';
+          return;
+        }
+
+        function setQuality(kind, message) {
+          quality.classList.remove('hidden');
+          quality.className = QUALITY_CLASSES[kind];
+          quality.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+          quality.textContent = message;
+        }
+
+        function clearQuality() {
+          quality.classList.add('hidden');
+          quality.className = 'hidden rounded border px-3 py-2 text-sm';
+          quality.textContent = '';
+        }
+
+        function disableSubmit() {
+          submit.disabled = true;
+        }
+
+        function enableSubmit() {
+          submit.disabled = false;
+        }
+
+        function setDirty(value) {
+          dirty = value;
+          if (dirty) {
+            window.addEventListener('beforeunload', guardBeforeUnload);
+          } else {
+            window.removeEventListener('beforeunload', guardBeforeUnload);
+          }
+        }
+
+        function guardBeforeUnload(event) {
+          if (!dirty) {
+            return;
+          }
+          event.preventDefault();
+          event.returnValue = '';
+        }
+
+        function releaseObjectURL() {
+          if (objectURL) {
+            window.URL.revokeObjectURL(objectURL);
+            objectURL = null;
+          }
+        }
+
+        function restoreMasterSource() {
+          if (currentMasterUrl) {
+            source.setAttribute('src', currentMasterUrl);
+          } else {
+            source.removeAttribute('src');
+          }
+        }
+
+        function handleBeforeSwap(event) {
+          var target = event.detail && event.detail.target;
+          if (target && (target === editor || (target.contains && target.contains(editor)))) {
+            dispose();
+          }
+        }
+
+        function handlePageHide() {
+          dispose();
+        }
+
+        function attachPageListeners() {
+          if (pageListenersAttached) {
+            return;
+          }
+          pageListenersAttached = true;
+          document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
+          window.addEventListener('pagehide', handlePageHide);
+        }
+
+        function detachPageListeners() {
+          if (!pageListenersAttached) {
+            return;
+          }
+          pageListenersAttached = false;
+          document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
+          window.removeEventListener('pagehide', handlePageHide);
+        }
+
+        function teardownCropper() {
+          if (cropper) {
+            var canvas = cropper.getCropperCanvas();
+            if (canvas && canvas.parentNode) {
+              canvas.parentNode.removeChild(canvas);
+            }
+            cropper = null;
+          }
+          editor.removeEventListener('keydown', handleEditorKeyDown);
+          detachPageListeners();
+          // Cropper hides the original <img> and inserts its canvas after it.
+          // Restoring means removing that inline display flag; the element
+          // itself never left the DOM and its hidden class keeps it invisible.
+          source.style.display = '';
+        }
+
+        function dispose() {
+          teardownCropper();
+          releaseObjectURL();
+          setDirty(false);
+          selectedFile = null;
+          pendingSubmit = false;
+          input.value = '';
+          if (fileName) {
+            fileName.textContent = '';
+          }
+          clearQuality();
+          disableSubmit();
+        }
+
+        function resetEditor() {
+          dispose();
+          if (currentMasterUrl) {
+            restoreMasterSource();
+            initCropper();
+          } else {
+            editor.classList.add('hidden');
+            if (empty) {
+              empty.classList.remove('hidden');
+            }
+            if (controls) {
+              controls.classList.add('hidden');
+            }
+          }
+        }
+
+        function initCropper() {
+          if (cropper || !source.getAttribute('src')) {
+            return;
+          }
+          editor.classList.remove('hidden');
+          if (empty) {
+            empty.classList.add('hidden');
+          }
+          cropper = window.Cropper.createCropper(source, {
+            container: editor,
+            template: TEMPLATE
+          });
+          editor.addEventListener('keydown', handleEditorKeyDown);
+          attachPageListeners();
+          if (controls) {
+            controls.classList.remove('hidden');
+          }
+        }
+
+        function imageElement() {
+          return cropper ? cropper.getCropperImage() : null;
+        }
+
+        function selectionElement() {
+          return cropper ? cropper.getCropperSelection() : null;
+        }
+
+        function resetImage() {
+          var image = imageElement();
+          if (!image) {
+            return;
+          }
+          image.$resetTransform();
+          image.$center("contain");
+        }
+
+        function handleEditorKeyDown(event) {
+          var image = imageElement();
+          if (!image) {
+            return;
+          }
+          var handled = true;
+          switch (event.key) {
+            case 'ArrowLeft':
+              image.$move(-MOVE_STEP, 0);
+              break;
+            case 'ArrowRight':
+              image.$move(MOVE_STEP, 0);
+              break;
+            case 'ArrowUp':
+              image.$move(0, -MOVE_STEP);
+              break;
+            case 'ArrowDown':
+              image.$move(0, MOVE_STEP);
+              break;
+            case '+':
+            case '=':
+              image.$zoom(ZOOM_STEP);
+              break;
+            case '-':
+            case '_':
+              image.$zoom(-ZOOM_STEP);
+              break;
+            case '0':
+              resetImage();
+              break;
+            default:
+              handled = false;
+          }
+          if (handled) {
+            event.preventDefault();
+          }
+        }
+
+        function isAllowedFile(file) {
+          return ALLOWED_TYPES.indexOf(file.type) !== -1;
+        }
+
+        function measureQuality(file, url) {
+          var probe = new Image();
+          probe.onload = function () {
+            if (selectedFile !== file) {
+              return;
+            }
+            var side = Math.min(probe.naturalWidth, probe.naturalHeight);
+            if (side < MIN_ALLOWED_SIDE) {
+              setQuality(
+                'error',
+                'La imagen es demasiado pequeña: el lado menor debe tener al menos '
+                  + MIN_ALLOWED_SIDE + ' píxeles.'
+              );
+              disableSubmit();
+            } else if (side < MIN_RECOMMENDED_SIDE) {
+              setQuality(
+                'warning',
+                'La imagen se verá borrosa al imprimir. Usa una imagen de al menos '
+                  + MIN_RECOMMENDED_SIDE + ' píxeles por lado.'
+              );
+              enableSubmit();
+            } else {
+              setQuality('good', 'Resolución adecuada para imprimir.');
+              enableSubmit();
+            }
+          };
+          probe.onerror = function () {
+            if (selectedFile !== file) {
+              return;
+            }
+            setQuality('error', 'No se pudo leer la imagen. Prueba con otro archivo.');
+            disableSubmit();
+          };
+          probe.src = url;
+        }
+
+        function handleFileChange() {
+          var file = input.files && input.files[0];
+          if (!file) {
+            resetEditor();
+            return;
+          }
+          if (!isAllowedFile(file)) {
+            resetEditor();
+            setQuality('error', 'El logo debe estar en formato PNG, JPEG o WebP.');
+            return;
+          }
+
+          teardownCropper();
+          releaseObjectURL();
+          selectedFile = file;
+          objectURL = window.URL.createObjectURL(file);
+          source.setAttribute('src', objectURL);
+          if (fileName) {
+            fileName.textContent = file.name;
+          }
+          initCropper();
+          setDirty(true);
+          disableSubmit();
+          measureQuality(file, objectURL);
+        }
+
+        function exportAndSubmit() {
+          var image = imageElement();
+          var selection = selectionElement();
+          if (!image || !selection) {
+            setQuality('error', 'Selecciona una imagen para comenzar el recorte.');
+            return;
+          }
+
+          submit.textContent = 'Guardando…';
+          submit.setAttribute('aria-busy', 'true');
+          image.$ready().then(function () {
+            return selection.$toCanvas({ width: 1024, height: 1024 });
+          }).then(function (canvas) {
+            return new Promise(function (resolve) {
+              canvas.toBlob(resolve, 'image/png');
+            });
+          }).then(function (blob) {
+            if (!blob) {
+              throw new Error('empty crop');
+            }
+            var cropped = new File([blob], 'logo.png', { type: 'image/png' });
+            var transfer = new DataTransfer();
+            transfer.items.add(cropped);
+            input.files = transfer.files;
+            pendingSubmit = true;
+            // The capture handler lets this second submission reach htmx.
+            form.requestSubmit(submit);
+          }).catch(function () {
+            submit.textContent = initialSubmitLabel;
+            submit.removeAttribute('aria-busy');
+            pendingSubmit = false;
+            setQuality('error', 'No se pudo preparar el recorte. Inténtalo de nuevo.');
+          });
+        }
+
+        // Capture phase: this runs before htmx's own submit listener, so the
+        // original file never leaves the browser. Once the cropped PNG is in
+        // the input, the second requestSubmit passes through (pendingSubmit).
+        form.addEventListener('submit', function (event) {
+          if (pendingSubmit) {
+            return;
+          }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!selectedFile || !cropper || submit.disabled) {
+            setQuality('error', 'Selecciona una imagen con resolución suficiente.');
+            return;
+          }
+          exportAndSubmit();
+        }, true);
+
+        form.addEventListener('htmx:beforeRequest', function (event) {
+          if (event.detail && event.detail.elt === form) {
+            submit.disabled = true;
+            submit.textContent = 'Guardando…';
+            submit.setAttribute('aria-busy', 'true');
+          }
+        });
+
+        form.addEventListener('htmx:afterRequest', function (event) {
+          if (!event.detail || event.detail.elt !== form) {
+            return;
+          }
+          var redirect = event.detail.xhr
+            ? event.detail.xhr.getResponseHeader('HX-Redirect')
+            : null;
+          if (redirect) {
+            // The server accepted the logo; dispose of the editor before the
+            // browser performs the full GET. This clears the dirty flag, the
+            // canvas, the file input, its object URL and the editor state.
+            dispose();
+            return;
+          }
+          pendingSubmit = false;
+          submit.removeAttribute('aria-busy');
+          submit.textContent = initialSubmitLabel;
+          submit.disabled = !selectedFile;
+        });
+
+        input.addEventListener('change', handleFileChange);
+
+        Array.prototype.forEach.call(
+          document.querySelectorAll('[data-cropper-action]'),
+          function (button) {
+            button.addEventListener('click', function () {
+              var image = imageElement();
+              if (!image) {
+                return;
+              }
+              var action = button.getAttribute('data-cropper-action');
+              if (action === 'zoom-in') {
+                image.$zoom(ZOOM_STEP);
+              } else if (action === 'zoom-out') {
+                image.$zoom(-ZOOM_STEP);
+              } else if (action === 'reset') {
+                resetImage();
+              }
+            });
+          }
+        );
+
+        // `initCropper` attaches the page-level cleanup listeners and
+        // `teardownCropper` removes them, so a boosted navigation or a page
+        // unload disposes of the canvas, the object URL, the file input and the
+        // editor state without leaving window listeners behind.
+        if (currentMasterUrl) {
+          initCropper();
+        }
+        // The editor never starts with a verified local crop: saving requires
+        // choosing a new file, which is what enables the button.
+        disableSubmit();
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init, { once: true });
+      } else {
+        init();
+      }
+    })();
+  </script>
+{% endblock %}

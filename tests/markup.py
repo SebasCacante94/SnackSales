@@ -255,6 +255,19 @@ def form_opening_tag(markup: str, action: str) -> str:
     return found.group(0)
 
 
+def input_opening_tag(markup: str, field_id: str) -> str:
+    """Return the opening tag of the input whose ``id`` is ``field_id``.
+
+    Form-state assertions (``readonly``, ``aria-invalid``) live on the
+    control's own tag; matching by id keeps them bound to the field the test
+    names and not to another input that happens to share the attribute.
+    """
+    pattern = rf'<input\b[^>]*\bid="{re.escape(field_id)}"[^>]*>'
+    found = re.search(pattern, markup, re.DOTALL)
+    assert found is not None, f"no input with id={field_id!r} in the markup"
+    return found.group(0)
+
+
 def control_opening_tag(markup: str, label: str) -> str:
     """Return the opening tag of the control whose visible text is ``label``.
 

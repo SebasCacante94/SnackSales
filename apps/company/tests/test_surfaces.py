@@ -103,7 +103,7 @@ class TestTemplateInventory:
     def test_when_inspecting_shell_titles_should_find_only_the_page_label(
         self,
     ) -> None:
-        """The 42 shell title blocks carry their label; base adds the brand."""
+        """Every shell title block carries its label; base adds the brand."""
         title_blocks = 0
         for path in sorted(TEMPLATES_DIR.rglob("*.html")):
             text = path.read_text(encoding="utf-8")
@@ -114,7 +114,7 @@ class TestTemplateInventory:
                 assert "SnackSales" not in content
                 assert "company.name" not in content
 
-        assert title_blocks == 43  # 42 shell screens plus base.html
+        assert title_blocks == 44  # 43 shell screens plus base.html
 
     def test_when_inspecting_base_should_compose_the_name_in_title_and_fallbacks(
         self,

@@ -28,6 +28,7 @@ from django.urls import reverse
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo
 from apps.company.naming import company_initial, normalize_company_name
 from apps.company.shapes import (
+    COMPANY_LOGO_SHAPE_LABELS,
     DEFAULT_LOGO_SHAPE,
     ROUNDED_LOGO_RADIUS_RATIO,
     LogoShape,
@@ -83,6 +84,16 @@ class CompanyIdentity:
         about what "the shape" looks like when no image is available.
         """
         return _FALLBACK_SHAPE_CLASSES[self.shape]
+
+    @property
+    def shape_label(self) -> str:
+        """Return the user-facing Spanish label of the current shape.
+
+        The label belongs to the identity's closed vocabulary, not to a view
+        reading a default or a template branching on the three literals, so
+        the Empresa page and the future shape selector read the same source.
+        """
+        return COMPANY_LOGO_SHAPE_LABELS[self.shape]
 
 
 def company_identity() -> CompanyIdentity:

@@ -66,11 +66,12 @@ Consequences:
 - The company name is configured and changed by deployment, not through the
   application; changing it requires a restart or container recreation.
 
-**Implementation status (2026-11-16, ticket 02):** the singleton
+**Implementation status (2026-11-16, ticket 03):** the singleton
 (`CompanyLogo`), the version metadata (`CompanyLogoVersion`), the
 `company.manage_logo` catalog entry, the one write path
 (`set_company_logo`), the versioned public display/small view, the protected
-master, the retention-bounded cache and the `COMPANY_LOGO_UPDATED` audit rows
-are implemented. The Empresa page/editor, shape editing, removal, pruning,
-orphan cleanup and SVG inspection remain future tickets; this note records
+master, the retention-bounded cache, the `COMPANY_LOGO_UPDATED` audit rows and
+the full Empresa page with its local Cropper raster editor are implemented.
+Shape editing, removal, pruning, orphan cleanup, the receipt identity header,
+SVG inspection and the audit filter remain future tickets; this note records
 progress and does not amend any decision above.
