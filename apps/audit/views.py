@@ -106,7 +106,7 @@ class AuditListState:
             True with both dates empty means "clear the range, whole
             history".
         user: The actor UUID as a string, or "" for "Todos".
-        module: One of the five module keys, or "" for "Todos".
+        module: One of the six module keys, or "" for "Todos".
         action: A real ``AuditLog.Action`` value, or "" for "Todas".
         values: Whether the "solo eventos con cambio de valores" toggle
             (``field IS NOT NULL``) is active.
@@ -196,7 +196,7 @@ def _parse_state(get: QueryDict) -> AuditListState:
     history), while a bare URL keeps the current-month default. ``page`` is
     carried only when it is a plain integer, so a crafted ``?page=abc``
     degrades to page 1. ``user`` is kept only when it is a valid UUID,
-    ``module`` only when it names one of the five surfaces and ``action``
+    ``module`` only when it names one of the six surfaces and ``action``
     only when it is a real enum value - a junk parameter is never echoed
     back into the list's links.
     """

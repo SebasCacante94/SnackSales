@@ -213,7 +213,7 @@
                   <td class="px-3 py-2 text-gray-700">
                     {% if row.record %}
                       {% if row.record.url %}
-                        <a href="{{ row.record.url }}" class="text-blue-600 hover:underline">{{ row.record.name }}</a>
+                        <a href="{{ row.record.url }}"{% if row.record.full_page %} hx-boost="false"{% endif %} class="text-blue-600 hover:underline">{{ row.record.name }}</a>
                       {% else %}
                         {{ row.record.name }}
                       {% endif %}

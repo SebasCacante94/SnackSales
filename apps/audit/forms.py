@@ -9,7 +9,7 @@ screen ever edits a row.
 
 Ticket 02 added the date range; Ticket 03 adds the actor, module, action,
 values and text-search filters. The module and action selects are built from
-authoritative constants - the five surfaces the spec fixes, and
+authoritative constants - the six surfaces the spec fixes, and
 ``AuditLog.Action.choices`` - so the screen never invents a "semantic vs
 field" taxonomy: the only shape axis missing from the neutral options is
 "no filter". The current-month default is deliberately not enforced here: the
@@ -36,12 +36,16 @@ from core.date_range import (  # noqa: F401  (re-exported for existing callers)
     add_date_range_errors,
 )
 
-#: The single source of the module filter: the five administrator surfaces and
+#: The single source of the module filter: the six administrator surfaces and
 #: the stored ``entity_type`` values that belong to each. There is no
 #: "Sistema/otros" option in the MVP - a row whose actor is null still has a
-#: module, so it is never orphaned out of the filter.
+#: module, so it is never orphaned out of the filter. ``company`` folds the
+#: one fixed-UUID identity row the company logo service audits (ADR 0019); the
+#: stored value mirrors the writer's constant so the audit app does not import
+#: the business service module.
 MODULE_ENTITY_TYPES: dict[str, tuple[str, ...]] = {
     "users": ("accounts.user",),
+    "company": ("company.companylogo",),
     "clients": ("customers.client",),
     "products": ("products.product",),
     "price_lists": ("pricing.pricelist", "pricing.pricelistitem"),
@@ -51,6 +55,7 @@ MODULE_ENTITY_TYPES: dict[str, tuple[str, ...]] = {
 AUDIT_MODULE_CHOICES: list[tuple[str, str]] = [
     ("", "Todos"),
     ("users", "Usuarios"),
+    ("company", "Empresa"),
     ("clients", "Clientes"),
     ("products", "Productos"),
     ("price_lists", "Listas de precios"),

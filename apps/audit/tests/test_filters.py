@@ -1,7 +1,7 @@
 """HTTP-seam tests for the actor/module/action/values/search filters (Ticket 03).
 
 The "Auditoría" screen narrows history through the query string: ``user``
-(UUID of the actor), ``module`` (one of the five surfaces, mapped to the
+(UUID of the actor), ``module`` (one of the six surfaces, mapped to the
 stored ``entity_type`` values), ``action`` (a real ``AuditLog.Action`` value,
 never an invented taxonomy), the independent ``values=1`` toggle
 (``field IS NOT NULL``) and the ``q`` text search - scoped to record
@@ -26,6 +26,7 @@ from apps.audit.forms import MODULE_ENTITY_TYPES
 from apps.audit.models import AuditLog
 from apps.audit.tests.factories import AuditLogFactory
 from apps.audit.tests.http_auth import _login, audit_list_html
+from apps.company.models import COMPANY_LOGO_ID
 from tests.markup import page_body
 
 pytestmark = pytest.mark.django_db
@@ -47,6 +48,10 @@ def _module_rows() -> dict[str, AuditLog]:
     """
     signatures: dict[str, tuple[str, str]] = {
         "accounts.user": ("USER_CREATED", "user.actor@example.com"),
+        "company.companylogo": (
+            "COMPANY_LOGO_UPDATED",
+            "company.actor@example.com",
+        ),
         "customers.client": ("CLIENT_CREATED", "client.actor@example.com"),
         "products.product": ("PRODUCT_CREATED", "product.actor@example.com"),
         "pricing.pricelist": ("PRICE_LIST_CREATED", "list.actor@example.com"),
@@ -57,9 +62,18 @@ def _module_rows() -> dict[str, AuditLog]:
     for entity_types in MODULE_ENTITY_TYPES.values():
         for entity_type in entity_types:
             action, email = signatures[entity_type]
+            # The company identity is a fixed-UUID singleton, so its row must
+            # use the real id to resolve; every other row stays unresolvable
+            # and therefore keeps showing its own UUID.
+            entity_id = (
+                COMPANY_LOGO_ID
+                if entity_type in MODULE_ENTITY_TYPES["company"]
+                else uuid.uuid4()
+            )
             rows[entity_type] = _log(
                 action=action,
                 entity_type=entity_type,
+                entity_id=entity_id,
                 user=VendorFactory(email=email),
                 field="name",
                 old_value="antes",
@@ -113,7 +127,7 @@ class TestActorFilter:
 
 
 class TestModuleFilter:
-    """An unknown module is impossible: five surfaces map to stored types."""
+    """An unknown module is impossible: six surfaces map to stored types."""
 
     def test_users_module_matches_accounts_user(self, administrador: User) -> None:
         rows = _module_rows()
@@ -123,6 +137,19 @@ class TestModuleFilter:
         assert str(rows["accounts.user"].entity_id) in html
         for entity_type, row in rows.items():
             if entity_type not in MODULE_ENTITY_TYPES["users"]:
+                assert str(row.entity_id) not in html
+
+    def test_company_module_matches_company_logo(self, administrador: User) -> None:
+        rows = _module_rows()
+        company_row = rows["company.companylogo"]
+        assert company_row.user is not None
+
+        html = audit_list_html(administrador, {"module": "company"})
+
+        assert "Identidad de la empresa" in html
+        assert company_row.user.email in html
+        for entity_type, row in rows.items():
+            if entity_type not in MODULE_ENTITY_TYPES["company"]:
                 assert str(row.entity_id) not in html
 
     def test_clients_module_matches_customers_client(self, administrador: User) -> None:
@@ -175,8 +202,11 @@ class TestModuleFilter:
 
         html = audit_list_html(administrador, {"module": ""})
 
-        for row in rows.values():
-            assert str(row.entity_id) in html
+        for entity_type, row in rows.items():
+            if entity_type in MODULE_ENTITY_TYPES["company"]:
+                assert "Identidad de la empresa" in html
+            else:
+                assert str(row.entity_id) in html
 
 
 class TestActionFilter:

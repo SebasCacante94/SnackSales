@@ -49,10 +49,15 @@ class ResolvedRecord:
             missing or not resolvable.
         url: The detail-screen URL, or None when no compatible screen exists
             or the querying actor lacks the module's view permission.
+        full_page: Whether the link must bypass the shell's boosted navigation
+            because the target page owns a local ``<head>`` bundle. The Empresa
+            page is the only such target today: its Cropper script is loaded
+            there and a partial ``#main-content`` swap would never load it.
     """
 
     name: str
     url: str | None = None
+    full_page: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,8 @@ _FIELD_LABELS: dict[str, str] = {
     "code": "Código",
     "description": "Descripción",
     "photo": "Foto",
+    "logo": "Logo",
+    "shape": "Forma",
     "product": "Producto",
     "price_list": "Lista de precios",
     "status": "Estado",
@@ -121,6 +128,20 @@ _ITEM_ATTRIBUTE_LABELS: dict[str, str] = {
 
 #: The action catalog is the single authoritative source of action labels.
 _ACTION_LABELS: dict[str, str] = dict(AuditLog.Action.choices)
+
+#: The company identity's stored entity type and the one label every row of it
+#: names (ADR 0019). The singleton has a fixed UUID, so its audit history is
+#: about the identity itself, never about a per-row business record. The two
+#: literals mirror the writer's own constants instead of importing
+#: ``apps.company.services``: the audit app deliberately stays out of the
+#: business apps' import graph (ADR 0012), and a permission codename literal is
+#: already how every other resolver gates its link.
+_COMPANY_LOGO_ENTITY_TYPE = "company.companylogo"
+_COMPANY_LOGO_RECORD_LABEL = "Identidad de la empresa"
+
+#: The Empresa page is the company identity's only detail screen, and it
+#: answers 403 without this codename, so the affected-record link follows it.
+_COMPANY_MANAGE_LOGO_PERMISSION = "company.manage_logo"
 
 #: Values longer than this render truncated with an inline expand control.
 VALUE_PREVIEW_LENGTH = 80
@@ -190,12 +211,32 @@ def field_label(field: str) -> str:
     return field
 
 
+def _company_logo_change(new_value: str | None) -> ChangeDisplay:
+    """Return the safe wording of a logo change, never the stored token.
+
+    The company service stores the precise version token (``vN``) so the trail
+    can be followed, but the screen states the operation instead: a version
+    number is internal bookkeeping, and a stored file name or path would be
+    private access information the audit screen must never surface. The writer
+    stores an empty new value on removal and a version on every replacement, so
+    an absent value is treated as removal too rather than leaking a generic
+    ``-`` that would read as an incomplete event. The wording is deliberately
+    constant (not truncated), so the expand control never appears for a value
+    there is nothing more to reveal about.
+    """
+    text = "Logo eliminado" if not new_value else "Logo actualizado"
+    return ChangeDisplay(full=text, preview=text, truncated=False)
+
+
 def build_change(log: AuditLog) -> ChangeDisplay | None:
     """Return the before/after display of ``log``, or None without a field.
 
     A missing side renders as the neutral placeholder, never the string
     "None". The stored text is surfaced as-is and escaped by the template, so
-    a value that looks like markup renders as text rather than HTML.
+    a value that looks like markup renders as text rather than HTML. The one
+    exception is the company logo field, whose stored version token is replaced
+    by the operation's wording (:func:`_company_logo_change`); the shape field
+    keeps the readable shape names the service already stores.
 
     Args:
         log: The stored audit row.
@@ -205,6 +246,8 @@ def build_change(log: AuditLog) -> ChangeDisplay | None:
     """
     if log.field is None:
         return None
+    if log.entity_type == _COMPANY_LOGO_ENTITY_TYPE and log.field == "logo":
+        return _company_logo_change(log.new_value)
     old_value = log.old_value if log.old_value is not None else _MISSING_VALUE
     new_value = log.new_value if log.new_value is not None else _MISSING_VALUE
     full = f"{old_value} {_CHANGE_ARROW} {new_value}"
@@ -377,6 +420,34 @@ def _resolve_sales(ids: set[uuid.UUID], actor: User) -> dict[uuid.UUID, Resolved
     return _batch("sales.Sale", ids, resolve_of, related=("receipt",))
 
 
+def _resolve_company_logo(
+    ids: set[uuid.UUID], actor: User
+) -> dict[uuid.UUID, ResolvedRecord]:
+    """Resolve the company identity singleton to its constant label and link.
+
+    ``CompanyLogo`` has one fixed-UUID row (ADR 0019), so a valid row of this
+    entity type always names the same concept: the identity, not a per-row
+    business record. Resolution still goes through the shared batch lookup so a
+    stale or fabricated id is shown as its own UUID instead of being mislabeled
+    as the live identity. The Empresa page is the only screen that serves the
+    identity and it answers 403 without ``company.manage_logo``, so the link is
+    offered only to an actor holding that codename. It is marked ``full_page``
+    because that page ships its Cropper bundle in ``<head>``; the shell's
+    boosted ``#main-content`` swap would never load it.
+    """
+    url = (
+        reverse("company:identity")
+        if has_permission(actor, _COMPANY_MANAGE_LOGO_PERMISSION)
+        else None
+    )
+
+    def resolve_of(logo: Any) -> ResolvedRecord:
+        del logo
+        return ResolvedRecord(_COMPANY_LOGO_RECORD_LABEL, url, full_page=True)
+
+    return _batch("company.CompanyLogo", ids, resolve_of)
+
+
 #: The resolver registry, keyed by the stored ``entity_type`` value. An
 #: ``entity_type`` outside this map (no writer emits one today) simply shows
 #: its UUID, so an unknown future type degrades to the raw identifier.
@@ -387,6 +458,7 @@ _RESOLVERS: dict[str, Resolver] = {
     "pricing.pricelist": _resolve_price_lists,
     "pricing.pricelistitem": _resolve_price_list_items,
     "sales.sale": _resolve_sales,
+    _COMPANY_LOGO_ENTITY_TYPE: _resolve_company_logo,
 }
 
 

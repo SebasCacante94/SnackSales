@@ -83,7 +83,7 @@ _Avoid_: precio de lista, entrada de precio
 ### Company Identity
 
 **Company identity**:
-Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. Los tickets 01-06 (2026-11-15/16) están implementados: nombre, logo global, página Empresa, forma editable, eliminación, encabezado de identidad de los comprobantes, poda por retención y limpieza manual de huérfanos; el SVG y el filtro de auditoría quedan pendientes.
+Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. Los tickets 01-08 (2026-11-15/16) están implementados: nombre, logo global, página Empresa, forma editable, eliminación, encabezado de identidad de los comprobantes, poda por retención, limpieza manual de huérfanos, inspección y rasterización de SVG en el navegador y módulo «Empresa» en Auditoría.
 _Avoid_: marca, branding, identidad de usuario
 
 **Company name**:

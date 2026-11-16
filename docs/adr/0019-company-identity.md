@@ -66,7 +66,7 @@ Consequences:
 - The company name is configured and changed by deployment, not through the
   application; changing it requires a restart or container recreation.
 
-**Implementation status (2026-11-16, ticket 07):** the singleton
+**Implementation status (2026-11-16, ticket 08):** the singleton
 (`CompanyLogo`), the version metadata (`CompanyLogoVersion`), the
 `company.manage_logo` catalog entry, the one write path
 (`set_company_logo`), the versioned public display/small view, the protected
@@ -75,7 +75,10 @@ the full Empresa page with its local Cropper raster editor, shape editing,
 removal, the shared receipt identity header (the current display logo at
 24 mm print / 64 px screen, the name, number and date in one right-hand
 block, and the name alone without a logo), the 395-day prune triggered after a
-successful save or removal, the manual orphan-cleanup command, and the
-browser-only SVG structural inspection/serialization/rasterization path are
-implemented. The audit filter remains a future ticket; this note records
-progress and does not amend any decision above.
+successful save or removal, the manual orphan-cleanup command, the
+browser-only SVG structural inspection/serialization/rasterization path, and
+the "Empresa" module of the Auditoría query (the identity resolved as
+"Identidad de la empresa", its link gated by `company.manage_logo`, and logo
+changes stated as "Logo actualizado" / "Logo eliminado" without version
+tokens, paths or file names) are implemented. This note records progress and
+does not amend any decision above.

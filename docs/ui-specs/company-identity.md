@@ -4,9 +4,9 @@
 visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
 maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
 04 (forma, conflicto de versión y eliminación), 05 (encabezado de identidad
-del comprobante), 06 (retención, poda y limpieza de huérfanos) y 07 (inspección
-estructural de SVG y calidad honesta) implementados. El filtro de auditoría
-«Empresa» queda pendiente.
+del comprobante), 06 (retención, poda y limpieza de huérfanos), 07 (inspección
+estructural de SVG y calidad honesta) y 08 (módulo «Empresa» en Auditoría)
+implementados.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -852,8 +852,23 @@ general 6) y anclado a `company.CompanyLogo`; la pantalla de permisos de
 Usuario general no cambia. `COMPANY_LOGO_UPDATED` es la acción 31 del enum. Una
 operación real escribe una fila por campo (`logo` con `vN`/`""`, `shape` con
 sus etiquetas) bajo `company.companylogo` y el UUID fijo, sin bytes, rutas ni
-nombres de archivo. El filtro Módulo «Empresa» de la pantalla de Auditoría y su
-resolver pertenecen al ticket 08.
+nombres de archivo.
+
+**Implementado en el ticket 08 (2026-11-16):** el filtro Módulo de Auditoría
+presenta la sexta superficie «Empresa», mapeada a `company.companylogo`. El
+registro afectado se resuelve como «Identidad de la empresa» con enlace a
+`company:identity` solo para quien efectivamente tiene `company.manage_logo`; el
+enlace del shell no cuenta, porque el resolver decide desde el actor que
+consulta. `field="logo"` se muestra como «Logo actualizado» o «Logo eliminado»
+según haya o no valor nuevo, y nunca expone el token `vN`, rutas internas,
+nombres de archivo, contenido binario ni información de acceso privado, aunque
+una fila histórica los contuviera. `field="shape"` conserva los nombres
+legibles de la forma anterior y la nueva. Cada campo modificado sigue siendo
+una fila y una operación sin cambios no produce ninguna, porque la escritura
+sigue siendo la del ticket 02. El enlace es navegación completa
+(`hx-boost="false"`), porque la página Empresa sirve su Cropper en `<head>`, y
+un `entity_id` que no sea el UUID fijo se muestra como su propio UUID, nunca
+como la identidad. Inventario no se toca.
 
 ---
 
@@ -939,6 +954,17 @@ y de las páginas independientes.
 - Cambio de forma; no-op; conflicto `expected_version` dentro de la
   transacción.
 
+**Auditoría**
+- El filtro Módulo incluye «Empresa» y solo devuelve filas
+  `company.companylogo`; la selección se conserva.
+- «Identidad de la empresa» con enlace a la página Empresa solo con
+  `company.manage_logo`; con solo `audit.view`, la etiqueta aparece sin enlace.
+- `logo`: «Logo actualizado» o «Logo eliminado»; ningún token `vN`, ruta,
+  nombre de archivo ni bytes, incluso si una fila histórica los almacena.
+- `shape`: nombres legibles de la forma anterior y la nueva.
+- Una fila por campo modificado; ninguna por una operación sin cambios.
+- Inventario intacto.
+
 **Vistas y caché**
 - Página, HTMX, éxito `HX-Redirect`, errores 200, 403, 404, sin JavaScript.
 - Logo público: versión recién creada `max-age=31536000`; 394 días con
@@ -1006,7 +1032,7 @@ maestro ausente o corrupto sin escritura, el fallo de almacenamiento sin tocar
 el logo anterior, la eliminación con PRG, HX-Redirect, GET `405` y Vendedor
 `403`, la retención de versiones y archivos con la URL antigua todavía `200`,
 la auditoría `logo` (`vN → ""`) y `shape`, el no-op sin escritura y el estado
-sin logo de la página. Las pruebas del filtro de auditoría corresponden al
+sin logo de la página. Las pruebas del filtro de auditoría se añaden en el
 ticket 08.
 
 **Implementado en el ticket 05 (2026-11-16):** `apps/company/tests/
@@ -1038,8 +1064,8 @@ nuevo sin raíz que informa cero tokens, la limpieza sin logo, el singleton
 ausente que aborta, el directorio con una entrada anidada que se conserva, el
 fallo de borrado que conserva el token y lo informa, el backend sin `listdir` y
 las referencias inverificables (fila vigente ausente o nombre fuera de su token)
-que abortan sin eliminar nada. Las pruebas del filtro de auditoría corresponden
-al ticket 08.
+que abortan sin eliminar nada. Las pruebas del filtro de auditoría se añaden
+en el ticket 08.
 
 **Implementado en el ticket 07 (2026-11-16):** `apps/company/tests/
 test_identity_page.py` fija el contrato del camino SVG sin introducir un arnés
@@ -1059,6 +1085,28 @@ bits embebidos; y los mensajes en español de lectura, parseo, estructura,
 límites, navegador sin CSSOM y rasterización. En el borde HTTP se comprueba que
 un SVG enviado directamente al servidor se rechaza sin escribir versión,
 archivo ni auditoría, y que el servidor solo valida el PNG.
+
+**Implementado en el ticket 08 (2026-11-16):** `apps/audit/tests/
+test_company_module.py` fija la sexta superficie del filtro Módulo (`company`
+mapea a `company.companylogo`, la opción «Empresa» se renderiza y su selección
+se conserva), el filtro que solo deja pasar las filas de la empresa y excluye
+las de otro módulo, la resolución del registro afectado a «Identidad de la
+empresa» con enlace a `company:identity` solo para quien tiene
+`company.manage_logo` (y sin enlace con solo `audit.view`), el enlace marcado
+`hx-boost="false"` porque la página Empresa sirve su bundle de Cropper en
+`<head>` y un swap boosted de `#main-content` nunca lo cargaría, un
+`entity_id` ajeno al singleton que se muestra como su propio UUID en vez de
+como la identidad, la representación segura del logo («Logo actualizado» /
+«Logo eliminado») en el helper puro y en el HTML, sin tokens `vN`, rutas ni
+nombres de archivo, incluida una fila histórica que almacene una ruta; los
+nombres legibles de la forma; las etiquetas de campo «Logo» y «Forma»; y la
+conservación de una fila por campo como dos filas. `apps/company/tests/
+test_audit_module.py` cierra el camino de aceptación contra la escritura real:
+una carga, un cambio solo de forma y una eliminación producen cuatro filas, se
+ven el autor, las frases seguras y las formas, no aparecen `vN` ni `.png`, y
+un cambio de forma igual a la almacenada no añade fila. La suite existente de
+filtros siembra la fila de empresa con el UUID fijo y conserva las aserciones
+de UUID para las demás superficies. La clasificación de Inventario no cambia.
 
 ---
 
@@ -1235,8 +1283,10 @@ Then el encabezado sigue en la primera fila y no se añade logo ni título
 
 Given un cambio de logo
 When se consulta Auditoría con el módulo Empresa
-Then se ven las filas COMPANY_LOGO_UPDATED con campo logo/forma,
-valores anterior/nuevo y autor, sin bytes de imagen
+Then se ven las filas COMPANY_LOGO_UPDATED como «Identidad de la empresa»,
+el campo logo como «Logo actualizado» o «Logo eliminado», el campo forma con
+sus nombres anterior y nuevo, y el autor, sin tokens, rutas, nombres de
+archivo ni bytes de imagen
 ```
 
 ---
@@ -1251,7 +1301,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-07). |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-08). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |
