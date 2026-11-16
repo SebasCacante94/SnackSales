@@ -272,6 +272,11 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
   two alert counters to the badge, so the dashboard still measures **13** and
   does not pay a second inventory read; the section ceiling is 8 while the
   reference page spends 7 (six aggregations plus the shared inventory query).
+  **Dated note 2026-11-15 (ADR 0019, company identity, implementation
+  pending):** the `company_identity()` context processor adds one write-free
+  read to every full load. When it lands, the full GET ceiling becomes **14**
+  and the test budget must be raised accordingly; the section ceiling stays
+  **8** because the company read is not a dashboard section aggregation.
   `SECTION_TABLES` includes `inventory_stocklevel`, and the suite pins both
   the one-inventory-statement cost for a holder and the absence of any
   inventory statement for a viewer without `inventory.view`.

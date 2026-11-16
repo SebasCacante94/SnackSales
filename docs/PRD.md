@@ -8,7 +8,7 @@
 
 ## 1. Información del producto
 
-**Nombre provisional:** *Por definir* (se sugiere un nombre de trabajo como "SnackSales" o similar hasta que el negocio decida uno definitivo).
+**Nombre comercial:** `Snacksales` por defecto, configurable por despliegue mediante `COMPANY_NAME`; el negocio actual usa `Snacho's`. `SnackSales` es el nombre técnico del proyecto y no se muestra como identidad comercial. *(Enmienda datada 2026-11-15, ADR 0019.)*
 
 **Descripción:**
 Sistema de gestión de ventas para una microempresa dedicada a la venta de snacks (inicialmente papas) a tiendas de barrio y puestos de comida. Permite a los vendedores registrar ventas en campo desde el celular, generar comprobantes internos, y al administrador gestionar clientes, productos, listas de precios, usuarios y consultar la información de ventas.
@@ -72,6 +72,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Consulta de ventas con filtros básicos (fecha, cliente, vendedor) y totales.
 - Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
 - Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas, entradas/mermas/ajustes manuales auditados, mínimo de existencias por producto y disponibilidad informativa para el Vendedor. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. Enmienda datada 2026-11: se aprueban el mínimo por producto y la clasificación centralizada de estados, y se registra la especificación de interfaz `docs/ui-specs/inventory-admin.md`, **pendiente de revisión final del responsable del producto**; los servicios, migraciones y pantallas fueron autorizados e implementados por tickets. Actualización datada 2026-11: la implementación está completada; la revisión final del responsable del producto sigue pendiente.)*
+- Identidad de la empresa: nombre comercial configurable por despliegue y logo global opcional administrado por el Administrador autorizado, con recorte cuadrado, formas cuadrada/redondeada/circular, fallback de inicial en pantalla y nombre en documentos. Se muestra en la navegación, el inicio de sesión, las pantallas de restablecimiento y los comprobantes. *(Enmienda datada 2026-11-15, ADR 0019; especificación en `docs/ui-specs/company-identity.md`.)*
 - Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
 - Pantalla de inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy), una tarjeta contextual «Venta en curso» cuando existe un Sale Cart del servidor con cliente seleccionado, y un resumen personal del día (cantidad y monto de ventas válidas; las canceladas no suman). *(Enmienda datada 2026-11; especificación en `docs/ui-specs/vendor-home.md`. Enmienda datada 2026-11-12, BUG-041 / UIX-041: se incorpora la tarjeta «Venta en curso» con continuar/descartar.)*
 
@@ -83,6 +84,8 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Revisión de límite de tiempo para modificar/anular ventas, si el negocio lo solicita.
 - Posible manejo de crédito/fiado y cuentas por cobrar, si el negocio decide adoptarlo.
 - Definición y aplicación de un formato de códigos con prefijos para clientes, productos, listas, etc.
+- Edición del nombre comercial desde la interfaz; el MVP lo mantiene como configuración de despliegue.
+- Múltiples logos, sucursales o identidad por usuario.
 
 ### Fuera de alcance
 
@@ -303,6 +306,25 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Errores:** Un producto sin control activo no admite mínimo, conteo, entrada, merma ni verificación de integridad. Una cantidad inválida o un permiso insuficiente rechazan la operación sin escribir movimientos ni auditoría. El intento de reparar una cadena corrupta se informa como incidente y no se ejecuta.
 - **Postcondiciones:** Cada operación aceptada queda registrada como movimiento inmutable con su auditoría asociada, y el saldo coincide con la suma del libro.
 
+### UC-010 — Administrar la identidad de la empresa *(Enmienda datada 2026-11-15, ADR 0019)*
+
+- **Actor:** Administrador con `company.manage_logo` para el logo. El nombre comercial es configuración de despliegue.
+- **Precondiciones:** El Administrador está autenticado y posee el permiso. La aplicación tiene un nombre comercial válido configurado.
+- **Flujo principal:**
+  1. El Administrador abre **Empresa** y ve el nombre comercial vigente en solo lectura.
+  2. Selecciona una imagen, la recorta en un marco cuadrado fijo y elige una forma: cuadrada, redondeada o circular.
+  3. Revisa la vista previa en la barra lateral desplegada, la contraída y el comprobante.
+  4. Guarda. El servidor valida, normaliza y genera el maestro y las versiones display/small; la identidad vigente se actualiza en la navegación, el login, el restablecimiento y los comprobantes.
+  5. Puede cambiar la forma sin volver a subir la imagen, o quitar el logo.
+- **Flujos alternativos:**
+  2a. El archivo es SVG: el navegador lo inspecciona estructuralmente y lo rasteriza; el servidor solo recibe el PNG.
+  2b. La imagen no cumple formato, peso, dimensiones, animación o contenido: se rechaza con un mensaje y no se escribe nada.
+  3a. No existe logo: la barra lateral muestra la inicial y los documentos solo el nombre.
+  4a. Se quita el logo: la identidad vigente queda sin logo y vuelve la inicial; las versiones anteriores se conservan hasta cumplir la retención.
+  5a. Otro Administrador reemplazó el logo antes de un cambio de forma: se rechaza la operación obsoleta y se muestra la identidad vigente.
+- **Errores:** Un permiso insuficiente responde 403. Un nombre de empresa vacío, con saltos, control o más de 60 caracteres impide el arranque. Los errores de validación o almacenamiento no modifican la identidad vigente ni escriben auditoría.
+- **Postcondiciones:** La identidad es global para el despliegue. Cada cambio real del logo sube la versión y se audita como `COMPANY_LOGO_UPDATED`; el nombre no se audita. La identidad no se congela por venta: los comprobantes muestran la vigente.
+
 ---
 
 ## 7. Requisitos funcionales
@@ -352,6 +374,7 @@ FR-041  Una entrada física asociada a una venta anterior a la generación actua
 FR-042  El Administrador puede ejecutar una comprobación de consistencia entre el saldo y el libro de movimientos; la comprobación es de solo lectura y auditable, y la reparación del saldo es una acción explícita y auditada, nunca automática, procediendo únicamente cuando la cadena de movimientos es coherente. *(Enmienda datada 2026-10, ADR 0016.)*
 FR-043  El Administrador puede definir, por producto con control de existencias activo, un nivel mínimo entero (≥ 0) que clasifica la existencia en cuatro estados: sin control (control inactivo), agotado (control activo y existencia 0), existencia baja (control activo, existencia mayor que 0 y menor o igual al mínimo) y normal (control activo y existencia mayor que el mínimo). Un mínimo de 0 desactiva el aviso de existencia baja. El mínimo solo puede establecerse mientras el control está activo, se conserva al desactivarlo y se mantiene al reactivarlo; el sistema nunca crea un saldo únicamente para almacenar un mínimo. La clasificación se define una sola vez en el dominio y la reutilizan todas las superficies. *(Enmienda datada 2026-11, ADR 0016.)*
 FR-044  El Administrador dispone de un módulo de inventario en la interfaz de negocio: listado de existencias por producto con estado, filtros, búsqueda y acciones; historial de movimientos de solo lectura; entradas, mermas, correcciones y conteos (individuales y por lote); configuración del mínimo y del control; y comprobación y reparación de integridad. Las operaciones manuales requieren los permisos de inventario del catálogo. La disponibilidad que ve el Vendedor en el flujo de venta es informativa, no reserva unidades y se valida definitivamente en el servidor al confirmar la venta. *(Enmienda datada 2026-11, ADR 0016; especificación de interfaz en `docs/ui-specs/inventory-admin.md`.)*
+FR-045  El sistema debe mostrar la identidad vigente de la empresa (nombre comercial configurable y logo opcional) en la barra lateral/drawer, el inicio de sesión, las pantallas de restablecimiento y los comprobantes. El Administrador con `company.manage_logo` puede cargar, recortar, cambiar la forma y quitar el logo; sin logo, las pantallas muestran la inicial y los documentos solo el nombre. La identidad no se congela por venta. *(Enmienda datada 2026-11-15, ADR 0019; especificación en `docs/ui-specs/company-identity.md`.)*
 ```
 
 ---
@@ -393,6 +416,7 @@ BR-031  Una entrada física asociada a una venta registrada antes de la activaci
 BR-032  Los conteos por lote se procesan producto por producto con transacciones independientes; el resultado distingue productos aplicados, ya aplicados (idempotentes), en conflicto y con error, y el conflicto de un producto no revierte los ya aplicados. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-033  La disponibilidad mostrada al Vendedor es informativa; la validación definitiva de existencias ocurre en el servidor al confirmar la venta. Los movimientos derivados de ventas se registran con los permisos de venta existentes; las operaciones manuales de inventario requieren los permisos de inventario del catálogo, sin un sistema de permisos paralelo. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-034  El mínimo de existencias es configuración del producto, no parte del saldo físico ni de la generación de control: solo se define con el control activo, se conserva al desactivarlo y se mantiene al reactivarlo, y un mínimo de 0 nunca produce existencia baja. La clasificación de estados (sin control / agotado / existencia baja / normal) se define una sola vez en el dominio; un producto sin control nunca se considera agotado. Cambiar el mínimo se audita como una operación propia, nunca como una edición genérica del producto ni como un ajuste de existencias. La disponibilidad del Vendedor no reserva unidades: el saldo puede cambiar después de mostrarse y el servidor revalida al confirmar. *(Enmienda datada 2026-11, ADR 0016.)*
+BR-035  La identidad de la empresa es global y vigente: el nombre comercial es configuración de despliegue y el logo es un único activo administrado con `company.manage_logo`. El comprobante muestra la identidad vigente, no una copia por venta; los datos congelados de Cliente, Vendedor y Producto de BR-019 no cambian. El logo almacenado y servido es siempre una imagen rasterizada y re-codificada por el servidor; el SVG original no se almacena ni se sirve. Las versiones se conservan durante la retención definida y la caché anunciada nunca excede esa retención. *(Enmienda datada 2026-11-15, ADR 0019.)*
 ```
 
 ---
@@ -428,6 +452,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total (pesos enteros), versión (control de cambios concurrentes), clave de idempotencia, modalidad de pago y motivo/nota de anulación. Además congela los datos del cliente y del vendedor que el comprobante muestra (FR-033).
 - **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal, y una copia congelada del nombre y código del producto.
 - **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
+- **Identidad de la empresa** *(Enmienda datada 2026-11-15, ADR 0019)*: identidad visible global del negocio que opera el sistema. Atributos: nombre comercial configurable por despliegue (`COMPANY_NAME`, por defecto `Snacksales`; el negocio actual usa `Snacho's`), logo opcional, forma del logo (cuadrada, redondeada o circular), versión vigente y fecha de actualización. El logo se almacena como un recorte cuadrado definitivo y tres resoluciones; la forma se aplica en el servidor. No pertenece a una Venta ni a un Usuario.
 - **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
 - **Saldo de existencias** *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*: existencias físicas de un Producto en el almacén central. Atributos: producto (relación uno a uno), saldo (entero de unidades, mínimo 0), nivel mínimo (entero, por defecto 0: configuración del producto que clasifica la existencia baja, no forma parte del saldo ni de la generación y solo se define con el control activo) y generación de control. Solo existe para productos con el control activado; desactivar no lo borra y conserva el nivel mínimo para una reactivación posterior.
 - **Movimiento de existencias** *(Enmienda datada 2026-10, ADR 0016)*: entrada inmutable del libro de existencias. Atributos: producto, tipo (venta, modificación de venta, devolución de venta, entrada física, merma, corrección, inicial, ajuste por conteo), delta con signo físico (positivo = entrada, negativo = salida), saldo resultante, secuencia, generación de control, venta (opcional), operación de lote (opcional), autor, nota y fecha/hora. Solo inserciones: nunca se edita ni se borra.
@@ -440,6 +465,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - Una Venta pertenece a un único Cliente y fue registrada por un único Usuario (vendedor).
 - Una Venta contiene uno o más Detalles de venta, cada uno referenciando un Producto.
 - Cada Venta tiene un Comprobante asociado.
+- La Identidad de la empresa es global y única para el despliegue; no pertenece a una Venta, un Usuario ni una sucursal. El Comprobante muestra la identidad vigente, no una copia congelada por venta. *(Enmienda datada 2026-11-15, ADR 0019.)*
 - Cada operación sensible (crear/editar/desactivar Cliente, Producto, Lista de precios, Usuario, Venta; activar/reactivar o desactivar un Producto o una Lista de precios; cambiar el mínimo de existencias de un Producto) genera un Registro de auditoría. *(Enmienda datada 2026-10: se suman las operaciones de existencias - activación/desactivación del control, entradas, mermas, ajustes, devoluciones y comprobaciones de consistencia. Precisión datada 2026-11: se suma el cambio del mínimo de existencias, con acción propia.)*
 - Un Producto tiene como máximo un Saldo de existencias; cada Movimiento de existencias pertenece a un único Producto y puede referenciar una Venta. *(Enmienda datada 2026-10, ADR 0016.)*
 
@@ -452,6 +478,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Usuario:** activo / inactivo.
 - **Control de existencias de un producto:** activo / inactivo, por generaciones (cada activación abre una generación nueva). *(Enmienda datada 2026-10, ADR 0016.)*
 - **Estado de existencias de un producto:** sin control (control inactivo) / agotado (control activo y existencia 0) / existencia baja (control activo, existencia mayor que 0 y menor o igual al mínimo) / normal (control activo y existencia mayor que el mínimo). Es una clasificación derivada, definida una sola vez en el dominio y reutilizada por todas las superficies; un producto sin control nunca se considera agotado. *(Enmienda datada 2026-11, ADR 0016.)*
+- **Identidad de la empresa:** con logo o sin logo; sin logo se usa el fallback de inicial en pantalla y solo el nombre en documentos. *(Enmienda datada 2026-11-15, ADR 0019.)*
 
 ### Invariantes
 
@@ -475,6 +502,9 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - El nivel mínimo nunca crea un Saldo de existencias ni se modifica como efecto de un movimiento: solo se define con el control activo y su cambio se audita como operación propia. *(Enmienda datada 2026-11, ADR 0016.)*
 - Los productos comercialmente inactivos conservan su saldo, su estado y su historial, pero no participan en contadores de alerta, badge ni disponibilidad de venta. *(Enmienda datada 2026-11, ADR 0016.)*
 - La disponibilidad mostrada al Vendedor no reserva unidades: el saldo puede cambiar después de mostrarse y la validación definitiva ocurre en el servidor al confirmar la venta. *(Enmienda datada 2026-11, ADR 0016.)*
+- La identidad de la empresa es global y única; el nombre comercial no se congela en el Comprobante y el logo vigente se muestra incluso en ventas históricas. *(Enmienda datada 2026-11-15, ADR 0019.)*
+- Sin logo, las superficies de pantalla muestran la inicial del nombre dentro de la forma y los documentos muestran solo el nombre. La forma es propiedad del logo; sin logo es circular. *(Enmienda datada 2026-11-15, ADR 0019.)*
+- El logo servido es siempre una imagen rasterizada y re-codificada por el servidor; el SVG original no se almacena ni se sirve. La caché anunciada para una versión nunca excede su retención. *(Enmienda datada 2026-11-15, ADR 0019.)*
 
 ---
 
@@ -534,6 +564,16 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 - Módulo de inventario: existencias por producto con estado, filtros y acciones; movimientos de solo lectura; entradas, mermas, correcciones, conteos individuales y por lote; configuración del mínimo y del control; comprobación y reparación de integridad por producto; alertas de agotados y existencia baja. *(Enmienda datada 2026-11, ADR 0016; especificación en `docs/ui-specs/inventory-admin.md`.)*
 - Vista de totales/consulta agregada de ventas como base para futura evolución a dashboards.
 
+### Identidad de la empresa *(Enmienda datada 2026-11-15, ADR 0019)*
+
+- La barra lateral del Administrador y el drawer del Vendedor muestran el logo de la empresa o su inicial, seguido del nombre comercial. Al contraer la barra queda solo el logo o la inicial. El logo conserva su enlace a Inicio; no se superpone un lápiz ni otra acción ambigua. El nombre se trunca con puntos suspensivos y el nombre completo queda en la ayuda accesible.
+- El inicio de sesión y las pantallas de restablecimiento muestran el logo si existe y el nombre comercial; sin logo, solo el nombre.
+- El comprobante muestra el logo vigente a 24 mm al imprimir, el nombre comercial y el número a la derecha; en móvil se apila. No duplica las filas de número y fecha, y la fila del cliente se rotula «Cliente:». La identidad vigente se muestra también en ventas históricas.
+- La página **Identidad de la empresa** permite al Administrador autorizado seleccionar una imagen, recortarla en un marco cuadrado fijo, elegir forma cuadrada/redondeada/circular, previsualizar en las superficies reales, cambiar la forma sin volver a subir la imagen y quitar el logo. El nombre comercial se muestra en solo lectura porque se configura en el despliegue.
+- Sin logo, la barra lateral muestra la inicial en un círculo y los documentos solo el nombre; el espacio reservado no cambia de dimensiones.
+- La edición es mobile-friendly, con botones táctiles, teclado y controles alternativos al gesto. Los errores se muestran junto al editor sin perder el recorte.
+- El nombre visible `SnackSales` se sustituye por el nombre comercial configurado en todas las superficies de identidad; los identificadores técnicos del proyecto no se renombran.
+
 ---
 
 ## 13. Integraciones
@@ -557,6 +597,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - No se identificaron requisitos de seguridad adicionales más allá de lo básico (confirmado explícitamente en la entrevista: "no hay preocupaciones de backups y otras cuestiones" más allá de lo elemental). Se documentan recomendaciones estándar como NFR, no como requisitos exigidos por el negocio.
 - Dado que el sistema maneja datos de contacto de negocios (clientes), se recomienda limitar el acceso de lectura/escritura de esta información según el sistema de permisos ya definido.
 - La copia local de recuperación del carrito no almacena credenciales, tokens, nombres, NIT, teléfonos, direcciones ni otros datos personales; solo identificadores, cantidades, clave de idempotencia, precios de referencia y marcas de tiempo. Todos esos valores son manipulables por el cliente y el servidor los revalida.
+- La carga del logo valida el contenido real, el tamaño, las dimensiones, la animación y la transparencia; el SVG se inspecciona estructuralmente en el navegador y nunca se almacena ni se sirve. El servidor re-codifica el PNG recibido. Solo `company.manage_logo` permite escribir; la vista pública sirve versiones sin sesión y el maestro exige permiso. *(Enmienda datada 2026-11-15, ADR 0019.)*
 
 ---
 
@@ -566,6 +607,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - Los intentos de confirmación son estado operativo de recuperación, no eventos de negocio: no generan filas de auditoría. La venta y sus eventos semánticos (`SALE_REGISTERED`, `SALE_MODIFIED`, `SALE_CANCELLED`) siguen siendo la fuente de trazabilidad.
+- La identidad de la empresa se audita en sus cambios reales de logo y forma como `COMPANY_LOGO_UPDATED`, con el actor y una fila por campo (`logo`, `shape`); no se almacenan imágenes en la auditoría. El nombre comercial es configuración de despliegue y no se audita. *(Enmienda datada 2026-11-15, ADR 0019.)*
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
 
 ---
@@ -911,6 +953,65 @@ Then no ve la entrada de Inventario ni el badge de alertas, y el badge no ejecut
 Given un cambio real del mínimo de existencias
 When la actualización se confirma
 Then la actualización del saldo y la fila de auditoría `STOCK_MINIMUM_LEVEL_CHANGED` se escriben en la misma transacción, o no se escribe ninguna de las dos
+
+# Identidad de la empresa (Enmienda datada 2026-11-15, ADR 0019)
+Given un despliegue sin COMPANY_NAME
+When se abre el inicio de sesión, la barra lateral o un comprobante
+Then se muestra «Snacksales» como nombre comercial y nunca «SnackSales» como identidad visible
+
+Given COMPANY_NAME=Snacho's y la aplicación reiniciada
+When se abre el inicio de sesión, la barra lateral o un comprobante
+Then se muestra «Snacho's» en todos ellos y en el título de la página
+
+Given un valor de COMPANY_NAME vacío, con salto de línea o de más de 60 caracteres
+When arranca la aplicación
+Then el arranque falla con un error de configuración claro y no se muestra un encabezado vacío
+
+Given un Administrador con company.manage_logo
+When carga una imagen válida, la recorta y guarda el logo
+Then el servidor valida y recodifica la imagen, genera el maestro y las versiones display/small con la forma elegida, sube la versión y audita COMPANY_LOGO_UPDATED
+
+Given un logo existente
+When el Administrador cambia solo la forma sin subir otra imagen
+Then se regeneran las versiones desde el maestro, se audita el cambio de forma y no se duplica la imagen
+
+Given un logo existente
+When el Administrador confirma quitarlo
+Then la identidad vigente queda sin logo y muestra la inicial, la forma vuelve a circular,
+la versión sube y las versiones anteriores se conservan hasta cumplir la retención;
+las URL antiguas siguen funcionando hasta entonces y la auditoría permanece
+
+Given una venta histórica
+When se abre su comprobante en cualquiera de las cuatro superficies
+Then se muestra la identidad vigente de la empresa, no una copia congelada por venta,
+con el logo a la izquierda, el número a la derecha y la fila del cliente rotulada «Cliente:»
+
+Given una venta histórica
+When se imprime el comprobante
+Then el logo mide 24 mm, el nombre y el número son legibles
+y el resultado es usable en color y en blanco y negro
+
+Given un logo ausente
+When se abre la barra lateral, el inicio de sesión o el comprobante
+Then la barra lateral muestra la inicial en un círculo, el inicio de sesión solo el nombre
+y el comprobante solo el nombre, sin cambios de dimensiones
+
+Given un Vendedor
+When navega por la interfaz
+Then no ve la entrada Empresa y no puede abrir la página, el maestro ni los endpoints de escritura
+
+Given un Administrador sin company.manage_logo
+When intenta abrir el editor o guardar
+Then recibe 403 y no se escribe nada
+
+Given un cambio de logo
+When se consulta Auditoría con el módulo Empresa
+Then se ven las filas COMPANY_LOGO_UPDATED con campo logo/forma, valores anterior/nuevo y autor,
+sin imágenes ni bytes en la auditoría
+
+Given una exportación CSV o XLSX
+When se genera
+Then el encabezado sigue en la primera fila y no se añade logo ni título
 ```
 
 ---
@@ -924,6 +1025,7 @@ El MVP debe permitir que el negocio opere completamente su ciclo de venta digita
 - Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
 - Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular no repone automáticamente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones, definir mínimos, consultar la disponibilidad y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11; implementado; pendiente de revisión final del responsable del producto.)*
 - La interfaz es utilizable cómodamente tanto en celular como en escritorio.
+- La identidad de la empresa (nombre comercial configurable y logo opcional) se muestra de forma consistente en la navegación, el inicio de sesión, el restablecimiento y los comprobantes, con fallback de inicial cuando no hay logo. *(Enmienda datada 2026-11-15, ADR 0019.)*
 
 No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.
 

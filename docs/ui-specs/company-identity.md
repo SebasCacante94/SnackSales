@@ -1,0 +1,880 @@
+# Company Identity (nombre y logo de la empresa)
+
+**Estado:** aprobada 2026-11-15. Implementación pendiente.
+**Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
+permanece congelado y no es la fuente de implementación.
+**Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
+exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
+(componente compartido de confirmación), `docs/PRD.md` (FR-045 / BR-035).
+
+---
+
+## 1. Alcance
+
+**Incluido**
+
+- Nombre comercial configurable por despliegue mediante `COMPANY_NAME`.
+- Logo global único, con recorte cuadrado definitivo, tres formas y tres
+  resoluciones.
+- Página de administración del logo para un Administrador con
+  `company.manage_logo`.
+- Identidad en sidebar/drawer, login, cuatro pantallas de restablecimiento y
+  las cuatro superficies del comprobante.
+- Fallback sin logo.
+- Auditoría de los cambios del logo.
+- Vista pública versionada del logo.
+- Retención y caché coherentes con la versión almacenada.
+
+**Fuera de alcance**
+
+- Editar el nombre comercial desde la interfaz.
+- Varios logos, sucursales o identidad por usuario.
+- Historial visible o restauración de versiones.
+- Rotación, recorte libre, filtros o eliminación de fondos.
+- Logo en CSV/XLSX.
+- Almacenar o servir SVG.
+- Cambios en el módulo de Inventario o en su clasificación de auditoría.
+- Arrastrar y soltar para seleccionar el archivo (v1).
+
+---
+
+## 2. Términos
+
+- **Company identity**: identidad visible de la empresa que opera el sistema,
+  formada por el nombre comercial y un logo opcional. Global para el
+  despliegue, no por usuario, sucursal ni venta.
+- **Company name**: nombre comercial visible. Por defecto `Snacksales`; el
+  negocio actual usa `Snacho's`. Distinto de `SnackSales`, nombre técnico del
+  proyecto. No se congela en los comprobantes.
+- **Company logo**: imagen opcional, recortada a un cuadrado definitivo y
+  almacenada en tres resoluciones. La forma se aplica en el servidor.
+- **Logo shape**: cuadrada, redondeada o circular. Propiedad del logo; sin
+  logo, circular.
+- **Logo fallback**: inicial del nombre dentro de la forma, solo en pantalla;
+  nunca en documentos.
+
+---
+
+## 3. Nombre comercial
+
+- Se lee de `COMPANY_NAME` en `config/settings/base.py`, se normaliza y se
+  expone como `settings.COMPANY_NAME`.
+- Valor por defecto: `Snacksales`.
+- El despliegue real configura `COMPANY_NAME=Snacho's`.
+- `SnackSales` es el nombre técnico del proyecto y no se renombra en código,
+  repositorio, contenedores, base de datos ni documentación técnica.
+- Normalización: recortar, colapsar espacios internos, rechazar vacío, blanco,
+  saltos de línea, caracteres de control y longitud superior a 60 caracteres.
+- Un valor inválido falla al arrancar con `ImproperlyConfigured` y un mensaje
+  que nombra la variable, sin volcar el valor.
+- Cambiar el nombre requiere editar el entorno y reiniciar o recrear el
+  contenedor. No hay migración, no se audita y no se congela por venta.
+- Inicial: primera letra o carácter alfanumérico; si no hay, primer carácter no
+  espacio; si no hay, `?`.
+- La sidebar trunca con elipsis y conserva el nombre completo en `title` y en
+  el texto accesible. Los documentos permiten que el nombre envuelva.
+
+**Punto único de composición**
+
+`company_identity()` devuelve un objeto inmutable con:
+
+- `name`
+- `initial`
+- `has_logo`
+- `shape`
+- `version`
+- `logo_url`
+- `logo_small_url`
+- `updated_at`
+
+El context processor expone `company`. Ninguna plantilla lee `COMPANY_NAME`
+directamente. Una consulta por página completa.
+
+---
+
+## 4. Modelo de datos
+
+### 4.1 `CompanyLogo` (singleton)
+
+| Campo | Tipo | Notas |
+|---|---|---|
+| `id` | UUID fijo | `00000000-0000-0000-0000-000000000001`; `CheckConstraint` impide otro. |
+| `shape` | `square` / `rounded` / `circle` | Por defecto `circle`. |
+| `version` | entero positivo | Empieza en 0; solo sube con un cambio real, incluida la eliminación. Nunca se reinicia. |
+| `master` | `FileField` | Nombre real del maestro de la versión vigente, 1024 × 1024, sin forma. |
+| `display` | `FileField` | Nombre real del display de la versión vigente, 512 × 512, con forma. |
+| `small` | `FileField` | Nombre real del small de la versión vigente, 128 × 128, con forma. |
+| `updated_at` | fecha/hora | Para la página; la auditoría es la autoridad del autor. |
+
+- Una sola fila, creada por migración de datos con `shape=circle`, versión 0 y
+  archivos vacíos.
+- Sin `updated_by`: el actor está en `AuditLog`.
+- Sin registro en Django Admin.
+- Sin borrado físico de la fila.
+
+### 4.2 `CompanyLogoVersion` (metadatos de versiones)
+
+| Campo | Tipo | Notas |
+|---|---|---|
+| `version` | entero único | Versión de los archivos. |
+| `token` | UUID único | Directorio de almacenamiento del intento. |
+| `master_name` | texto | Nombre real devuelto por `storage.save()`. |
+| `display_name` | texto | Nombre real devuelto por `storage.save()`. |
+| `small_name` | texto | Nombre real devuelto por `storage.save()`. |
+| `created_at` | fecha/hora | Fecha determinista de la versión; fuente de la retención y de la caché. |
+
+- No es una UI de historial. Es la fuente determinista para servir versiones,
+  podarlas y conservar sus metadatos cuando la limpieza falla.
+- Se crea en la misma transacción que la fila singleton y la auditoría, después
+  de que las tres variantes se hayan escrito.
+- No se expone en Admin ni en ninguna ruta.
+- No se crea fila para la versión 0 ni para una eliminación sin archivos.
+
+### 4.3 Restricciones y migraciones
+
+- `company.0001_initial`: `CompanyLogo`, `CompanyLogoVersion`, UUID fijo,
+  `CheckConstraint` de fila única, `version` única y `token` único.
+- `company.0002_seed_company_logo`: crea la fila singleton, versión 0, sin
+  archivos.
+- `accounts.0008_seed_company_permission`: depende de `company.0001`, añade
+  `company.manage_logo` y reconcilia el grupo Administrador mediante
+  `sync_permission_catalog()`.
+- Las migraciones no importan modelos vivos; usan el estado histórico y el UUID
+  literal.
+
+---
+
+## 5. Archivos, versiones y consistencia
+
+### 5.1 Nombres y URL
+
+- Cada intento genera un `token` UUID y escribe bajo
+  `company/logo/<token>/`.
+- Los nombres solicitados son `master.png`, `display.png` y `small.png`, pero
+  **nunca se asume que el almacenamiento los conserve**: se guarda el nombre
+  real que devuelve `storage.save()`. Si el backend añade un sufijo por
+  colisión, ese nombre real es el que queda en `CompanyLogoVersion` y en el
+  singleton.
+- La URL pública es versionada:
+  `/empresa/logo/<int:version>/display/` y `/small/`.
+- La vista busca `CompanyLogoVersion` por `version` y sirve el nombre real del
+  campo correspondiente. No construye la ruta a partir de un nombre supuesto.
+- El maestro se sirve en `/empresa/logo/maestro/`, con sesión y permiso,
+  `private, no-store`, desde la versión vigente.
+- No se conserva la imagen original ni zonas fuera del recorte. Para cambiar el
+  encuadre hay que volver a cargar la imagen.
+
+### 5.2 Protocolo de escritura
+
+1. Procesar la imagen en memoria antes de tocar la base o el almacenamiento.
+2. Abrir transacción y bloquear la fila singleton con `select_for_update`.
+3. Generar un `token` UUID nuevo.
+4. Escribir las tres variantes dentro del bloqueo.
+5. Capturar y conservar los nombres reales devueltos.
+6. Si falla cualquiera de las tres escrituras: borrar los nombres reales ya
+   escritos, revertir la transacción y no crear fila de versión, ni actualizar
+   el singleton, ni auditar. El logo anterior queda intacto.
+7. Si las tres escrituras terminan: crear `CompanyLogoVersion` con versión,
+   token, nombres reales y `created_at`; actualizar `CompanyLogo`; escribir la
+   auditoría; confirmar.
+8. En `on_commit`, podar versiones vencidas.
+
+La transacción de PostgreSQL no hace atómicas las operaciones del
+almacenamiento. La consistencia se apoya en el bloqueo de fila, el token único
+por intento, los nombres reales en la tabla de versión y la limpieza de
+intentos fallidos. No se presenta como una operación atómica única.
+
+### 5.3 Fallos y recuperación
+
+| Fallo | Resultado |
+|---|---|
+| Falla una variante | Se borran las variantes ya escritas; el singleton existente permanece intacto; no hay fila de versión ni auditoría; el logo anterior sigue. |
+| Falla la transacción después de escribir | El singleton existente permanece intacto; no hay fila de versión ni auditoría; los archivos quedan huérfanos bajo un token no referenciado. |
+| Reintento tras un huérfano | Token nuevo; la versión puede reutilizarse sin colisión; el huérfano no se referencia. |
+| Dos reemplazos consecutivos | El bloqueo serializa; cada uno obtiene versión y token propios; no se mezclan archivos; ambos se auditan. |
+| Colisión de nombre en el backend | Se guarda el nombre real; la URL no codifica el nombre del archivo; la vista lo resuelve desde la fila. |
+| Limpieza parcial de un intento | El huérfano queda sin fila de versión; el comando de limpieza lo puede borrar sin tocar la versión vigente. |
+
+El servicio **nunca elimina ni recrea el singleton** ante un error. La fila
+existe desde la migración; lo que se garantiza es que permanezca sin
+modificaciones.
+
+### 5.4 Poda
+
+- Umbral: 395 días desde `CompanyLogoVersion.created_at`.
+- Se excluye siempre la versión vigente de `CompanyLogo`.
+- Para cada versión vencida: borrar `master_name`, `display_name` y
+  `small_name`.
+- `FileNotFoundError` se considera éxito.
+- Si cualquiera de los tres borrados falla por otra causa, la fila de versión se
+  conserva y la poda se reintenta en un guardado posterior.
+- La fila solo se elimina cuando los tres archivos se borraron o ya no existían.
+- La auditoría nunca se toca.
+- La poda corre en un guardado exitoso, incluida la eliminación del logo. No hay
+  proceso periódico.
+- Si no se vuelve a guardar el logo, las versiones antiguas pueden permanecer
+  más tiempo.
+
+### 5.5 Eliminación del logo
+
+`remove_company_logo(actor)`:
+
+1. Comprueba el permiso y bloquea la fila.
+2. Si no hay logo y la forma ya es circular, no escribe.
+3. Incrementa `CompanyLogo.version`.
+4. Vacía `master`, `display` y `small`.
+5. Vuelve `shape` a `circle`.
+6. Audita `logo` con `vN → ""` y, si cambió, `shape`.
+7. **No borra ninguna fila de `CompanyLogoVersion` ni ningún archivo.**
+8. Ejecuta la misma poda de versiones vencidas que un guardado normal.
+
+Las versiones anteriores siguen sirviéndose por su URL versionada hasta que su
+`created_at` supere los 395 días. La identidad vigente ya no tiene logo y
+muestra el fallback, pero las páginas abiertas con URLs antiguas siguen
+recibiendo 200. La poda posterior elimina las versiones vencidas aunque la
+identidad actual no tenga logo. La auditoría permanece.
+
+### 5.6 Limpieza de huérfanos
+
+Comando de gestión `cleanup_company_logo_orphans`:
+
+- Adquiere el mismo bloqueo de la fila singleton, para no competir con un
+  guardado en curso.
+- Lista los directorios de token bajo `company/logo/`.
+- Conserva los tokens referenciados por `CompanyLogoVersion` y el token de la
+  versión vigente.
+- Borra únicamente directorios no referenciados.
+- Tiene `--dry-run`.
+- Si la fila de la versión vigente falta o no se puede verificar, aborta sin
+  borrar nada.
+- No se ejecuta periódicamente; es una herramienta de recuperación. No usa
+  `mtime` para decidir retención.
+
+---
+
+## 6. Vista pública, caché y retención
+
+- La URL pública es versionada y la vista busca la fila de versión por
+  `version`.
+- La respuesta calcula el `max-age` restante a partir de
+  `CompanyLogoVersion.created_at`:
+
+  ```text
+  retencion = created_at + 395 días
+  restante = retencion - now
+  max_age = max(0, min(365 días, restante - 60 segundos))
+  ```
+
+- Si `max_age > 0`:
+  `Cache-Control: public, max-age=<max_age>, immutable`
+- Si `max_age == 0`:
+  `Cache-Control: no-store`
+- La caché anunciada nunca supera el tiempo durante el cual el servidor
+  garantiza conservar la versión.
+- La versión vigente y las antiguas usan la misma fórmula.
+- El maestro sigue con `private, no-store`.
+- Un 404 de versión inexistente lleva `no-store`.
+- No hay `DatabaseCache` ni tarea periódica.
+- La captura de una versión por primera vez con un año de vida útil es el caso
+  normal; una versión cercana al vencimiento anuncia solo el tiempo restante.
+
+---
+
+## 7. Formatos, validación y procesamiento
+
+### 7.1 Navegador
+
+- Formatos seleccionables: PNG, JPEG, WebP y SVG.
+- Límite: 5 MB, el mismo contrato de la foto de Producto.
+- El archivo se selecciona con clic; no hay arrastrar y soltar en la v1.
+- Se muestra una vista previa y los errores de validación en español.
+
+### 7.2 SVG: inspección estructural
+
+No se usan búsquedas de cadenas ni expresiones regulares como validación. Antes
+de rasterizar:
+
+1. Aplicar límites: archivo ≤ 5 MB, texto SVG dentro del límite, nodos ≤ 5.000,
+   `viewBox`/dimensiones ≤ 20.000 px por lado.
+2. Rechazar `<!DOCTYPE` o `<!ENTITY`.
+3. Parsear con `DOMParser` como `image/svg+xml`; si hay `parsererror`, rechazar.
+4. Verificar que la raíz es `svg`.
+5. Recorrer el árbol completo:
+   - Rechazar `script`, `foreignObject`, `iframe`, `object`, `embed`, `audio`,
+     `video`, `canvas`, `animate`, `animateMotion`, `animateTransform`, `set`,
+     `discard`, `handler`, `listener`.
+   - Rechazar atributos `on*`.
+   - Rechazar `href`/`xlink:href` externos. En `<use>` solo `#id`; en `<image>`
+     solo `data:image/png`, `data:image/jpeg` o `data:image/webp`.
+   - Rechazar `<a>` con `href`.
+   - Analizar `style` y `<style>` con CSSOM; rechazar `@import`, `url()`
+     externo, `javascript:` y `expression(`. Se permiten `url(#...)` locales y
+     `data:image/...`.
+   - Rechazar referencias externas en `fill`, `stroke`, `filter`, `clip-path`,
+     `mask`, `marker-*` y `cursor`.
+6. Serializar el DOM validado con `XMLSerializer` y cargar **ese** blob como
+   `<img>`. Nunca se inserta SVG inline ni se usan los bytes originales.
+7. Rasterizar a 1024. Si el canvas queda contaminado o la imagen no carga,
+   mostrar error y no enviar nada.
+8. El servidor recibe exclusivamente el PNG y lo valida con Pillow.
+
+La inspección del navegador es una defensa del navegador; **no se presenta como
+garantía de seguridad del servidor**. El servidor solo confía en el PNG que
+decodifica y recodifica.
+
+### 7.3 Servidor
+
+- Nunca confía en extensión ni MIME.
+- Abre, verifica y vuelve a abrir con Pillow.
+- Formatos del recorte: PNG, JPEG, WebP.
+- Máximo 5 MB.
+- Cuadrado, 512–1024 px. Normaliza el maestro a 1024.
+- Rechaza animados y totalmente transparentes.
+- No rechaza monocromos.
+- Corrige EXIF, convierte a RGBA, elimina metadatos e ICC y recodifica a PNG.
+- Límite de píxeles de origen para evitar bombas de descompresión.
+- Genera display y small desde el maestro.
+- La resolución original no es una garantía del servidor: no recibe el
+  original.
+
+### 7.4 Forma
+
+- Cuadrada: sin máscara.
+- Redondeada: radio del 22 % del lado; valor visual por defecto ajustable.
+- Circular: elipse.
+- La misma constante alimenta el CSS de la vista previa y la máscara del
+  servidor.
+- La forma se aplica en el servidor; el cliente no exporta con `borderRadius`.
+
+### 7.5 Calidad
+
+- Solo en el cliente.
+- PNG/JPEG/WebP: se calcula el tamaño en píxeles de la región de origen.
+- SVG: se muestra «SVG rasterizado a 1024 px». No se compara su dimensión
+  intrínseca con una fotografía rasterizada.
+- Si el SVG contiene `<image>` con mapas de bits embebidos, se añade: «Contiene
+  imágenes rasterizadas; su nitidez depende de esos recursos».
+- Umbrales raster: `<128` bloquea; `128–255` advierte «Se verá borroso al
+  imprimir»; `≥256` bueno.
+- El servidor solo valida el PNG recibido y no afirma haber verificado la
+  resolución original.
+
+---
+
+## 8. Página y editor
+
+### 8.1 Ruta y navegación
+
+- `/empresa/`, nombre `company:identity`.
+- `active_nav="company:identity"`, título «Identidad de la empresa».
+- Enlace «Volver al panel» con el componente compartido.
+- Entrada «Empresa» en ADMINISTRACIÓN, icono `building-storefront`, filtrada
+  por `sidebar_groups_for`.
+- Sin tarjeta en el dashboard.
+- Sin lápiz sobre el logo; el logo conserva su enlace a Inicio.
+
+### 8.2 Estados
+
+- **Sin logo**: nombre en solo lectura; vista previa de la inicial circular;
+  selector de archivo; selector de forma deshabilitado; sin «Quitar logo»;
+  guardar deshabilitado hasta elegir imagen.
+- **Con logo**: editor con el maestro actual; forma actual; selector de forma;
+  «Cambiar imagen»; «Quitar logo».
+- **Con archivo nuevo**: cropper cuadrado; zoom; paneo; restablecer; calidad;
+  formas; vista previa de sidebar desplegada, sidebar contraída y comprobante.
+- **Guardando**: botón deshabilitado, texto «Guardando…», sin navegación.
+- **Error de validación o almacenamiento**: región de feedback; el cropper y el
+  archivo permanecen.
+- **Conflicto de versión**: mensaje «El logo cambió en otra sesión»; acción para
+  recargar la identidad vigente; sin sobrescribir.
+- **Permiso revocado**: 403; sin escritura.
+- **Éxito**: `HX-Redirect` a la página; mensaje «Logo actualizado.»; sidebar
+  reconstruida.
+- **Quitar logo**: diálogo compartido; confirmación; PRG; mensaje «Logo
+  eliminado. Se muestra la inicial de la empresa.»
+- **Sin cambios**: sin versión, sin auditoría.
+- **Cambios sin guardar**: `beforeunload`.
+
+### 8.3 Cropper.js 2.3.1
+
+Contrato exacto, verificado contra la documentación de migración y las APIs de
+la versión 2.3.1:
+
+- La selección es cuadrada, fija y cubre el marco completo:
+  - `initial-coverage="1"`
+  - `aspect-ratio="1"`
+  - sin `movable`, sin `resizable`, sin handles.
+- El movimiento y el zoom se aplican a **`cropper-image`**:
+  - `image.$move(...)`
+  - `image.$zoom(...)`
+  - `image.$resetTransform()`
+  - `image.$center("contain")`
+  - `image.$ready()` antes de exportar.
+- La exportación se hace con:
+  - `selection.$toCanvas({ width: 1024, height: 1024 })`
+- **No se usa `cropper-canvas.$toCanvas()` para el recorte.** El canvas genera
+  el contenido del canvas de Cropper; la selección genera el área seleccionada.
+- No se mueve ni redimensiona la selección; el teclado mueve y amplía la
+  imagen.
+- No se usa el atributo `keyboard` de `cropper-selection` para el teclado del
+  editor: ese atributo mueve y redimensiona la selección.
+- El teclado se implementa en el contenedor enfocable:
+  - Flechas: `image.$move(±paso, 0)` y `image.$move(0, ±paso)`.
+  - `+` / `-`: `image.$zoom(±paso)`.
+  - `0` o «Restablecer»: `image.$resetTransform()` y
+    `image.$center("contain")`.
+- Los botones externos de acercar, alejar y restablecer llaman a las mismas
+  operaciones.
+- `theme-color="#2563eb"` (Tailwind `blue-600`, el color primario real) en la
+  selección o el canvas; no se usan selectores globales contra el shadow DOM.
+- El desmontaje no se apoya en `destroy()` como contrato. La versión 2.3.1 lo
+  declara, pero la documentación de la rama 2.x lo trata como un método
+  heredado. El desmontaje explícito es:
+  1. Eliminar del DOM el `<cropper-canvas>` generado.
+  2. Restaurar el `<img>` original.
+  3. Retirar los listeners de teclado, puntero y ventana añadidos por el
+     wrapper.
+  4. Revocar todos los object URLs creados.
+  5. Limpiar el input de archivo y el estado del editor.
+- Si `destroy()` se invoca como optimización, no sustituye los pasos anteriores.
+
+### 8.4 HTMX y códigos HTTP
+
+| Situación | Código | Comportamiento |
+|---|---|---|
+| Validación de formulario que debe mostrar el fragmento | **200** | Fragmento de feedback; el cropper y el archivo permanecen. |
+| Error de dominio de almacenamiento | **200** | Fragmento de feedback con reintento; el cropper y el archivo permanecen. |
+| Conflicto de versión | **200** | Fragmento de feedback con la identidad vigente y acción para recargar. |
+| Autorización insuficiente | **403** | Sin swap, sin éxito falso; la siguiente navegación completa deniega. |
+| Recurso inexistente | **404** | Sin swap. |
+| Petición malformada o CSRF | **400 / 403** | Sin swap. |
+| Éxito | **200 + `HX-Redirect`** | Navegación completa a la página de identidad; sidebar reconstruida. |
+| Sin JavaScript, validación | **400** | Página completa con errores inline. |
+| Sin JavaScript, éxito | **302** | PRG. |
+
+- El formulario declara `hx-post`, `hx-encoding="multipart/form-data"` y
+  `hx-target="#company-logo-feedback"`.
+- No se modifica `htmx.config.responseHandling` ni se fuerza el intercambio de
+  4xx. Los errores que deben renderizar feedback usan 200, igual que el patrón
+  ya usado por el filtro de Auditoría con `HX-Retarget`.
+- Cropper sigue siendo responsable de la edición visual; el servidor de la
+  validación y persistencia. HTMX solo transporta el formulario y los errores.
+
+### 8.5 Accesibilidad y responsive
+
+- Botones de al menos 44 px en táctil.
+- Calidad con texto, no solo color.
+- Región del editor etiquetada; errores con `role="alert"` o el bloque de
+  mensajes.
+- Campos con `aria-invalid` y `data-field-error` según UIX-088.
+- En móvil, editor a todo el ancho, vista previa debajo, acciones al final.
+- La página no es un modal; no hay trampa de foco.
+- El bundle de Cropper solo se carga en `/empresa/`.
+- La exportación se verifica con una imagen de prueba que tiene un marcador
+  fuera de la selección: el PNG exportado no debe contenerlo.
+
+---
+
+## 9. Superficies
+
+### 9.1 Sidebar y drawer
+
+- Logo de 40 px o inicial circular.
+- Nombre a la derecha, truncado con tooltip.
+- Contraída: solo logo o inicial centrada.
+- Sin lápiz; el logo enlaza a Inicio.
+- `alt=""`; el enlace conserva `aria-label="Ir al inicio"`.
+- Si la imagen falla, se revela la inicial sin mover el layout.
+
+### 9.2 Login y restablecimiento
+
+- Bloque de identidad sobre el formulario: logo de 56 px si existe y nombre;
+  sin logo, solo el nombre.
+- El nombre no es el `h1`; el `h1` es la acción de la página.
+- Las cuatro pantallas de restablecimiento usan el mismo bloque.
+
+### 9.3 Comprobante
+
+- `receipt_body.html` compartido por las cuatro superficies:
+  - `/mis-ventas/<uuid>/comprobante/`
+  - `/registrar/<uuid>/creada/`
+  - `/ventas/<uuid>/`
+  - `/ventas/<uuid>/recibo/`
+- Encabezado: logo 24 mm impreso / 56–64 px en pantalla, nombre, número y fecha
+  a la derecha.
+- En móvil se apila sin solaparse.
+- Sin filas duplicadas de número/fecha.
+- La fila del cliente se rotula «Cliente:».
+- El logo es una imagen, no un fondo. `alt=""`. Si falla, se oculta y queda el
+  nombre.
+- Estado «Venta registrada / modificada / anulada», historial de modificación y
+  pie no cambian.
+- Se comprueba en pantalla, impresión en color y blanco y negro.
+- Identidad vigente, no congelada por venta (ADR 0019).
+
+### 9.4 Correo y títulos
+
+- Asunto y cuerpo del restablecimiento usan el nombre.
+- Sin imágenes remotas.
+- `base.html` compone los títulos del shell; las 42 plantillas dejan de repetir
+  el sufijo literal.
+- Las páginas públicas y el comprobante standalone usan el nombre.
+- No queda `SnackSales` como identidad visible. Los identificadores técnicos se
+  conservan.
+
+### 9.5 Django Admin
+
+- Sin cambios. Consola técnica del superusuario, plano separado.
+- `CompanyLogo` no se registra en Admin: la única vía de escritura es el
+  servicio.
+
+---
+
+## 10. Permisos y auditoría
+
+- Catálogo: 32 codenames. `company.manage_logo`, etiqueta «Gestionar el logo de
+  la empresa».
+- Administrador: 28. Usuario general: 6, sin cambios.
+- Migración `accounts.0008_seed_company_permission`.
+- Entrada de sidebar filtrada por `sidebar_groups_for`.
+- Vista, maestro, eliminación y servicios comprueban el permiso.
+- Vendedor: no ve la entrada; 403 en página, maestro y endpoints.
+- La pantalla de permisos de Usuario general no muestra el codename.
+- `AuditLog.Action` pasa de 30 a 31: `COMPANY_LOGO_UPDATED`, «Logo de la empresa
+  actualizado».
+- `entity_type="company.companylogo"`, `entity_id` = UUID fijo.
+- `field="logo"` o `"shape"`; valores `vN`/`""` y etiquetas de forma.
+- Una fila por campo. Sin bytes, rutas ni nombres de archivo.
+- Filtro Módulo «Empresa». Resolver «Identidad de la empresa» con enlace solo
+  para quien tiene el permiso.
+- Inventario no se toca: sus filas se auditan contra `products.product`.
+
+---
+
+## 11. Inventario de plantillas y títulos
+
+| Superficie | Cantidad | Tratamiento |
+|---|---:|---|
+| Plantillas del shell con `{% block title %}` que hoy llevan `SnackSales` | **42** | El bloque queda con la etiqueta de página; `base.html` añade ` - {{ company.name }}`. |
+| `base.html` | **1** | Título por defecto y dos fallbacks de `page_title` / `data-page-title`; pasan a `company.name`. |
+| Páginas independientes | **6** | Login, cuatro pantallas de restablecimiento y la página legacy `/ventas/<uuid>/recibo/`; cada una compone su propio `<title>` y su bloque de identidad. |
+| `<h1>` con `SnackSales` | **6** | Login, cuatro restablecimientos y la barra de la página legacy del recibo. |
+| Correo | **2** | `password_reset_email.html` y `password_reset_subject.txt`. |
+| Sidebar | **1** | `templates/components/sidebar.html`. |
+| Cuerpo del comprobante | **1** | `templates/sales/partials/receipt_body.html`. |
+| Coincidencias HTML totales de `SnackSales` | **62** | 43 archivos con título (42 + base), 6 h1 y el resto en sidebar, recibo, correo y fallbacks. |
+
+Desglose de las 42 plantillas del shell:
+
+- `accounts`: 8 (`my_profile`, `user_activation`, `user_create`, `user_detail`,
+  `user_list`, `user_permissions`, `user_update`, `workspace`).
+- `audit`: 1.
+- `customers`: 5.
+- `inventory`: 6.
+- `pricing`: 5.
+- `products`: 5.
+- `reports`: 1.
+- `sales`: 11 (`admin_sale_detail`, `admin_sales_list`, `cancel`,
+  `confirmation_result`, `create`, `created`, `detail`, `modify_conflict`,
+  `modify`, `my_sales`, `vendor_receipt`).
+
+**Identidad comercial visible que cambia:** los 42 bloques de título, el bloque
+por defecto y los fallbacks de `base.html`, los 6 `<h1>`, las 6 páginas
+independientes, el correo, la sidebar y el cuerpo del comprobante. También la
+línea «Marca» de `docs/ui-specs/vendor-home.md` y la aserción de marca de
+`apps/accounts/tests/test_shell_templates.py`.
+
+**Referencias técnicas que permanecen:** `SnackSalesError`,
+`SnackSalesAdminSite`, `SnackSalesAdminConfig`, nombres de tests y docstrings,
+nombres de base de datos y contenedores, `snacksales.sale-cart-recovery` en
+`localStorage`, dominio de `DEFAULT_FROM_EMAIL`, nombre del paquete en
+`pyproject.toml`, título del README/CONTEXT y documentación técnica.
+
+**Regla de verificación:** después del cambio, ninguna plantilla de
+`templates/` debe contener `SnackSales` como texto visible. Una prueba global
+sobre `templates/` lo verifica, además de las pruebas de composición de títulos
+y de las páginas independientes.
+
+---
+
+## 12. Pruebas
+
+**Nombre**
+- Default, valor personalizado, recorte, espacios, vacío, saltos, control,
+  longitud, apóstrofes/tildes, inicial, fallo al arrancar.
+- Render de sidebar, login, restablecimiento, comprobante y títulos con
+  `override_settings`.
+
+**Modelo y versiones**
+- Singleton, UUID fijo, `CheckConstraint`, fila inicial.
+- `CompanyLogoVersion` con versión, token, nombres reales y `created_at`.
+- Página, `company_identity()`, una consulta.
+
+**Servicios y almacenamiento**
+- Fallo al escribir cada variante; limpieza de nombres reales; singleton
+  intacto; sin versión ni auditoría.
+- Fallo de transacción después de escribir; singleton intacto; sin versión ni
+  auditoría; huérfano no referenciado.
+- Reintento tras huérfano; token nuevo; versión reutilizada sin colisión.
+- Backend que devuelve un nombre con sufijo; fila y URL correctas.
+- Dos administradores consecutivos; bloqueo; versiones y tokens distintos.
+- Poda parcial; fila conservada; reintento posterior; auditoría intacta.
+- Comando de huérfanos; dry-run; tokens no referenciados; versión vigente y
+  referenciadas intactas.
+- Eliminación del logo; versiones y filas retenidas; URL antiguas 200; poda
+  posterior; auditoría.
+- Cambio de forma; no-op; conflicto `expected_version` dentro de la
+  transacción.
+
+**Vistas y caché**
+- Página, HTMX, éxito `HX-Redirect`, errores 200, 403, 404, sin JavaScript.
+- Logo público: versión recién creada `max-age=31536000`; 394 días con
+  `max-age` restante; 395 días `no-store`; 404 `no-store`; `nosniff`.
+- Maestro protegido; superusuario puede el logo público y no la página ni el
+  maestro.
+- Presupuesto: dashboard 14.
+
+**SVG**
+- Script, `foreignObject`, `onload`, `href` externo, CSS externo, `@import`,
+  entidad/DOCTYPE, demasiados nodos, dimensiones fuera de límite.
+- SVG con `<image>` data URI; aviso de mapa de bits.
+- `parsererror`, canvas contaminado, imagen que no carga.
+- Serialización del DOM validado, no de los bytes originales.
+
+**Cropper**
+- Teclado mueve y amplía la imagen, no la selección.
+- Botones externos equivalentes.
+- Exportación por `selection.$toCanvas`, no por `canvas.$toCanvas`.
+- Imagen de prueba con marcador fuera de la selección: no aparece en el PNG.
+- Desmontaje: canvas eliminado, `<img>` restaurado, listeners retirados, object
+  URLs revocados.
+- Prueba manual en Chrome, Firefox, Safari, escritorio y móvil; táctil y
+  teclado. No se introduce arnés JS.
+
+**Plantillas**
+- Barrido de `templates/` sin `SnackSales`.
+- 42 bloques de shell sin el nombre comercial.
+- `base.html` compone el título.
+- 6 páginas independientes, correo, sidebar y comprobante con el nombre.
+- Referencias técnicas intactas.
+- Exportaciones CSV/XLSX con encabezado en la fila 1.
+
+---
+
+## 13. Criterios de aceptación
+
+```text
+Given un despliegue sin COMPANY_NAME
+When se abre el login, la sidebar o un comprobante
+Then se muestra «Snacksales» como nombre comercial, nunca «SnackSales» como identidad visible
+
+Given COMPANY_NAME=Snacho's y la aplicación reiniciada
+When se abre el login, la sidebar o un comprobante
+Then se muestra «Snacho's» en todos ellos y en el título de la página
+
+Given COMPANY_NAME vacío, con salto de línea o de más de 60 caracteres
+When arranca Django
+Then el proceso falla con un error de configuración claro y no se muestra un encabezado vacío
+
+Given un Administrador con company.manage_logo
+When abre Empresa y carga un PNG, JPEG o WebP válido, lo recorta y guarda
+Then el servidor revalida y recodifica la imagen, genera maestro/display/small con la forma elegida,
+incrementa la versión, crea la fila de versión y registra COMPANY_LOGO_UPDATED
+
+Given un SVG seleccionado
+When el navegador lo inspecciona estructuralmente, lo rasteriza a PNG y lo envía
+Then el servidor nunca recibe ni almacena el SVG y valida el PNG resultante
+
+Given un SVG con estructuras activas, referencias externas o CSS externo
+When se inspecciona estructuralmente
+Then se rechaza antes de rasterizar y no se envía nada
+
+Given un SVG con imágenes rasterizadas embebidas
+When se muestra la calidad
+Then se indica «SVG rasterizado a 1024 px» y se advierte que la nitidez depende de esos recursos
+
+Given un archivo inválido por formato, peso, dimensiones, animación, transparencia total o corrupción
+When se intenta guardar
+Then se muestra un error en español y no se escribe ningún archivo, versión ni auditoría
+
+Given un logo existente
+When el Administrador cambia solo la forma y guarda
+Then se regeneran display/small desde el maestro, se crea una nueva versión,
+se audita shape y no se vuelve a subir la imagen
+
+Given un logo existente y un cambio de forma sin diferencia real
+When se guarda
+Then no se incrementa la versión ni se escribe auditoría
+
+Given un logo existente con versiones todavía dentro de retención
+When el Administrador confirma Quitar logo
+Then la identidad vigente queda sin logo, la forma vuelve a circular, la versión sube,
+la auditoría se escribe y las versiones anteriores, sus archivos y sus filas permanecen;
+las URL antiguas siguen respondiendo 200
+
+Given versiones antiguas y la identidad actual sin logo
+When se ejecuta una poda posterior
+Then solo se eliminan las versiones con más de 395 días,
+nunca la versión vigente, y la auditoría permanece
+
+Given un fallo al escribir cualquiera de las tres variantes
+When el servicio termina
+Then el singleton CompanyLogo existente permanece intacto
+con su versión, forma, nombres de archivo, updated_at y logo anteriores,
+no se crea una nueva fila CompanyLogoVersion,
+no se crea ninguna fila de auditoría
+y los archivos parciales quedan huérfanos y sin referencias
+
+Given un fallo de la transacción después de escribir las tres variantes
+When se revierte la base
+Then el singleton existente permanece intacto,
+no se crea una nueva fila CompanyLogoVersion,
+no se crea ninguna fila de auditoría,
+el logo anterior sigue sirviéndose
+y los archivos nuevos quedan huérfanos bajo un token no referenciado
+
+Given un reintento después de un fallo
+When se guarda de nuevo
+Then se usa un token nuevo, el singleton se actualiza solo con el resultado exitoso
+y el intento fallido no deja fila de versión ni auditoría
+
+Given un backend que devuelve un nombre distinto al solicitado
+When se guarda la versión
+Then la fila de versión y el singleton guardan el nombre real,
+la URL versionada sigue sirviendo la imagen y no se asume la ruta solicitada
+
+Given una poda parcial donde uno de los tres archivos no se puede borrar
+When termina el intento
+Then la fila de versión se conserva con sus nombres,
+la versión vigente no se toca y un intento posterior reintenta la limpieza
+
+Given un token sin fila de versión
+When se ejecuta cleanup_company_logo_orphans
+Then se borra el token no referenciado y se conservan la versión vigente
+y todas las versiones referenciadas por la tabla
+
+Given una versión recién creada
+When se solicita su URL pública
+Then Cache-Control anuncia max-age=31536000
+
+Given una versión con 394 días desde created_at
+When se solicita su URL pública
+Then el max-age anunciado no supera el tiempo restante hasta los 395 días,
+descontado el margen de seguridad
+
+Given una versión con 395 días o más
+When se solicita su URL pública y el archivo aún existe
+Then se sirve con Cache-Control: no-store
+
+Given una versión eliminada por la poda
+When se solicita su URL pública
+Then responde 404 con no-store
+
+Given una venta histórica
+When se abre su comprobante en /mis-ventas/<uuid>/comprobante/, /registrar/<uuid>/creada/, /ventas/<uuid>/ o /ventas/<uuid>/recibo/
+Then se muestra la identidad vigente de la empresa, no una copia congelada,
+con el logo a la izquierda, el número a la derecha y sin filas duplicadas de número/fecha
+
+Given una venta histórica
+When se imprime el comprobante
+Then el logo mide 24 mm, el nombre y el número son legibles
+y el resultado es usable en color y en blanco y negro
+
+Given un logo ausente
+When se abre la sidebar, el login o el comprobante
+Then la sidebar muestra la inicial en un círculo, el login solo el nombre
+y el comprobante solo el nombre, sin cambios de dimensiones
+
+Given un Vendedor
+When navega por la interfaz
+Then no ve la entrada Empresa y no puede abrir la página, el maestro ni los endpoints de escritura
+
+Given un Administrador sin company.manage_logo
+When intenta abrir o guardar
+Then recibe 403 y no se escribe nada
+
+Given un error de validación o dominio en el formulario HTMX
+When el servidor responde
+Then responde 200 con el fragmento de feedback, sin reemplazar el cropper,
+y el archivo seleccionado permanece
+
+Given un usuario sin company.manage_logo
+When envía el formulario HTMX
+Then responde 403, sin swap y sin éxito falso
+
+Given un guardado exitoso en HTMX
+When el servidor responde
+Then responde 200 con HX-Redirect
+
+Given una selección cuadrada fija
+When el usuario usa flechas o + / -
+Then se mueve y se amplía la imagen, nunca la selección
+
+Given una imagen de prueba con un marcador fuera de la selección
+When se exporta el recorte
+Then el PNG resultante contiene únicamente el área seleccionada
+y no incorpora zonas externas
+
+Given el editor abierto con una imagen seleccionada
+When el usuario cambia de imagen o sale de la página
+Then se elimina el cropper-canvas generado, se restaura el img original,
+se retiran los listeners y se revocan los object URLs
+
+Given las 42 plantillas del shell
+When se ejecuta la prueba de inventario
+Then ninguna contiene SnackSales y base.html compone el nombre una sola vez
+
+Given las 6 páginas independientes
+When se renderizan
+Then su título y su bloque de identidad usan el nombre comercial directamente
+
+Given una exportación CSV o XLSX
+When se genera
+Then el encabezado sigue en la primera fila y no se añade logo ni título
+
+Given un cambio de logo
+When se consulta Auditoría con el módulo Empresa
+Then se ven las filas COMPANY_LOGO_UPDATED con campo logo/forma,
+valores anterior/nuevo y autor, sin bytes de imagen
+```
+
+---
+
+## 14. Impacto documental
+
+| Documento | Cambio |
+|---|---|
+| `docs/ui-specs/company-identity.md` | Este documento; autoridad de la capacidad. |
+| `docs/adr/0019-company-identity.md` | Identidad emisora vigente, no Frozen Data; no modifica ADR 0010. |
+| `docs/PRD.md` | §1 nombre comercial; §4 alcance MVP; §6 UC-010; §7 FR-045; §8 BR-035; §10 entidad e invariantes; §12 UX; §14 seguridad de carga; §15 auditoría; §20 criterios. |
+| `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
+| `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
+| `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación pendiente. |
+| `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
+| `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: identidad añade una lectura; el GET completo pasa a 14 al implementarse. |
+| `docs/spec-mvp.md` | **No modificar.** Congelado. |
+
+---
+
+## 15. Riesgos y prerrequisitos
+
+- `config.settings.prod` no existe; el stack de producción del repositorio no
+  arranca tal como está. Esta capacidad no lo arregla.
+- El volumen `prod_media_data` es persistente, pero no hay política de respaldos
+  implementada.
+- `MEDIA_URL` no se sirve en producción sin un proxy; el logo evita esa ruta con
+  su propia vista, pero las fotos de Producto siguen dependiendo de ese hueco.
+- Tailwind sigue por CDN en desarrollo; Cropper se sirve localmente y no añade
+  otra CDN.
+- No hay arnés de pruebas JavaScript; la interacción del cropper se verifica
+  manualmente.
+- El SVG se procesa en el navegador; el servidor no puede garantizar la
+  resolución original ni la sanitización del SVG.
+- El procesamiento con Pillow es síncrono y ocasional; se acepta.
+- La poda solo ocurre al guardar. Si no se modifica el logo, las versiones
+  antiguas pueden permanecer más tiempo.
+- El radio del 22 % es un valor visual por defecto; se puede ajustar sin cambiar
+  la arquitectura.
+- El README tiene desactualizaciones ajenas a esta capacidad; no se corrigen en
+  este trabajo.

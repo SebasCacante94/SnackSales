@@ -19,7 +19,7 @@ Sistema de gestión de ventas para una microempresa de snacks. Digitaliza el pro
 
 SnackSales es un sistema de gestión de ventas para una microempresa de distribución de snacks (inicialmente papas fritas). Los vendedores visitan tiendas de barrio y puestos de comida en ruta, venden en el momento y cobran de inmediato. El sistema digitaliza ese flujo:
 
-- **Administración**: gestión de clientes, productos, listas de precios, usuarios y existencias en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009, ADR 0016) + consulta de auditoría read-only en el shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014).
+- **Administración**: gestión de clientes, productos, listas de precios, usuarios, existencias e identidad de la empresa en interfaz propia de SnackSales (ADR 0007, ADR 0008, ADR 0009, ADR 0016, ADR 0019) + consulta de auditoría read-only en el shell (ADR 0012); Django Admin queda reservado al Superusuario técnico como consola (ADR 0014).
 - **Operación en campo**: registro de ventas desde el celular, selección de cliente, productos con precios resueltos automáticamente, confirmación y generación atómica de comprobante digital.
 
 El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas. No hay facturación electrónica (DIAN) ni modo offline. El control de existencias central por producto forma parte del MVP (ADR 0016); no hay inventario por ubicación, vehículo o vendedor, reservas ni previsión de demanda.
@@ -29,6 +29,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | Área | Qué cubre |
 |------|-----------|
 | **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), alta por invitación con enlace de activación, permisos efectivos con revocaciones explícitas |
+| **Identidad de la empresa** | Nombre comercial configurable por despliegue y logo global opcional con recorte, formas, previsualización, fallback de inicial y presencia en navegación, login, restablecimiento y comprobantes (ADR 0019; especificación aprobada, implementación pendiente) |
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
 | **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
 | **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
@@ -40,7 +41,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 ### Dos experiencias, por diseño
 
-- **Administrador**: Dashboard con selector de período, métricas, tendencia, rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
+- **Administrador**: Dashboard con selector de período, métricas, tendencia, rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; la identidad de la empresa vive en la entrada «Empresa» de ADMINISTRACIÓN; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
 - **Usuario general (Vendedor)**: Inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy) y un resumen personal del día; Cartera de clientes y Productos siguen en la navegación persistente. Todas las acciones se filtran por permisos efectivos.
 
 ---
@@ -61,8 +62,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 ### Autenticación y usuarios
 - Usuario personalizado (`AbstractUser`) con `email` como `USERNAME_FIELD` y UUIDv7 como PK.
 - `first_name` y `last_name` obligatorios (aparecen en los comprobantes).
-- Dos grupos semilla: `Administrador` (24 permisos: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
-- Catálogo de 28 permisos declarativos en código (`apps/accounts/permission_catalog.py`); los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
+- Dos grupos semilla: `Administrador` (28 permisos en el objetivo aprobado, incluido `company.manage_logo` pendiente de implementación: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
+- Catálogo objetivo de 32 permisos declarativos en código (`apps/accounts/permission_catalog.py`), incluidos `inventory.*` y `company.manage_logo` (este último pendiente de implementación); los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
 - Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
 - Gestión de usuarios en el shell (`accounts:users_list`): listado con estados derivados (Activo / Invitación pendiente / Inactivo), detalle, alta por invitación, edición, toggle de estado y pantalla de activación; `UserAdmin` queda como consola técnica, exclusiva del Superusuario técnico (ADR 0014).
 - Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con toggles de revocar/restaurar sobre los seis permisos base de Usuario general (sin `grant` ni Guardar global) y auditoría `PERMISSION_CHANGED`.
@@ -112,6 +113,16 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Emisión exclusivamente desde servicios de dominio, dentro de la misma `transaction.atomic()`.
 - Sin Django signals.
 
+### Identidad de la empresa (ADR 0019)
+- Nombre comercial configurable por despliegue con `COMPANY_NAME` (por defecto `Snacksales`; el negocio actual usa `Snacho's`). `SnackSales` es el nombre técnico del proyecto y no se muestra como identidad comercial.
+- Logo global único con recorte cuadrado definitivo, tres formas (cuadrada, redondeada, circular) y tres resoluciones (maestro 1024 sin forma, display 512 y small 128 con forma). La forma se aplica en el servidor; el SVG nunca se almacena ni se sirve.
+- Página **Empresa** (`/empresa/`) para el Administrador con `company.manage_logo`; sin registro del modelo en Django Admin. El Vendedor ve la identidad, pero no la administra.
+- El logo se muestra en sidebar/drawer, login, pantallas de restablecimiento y las cuatro superficies del comprobante; sin logo, la sidebar muestra la inicial y los documentos solo el nombre.
+- Los comprobantes muestran la identidad vigente, no una copia congelada por venta (ADR 0019; los datos de Cliente/Vendedor/Producto siguen congelados por ADR 0010).
+- Cropper.js 2.3.1 se sirve localmente, solo en la página de identidad, sin CDN ni Node. La exportación se hace con `cropper-selection.$toCanvas`; el teclado mueve y amplía la imagen, no la selección.
+- Las versiones se conservan durante 395 días; la vista pública calcula un `max-age` que nunca supera la retención restante. Quitar el logo no borra versiones antes de tiempo.
+- Los cambios reales del logo y la forma se auditan como `COMPANY_LOGO_UPDATED`; el nombre no se audita. La especificación aprobada está en `docs/ui-specs/company-identity.md`; la implementación está pendiente.
+
 ---
 
 ## Experiencia de usuario / Roles
@@ -150,6 +161,7 @@ flowchart TD
         Sales[sales]
         Reports[reports]
         Audit[audit]
+        Company[company]
     end
 
     Views --> Templates
@@ -169,6 +181,8 @@ flowchart TD
     Services --> Pricing
     Services --> Sales
     Services --> Audit
+    Services --> Company
+    Views --> Company
 ```
 
 ### Capas
@@ -192,7 +206,7 @@ El MVP no usa DRF. Toda interacción HTTP devuelve HTML (página completa o frag
 Toda regla de negocio de `docs/PRD.md` (secciones 7-8, `FR-0xx`/`BR-0xx`) se implementa en `apps/<app>/services.py`. Las views son delgadas: validan forma (Django Forms), llaman **un** servicio, traducen resultado/excepción a template.
 
 ### UUIDv7
-Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El campo `code` (opcional, libre) es independiente y sin validación en MVP.
+Todas las entidades de negocio usan UUIDv7 como PK (`core.models.UUIDModel`). El campo `code` (opcional, libre) es independiente y sin validación en MVP. El singleton `CompanyLogo` usa un UUID fijo como configuración global, no como entidad de negocio (ADR 0019).
 
 ### PostgreSQL obligatorio
 **PostgreSQL en todos los entornos** (desarrollo local, CI, tests, producción). SQLite no soporta `SELECT ... FOR UPDATE` ni UUIDv7 de forma equivalente; usarlo invalidaría la garantía de concurrencia de `ReceiptSequence` y el advisory lock del cupo de PriceLists.
@@ -228,6 +242,7 @@ SnackSales/
 ├── apps/
 │   ├── accounts/           # Autenticación, usuarios, permisos, navegación post-login
 │   ├── audit/              # AuditLog inmutable, acciones semánticas
+│   ├── company/            # Identidad de la empresa, logo, retención y vistas públicas
 │   ├── customers/          # Clientes, cartera, asignación de PriceList
 │   ├── pricing/            # PriceList, PriceListItem, resolución de precio, lifecycle
 │   ├── products/           # Catálogo de productos
@@ -247,17 +262,19 @@ SnackSales/
 │   └── exceptions.py       # Excepciones base del dominio
 ├── templates/              # Templates globales + por app + components/
 │   ├── accounts/           # login, workspace, user_permissions, password reset
+│   ├── company/            # identidad de la empresa y editor del logo
 │   ├── sales/              # Flujo vendedor + vistas admin de ventas
 │   ├── customers/          # client_list.html
 │   ├── products/           # product_list.html
 │   ├── reports/            # dashboard.html
 │   └── components/         # Fragmentos reutilizables (sale_status_badge.html)
-├── static/                 # Assets estáticos (CSS compilado en prod, vacío en dev)
-├── media/                  # Subidas (fotos de productos)
+├── static/                 # Assets estáticos (CSS compilado en prod + Cropper vendorizado)
+├── media/                  # Subidas (fotos de productos, logo de la empresa)
 ├── docs/
 │   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
-│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos
-│   └── adr/                # Architecture Decision Records
+│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (congelado; no se edita para identidad de empresa)
+│   ├── ui-specs/           # Especificaciones de interfaz, incluida company-identity.md
+│   └── adr/                # Architecture Decision Records (incluye ADR 0019)
 ├── docker/
 │   └── entrypoint.sh       # Migrate + collectstatic + exec CMD
 ├── docker-compose.yml      # Stack producción (api + db, target runtime)
@@ -275,6 +292,7 @@ SnackSales/
 | App | Owns | Reglas clave |
 |-----|------|--------------|
 | `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace (Inicio del Vendedor) | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
+| `company` | `CompanyLogo`, `CompanyLogoVersion`, página Empresa, composición `company_identity()`, vistas pública/maestra y servicios de retención | Identidad global, nombre por despliegue, singleton de logo, una sola vía de escritura, forma y recodificación en servidor, caché acotada por retención (ADR 0019) |
 | `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
@@ -322,6 +340,7 @@ Variables clave (ver `.env.example` para lista completa):
 | `DEBUG` | Debug mode | No | `False` |
 | `ALLOWED_HOSTS` | Hosts permitidos | No | `localhost,127.0.0.1` |
 | `DJANGO_SETTINGS_MODULE` | Settings module | No | `config.settings.dev` |
+| `COMPANY_NAME` | Nombre comercial visible; por defecto `Snacksales`; el negocio actual usa `Snacho's` | No | `Snacksales` |
 | `POSTGRES_HOST` | Host PostgreSQL | Sí (prod) | `db` (Docker) |
 | `POSTGRES_PORT` | Puerto PostgreSQL | No | `5432` |
 | `POSTGRES_DB` | Nombre BD | No | `snacksales` |
@@ -371,6 +390,7 @@ Acceder a `http://localhost:8000/` → redirige a login → tras login a `/panel
 - **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js.
 - **Producción**: **Tailwind standalone CLI** genera CSS purgado/minificado en etapa `runtime` del Dockerfile (servido por WhiteNoise).
 - **Antes del primer deploy a producción**: reemplazar el `<script>` del CDN por el build del CLI (checklist pre-lanzamiento).
+- **Cropper.js 2.3.1** (identidad de la empresa): se distribuye localmente en `static/vendor/cropperjs/2.3.1/` con su licencia MIT y SHA-256; no se carga desde CDN ni requiere Node. Solo se carga en `/empresa/`.
 
 ```bash
 # Collectstatic (en prod lo hace entrypoint.sh)
@@ -385,6 +405,10 @@ Variables de entorno reales usadas (ver `.env.example` y `config/settings/base.p
 
 ### Django
 - `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `DJANGO_SETTINGS_MODULE`
+
+### Identidad de la empresa
+- `COMPANY_NAME`: nombre comercial visible. Por defecto `Snacksales`; el despliegue real usa `Snacho's`. Se valida al arrancar (no vacío, una línea, máximo 60 caracteres) y cambiarlo requiere reiniciar o recrear el contenedor.
+- El logo no se configura por entorno: se administra desde `/empresa/` con `company.manage_logo` y se guarda en el volumen de media.
 
 ### Base de datos
 - `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
@@ -432,6 +456,7 @@ uv run pytest --cov=apps --cov=core --cov=config
 5. **AuditLog generation**: registros correctos para cada operación auditable (US 69).
 6. **Receipt number concurrency**: ventas concurrentes → números únicos y secuenciales (ejercita `SELECT ... FOR UPDATE`).
 7. **PriceList lifecycle**: default intocable, cliente asignado bloquea, deactivate/reactivate idempotente, cupo 5 activas con race condition real (ejercita `pg_advisory_xact_lock`).
+8. **Company identity** (autoridad `docs/ui-specs/company-identity.md` + ADR 0019): nombre por entorno, singleton/versionado del logo, fallos de almacenamiento y rollback con singleton intacto, retención/poda, caché acotada, permisos, auditoría, SVG estructural, Cropper local y superficies de la identidad.
 
 ### Factories
 - Una `factories.py` por app en `apps/<app>/tests/factories.py` (modelos de **esa** app).
@@ -504,7 +529,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ### Componentes
 
-1. **Catálogo de Permisos** (28 codenames, `apps/accounts/permission_catalog.py:PERMISSION_CATALOG`):
+1. **Catálogo de Permisos** (32 codenames en el objetivo aprobado; `company.manage_logo` pendiente de implementación, `apps/accounts/permission_catalog.py:PERMISSION_CATALOG`):
    ```
    sales.create, sales.view_own, sales.update_own, sales.cancel_own
    sales.view_all, sales.update_all, sales.cancel_all, sales.export
@@ -514,10 +539,12 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
    price_lists.manage_items, price_lists.deactivate, price_lists.set_default
    users.view, users.create, users.update, users.deactivate, users.permissions
    audit.view
+   inventory.view, inventory.adjust, inventory.configure
+   company.manage_logo
    ```
 
 2. **Grupos (Roles)**:
-   - `Administrador`: 24 permisos — todo el catálogo salvo `sales.create` y los tres `sales.*_own`.
+   - `Administrador`: 28 permisos en el objetivo aprobado, incluido `company.manage_logo` pendiente de implementación — todo el catálogo salvo `sales.create` y los tres `sales.*_own`.
    - `Usuario general`: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view` (deliberadamente sin `sales.export`).
 
 3. **Direct Grants**: `user.user_permissions.add(permission)` — concesión individual.
@@ -552,17 +579,19 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 | `AGENTS.md` | Guías de ingeniería, capas, convenciones, reglas de contribución | Cómo modificar código, arquitectura, principios |
 | `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
 | `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
-| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope | Cómo se implementa el MVP (técnico) |
-| `docs/adr/` | ADR 0001–0017 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario y carrito local) | Decisiones arquitectónicas vinculantes |
-| `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, e Inicio del Vendedor | Comportamiento visual e interacción de esas pantallas |
+| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope (congelado; no se edita para identidad de empresa) | Cómo se implementa el MVP (técnico), salvo la autoridad específica de `docs/ui-specs/company-identity.md` + ADR 0019 |
+| `docs/adr/` | ADR 0001–0019 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario, carrito local y identidad de la empresa) | Decisiones arquitectónicas vinculantes |
+| `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, Inicio del Vendedor e identidad de la empresa | Comportamiento visual e interacción de esas pantallas; `company-identity.md` también es la autoridad técnica de esa capacidad |
 
-> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR.
+> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR. **Excepción aprobada (2026-11-15):** para identidad de empresa, la autoridad es `docs/ui-specs/company-identity.md` + ADR 0019; `spec-mvp.md` está congelado y no se edita para esa capacidad.
 
 ---
 
 ## Estado actual
 
 ✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada, implementada y aceptada el 2026-11-06 (tickets 01-04 en `.scratch/vendor-home/issues/`).
+
+**Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019); implementación pendiente. El nombre comercial queda como configuración de despliegue; el logo se administrará desde `/empresa/` con `company.manage_logo`.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).

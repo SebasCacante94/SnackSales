@@ -27,7 +27,7 @@ Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos 
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta hoy de 31 codenames (los 28 originales más `inventory.view`, `inventory.adjust` y `inventory.configure` de ADR 0016) y se siembra en la base por las migraciones `accounts.0003`, `accounts.0006` y `accounts.0007` (idempotentes, bidireccionales), sin ningún sistema de permisos paralelo.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta de 32 codenames en el objetivo aprobado (los 28 originales más `inventory.view`, `inventory.adjust`, `inventory.configure` de ADR 0016 y `company.manage_logo` de ADR 0019, este último pendiente de implementación) y se siembra en la base por las migraciones `accounts.0003`, `accounts.0006`, `accounts.0007` y `accounts.0008` (idempotentes, bidireccionales), sin ningún sistema de permisos paralelo.
 _Avoid_: permiso, derecho
 
 **PermissionOverride**:
@@ -79,6 +79,28 @@ _Avoid_: lista de precios, tarifa
 **PriceListItem**:
 Relación explícita entre PriceList y Product con un valor de precio. Un producto puede aparecer como máximo una vez en cada lista. No todo producto tiene PriceListItem en toda lista.
 _Avoid_: precio de lista, entrada de precio
+
+### Company Identity
+
+**Company identity**:
+Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes.
+_Avoid_: marca, branding, identidad de usuario
+
+**Company name**:
+Nombre comercial visible de la empresa. Por defecto `Snacksales`; el negocio actual usa `Snacho's`. Es distinto de `SnackSales`, nombre técnico del proyecto, y no se congela en los comprobantes. No se edita desde la interfaz en el MVP.
+_Avoid_: nombre del sistema, nombre del proyecto, SnackSales (como identidad comercial)
+
+**Company logo**:
+Imagen opcional de la empresa, recortada a un cuadrado definitivo y almacenada en tres resoluciones. La forma se aplica en el servidor. Si no existe, las pantallas muestran la inicial y los documentos solo el nombre.
+_Avoid_: imagen de marca, avatar, favicon
+
+**Logo shape**:
+Forma aplicada al logo: cuadrada, redondeada o circular. Es propiedad del logo; sin logo, la forma es circular.
+_Avoid_: máscara, estilo de logo
+
+**Logo fallback**:
+Inicial del Company name mostrada en la pantalla cuando no hay Company logo. Nunca se imprime en documentos.
+_Avoid_: logo por defecto, placeholder de logo
 
 ### Inventory *(ampliación aprobada 2026-10, ADR 0016 - modelos, ciclo de activación/desactivación, operaciones físicas manuales, deducción al registrar la venta, ajuste al modificar/anular, devoluciones (generación vigente y de generación anterior) y conteos (individual y por lote, idempotentes por operación) implementados; mínimo por producto, clasificación de estados e interfaz administrativa especificados 2026-11, no implementados; resto del alcance pendiente)*
 
@@ -275,3 +297,7 @@ _Avoid_: listado de productos, gestor de productos
 - The minimum stock level is product configuration, not balance or generation state: it is only set while control is active, is preserved by deactivation and kept by reactivation, and a minimum of 0 never produces `low`. A change is audited as `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction (ADR 0016, precisión 2026-11).
 - Commercially inactive Products keep their balance, state and movement history, but are excluded from alert counters, the sidebar badge and Vendor availability (ADR 0016, precisión 2026-11).
 - Vendor availability never reserves units: the balance can change after it is shown, and the sale service re-validates at confirmation (ADR 0016, precisión 2026-11).
+- The Receipt shows the current Company identity; it is not Frozen Data. The Sale freezes Client, Vendor and Product data only (ADR 0019).
+- The Company name is deployment configuration; the Company logo is a single global asset managed with `company.manage_logo` and no parallel write path. A logo change is audited as `COMPANY_LOGO_UPDATED` per changed field; the name is not audited.
+- Without a Company logo, screen chrome shows the Logo fallback and documents show only the Company name. The Logo shape is a property of the logo and is circular when there is no logo.
+- The Company logo served to users is always a server-re-encoded raster image; an SVG is never stored or served. The cache lifetime announced for a logo version never exceeds its retention.
