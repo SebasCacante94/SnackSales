@@ -70,7 +70,10 @@ def _serve_stored_file(name: str, *, cache_control: str) -> HttpResponseBase:
     """
     try:
         stored_file = default_storage.open(name, "rb")
-    except FileNotFoundError:
+    except OSError:
+        # A missing file is the documented 404; a backend-specific read error
+        # is treated the same way for this public asset so a storage outage
+        # never turns a logo request into a 500 or a cacheable error page.
         return _not_found()
     response: HttpResponseBase = FileResponse(stored_file, content_type="image/png")
     response["Cache-Control"] = cache_control

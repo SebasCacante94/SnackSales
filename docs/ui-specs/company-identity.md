@@ -3,7 +3,8 @@
 **Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
 visibles) y 02 (singleton, permiso, servicio de escritura, vistas pública y
 maestra, caché y auditoría) implementados. Página Empresa, edición de forma,
-eliminación, retención/poda, SVG y filtro de auditoría pendientes.
+eliminación, retención/poda, encabezado del comprobante, SVG y filtro de
+auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -108,7 +109,10 @@ lee el singleton `CompanyLogo` con una sola consulta por render y amplía el
 objeto con `shape`, `version`, `logo_url`, `logo_small_url` y `updated_at`.
 Sigue habiendo una sola función, un solo context processor y un solo objeto
 `CompanyIdentity`; no se creó un segundo punto de composición. Sin logo (o con
-la fila incompleta) reporta el estado cero documentado. La propiedad
+la fila incompleta) reporta el estado sin logo documentado: forma circular,
+URLs y `updated_at` nulos, y conserva la versión real de la fila porque la
+versión nunca se reinicia (una eliminación futura también la incrementa). La
+propiedad
 `fallback_shape_class` da a la inicial de pantalla la forma vigente. El
 presupuesto del dashboard pasa a 14 por esa lectura.
 
@@ -229,6 +233,12 @@ no referenciado y un reintento usa un token nuevo. La poda pertenece al ticket
 | Dos reemplazos consecutivos | El bloqueo serializa; cada uno obtiene versión y token propios; no se mezclan archivos; ambos se auditan. |
 | Colisión de nombre en el backend | Se guarda el nombre real; la URL no codifica el nombre del archivo; la vista lo resuelve desde la fila. |
 | Limpieza parcial de un intento | El huérfano queda sin fila de versión; el comando de limpieza lo puede borrar sin tocar la versión vigente. |
+
+El protocolo normativo ante el fallo de una variante es el de la primera fila:
+se borran los nombres reales ya escritos. El criterio de aceptación que habla
+de archivos parciales huérfanos describe el caso en que ese borrado no puede
+completarse o el fallo ocurre después de las tres escrituras (la transacción
+de base); ambos son limpiables y nunca se referencian desde una fila vigente.
 
 El servicio **nunca elimina ni recrea el singleton** ante un error. La fila
 existe desde la migración; lo que se garantiza es que permanezca sin

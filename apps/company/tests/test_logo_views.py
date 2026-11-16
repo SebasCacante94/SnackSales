@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 from io import BytesIO
-from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 from django.core.files.storage import default_storage
@@ -22,34 +22,20 @@ from django.utils import timezone
 from PIL import Image
 
 from apps.accounts.models import User
-from apps.accounts.tests.factories import (
-    AdminFactory,
-    AdministratorFactory,
-    VendorFactory,
-)
+from apps.accounts.tests.factories import AdminFactory
 from apps.company.identity import company_identity
 from apps.company.models import CompanyLogoVersion
 from apps.company.services import set_company_logo
 from apps.company.tests.images import logo_upload
+from apps.company.tests.support import administrator, vendor
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
 
 
-@pytest.fixture(autouse=True)
-def _isolated_media(media_root: Path) -> None:
-    """Keep the stored variants under a temporary media root."""
-    del media_root
-
-
-def _admin() -> User:
-    """Return a business Administrator allowed to write the logo."""
-    return cast(User, AdministratorFactory())
-
-
 def _stored_logo() -> CompanyLogoVersion:
     """Store one valid logo and return its version row."""
-    set_company_logo(actor=_admin(), image=logo_upload(size=1024))
+    set_company_logo(actor=administrator(), image=logo_upload(size=1024))
     return CompanyLogoVersion.objects.get(version=1)
 
 
@@ -144,6 +130,18 @@ class TestPublicLogo:
         assert response.status_code == 404
         assert response["Cache-Control"] == "no-store"
 
+    def test_when_storage_read_fails_should_answer_no_store_404(self) -> None:
+        _stored_logo()
+
+        with patch(
+            "apps.company.views.default_storage.open",
+            side_effect=OSError("storage is unavailable"),
+        ):
+            response = Client().get(_display_url())
+
+        assert response.status_code == 404
+        assert response["Cache-Control"] == "no-store"
+
     def test_when_variant_is_not_display_or_small_should_answer_404(self) -> None:
         _stored_logo()
 
@@ -164,7 +162,7 @@ class TestMasterLogo:
 
     def test_when_administrator_should_serve_private_no_store(self) -> None:
         _stored_logo()
-        http = signed_in_as(_admin())
+        http = signed_in_as(administrator())
 
         response = http.get(reverse("company:logo_master"))
 
@@ -175,9 +173,9 @@ class TestMasterLogo:
 
     def test_when_actor_is_a_vendor_should_forbid(self) -> None:
         _stored_logo()
-        vendor = cast(User, VendorFactory())
+        vendor_actor = vendor()
 
-        response = signed_in_as(vendor).get(reverse("company:logo_master"))
+        response = signed_in_as(vendor_actor).get(reverse("company:logo_master"))
 
         assert response.status_code == 403
 
@@ -190,7 +188,7 @@ class TestMasterLogo:
         assert "login" in response["Location"]
 
     def test_when_no_logo_exists_should_answer_no_store_404(self) -> None:
-        response = signed_in_as(_admin()).get(reverse("company:logo_master"))
+        response = signed_in_as(administrator()).get(reverse("company:logo_master"))
 
         assert response.status_code == 404
         assert response["Cache-Control"] == "no-store"

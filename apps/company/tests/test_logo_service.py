@@ -17,8 +17,6 @@ from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.audit.models import AuditLog
 from apps.company.exceptions import (
     CompanyLogoPermissionDeniedError,
@@ -38,19 +36,9 @@ from apps.company.tests.images import (
     logo_upload,
     transparent_logo_upload,
 )
+from apps.company.tests.support import administrator, vendor
 
 pytestmark = pytest.mark.django_db
-
-
-@pytest.fixture(autouse=True)
-def _isolated_media(media_root: Path) -> None:
-    """Keep every write in this module inside a temporary media root."""
-    del media_root
-
-
-def _admin() -> User:
-    """Return a business Administrator holding ``company.manage_logo``."""
-    return cast(User, AdministratorFactory())
 
 
 def _stored_image(name: str) -> Image.Image:
@@ -95,7 +83,7 @@ class TestSetCompanyLogo:
     def test_when_valid_circle_png_should_store_three_variants(
         self, media_root: Path
     ) -> None:
-        admin = _admin()
+        admin = administrator()
 
         logo = set_company_logo(
             actor=admin,
@@ -132,7 +120,7 @@ class TestSetCompanyLogo:
         assert _alpha(master, (0, 0)) == 255
 
     def test_when_first_logo_keeps_circle_should_audit_only_logo(self) -> None:
-        set_company_logo(actor=_admin(), image=logo_upload(size=1024))
+        set_company_logo(actor=administrator(), image=logo_upload(size=1024))
 
         rows = list(
             AuditLog.objects.filter(
@@ -149,7 +137,9 @@ class TestSetCompanyLogo:
         assert row.user is not None
 
     def test_when_first_logo_changes_shape_should_audit_both_fields(self) -> None:
-        set_company_logo(actor=_admin(), image=logo_upload(size=1024), shape="square")
+        set_company_logo(
+            actor=administrator(), image=logo_upload(size=1024), shape="square"
+        )
 
         rows = {
             row.field: row
@@ -166,7 +156,7 @@ class TestSetCompanyLogo:
     def test_when_replacing_should_keep_previous_version_and_audit_v1_to_v2(
         self,
     ) -> None:
-        admin = _admin()
+        admin = administrator()
         first = set_company_logo(actor=admin, image=logo_upload(size=1024))
         first_master = first.master.name
         second = set_company_logo(actor=admin, image=logo_upload(size=512))
@@ -189,7 +179,7 @@ class TestSetCompanyLogo:
     @pytest.mark.parametrize("format_", ["PNG", "JPEG", "WEBP"])
     def test_when_supported_raster_format_should_accept(self, format_: str) -> None:
         logo = set_company_logo(
-            actor=_admin(),
+            actor=administrator(),
             image=logo_upload(size=1024, format_=format_),
         )
 
@@ -198,14 +188,14 @@ class TestSetCompanyLogo:
 
     @pytest.mark.parametrize("side", [512, 1024])
     def test_when_side_is_at_the_boundary_should_accept(self, side: int) -> None:
-        logo = set_company_logo(actor=_admin(), image=logo_upload(size=side))
+        logo = set_company_logo(actor=administrator(), image=logo_upload(size=side))
 
         assert _stored_image(logo.master.name).size == (1024, 1024)
 
     @pytest.mark.parametrize("shape", ["square", "rounded", "circle"])
     def test_when_shape_applied_should_mask_display_corners(self, shape: str) -> None:
         logo = set_company_logo(
-            actor=_admin(),
+            actor=administrator(),
             image=logo_upload(size=1024),
             shape=shape,
         )
@@ -232,7 +222,7 @@ class TestSetCompanyLogo:
             content_type="image/jpeg",
         )
 
-        logo = set_company_logo(actor=_admin(), image=upload)
+        logo = set_company_logo(actor=administrator(), image=upload)
 
         stored = _stored_image(logo.master.name)
         assert stored.format == "PNG"
@@ -257,10 +247,10 @@ class TestSetCompanyLogoPermission:
         assert _files_under(media_root) == []
 
     def test_when_actor_is_a_vendor_should_deny(self, media_root: Path) -> None:
-        vendor = cast(User, VendorFactory())
+        vendor_actor = vendor()
 
         with pytest.raises(CompanyLogoPermissionDeniedError):
-            set_company_logo(actor=vendor, image=logo_upload())
+            set_company_logo(actor=vendor_actor, image=logo_upload())
 
         assert CompanyLogoVersion.objects.count() == 0
         assert _files_under(media_root) == []
@@ -270,7 +260,7 @@ class TestSetCompanyLogoPermission:
     ) -> None:
         with pytest.raises(InvalidCompanyLogoShapeError):
             set_company_logo(
-                actor=_admin(),
+                actor=administrator(),
                 image=logo_upload(),
                 shape=cast(LogoShape, "hexagon"),
             )
@@ -300,7 +290,7 @@ class TestSetCompanyLogoValidation:
         media_root: Path,
     ) -> None:
         with pytest.raises(InvalidCompanyLogoError):
-            set_company_logo(actor=_admin(), image=upload)
+            set_company_logo(actor=administrator(), image=upload)
 
         assert _logo().version == 0
         assert CompanyLogoVersion.objects.count() == 0
@@ -316,7 +306,7 @@ class TestSetCompanyLogoValidation:
         media_root: Path,
     ) -> None:
         with pytest.raises(InvalidCompanyLogoError):
-            set_company_logo(actor=_admin(), image=logo_upload(size=size))
+            set_company_logo(actor=administrator(), image=logo_upload(size=size))
 
         assert _logo().version == 0
         assert CompanyLogoVersion.objects.count() == 0
@@ -324,7 +314,7 @@ class TestSetCompanyLogoValidation:
 
     def test_when_image_is_animated_should_reject(self, media_root: Path) -> None:
         with pytest.raises(InvalidCompanyLogoError):
-            set_company_logo(actor=_admin(), image=animated_webp_upload())
+            set_company_logo(actor=administrator(), image=animated_webp_upload())
 
         assert _logo().version == 0
         assert _files_under(media_root) == []
@@ -333,7 +323,7 @@ class TestSetCompanyLogoValidation:
         self, media_root: Path
     ) -> None:
         with pytest.raises(InvalidCompanyLogoError):
-            set_company_logo(actor=_admin(), image=transparent_logo_upload())
+            set_company_logo(actor=administrator(), image=transparent_logo_upload())
 
         assert _logo().version == 0
         assert _files_under(media_root) == []
@@ -346,7 +336,7 @@ class TestSetCompanyLogoFailures:
         self, failing_storage: Path
     ) -> None:
         with pytest.raises(CompanyLogoStorageError):
-            set_company_logo(actor=_admin(), image=logo_upload())
+            set_company_logo(actor=administrator(), image=logo_upload())
 
         assert _logo().version == 0
         assert _logo().has_logo is False
@@ -359,7 +349,7 @@ class TestSetCompanyLogoFailures:
     def test_when_database_fails_after_writing_should_leave_orphans_and_retry(
         self, media_root: Path
     ) -> None:
-        admin = _admin()
+        admin = administrator()
         first = set_company_logo(actor=admin, image=logo_upload(size=1024))
         first_names = (first.master.name, first.display.name, first.small.name)
 
@@ -404,7 +394,7 @@ class TestSetCompanyLogoFailures:
     def test_when_backend_returns_a_suffixed_name_should_store_the_real_name(
         self, suffixed_storage: Path
     ) -> None:
-        logo = set_company_logo(actor=_admin(), image=logo_upload())
+        logo = set_company_logo(actor=administrator(), image=logo_upload())
         version = CompanyLogoVersion.objects.get(version=1)
         master_name = logo.master.name
         display_name = logo.display.name

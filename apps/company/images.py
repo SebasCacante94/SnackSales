@@ -36,7 +36,7 @@ from apps.company.exceptions import (
     LOGO_TRANSPARENT_MESSAGE,
     InvalidCompanyLogoError,
 )
-from apps.company.shapes import LogoShape
+from apps.company.shapes import ROUNDED_LOGO_RADIUS_RATIO, LogoShape
 
 #: The upload ceiling, the same contract Product photos already use.
 MAX_COMPANY_LOGO_BYTES = 5 * 1024 * 1024
@@ -58,10 +58,6 @@ SMALL_SIZE = 128
 #: Pillow's own default is higher; this one is stated here so the refusal is a
 #: domain decision rather than an implementation detail of the library.
 MAX_SOURCE_PIXELS = 40_000_000
-
-#: Radius of the rounded variant as a fraction of the side (the documented
-#: visual default; adjustable without changing the architecture).
-ROUNDED_RADIUS_RATIO = 0.22
 
 #: The mask is drawn at this multiple and downsampled, which keeps the edge
 #: smooth instead of visibly stepped at 128 px.
@@ -171,7 +167,7 @@ def _apply_shape(image: Image.Image, shape: LogoShape) -> Image.Image:
     if shape == "circle":
         draw.ellipse((0, 0, large_side - 1, large_side - 1), fill=255)
     else:
-        radius = round(side * ROUNDED_RADIUS_RATIO) * MASK_SUPERSAMPLE
+        radius = round(side * ROUNDED_LOGO_RADIUS_RATIO) * MASK_SUPERSAMPLE
         draw.rounded_rectangle(
             (0, 0, large_side - 1, large_side - 1),
             radius=radius,

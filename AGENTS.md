@@ -123,8 +123,9 @@ explains how to build the system correctly.
   retention-bounded cache, the `COMPANY_LOGO_UPDATED` audit rows, and the
   sidebar/login logo-or-initial rendering. `company_identity()` now pays one
   singleton read per render, so the dashboard full GET budget is 14. The
-  Empresa page, shape editing, removal, pruning/orphan cleanup, SVG inspection
-  and the "Empresa" audit filter remain pending. Specification:
+  Empresa page, shape editing, removal, pruning/orphan cleanup, the shared
+  receipt identity header, SVG inspection and the "Empresa" audit filter
+  remain pending. Specification:
   `docs/ui-specs/company-identity.md`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator

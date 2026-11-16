@@ -23,6 +23,10 @@ COMPANY_LOGO_SHAPES: tuple[LogoShape, ...] = ("square", "rounded", "circle")
 #: The shape the identity reports while no logo exists (ADR 0019).
 DEFAULT_LOGO_SHAPE: LogoShape = "circle"
 
+#: The radius of the rounded variant as a fraction of the side. One constant
+#: feeds the server mask and the screen fallback so they cannot disagree.
+ROUNDED_LOGO_RADIUS_RATIO = 0.22
+
 #: Spanish labels stored in the audit trail and shown to the user.
 COMPANY_LOGO_SHAPE_LABELS: dict[LogoShape, str] = {
     "square": "Cuadrada",

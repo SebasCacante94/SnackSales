@@ -27,7 +27,11 @@ from django.urls import reverse
 
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo
 from apps.company.naming import company_initial, normalize_company_name
-from apps.company.shapes import DEFAULT_LOGO_SHAPE, LogoShape
+from apps.company.shapes import (
+    DEFAULT_LOGO_SHAPE,
+    ROUNDED_LOGO_RADIUS_RATIO,
+    LogoShape,
+)
 
 __all__ = [
     "DEFAULT_LOGO_SHAPE",
@@ -41,7 +45,7 @@ __all__ = [
 #: this is only for the fallback initial and a failed image's replacement.
 _FALLBACK_SHAPE_CLASSES: dict[LogoShape, str] = {
     "square": "rounded-none",
-    "rounded": "rounded-[22%]",
+    "rounded": f"rounded-[{round(ROUNDED_LOGO_RADIUS_RATIO * 100)}%]",
     "circle": "rounded-full",
 }
 

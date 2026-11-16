@@ -24,15 +24,12 @@ from django.utils.html import escape
 
 from apps.accounts.admin_site import SnackSalesAdminSite
 from apps.accounts.models import User
-from apps.accounts.tests.factories import (
-    AdministratorFactory,
-    UserFactory,
-    VendorFactory,
-)
+from apps.accounts.tests.factories import UserFactory
 from apps.company.context_processors import company_identity_context
 from apps.company.identity import CompanyIdentity, company_identity
 from apps.company.services import set_company_logo
 from apps.company.tests.images import logo_upload
+from apps.company.tests.support import administrator, vendor
 from apps.sales.cart_recovery import SALE_CART_RECOVERY_STORAGE_PREFIX
 from apps.sales.tests.sale_setup import registered_sale_for
 from config.admin import SnackSalesAdminConfig
@@ -204,7 +201,7 @@ class TestShellIdentity:
     """Sidebar, header fallbacks and title composition for both roles."""
 
     def test_when_admin_opens_a_screen_should_compose_the_title(self) -> None:
-        admin = cast(User, AdministratorFactory())
+        admin = administrator()
         with override_settings(COMPANY_NAME=COMPANY_NAME):
             response = signed_in_as(admin).get(reverse("audit:list"))
 
@@ -216,9 +213,9 @@ class TestShellIdentity:
     def test_when_vendor_opens_the_home_should_use_the_company_name(
         self,
     ) -> None:
-        vendor = cast(User, VendorFactory())
+        vendor_actor = vendor()
         with override_settings(COMPANY_NAME=COMPANY_NAME):
-            response = signed_in_as(vendor).get(reverse("accounts:dashboard"))
+            response = signed_in_as(vendor_actor).get(reverse("accounts:dashboard"))
 
         html = response.content.decode()
         assert response.status_code == 200
@@ -229,10 +226,12 @@ class TestShellIdentity:
     def test_when_sidebar_renders_should_show_the_name_and_the_initial_circle(
         self,
     ) -> None:
-        vendor = cast(User, VendorFactory())
+        vendor_actor = vendor()
         with override_settings(COMPANY_NAME=COMPANY_NAME):
             html = (
-                signed_in_as(vendor).get(reverse("accounts:dashboard")).content.decode()
+                signed_in_as(vendor_actor)
+                .get(reverse("accounts:dashboard"))
+                .content.decode()
             )
 
         sidebar = sidebar_markup(html)
@@ -245,16 +244,13 @@ class TestShellIdentity:
 class TestLogoSurfaces:
     """A stored logo replaces the initial on the shell and the login block."""
 
-    def test_when_logo_exists_should_render_it_in_the_sidebar(
-        self, media_root: Path
-    ) -> None:
-        del media_root
-        admin = cast(User, AdministratorFactory())
+    def test_when_logo_exists_should_render_it_in_the_sidebar(self) -> None:
+        admin = administrator()
         logo = set_company_logo(actor=admin, image=logo_upload(size=1024))
-        vendor = cast(User, VendorFactory())
+        vendor_actor = vendor()
 
         with override_settings(COMPANY_NAME=COMPANY_NAME):
-            response = signed_in_as(vendor).get(reverse("accounts:dashboard"))
+            response = signed_in_as(vendor_actor).get(reverse("accounts:dashboard"))
 
         sidebar = sidebar_markup(response.content.decode())
         assert response.status_code == 200
@@ -263,11 +259,8 @@ class TestLogoSurfaces:
         assert "onerror=" in sidebar
         assert ESCAPED_COMPANY_NAME in sidebar
 
-    def test_when_logo_exists_should_render_it_on_the_login_page(
-        self, media_root: Path
-    ) -> None:
-        del media_root
-        admin = cast(User, AdministratorFactory())
+    def test_when_logo_exists_should_render_it_on_the_login_page(self) -> None:
+        admin = administrator()
         logo = set_company_logo(actor=admin, image=logo_upload(size=1024))
 
         with override_settings(COMPANY_NAME=COMPANY_NAME):
@@ -279,13 +272,11 @@ class TestLogoSurfaces:
         assert 'class="mx-auto mb-2 h-14 w-14 object-cover"' in html
         assert ESCAPED_COMPANY_NAME in html
 
-    def test_when_no_logo_should_keep_the_initial_circle_in_the_sidebar(
-        self,
-    ) -> None:
-        vendor = cast(User, VendorFactory())
+    def test_when_no_logo_should_keep_the_initial_circle_in_the_sidebar(self) -> None:
+        vendor_actor = vendor()
 
         with override_settings(COMPANY_NAME=COMPANY_NAME):
-            response = signed_in_as(vendor).get(reverse("accounts:dashboard"))
+            response = signed_in_as(vendor_actor).get(reverse("accounts:dashboard"))
 
         sidebar = sidebar_markup(response.content.decode())
         assert "/empresa/logo/" not in sidebar
@@ -308,10 +299,10 @@ class TestReceiptIdentity:
     def test_when_vendor_opens_the_receipt_should_show_the_company_name(
         self,
     ) -> None:
-        vendor = cast(User, VendorFactory())
-        sale = registered_sale_for(vendor)
+        vendor_actor = vendor()
+        sale = registered_sale_for(vendor_actor)
         with override_settings(COMPANY_NAME=COMPANY_NAME):
-            response = signed_in_as(vendor).get(
+            response = signed_in_as(vendor_actor).get(
                 reverse("sales:receipt", args=[sale.pk])
             )
 

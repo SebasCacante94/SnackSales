@@ -8,14 +8,11 @@ context variable.
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from django.test import override_settings
 
-from apps.accounts.models import User
-from apps.accounts.tests.factories import AdministratorFactory
 from apps.company.identity import (
     DEFAULT_LOGO_SHAPE,
     CompanyIdentity,
@@ -23,19 +20,9 @@ from apps.company.identity import (
 )
 from apps.company.services import set_company_logo
 from apps.company.tests.images import logo_upload
+from apps.company.tests.support import administrator
 
 pytestmark = pytest.mark.django_db
-
-
-@pytest.fixture(autouse=True)
-def _isolated_media(media_root: Path) -> None:
-    """Keep a logo written by these tests out of the repository media root."""
-    del media_root
-
-
-def _admin() -> User:
-    """Return a business Administrator allowed to set the logo."""
-    return cast(User, AdministratorFactory())
 
 
 class TestCompanyIdentityWithoutLogo:
@@ -76,7 +63,7 @@ class TestCompanyIdentityWithLogo:
 
     def test_when_logo_exists_should_report_shape_version_and_urls(self) -> None:
         logo = set_company_logo(
-            actor=_admin(),
+            actor=administrator(),
             image=logo_upload(size=1024),
             shape="rounded",
         )
@@ -96,7 +83,7 @@ class TestCompanyIdentityWithLogo:
     def test_when_composed_with_a_logo_should_still_read_once(
         self, django_assert_num_queries: Any
     ) -> None:
-        set_company_logo(actor=_admin(), image=logo_upload())
+        set_company_logo(actor=administrator(), image=logo_upload())
 
         with django_assert_num_queries(1):
             identity = company_identity()

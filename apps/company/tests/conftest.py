@@ -32,6 +32,18 @@ def _storages(backend: str, location: Path) -> dict[str, dict[str, object]]:
     }
 
 
+@pytest.fixture(autouse=True)
+def isolated_media(media_root: Path) -> None:
+    """Keep every company test away from the repository's ``media/`` root.
+
+    The identity tests render the shell and the logo tests write variants; a
+    test that forgot the fixture would otherwise leave files in the working
+    tree. Tests that need the path (orphan and partial-write assertions) also
+    request ``media_root`` and pytest hands them the same instance.
+    """
+    del media_root
+
+
 @pytest.fixture
 def media_root(tmp_path: Path) -> Iterator[Path]:
     """Point the default storage at a fresh temporary media root."""

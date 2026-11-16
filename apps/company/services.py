@@ -69,7 +69,7 @@ _VARIANT_KEYS: tuple[str, ...] = ("master", "display", "small")
 
 def set_company_logo(
     *,
-    actor: User | None,
+    actor: User | None = None,
     image: File[Any],
     shape: LogoShape = DEFAULT_LOGO_SHAPE,
 ) -> CompanyLogo:

@@ -23,7 +23,6 @@ LOGO_TRANSPARENT_MESSAGE = "El logo no puede ser totalmente transparente."
 LOGO_TOO_MANY_PIXELS_MESSAGE = "La imagen del logo es demasiado grande."
 LOGO_INVALID_SHAPE_MESSAGE = "La forma del logo no es válida."
 LOGO_STORAGE_MESSAGE = "No se pudo guardar el logo. Inténtalo de nuevo."
-LOGO_NOT_FOUND_MESSAGE = "El logo solicitado no existe."
 
 
 class CompanyLogoPermissionDeniedError(SnackSalesError):
