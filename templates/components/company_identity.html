@@ -1,9 +1,18 @@
 {# ── Company identity block for the public authentication pages ────────── #}
 {# ADR 0019: the standalone login and reset screens show the commercial    #}
 {# identity above the form. The identity is current configuration, never a #}
-{# per-user value. Without a logo the block shows only the name; the logo   #}
-{# ticket extends this same component with the 56 px image. The name is not #}
-{# the h1: each page's h1 is its own action.                                 #}
+{# per-user value. With a logo the block shows the 56 px small variant and  #}
+{# the name; without one it shows only the name. The name is not the h1:    #}
+{# each page's h1 is its own action. A failed image is hidden, leaving the  #}
+{# name in place without moving the form.                                   #}
 <div class="text-center mb-2" data-company-identity>
+  {% if company.has_logo %}
+    <img src="{{ company.logo_small_url }}"
+         alt=""
+         width="56"
+         height="56"
+         class="mx-auto mb-2 h-14 w-14 object-cover"
+         onerror="this.style.display='none';">
+  {% endif %}
   <p class="text-lg font-bold text-gray-900 break-words">{{ company.name }}</p>
 </div>

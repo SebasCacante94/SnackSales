@@ -202,6 +202,10 @@ class AuditLog(UUIDModel):
             "STOCK_MINIMUM_LEVEL_CHANGED",
             "Mínimo de existencias cambiado",
         )
+        COMPANY_LOGO_UPDATED = (
+            "COMPANY_LOGO_UPDATED",
+            "Logo de la empresa actualizado",
+        )
 
     user: models.ForeignKey[User | None] = models.ForeignKey(
         "accounts.User",

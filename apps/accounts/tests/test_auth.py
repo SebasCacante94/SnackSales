@@ -23,6 +23,12 @@ from apps.accounts.models import User
 #: instance one that names the account state - fails the test.
 GENERIC_LOGIN_ERROR = "Correo o contraseña incorrectos."
 
+#: Every rendered surface, including the standalone authentication pages and
+#: the component templates rendered with a request, now reads the CompanyLogo
+#: singleton through ``company_identity()`` (ADR 0019), so a template render
+#: needs the database.
+pytestmark = pytest.mark.django_db
+
 
 def _message_texts(response: object) -> list[str]:
     """Every rendered message as a plain string, in render order.

@@ -38,6 +38,11 @@ from django.urls import reverse
 
 from apps.accounts.models import User
 
+#: The shared dialog template is rendered with a request, and the shell's
+#: context processors now read the CompanyLogo singleton (ADR 0019), so the
+#: render needs the database even though the component itself has no view.
+pytestmark = pytest.mark.django_db
+
 # Every ``data-confirm-*`` attribute a trigger may set, as the component reads
 # it through the DOM dataset. Pinning the list keeps a trigger from inventing
 # an attribute the component silently ignores.

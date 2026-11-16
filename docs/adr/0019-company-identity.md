@@ -65,3 +65,12 @@ Consequences:
   not as a visible history feature.
 - The company name is configured and changed by deployment, not through the
   application; changing it requires a restart or container recreation.
+
+**Implementation status (2026-11-16, ticket 02):** the singleton
+(`CompanyLogo`), the version metadata (`CompanyLogoVersion`), the
+`company.manage_logo` catalog entry, the one write path
+(`set_company_logo`), the versioned public display/small view, the protected
+master, the retention-bounded cache and the `COMPANY_LOGO_UPDATED` audit rows
+are implemented. The Empresa page/editor, shape editing, removal, pruning,
+orphan cleanup and SVG inspection remain future tickets; this note records
+progress and does not amend any decision above.

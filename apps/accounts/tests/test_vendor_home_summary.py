@@ -39,12 +39,13 @@ SUMMARY_MARKER = "data-home-summary"
 TODAY_URL = f"{reverse('sales:my_sales')}?period=today"
 
 #: The whole Vendor Home GET measured on the reference scenario (an active
-#: Vendor holding ``sales.view_own``, with today's Sales): 8 queries -
+#: Vendor holding ``sales.view_own``, with today's Sales): 9 queries -
 #: 2 authentication reads, 1 role gate, 3 effective-permission reads, 1
-#: blocking-attempt lookup and 1 aggregate summary. Recorded by vendor-home
-#: ticket 03 (2026-11-06); the non-growth assertion next to it is what detects
-#: a per-Sale read.
-VENDOR_HOME_QUERY_BASELINE = 8
+#: blocking-attempt lookup, 1 aggregate summary and the single CompanyLogo
+#: read behind ``company_identity()`` (company-identity ticket 02). Recorded by
+#: vendor-home ticket 03 (2026-11-06); the non-growth assertion next to it is
+#: what detects a per-Sale read.
+VENDOR_HOME_QUERY_BASELINE = 9
 
 
 class TestTodaySummaryCard:

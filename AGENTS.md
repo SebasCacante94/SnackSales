@@ -115,8 +115,16 @@ explains how to build the system correctly.
   Django Admin module and `CompanyLogo` is deliberately not registered in
   Admin. **Ticket 01 shipped (2026-11-15):** the commercial name, its startup
   normalization, the `company_identity()` composition point and the visible
-  identity surfaces, with no database read; the logo page, singleton,
-  permission and audit rows remain pending. Specification:
+  identity surfaces. **Ticket 02 shipped (2026-11-16):** the `CompanyLogo`
+  fixed-UUID singleton and `CompanyLogoVersion` metadata, the
+  `company.manage_logo` catalog entry (32/28), the one-write-path
+  `set_company_logo` service with its storage/database failure contracts, the
+  public versioned display/small view and the protected master, the
+  retention-bounded cache, the `COMPANY_LOGO_UPDATED` audit rows, and the
+  sidebar/login logo-or-initial rendering. `company_identity()` now pays one
+  singleton read per render, so the dashboard full GET budget is 14. The
+  Empresa page, shape editing, removal, pruning/orphan cleanup, SVG inspection
+  and the "Empresa" audit filter remain pending. Specification:
   `docs/ui-specs/company-identity.md`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
@@ -323,7 +331,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
-| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), **the `company:identity` administration page**, the `company_identity()` composition point and context processor, the public/master logo views, and the logo image-processing/retention services (ADR 0019) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot |
+| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, and the logo image-processing/retention services (ADR 0019; tickets 01-02 shipped, the Empresa page, shape editing, removal, pruning and SVG still pending) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment / no-restock-on-cancellation (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the eight-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
@@ -454,8 +462,10 @@ executable checks in services, not as comments:
   with no settings, models or app-registry imports, so
   `config/settings/base.py` can call it before the app registry is ready;
   `apps/company/identity.py` composes the template-facing object and the
-  context processor exposes `company`. Ticket 01 composes the identity from
-  configuration only, with no database read.
+  context processor exposes `company`. Ticket 01 composed the identity from
+  configuration only; ticket 02 makes the same function read the logo
+  singleton once per render (one query per full page), never a second context
+  or composition point.
 - The logo is a definitive square crop plus server-generated display and small
   variants. The shape (`square`, `rounded`, `circle`) is applied by the
   server, not by CSS or client-side export. Without a logo the shape is
@@ -655,7 +665,8 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   row lock.
 - **Company logo persistence (ADR 0019).** `CompanyLogo` is a fixed-UUID
   singleton (`00000000-0000-0000-0000-000000000001`) with a
-  `CheckConstraint` that permits no other id, created by a data migration.
+  `CheckConstraint` that permits no other id, created by a data migration
+  (`company.0002`; ticket 02, 2026-11-16).
   `CompanyLogoVersion` stores `version`, a unique storage `token`, the real
   `master_name`/`display_name`/`small_name` returned by `storage.save()`, and
   `created_at`; it is retention metadata, not a UI history. The service
@@ -711,7 +722,9 @@ the `customers:toggle_status` endpoint, the product management screens
   plus the row-expansion fragment endpoints (entry, loss,
   configure, deactivate control, integrity verdict), the company identity page
   `company:identity` plus the public `company:logo`, protected
-  `company:logo_master` and POST `company:remove_logo` endpoints, and the
+  `company:logo_master` and POST `company:remove_logo` endpoints (ticket 02
+  ships `company:logo` and `company:logo_master`; the page and removal arrive
+  with tickets 03-04), and the
   `reports` dashboard). The business roles never reach Django Admin (ADR
 0014): the custom screens are their only CRUD surface, and the Admin
 registrations are retained solely as the technical-superuser console - do not
@@ -807,8 +820,11 @@ For the custom (non-Admin) views, keep them disciplined:
   and `Administrador` 24 -> 27). **`company.manage_logo` (ADR 0019, approved
   2026-11-15) is seeded by `accounts.0008`** through the same mechanism
   (taking the catalog 31 -> 32 and `Administrador` 27 -> 28); it is the only
-  permission for the company identity and is Administrator-only. The approved
-  catalog target is those 32 codenames; the company migration lands the 32nd.
+  permission for the company identity and is Administrator-only. The catalog
+  target is those 32 codenames; `accounts.0008` landed the 32nd (ticket 02,
+  2026-11-16) and the permission already gates the shipped logo services and
+  the protected master view; the Empresa page and removal endpoint arrive with
+  tickets 03-04.
   Manual inventory writes require
   them (Administrator-only); sale-derived stock movements require no
   inventory permission - they ride on the sale permissions - and
@@ -1256,9 +1272,11 @@ treat these as non-negotiable coverage, not aspirational:
     company identity (the badge shares the section read) pinned by the extended
     budget test, including the non-growth proof and the no-inventory-query
     proof for a viewer without the permission. Company identity ticket 01
-    composes the name from configuration only and adds no query, so the pinned
-    ceiling stays 13; the logo ticket adds the single `CompanyLogo` read and
-    raises it to 14.
+    composed the name from configuration only and added no query, keeping the
+    ceiling at 13. **Ticket 02 shipped (2026-11-16):** `company_identity()` now
+    reads the `CompanyLogo` singleton once per full page, the pinned full GET
+    ceiling is **14**, and the vendor-home baselines each gained that same one
+    read (9 with no cart, 10 with an active cart) without growing with rows.
 12. Sale hardening extension (ADR 0017, approved 2026-11): the Q5/Q8
     modification matrix and frozen-price-on-increase behavior; Q3
     new-line reconfirmation; Q2 modified-receipt indication (latest
@@ -1281,9 +1299,23 @@ treat these as non-negotiable coverage, not aspirational:
     boundary in `America/Bogota`. Lock/constraint/composite-FK seams run
     against real PostgreSQL.
 13. Company identity (ADR 0019, approved 2026-11-15; authority
-    `docs/ui-specs/company-identity.md`). Ticket 01 (2026-11-15) ships the name
-    contract and the visible surfaces listed below; the logo capability and
-    its storage, permission and audit seams remain pending. Required coverage:
+    `docs/ui-specs/company-identity.md`). Ticket 01 (2026-11-15) shipped the
+    name contract and the visible surfaces; ticket 02 (2026-11-16) shipped the
+    singleton, version metadata, one-write-path service, public/master views,
+    cache, permission and audit rows. The page/editor, shape editing, removal,
+    pruning/orphan cleanup, SVG inspection and the "Empresa" audit filter
+    remain pending. **Shipped ticket 02 coverage:** the fixed-UUID singleton,
+    `CheckConstraint` and seeded row; `CompanyLogoVersion` real names/token/
+    `created_at`; the permission seed (32/28) and its `CompanyLogo` anchor; the
+    service's permission and image contract (PNG/JPEG/WebP, 5 MB, square
+    512-1024, animation, transparency, metadata strip) and the three shape
+    masks; partial-write cleanup, database rollback leaving orphan files,
+    retry with a fresh token, suffixed real names, two consecutive versions;
+    the public versioned display/small responses with the fresh/394-day/
+    395-day/404 cache rules; the protected master (`private, no-store`); the
+    public-only superuser exemption; sidebar/login logo-or-initial markup; the
+    one-read `company_identity()` and the 14-query dashboard ceiling. Required
+    coverage across the whole capability:
     the name contract
     (default `Snacksales`, production `Snacho's`, normalization, invalid value
     raising `ImproperlyConfigured`, first-alphanumeric initial, one
@@ -1936,8 +1968,11 @@ floor, and nothing more.
   `company:identity` (`/empresa/`), a full in-shell page, not a modal; the
   sidebar entry is "Empresa" in ADMINISTRACIÓN, gated by
   `company.manage_logo`, and the logo keeps its Inicio link with no pencil
-  overlay. The page uses the existing card, button, form-validation and
-  message components. Cropper.js 2.3.1 is vendored locally under
+  overlay. Ticket 02 (2026-11-16) ships the sidebar/drawer 40 px logo with the
+  initial fallback and the 56 px login/reset block; the page and its Cropper
+  editor belong to ticket 03. The page uses the existing card, button,
+  form-validation and message components. Cropper.js 2.3.1 is vendored locally
+  under
   `static/vendor/cropperjs/2.3.1/` with its MIT license and SHA-256; it is
   loaded only on that page, never from a CDN, and no Node toolchain is
   introduced. Its exact contract: a fixed square `cropper-selection`; the

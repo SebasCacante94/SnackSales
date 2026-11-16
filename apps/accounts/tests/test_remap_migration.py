@@ -46,9 +46,10 @@ ACCOUNTS_0006 = ("accounts", "0006_remap_permission_catalog")
 #: contains no models for these apps (their migrations are not in that
 #: node's plan), so the test's historical setup requests their leaves
 #: explicitly - the app set ``0006`` declares as dependencies, plus
-#: ``inventory``: the seed helper walks the live ``CATALOG_MODEL_LABELS``
-#: prefix map to build content types, and that map now anchors the
-#: ``inventory.*`` codenames to ``inventory.StockLevel``.
+#: ``inventory`` and ``company``: the seed helper walks the live
+#: ``CATALOG_MODEL_LABELS`` prefix map to build content types, and that map now
+#: anchors the ``inventory.*`` codenames to ``inventory.StockLevel`` and
+#: ``company.manage_logo`` to ``company.CompanyLogo``.
 DEPENDENCY_APP_LEAVES = [
     ("customers", "0001_initial"),
     ("products", "0001_initial"),
@@ -56,6 +57,7 @@ DEPENDENCY_APP_LEAVES = [
     ("sales", "0001_initial"),
     ("audit", "0001_initial"),
     ("inventory", "0001_initial"),
+    ("company", "0001_initial"),
 ]
 
 migration_module = cast(
@@ -228,7 +230,7 @@ def _restore_leaf() -> None:
     walked back to the leaf, and can leave the ``Permission`` tables in any
     shape (an aborted prune guard, for example). Reaching the leaf runs the
     remap forward one more time (repairing the leftover row) and the live
-    catalog seed makes the final state exactly the 28-codename composition
+    catalog seed makes the final state exactly the current catalog composition
     the rest of the suite relies on.
     """
     _migrate(_migration_executor().loader.graph.leaf_nodes())
@@ -240,7 +242,7 @@ class TestRemapMigrationApply:
 
     @pytest.mark.django_db(transaction=True)
     def test_0006_should_remap_groups_grants_overrides_and_prune(self) -> None:
-        """A legacy catalog becomes the 28-codename catalog, capability-first."""
+        """A legacy catalog becomes the current catalog, capability-first."""
         target = [ACCOUNTS_BEFORE_0006]
         try:
             _migrate(target)

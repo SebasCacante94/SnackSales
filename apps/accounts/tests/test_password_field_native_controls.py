@@ -23,6 +23,11 @@ from apps.accounts.tests.factories import VendorFactory
 from tests.markup import page_head
 from tests.sessions import signed_in_as
 
+#: Every standalone authentication page rendered here reads the CompanyLogo
+#: singleton through ``company_identity()`` (ADR 0019), so the render needs the
+#: database.
+pytestmark = pytest.mark.django_db
+
 #: Every native adornment a browser is known to paint in the right-hand cell
 #: of a password input: Edge/IE's reveal eye and clear button, plus the
 #: Chromium/WebKit autofill, contacts, Caps Lock and decoration container.

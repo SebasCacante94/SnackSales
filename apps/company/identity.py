@@ -1,33 +1,49 @@
 """Company identity composition.
 
-The visible company identity is deployment configuration, not Sale data
-(ADR 0019). This module is the single composition point every template and
-view consumes: it exposes the normalized commercial name, the display initial
-and, in later tickets, the global logo. The startup-facing normalization lives
-in :mod:`apps.company.naming`, a leaf module ``config.settings.base`` can
-import before the app registry is ready.
+The visible company identity is deployment configuration plus one global logo,
+not Sale data (ADR 0019). This module is the single composition point every
+template and view consumes: it exposes the normalized commercial name, the
+display initial and the current logo's shape, version, public URLs and update
+timestamp. The startup-facing normalization lives in
+:mod:`apps.company.naming`, a leaf module ``config.settings.base`` can import
+before the app registry is ready.
 
-The progressive contract is intentional: ticket 01 returns name, initial, no
-logo, the circular shape, version zero and null URLs. The logo tickets extend
-:class:`CompanyIdentity` and :func:`company_identity` without introducing a
-second function, context variable or context processor.
+The contract is progressive but single: ticket 01 returned name, initial, no
+logo, the circular shape, version zero and null URLs without touching the
+database; the logo ticket extends this same :class:`CompanyIdentity` and
+:func:`company_identity` - there is no second function, context variable or
+context processor. A full page now pays exactly one database read for the
+singleton.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import cast
 
 from django.conf import settings
+from django.urls import reverse
 
+from apps.company.models import COMPANY_LOGO_ID, CompanyLogo
 from apps.company.naming import company_initial, normalize_company_name
+from apps.company.shapes import DEFAULT_LOGO_SHAPE, LogoShape
 
-#: The shape applied to the company logo. Without a logo it is always circular.
-LogoShape = Literal["square", "rounded", "circle"]
+__all__ = [
+    "DEFAULT_LOGO_SHAPE",
+    "CompanyIdentity",
+    "LogoShape",
+    "company_identity",
+]
 
-#: The shape the identity reports while no logo exists (ADR 0019).
-DEFAULT_LOGO_SHAPE: LogoShape = "circle"
+#: The CSS classes that give the initial fallback the current shape's
+#: footprint. The served logo already carries the shape in its alpha channel;
+#: this is only for the fallback initial and a failed image's replacement.
+_FALLBACK_SHAPE_CLASSES: dict[LogoShape, str] = {
+    "square": "rounded-none",
+    "rounded": "rounded-[22%]",
+    "circle": "rounded-full",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +53,7 @@ class CompanyIdentity:
     Attributes:
         name: The normalized commercial company name.
         initial: The display initial used by the logo fallback.
-        has_logo: Whether a logo image is currently configured.
+        has_logo: Whether a complete logo (all three variants) is configured.
         shape: The logo shape; circular while no logo exists.
         version: The logo version, starting at zero and never reset.
         logo_url: The public display logo URL, or ``None`` without a logo.
@@ -54,24 +70,54 @@ class CompanyIdentity:
     logo_small_url: str | None
     updated_at: datetime | None
 
+    @property
+    def fallback_shape_class(self) -> str:
+        """Return the CSS rounding of the initial fallback for this shape.
+
+        The fallback is screen-only and never printed; keeping the class here
+        means the sidebar and the public authentication block cannot disagree
+        about what "the shape" looks like when no image is available.
+        """
+        return _FALLBACK_SHAPE_CLASSES[self.shape]
+
 
 def company_identity() -> CompanyIdentity:
     """Return the company identity the current request renders.
 
     The name comes from deployment configuration and is re-normalized here so
-    an overridden or dynamically changed setting can never bypass the
-    startup contract. This ticket has no logo storage yet, so the identity
-    always reports the progressive zero state; the logo tickets extend this
-    same function.
+    an overridden or dynamically changed setting can never bypass the startup
+    contract. The logo is read from its singleton - the one query a full page
+    pays for the identity - and a missing row or an incomplete one degrades to
+    the documented no-logo state instead of rendering a broken brand. The URL
+    is versioned and resolved from the row, never reconstructed from a file
+    name.
     """
     name = normalize_company_name(settings.COMPANY_NAME)
+    logo = (
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
+        .only("shape", "version", "master", "display", "small", "updated_at")
+        .first()
+    )
+    version = logo.version if logo is not None else 0
+    has_logo = logo is not None and logo.has_logo
+    if logo is None or not has_logo:
+        return CompanyIdentity(
+            name=name,
+            initial=company_initial(name),
+            has_logo=False,
+            shape=DEFAULT_LOGO_SHAPE,
+            version=version,
+            logo_url=None,
+            logo_small_url=None,
+            updated_at=None,
+        )
     return CompanyIdentity(
         name=name,
         initial=company_initial(name),
-        has_logo=False,
-        shape=DEFAULT_LOGO_SHAPE,
-        version=0,
-        logo_url=None,
-        logo_small_url=None,
-        updated_at=None,
+        has_logo=True,
+        shape=cast(LogoShape, logo.shape),
+        version=version,
+        logo_url=reverse("company:logo", args=[version, "display"]),
+        logo_small_url=reverse("company:logo", args=[version, "small"]),
+        updated_at=logo.updated_at,
     )

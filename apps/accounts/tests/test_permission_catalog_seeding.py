@@ -1,10 +1,10 @@
 """Seeding suite for the permission catalog (tickets 12 + inventory 01).
 
 This suite is deliberately separate from the authorization suites: it
-proves the *data* the seed materializes - exactly the 31 catalog
+proves the *data* the seed materializes - exactly the 32 catalog
 codenames, the exact role-Group compositions, and the idempotent,
 bidirectional ``sync_permission_catalog`` mechanism that ``accounts``
-data migrations (``0003``, ``0006``, ``0007``) call - without touching
+data migrations (``0003``, ``0006``, ``0007`` and ``0008``) call - without touching
 direct grants or revoke overrides. Effective-permission resolution and
 the grant/revoke/restore write paths live in ``test_permissions.py``.
 
@@ -32,6 +32,7 @@ from apps.accounts.permissions import (
     sync_permission_catalog,
 )
 from apps.accounts.tests.factories import UserFactory
+from apps.company.models import CompanyLogo
 from apps.inventory.models import StockLevel
 
 EXPECTED_CATALOG = (
@@ -66,6 +67,7 @@ EXPECTED_CATALOG = (
     "inventory.view",
     "inventory.adjust",
     "inventory.configure",
+    "company.manage_logo",
 )
 
 #: The exact ``Administrador`` composition: every catalog codename except
@@ -110,14 +112,14 @@ def _seeded_catalog() -> None:
 
 @pytest.mark.django_db
 class TestPermissionCatalogDeclaration:
-    """The declared catalog is the closed, explicit set of 31 codenames."""
+    """The declared catalog is the closed, explicit set of 32 codenames."""
 
     def test_catalog_should_match_the_canonical_spec_set(self) -> None:
-        """The 31 codenames match the spec-mvp permission catalog exactly."""
+        """The 32 codenames match the spec-mvp permission catalog exactly."""
         assert [codename for codename, _name in PERMISSION_CATALOG] == list(
             EXPECTED_CATALOG
         )
-        assert len(CATALOG_CODENAMES) == 31
+        assert len(CATALOG_CODENAMES) == 32
 
     def test_catalog_codenames_should_be_unique(self) -> None:
         """No codename appears twice in the declared catalog."""
@@ -143,7 +145,7 @@ class TestSyncPermissionCatalog:
     def test_sync_should_create_every_catalog_permission(self) -> None:
         """One Permission row per catalog codename, with its Spanish name."""
         rows = Permission.objects.filter(codename__in=CATALOG_CODENAMES)
-        assert rows.count() == 31
+        assert rows.count() == 32
         for codename, name in PERMISSION_CATALOG:
             assert rows.get(codename=codename).name == name
 
@@ -155,6 +157,13 @@ class TestSyncPermissionCatalog:
         for row in rows:
             assert row.content_type == expected_type
 
+    def test_company_permission_should_be_anchored_to_the_logo(self) -> None:
+        """The identity codename resolves against ``company.CompanyLogo``."""
+        row = Permission.objects.get(codename="company.manage_logo")
+
+        assert row.content_type == ContentType.objects.get_for_model(CompanyLogo)
+        assert row.name == "Gestionar el logo de la empresa"
+
     def test_sync_should_create_both_role_groups(self) -> None:
         """Both role Groups exist after seeding."""
         names = set(Group.objects.values_list("name", flat=True))
@@ -162,14 +171,14 @@ class TestSyncPermissionCatalog:
         assert DEFAULT_GROUP_NAME in names
 
     def test_sync_should_grant_the_administrador_composition(self) -> None:
-        """Administrador holds exactly its declared 27 codenames."""
+        """Administrador holds exactly its declared 28 codenames."""
         granted = set(
             _group(ADMINISTRATOR_GROUP_NAME).permissions.values_list(
                 "codename", flat=True
             )
         )
         assert granted == EXPECTED_ADMINISTRADOR
-        assert len(granted) == 27
+        assert len(granted) == 28
 
     def test_sync_should_grant_the_base_set_to_usuario_general(self) -> None:
         """Usuario general holds exactly its declared 6 codenames."""
@@ -251,12 +260,12 @@ class TestInventorySeedMigration:
         _run_inventory_seed()
         assert Permission.objects.filter(codename__in=INVENTORY_CODENAMES).count() == 3
 
-    def test_seed_should_reach_the_31_catalog_and_the_group_compositions(
+    def test_seed_should_reach_the_32_catalog_and_the_group_compositions(
         self,
     ) -> None:
         """After the migration seed the catalog and Groups are exact."""
         _run_inventory_seed()
-        assert Permission.objects.filter(codename__in=CATALOG_CODENAMES).count() == 31
+        assert Permission.objects.filter(codename__in=CATALOG_CODENAMES).count() == 32
         assert (
             set(
                 _group(ADMINISTRATOR_GROUP_NAME).permissions.values_list(
@@ -320,3 +329,65 @@ def _run_inventory_seed() -> None:
     )
 
     module.seed_inventory_permissions(cast(object, None), cast(object, None))
+
+
+@pytest.mark.django_db
+class TestCompanyPermissionSeedMigration:
+    """The ``accounts.0008`` data migration: additive, idempotent, schema-free."""
+
+    def test_seed_should_materialize_the_company_codename(self) -> None:
+        Permission.objects.filter(codename="company.manage_logo").delete()
+        _run_company_seed()
+        assert Permission.objects.filter(codename="company.manage_logo").exists()
+
+    def test_seed_should_reach_the_32_catalog_and_28_administrador(self) -> None:
+        _run_company_seed()
+        assert Permission.objects.filter(codename__in=CATALOG_CODENAMES).count() == 32
+        assert (
+            set(
+                _group(ADMINISTRATOR_GROUP_NAME).permissions.values_list(
+                    "codename", flat=True
+                )
+            )
+            == EXPECTED_ADMINISTRADOR
+        )
+        assert len(EXPECTED_ADMINISTRADOR) == 28
+        assert (
+            set(
+                _group(DEFAULT_GROUP_NAME).permissions.values_list(
+                    "codename", flat=True
+                )
+            )
+            == EXPECTED_GENERAL_USER
+        )
+
+    def test_seed_should_be_idempotent(self) -> None:
+        def _snapshot() -> tuple[int, int, int]:
+            return (
+                Permission.objects.filter(codename__in=CATALOG_CODENAMES).count(),
+                _group(ADMINISTRATOR_GROUP_NAME).permissions.count(),
+                _group(DEFAULT_GROUP_NAME).permissions.count(),
+            )
+
+        _run_company_seed()
+        before = _snapshot()
+        _run_company_seed()
+        assert _snapshot() == before
+
+    def test_migration_should_run_no_schema_operation(self) -> None:
+        migration_module = importlib.import_module(
+            "apps.accounts.migrations.0008_seed_company_permission"
+        )
+
+        operations = migration_module.Migration.operations
+        assert operations
+        assert all(isinstance(operation, RunPython) for operation in operations)
+
+
+def _run_company_seed() -> None:
+    """Invoke the 0008 data migration with test-friendly arguments."""
+    module = importlib.import_module(
+        "apps.accounts.migrations.0008_seed_company_permission"
+    )
+
+    module.seed_company_permission(cast(object, None), cast(object, None))

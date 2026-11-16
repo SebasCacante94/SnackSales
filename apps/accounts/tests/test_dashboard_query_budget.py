@@ -19,7 +19,7 @@ Three figures are pinned, each for a different reason:
   and over an inflated scenario costs exactly the same number of queries, on
   the sections and on the whole page. That is what detects a per-record read
   (N+1), which a single-row measurement can never see.
-- The **whole GET** stays at most 13 queries, the figure this screen was
+- The **whole GET** stays at most 14 queries, the figure this screen was
   measured at on the reference scenario recorded in :data:`FULL_GET_BUDGET`.
 
 The reference scenario every measurement in this module uses - built by
@@ -75,11 +75,14 @@ METRICS_SECTION_BUDGET = 8
 #: statement, which supplies the section's three figures and hands its two alert
 #: counters to the shell, so the page pays one inventory read rather than two:
 #: 2 authentication + 1 role gate + 3 effective-permission + 6 aggregations +
-#: 1 inventory section = 13. Before the dashboard's own single-read optimization
-#: the same GET measured **19** (the permission read repeated three times and
-#: the role gate twice), which is why the figure is recorded next to its
-#: scenario instead of standing alone as a bare number.
-FULL_GET_BUDGET = 13
+#: 1 inventory section = 13. Company identity ticket 02 adds the single
+#: `CompanyLogo` read behind ``company_identity()``, taking the reference page to
+#: **14**; the identity read is not a section aggregation, so the section
+#: ceiling below is unchanged. Before the dashboard's own single-read
+#: optimization the same GET measured **19** (the permission read repeated three
+#: times and the role gate twice), which is why the figure is recorded next to
+#: its scenario instead of standing alone as a bare number.
+FULL_GET_BUDGET = 14
 
 #: The tables the section aggregations read. A captured statement counts as a
 #: section query when it names one of them: the session, the account read, the

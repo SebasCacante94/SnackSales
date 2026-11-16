@@ -29,7 +29,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | Área | Qué cubre |
 |------|-----------|
 | **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), alta por invitación con enlace de activación, permisos efectivos con revocaciones explícitas |
-| **Identidad de la empresa** | Nombre comercial configurable por despliegue y logo global opcional con recorte, formas, previsualización, fallback de inicial y presencia en navegación, login, restablecimiento y comprobantes (ADR 0019; ticket 01 implementado: nombre y superficies visibles; logo pendiente) |
+| **Identidad de la empresa** | Nombre comercial configurable por despliegue y logo global opcional con recorte, formas, previsualización, fallback de inicial y presencia en navegación, login, restablecimiento y comprobantes (ADR 0019; tickets 01-02 implementados: nombre, singleton, permiso, escritura, vistas pública/maestra, caché y auditoría; página Empresa, forma editable, eliminación, poda y SVG pendientes) |
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
 | **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
 | **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
@@ -62,8 +62,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 ### Autenticación y usuarios
 - Usuario personalizado (`AbstractUser`) con `email` como `USERNAME_FIELD` y UUIDv7 como PK.
 - `first_name` y `last_name` obligatorios (aparecen en los comprobantes).
-- Dos grupos semilla: `Administrador` (28 permisos en el objetivo aprobado, incluido `company.manage_logo` pendiente de implementación: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
-- Catálogo objetivo de 32 permisos declarativos en código (`apps/accounts/permission_catalog.py`), incluidos `inventory.*` y `company.manage_logo` (este último pendiente de implementación); los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
+- Dos grupos semilla: `Administrador` (28 permisos, incluido `company.manage_logo`: todo el catálogo salvo `sales.create` y los tres `sales.*_own`) y `Usuario general` (base: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view`).
+- Catálogo de 32 permisos declarativos en código (`apps/accounts/permission_catalog.py`), incluidos `inventory.*` y `company.manage_logo`; los `sales.*` se separan por alcance (`*_own` = ventas propias del vendedor, `*_all` = todas las ventas).
 - Permisos efectivos = (grupos ∪ concesiones directas) − revocaciones explícitas; una revocación siempre gana.
 - Gestión de usuarios en el shell (`accounts:users_list`): listado con estados derivados (Activo / Invitación pendiente / Inactivo), detalle, alta por invitación, edición, toggle de estado y pantalla de activación; `UserAdmin` queda como consola técnica, exclusiva del Superusuario técnico (ADR 0014).
 - Pantalla de gestión de permisos por usuario (`accounts:user_permissions`) con toggles de revocar/restaurar sobre los seis permisos base de Usuario general (sin `grant` ni Guardar global) y auditoría `PERMISSION_CHANGED`.
@@ -121,7 +121,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Los comprobantes muestran la identidad vigente, no una copia congelada por venta (ADR 0019; los datos de Cliente/Vendedor/Producto siguen congelados por ADR 0010).
 - Cropper.js 2.3.1 se sirve localmente, solo en la página de identidad, sin CDN ni Node. La exportación se hace con `cropper-selection.$toCanvas`; el teclado mueve y amplía la imagen, no la selección.
 - Las versiones se conservan durante 395 días; la vista pública calcula un `max-age` que nunca supera la retención restante. Quitar el logo no borra versiones antes de tiempo.
-- Los cambios reales del logo y la forma se auditan como `COMPANY_LOGO_UPDATED`; el nombre no se audita. Ticket 01 implementado (2026-11-15): normalización de `COMPANY_NAME`, `company_identity()` sin lectura de base, barra lateral/drawer con inicial circular, login y cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante. El logo y la página Empresa quedan pendientes. La especificación aprobada está en `docs/ui-specs/company-identity.md`.
+- Los cambios reales del logo y la forma se auditan como `COMPANY_LOGO_UPDATED`; el nombre no se audita. Tickets 01-02 implementados (2026-11-15/16): normalización de `COMPANY_NAME`, `company_identity()` con una lectura del singleton, barra lateral/drawer y login con logo o inicial, cuatro pantallas de restablecimiento, correo, títulos del shell, comprobante con el nombre, singleton `CompanyLogo`/`CompanyLogoVersion`, permiso `company.manage_logo` (32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención y acción de auditoría 31. La página Empresa, la edición de forma, la eliminación, la poda y el SVG quedan pendientes. La especificación aprobada está en `docs/ui-specs/company-identity.md`.
 
 ---
 
@@ -292,7 +292,7 @@ SnackSales/
 | App | Owns | Reglas clave |
 |-----|------|--------------|
 | `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace (Inicio del Vendedor) | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
-| `company` | `CompanyLogo`, `CompanyLogoVersion`, página Empresa, composición `company_identity()`, vistas pública/maestra y servicios de retención | Identidad global, nombre por despliegue, singleton de logo, una sola vía de escritura, forma y recodificación en servidor, caché acotada por retención (ADR 0019). Ticket 01 implementado: normalización del nombre, composición sin consulta y superficies visibles; logo pendiente |
+| `company` | `CompanyLogo`, `CompanyLogoVersion`, composición `company_identity()`, vistas pública/maestra y servicios de identidad | Identidad global, nombre por despliegue, singleton de logo, una sola vía de escritura, forma y recodificación en servidor, caché acotada por retención (ADR 0019). Tickets 01-02 implementados: nombre, singleton, permiso, escritura, vistas pública/maestra, caché y auditoría; página Empresa, forma editable, eliminación, poda y SVG pendientes |
 | `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
@@ -529,7 +529,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ### Componentes
 
-1. **Catálogo de Permisos** (32 codenames en el objetivo aprobado; `company.manage_logo` pendiente de implementación, `apps/accounts/permission_catalog.py:PERMISSION_CATALOG`):
+1. **Catálogo de Permisos** (32 codenames; `company.manage_logo` implementado en el ticket 02, `apps/accounts/permission_catalog.py:PERMISSION_CATALOG`):
    ```
    sales.create, sales.view_own, sales.update_own, sales.cancel_own
    sales.view_all, sales.update_all, sales.cancel_all, sales.export
@@ -544,7 +544,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
    ```
 
 2. **Grupos (Roles)**:
-   - `Administrador`: 28 permisos en el objetivo aprobado, incluido `company.manage_logo` pendiente de implementación — todo el catálogo salvo `sales.create` y los tres `sales.*_own`.
+   - `Administrador`: 28 permisos, incluido `company.manage_logo` — todo el catálogo salvo `sales.create` y los tres `sales.*_own`.
    - `Usuario general`: `sales.create`, `sales.view_own`, `sales.update_own`, `sales.cancel_own`, `customers.view`, `products.view` (deliberadamente sin `sales.export`).
 
 3. **Direct Grants**: `user.user_permissions.add(permission)` — concesión individual.
@@ -591,7 +591,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada, implementada y aceptada el 2026-11-06 (tickets 01-04 en `.scratch/vendor-home/issues/`).
 
-**Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Ticket 01 implementado: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante, sin lectura de base. El logo y la página Empresa se administrarán desde `/empresa/` con `company.manage_logo` y quedan pendientes.
+**Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Tickets 01-02 implementados: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante; singleton `CompanyLogo` y sus versiones, permiso `company.manage_logo` (catálogo 32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención y auditoría `COMPANY_LOGO_UPDATED`. La página Empresa (`/empresa/`), la edición de forma, la eliminación, la poda y el SVG quedan pendientes.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).

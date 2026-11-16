@@ -990,9 +990,10 @@ Ceilings to pin in tests when the screens are implemented:
   inventory section already computed, so that page pays no badge query.
 - **Dashboard**: the inventory section adds one grouped query; the section
   ceiling is 8 and the full GET was measured at **13** after ticket 10 because
-  the badge shares that read (target documented in
-  `docs/ui-specs/dashboard-admin.md`; measured at implementation, never lowered
-  silently).
+  the badge shares that read. Company identity ticket 02 adds the single
+  `CompanyLogo` read, so the current full GET ceiling is **14** (target
+  documented in `docs/ui-specs/dashboard-admin.md`; measured at implementation,
+  never lowered silently).
 
 Reads that exist to serve the inventory screens live in `apps/inventory`; the
 Dashboard section is the one exception, implemented in
@@ -1120,8 +1121,10 @@ the remaining tickets.
 5. **Dashboard section.** **Shipped with ticket 10.**
    `apps.reports.services.inventory_section` is gated by `inventory.view`
    inside `dashboard_sections(user, period)` and resolves the three figures in
-   one grouped statement; the section ceiling is 8 and the full GET stays at
+   one grouped statement; the section ceiling is 8 and the full GET stayed at
    the measured 13 because the badge consumes the section's alert counters.
+   Company identity ticket 02 adds the single `CompanyLogo` read, so the
+   current full GET ceiling is 14 (see `docs/ui-specs/dashboard-admin.md`).
 6. **Badge read.** **Shipped with ticket 09.** An `inventory` read returning the
    alert count, consumed by a template tag in `apps/inventory/templatetags/`
    (the first template tag in the project that reads the database; `money` and

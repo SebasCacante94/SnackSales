@@ -31,6 +31,8 @@ from apps.accounts.tests.factories import (
 )
 from apps.company.context_processors import company_identity_context
 from apps.company.identity import CompanyIdentity, company_identity
+from apps.company.services import set_company_logo
+from apps.company.tests.images import logo_upload
 from apps.sales.cart_recovery import SALE_CART_RECOVERY_STORAGE_PREFIX
 from apps.sales.tests.sale_setup import registered_sale_for
 from config.admin import SnackSalesAdminConfig
@@ -71,10 +73,10 @@ class TestCompanyIdentityContext:
         assert isinstance(context["company"], CompanyIdentity)
         assert context["company"].name == company_identity().name
 
-    def test_when_composed_should_not_read_the_database(
+    def test_when_composed_should_read_the_singleton_once(
         self, django_assert_num_queries: Any
     ) -> None:
-        with django_assert_num_queries(0):
+        with django_assert_num_queries(1):
             company_identity_context(HttpRequest())
 
 
@@ -238,6 +240,66 @@ class TestShellIdentity:
         assert f'title="{ESCAPED_COMPANY_NAME}"' in sidebar
         assert 'id="sidebar-brand-short"' not in sidebar
         assert re.search(r"rounded-full[^>]*>\s*S\s*</span>", sidebar, re.DOTALL)
+
+
+class TestLogoSurfaces:
+    """A stored logo replaces the initial on the shell and the login block."""
+
+    def test_when_logo_exists_should_render_it_in_the_sidebar(
+        self, media_root: Path
+    ) -> None:
+        del media_root
+        admin = cast(User, AdministratorFactory())
+        logo = set_company_logo(actor=admin, image=logo_upload(size=1024))
+        vendor = cast(User, VendorFactory())
+
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = signed_in_as(vendor).get(reverse("accounts:dashboard"))
+
+        sidebar = sidebar_markup(response.content.decode())
+        assert response.status_code == 200
+        assert f'src="/empresa/logo/{logo.version}/small/"' in sidebar
+        assert 'alt=""' in sidebar
+        assert "onerror=" in sidebar
+        assert ESCAPED_COMPANY_NAME in sidebar
+
+    def test_when_logo_exists_should_render_it_on_the_login_page(
+        self, media_root: Path
+    ) -> None:
+        del media_root
+        admin = cast(User, AdministratorFactory())
+        logo = set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = Client().get(reverse("accounts:login"))
+
+        html = response.content.decode()
+        assert response.status_code == 200
+        assert f'src="/empresa/logo/{logo.version}/small/"' in html
+        assert 'class="mx-auto mb-2 h-14 w-14 object-cover"' in html
+        assert ESCAPED_COMPANY_NAME in html
+
+    def test_when_no_logo_should_keep_the_initial_circle_in_the_sidebar(
+        self,
+    ) -> None:
+        vendor = cast(User, VendorFactory())
+
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = signed_in_as(vendor).get(reverse("accounts:dashboard"))
+
+        sidebar = sidebar_markup(response.content.decode())
+        assert "/empresa/logo/" not in sidebar
+        assert "rounded-full" in sidebar
+        assert re.search(r"rounded-full[^>]*>\s*S\s*</span>", sidebar, re.DOTALL)
+
+    def test_when_no_logo_should_show_only_the_name_on_login(self) -> None:
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = Client().get(reverse("accounts:login"))
+
+        html = response.content.decode()
+        block = html.split("data-company-identity", 1)[1].split("</div>", 1)[0]
+        assert "<img" not in block
+        assert ESCAPED_COMPANY_NAME in block
 
 
 class TestReceiptIdentity:

@@ -85,6 +85,12 @@ AUTH_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
     }
 )
 
+#: The one public brand asset the boundary must also let through: the
+#: versioned display/small logo the anonymous login page renders. Pinned
+#: separately from the authentication endpoints so adding a business route to
+#: either group still fails the equality test.
+PUBLIC_BRAND_EXEMPT_URL_NAMES: frozenset[str] = frozenset({"company:logo"})
+
 
 def _superuser_client() -> HttpClient:
     """Return an HTTP client signed in as the technical superuser."""
@@ -252,7 +258,7 @@ class TestProcessViewSeam:
         """
         middleware = self._middleware()
         superuser = AdminFactory()
-        for name in SUPERUSER_EXEMPT_URL_NAMES:
+        for name in AUTH_EXEMPT_URL_NAMES:
             kwargs = (
                 PASSWORD_RESET_CONFIRM_KWARGS
                 if name == "accounts:password_reset_confirm"
@@ -261,6 +267,25 @@ class TestProcessViewSeam:
             request = self._request("GET", reverse(name, kwargs=kwargs), superuser)
 
             assert middleware.process_view(request, self._sentinel_view, [], {}) is None
+
+    def test_process_view_when_public_brand_should_delegate(self) -> None:
+        """The public logo is exempt; its protected master sibling is not."""
+        middleware = self._middleware()
+        superuser = AdminFactory()
+        public_url = reverse("company:logo", args=[1, "display"])
+        master_url = reverse("company:logo_master")
+
+        public_request = self._request("GET", public_url, superuser)
+        master_request = self._request("GET", master_url, superuser)
+
+        assert (
+            middleware.process_view(public_request, self._sentinel_view, [], {}) is None
+        )
+        master_response = middleware.process_view(
+            master_request, self._sentinel_view, [], {}
+        )
+        assert master_response is not None
+        assert master_response.status_code == 302
 
     def test_process_view_when_business_actor_should_delegate(self) -> None:
         middleware = self._middleware()
@@ -290,7 +315,7 @@ class TestExemptionCoverage:
 
     Two independent checks pin the same invariant. The set test drives the
     boundary predicate over the real resolver and compares its verdict against
-    the pinned ``AUTH_EXEMPT_URL_NAMES`` (plus the Admin namespace), so an
+    the pinned auth and public-brand names (plus the Admin namespace), so an
     exemption that the predicate grants but the contract does not declare -
     or the reverse - fails. The equality test pins the production constant
     itself to the same literal, so a business route smuggled into it cannot
@@ -300,7 +325,7 @@ class TestExemptionCoverage:
     def _routes(self) -> list[tuple[str, str, str]]:
         return list(_iter_routes("", "", get_resolver().url_patterns))
 
-    def test_exempt_set_should_equal_admin_plus_pinned_auth_names(self) -> None:
+    def test_exempt_set_should_equal_admin_plus_pinned_public_names(self) -> None:
         routes = self._routes()
         exempt = {
             view_name
@@ -314,37 +339,47 @@ class TestExemptionCoverage:
             for namespace, view_name, _ in routes
             if namespace == ADMIN_NAMESPACE
         }
-        expected = admin_names | set(AUTH_EXEMPT_URL_NAMES)
+        expected = (
+            admin_names
+            | set(AUTH_EXEMPT_URL_NAMES)
+            | set(PUBLIC_BRAND_EXEMPT_URL_NAMES)
+        )
 
         extra = exempt - expected
         missing = expected - exempt
         assert not extra, f"routes exempt but not declared: {sorted(extra)}"
         assert not missing, f"declared exemptions not in resolver: {sorted(missing)}"
 
-    def test_declared_exemptions_should_be_exactly_the_auth_endpoints(self) -> None:
-        """The production set equals the six pinned names, both directions.
+    def test_declared_exemptions_should_be_exactly_the_public_names(self) -> None:
+        """The production set equals the pinned auth and brand names.
 
         This is the exemption's explicit signature: any addition (a business
         route such as ``accounts:my_profile`` smuggled into the constant)
         surfaces as an extra, any removal as a missing. It is what makes the
         resolver test above more than a restatement of the predicate.
         """
-        assert SUPERUSER_EXEMPT_URL_NAMES == AUTH_EXEMPT_URL_NAMES
+        expected = AUTH_EXEMPT_URL_NAMES | PUBLIC_BRAND_EXEMPT_URL_NAMES
+        assert expected == SUPERUSER_EXEMPT_URL_NAMES
 
     def test_declared_exemptions_should_all_exist(self) -> None:
         """A stale exemption for a removed route is a silent dead grant."""
         names = {view_name for _, view_name, _ in self._routes()}
         assert set(SUPERUSER_EXEMPT_URL_NAMES) <= names
 
-    def test_declared_exemptions_should_be_accounts_routes(self) -> None:
-        """The only non-admin exemptions are the ``accounts`` auth endpoints.
+    def test_declared_exemptions_should_be_auth_or_public_brand_routes(
+        self,
+    ) -> None:
+        """The only non-admin exemptions are the auth endpoints and the brand.
 
         Guards ``VERIFY: none exempt that should not be``: a business route
         smuggled into ``SUPERUSER_EXEMPT_URL_NAMES`` would resolve (so the
-        equality check cannot flag it) but would not be an ``accounts`` route.
+        equality check cannot flag it) but would be neither an ``accounts``
+        authentication route nor the declared public logo asset.
         """
         for name in SUPERUSER_EXEMPT_URL_NAMES:
-            assert name.startswith("accounts:"), name
+            assert (
+                name.startswith("accounts:") or name in PUBLIC_BRAND_EXEMPT_URL_NAMES
+            ), name
 
     def test_namespace_resolution_should_cover_admin(self) -> None:
         routes = self._routes()

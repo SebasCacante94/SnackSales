@@ -38,19 +38,35 @@
   {# The brand is the consistent way home for both business roles. It carries #}
   {# no ``data-nav-name`` on purpose: the sidebar highlight matches exactly one #}
   {# entry, and Inicio/Dashboard already own that name (vendor-home ticket 02). #}
-  {# The identity comes from company_identity() (ADR 0019): without a logo the #}
-  {# 40 px circle shows the initial and the name is truncated with a tooltip.  #}
-  {# The collapsed width hides ``data-sidebar-label`` in the shell CSS, so only #}
-  {# the circle remains; the name is never painted as an empty brand.          #}
+  {# The identity comes from company_identity() (ADR 0019): when a logo exists #}
+  {# the 40 px server-shaped image is shown; without one the circle carries    #}
+  {# the initial and the name is truncated with a tooltip. The fallback stays  #}
+  {# in the DOM behind the image so a failed load reveals it without moving   #}
+  {# the layout; the collapsed width still leaves only the mark visible.      #}
   <a href="{% url 'accounts:dashboard' %}"
      aria-label="Ir al inicio"
      title="Ir al inicio"
      @click="mobileDrawerOpen = false"
      class="flex items-center gap-3 h-16 px-4 border-b border-gray-200 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600"
      data-sidebar-center>
-    <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm font-bold text-white"
+    <span class="relative flex h-10 w-10 shrink-0 items-center justify-center"
           aria-hidden="true">
-      {{ company.initial }}
+      {% if company.has_logo %}
+        <img src="{{ company.logo_small_url }}"
+             alt=""
+             width="40"
+             height="40"
+             class="h-10 w-10 object-cover"
+             onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-flex';">
+        <span class="hidden h-10 w-10 items-center justify-center bg-blue-600 text-sm font-bold text-white {{ company.fallback_shape_class }}"
+              style="display: none;">
+          {{ company.initial }}
+        </span>
+      {% else %}
+        <span class="flex h-10 w-10 items-center justify-center bg-blue-600 text-sm font-bold text-white {{ company.fallback_shape_class }}">
+          {{ company.initial }}
+        </span>
+      {% endif %}
     </span>
     <span class="min-w-0 truncate text-lg font-bold text-gray-900"
           data-sidebar-label

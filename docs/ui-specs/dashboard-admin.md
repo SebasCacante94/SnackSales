@@ -253,15 +253,16 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
 - **Query budget, measured** (dashboard-extension ticket 07;
   `apps/accounts/tests/test_dashboard_query_budget.py`): the metrics sections
   cost at most **8 queries** and do not grow with row volume; the **full GET**
-  costs at most **13 queries**, pinned as the ceiling on the reference
+  costs at most **14 queries**, pinned as the ceiling on the reference
   scenario. The reference scenario is an active non-superuser
   `Administrador` holding the full group baseline, `GET /panel/?periodo=7dias`
   (the most expensive period, because it draws the trend), over a database
   that already holds Sales, Clients and Products (12 Sales across the window,
   4 Clients, 4 Products, 3 vendors): 2 authentication reads (session +
   account), 1 role gate, 3 effective-permission reads, the six sales/catalog
-  aggregations, and the inventory section's one grouped query. The first
-  measurement was **19** queries; the gap was closed
+  aggregations, the inventory section's one grouped query, and the single
+  `CompanyLogo` read behind `company_identity()` (company-identity ticket 02).
+  The first measurement was **19** queries; the gap was closed
   by having the view read the role decision and the effective permissions
   **once** and hand both to the sidebar, the module grid and the section
   composition point - the budget was met by removing redundancy, never by
@@ -274,10 +275,12 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
   reference page spends 7 (six aggregations plus the shared inventory query).
   **Dated note 2026-11-15 (ADR 0019, company identity):** ticket 01's
   `company_identity()` context processor is configuration-only and adds **no**
-  query to the full load, so the ceiling stays **13**. The logo ticket adds the
-  single `CompanyLogo` read; when it lands, the full GET ceiling becomes **14**
-  and the test budget must be raised accordingly. The section ceiling stays
-  **8** because the company read is not a dashboard section aggregation.
+  query to the full load, so the ceiling stayed **13**. **Ticket 02 landed
+  (2026-11-16):** the same composition point reads the `CompanyLogo` singleton
+  once per render, so the measured **full GET ceiling is now 14** (13 + the one
+  identity read) and `test_dashboard_query_budget.py` pins it. The section
+  ceiling stays **8** because the company read is not a dashboard section
+  aggregation.
   `SECTION_TABLES` includes `inventory_stocklevel`, and the suite pins both
   the one-inventory-statement cost for a holder and the absence of any
   inventory statement for a viewer without `inventory.view`.

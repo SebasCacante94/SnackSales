@@ -27,7 +27,7 @@ Conjunto de permisos asignado a un User. Representa el rol del usuario. Los dos 
 _Avoid_: role, rol
 
 **Permission**:
-Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta de 32 codenames en el objetivo aprobado (los 28 originales más `inventory.view`, `inventory.adjust`, `inventory.configure` de ADR 0016 y `company.manage_logo` de ADR 0019, este último pendiente de implementación) y se siembra en la base por las migraciones `accounts.0003`, `accounts.0006`, `accounts.0007` y `accounts.0008` (idempotentes, bidireccionales), sin ningún sistema de permisos paralelo.
+Acción concreta que puede activarse o desactivarse por usuario, representada como un codename (ej: `sales.create`). El catálogo se define en código (`apps/accounts/permission_catalog.py` y `apps/accounts/permissions.py`), consta de 32 codenames (los 28 originales más `inventory.view`, `inventory.adjust`, `inventory.configure` de ADR 0016 y `company.manage_logo` de ADR 0019, este último implementado en el ticket 02) y se siembra en la base por las migraciones `accounts.0003`, `accounts.0006`, `accounts.0007` y `accounts.0008` (idempotentes, bidireccionales), sin ningún sistema de permisos paralelo.
 _Avoid_: permiso, derecho
 
 **PermissionOverride**:
@@ -83,7 +83,7 @@ _Avoid_: precio de lista, entrada de precio
 ### Company Identity
 
 **Company identity**:
-Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. El nombre comercial está implementado (ticket 01, 2026-11-15); el logo global queda pendiente.
+Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. El nombre comercial (ticket 01, 2026-11-15) y el logo global (ticket 02, 2026-11-16) están implementados; la página Empresa, la forma editable, la eliminación y la poda quedan pendientes.
 _Avoid_: marca, branding, identidad de usuario
 
 **Company name**:
@@ -91,7 +91,7 @@ Nombre comercial visible de la empresa. Por defecto `Snacksales`; el negocio act
 _Avoid_: nombre del sistema, nombre del proyecto, SnackSales (como identidad comercial)
 
 **Company logo**:
-Imagen opcional de la empresa, recortada a un cuadrado definitivo y almacenada en tres resoluciones. La forma se aplica en el servidor. Si no existe, las pantallas muestran la inicial y los documentos solo el nombre.
+Imagen opcional de la empresa, recortada a un cuadrado definitivo y almacenada en tres resoluciones (maestro 1024 sin forma, display 512 y small 128 con la forma aplicada por el servidor), bajo un singleton de UUID fijo con versiones retenidas. La vista pública es versionada y su caché nunca supera la retención; la maestra exige `company.manage_logo`. Si no existe, las pantallas muestran la inicial y los documentos solo el nombre.
 _Avoid_: imagen de marca, avatar, favicon
 
 **Logo shape**:

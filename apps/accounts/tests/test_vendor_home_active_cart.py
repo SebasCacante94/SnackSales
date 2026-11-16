@@ -39,11 +39,12 @@ pytestmark = [pytest.mark.django_db, pytest.mark.integration]
 
 CARD_MARKER = "data-home-active-cart"
 
-#: The whole Vendor Home GET measured with an active cart: the eight queries of
+#: The whole Vendor Home GET measured with an active cart: the nine queries of
 #: the no-cart baseline plus the one Client read the preview resolves. The card
 #: deliberately resolves no prices, so this number is also the growth proof
-#: recorded next to it.
-VENDOR_HOME_CART_QUERY_BASELINE = 9
+#: recorded next to it. Company identity ticket 02 adds the single CompanyLogo
+#: read to both baselines.
+VENDOR_HOME_CART_QUERY_BASELINE = 10
 
 
 def _card(body: str) -> str:

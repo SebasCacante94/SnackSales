@@ -1,6 +1,9 @@
 # Company Identity (nombre y logo de la empresa)
 
-**Estado:** aprobada 2026-11-15. Ticket 01 implementado (nombre comercial y superficies visibles, sin logo); logo, página Empresa, permisos y auditoría pendientes.
+**Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
+visibles) y 02 (singleton, permiso, servicio de escritura, vistas pública y
+maestra, caché y auditoría) implementados. Página Empresa, edición de forma,
+eliminación, retención/poda, SVG y filtro de auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -89,17 +92,25 @@ exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
 
 El context processor expone `company`. Ninguna plantilla lee `COMPANY_NAME`
 directamente. El estado final paga una consulta por página completa (el
-singleton del logo); el ticket 01 no realiza ninguna.
+singleton del logo); el ticket 01 no realizaba ninguna y el ticket 02 añade esa
+única lectura.
 
 **Implementado en el ticket 01 (2026-11-15), sin lectura de base:**
 `company_identity()` devuelve `name`, `initial`, `has_logo=False`,
 `shape="circle"`, `version=0`, `logo_url=None`, `logo_small_url=None` y
-`updated_at=None`. El ticket del logo amplía este mismo objeto y añade la única
-consulta por página completa; hasta entonces el presupuesto del dashboard sigue
-en 13. La normalización vive en `apps/company/naming.py` (módulo hoja sin
-settings, modelos ni registro de apps) y `config/settings/base.py` la aplica al
-arrancar; la composición vive en `apps/company/identity.py` y el context
-processor en `apps/company/context_processors.py`.
+`updated_at=None`. La normalización vive en `apps/company/naming.py` (módulo
+hoja sin settings, modelos ni registro de apps) y `config/settings/base.py` la
+aplica al arrancar; la composición vive en `apps/company/identity.py` y el
+context processor en `apps/company/context_processors.py`.
+
+**Implementado en el ticket 02 (2026-11-16):** el mismo `company_identity()`
+lee el singleton `CompanyLogo` con una sola consulta por render y amplía el
+objeto con `shape`, `version`, `logo_url`, `logo_small_url` y `updated_at`.
+Sigue habiendo una sola función, un solo context processor y un solo objeto
+`CompanyIdentity`; no se creó un segundo punto de composición. Sin logo (o con
+la fila incompleta) reporta el estado cero documentado. La propiedad
+`fallback_shape_class` da a la inicial de pantalla la forma vigente. El
+presupuesto del dashboard pasa a 14 por esa lectura.
 
 ---
 
@@ -153,6 +164,10 @@ processor en `apps/company/context_processors.py`.
 - Las migraciones no importan modelos vivos; usan el estado histórico y el UUID
   literal.
 
+**Implementado en el ticket 02 (2026-11-16):** `company.0001`, `company.0002`,
+`accounts.0008` y `audit.0007` (las 31 acciones) están aplicadas. El singleton
+existe desde la migración; el servicio nunca lo crea ni lo borra.
+
 ---
 
 ## 5. Archivos, versiones y consistencia
@@ -194,6 +209,15 @@ La transacción de PostgreSQL no hace atómicas las operaciones del
 almacenamiento. La consistencia se apoya en el bloqueo de fila, el token único
 por intento, los nombres reales en la tabla de versión y la limpieza de
 intentos fallidos. No se presenta como una operación atómica única.
+
+**Implementado en el ticket 02 (2026-11-16):** `set_company_logo` procesa la
+imagen rasterizada en memoria, bloquea el singleton, escribe las tres variantes
+bajo un token UUID, guarda los nombres reales devueltos, crea la fila de
+versión, actualiza el singleton y audita dentro de la transacción. Si falla una
+escritura, borra las variantes ya escritas y deja intacto el logo anterior; si
+falla la base después de escribir, los archivos quedan huérfanos bajo un token
+no referenciado y un reintento usa un token nuevo. La poda pertenece al ticket
+06.
 
 ### 5.3 Fallos y recuperación
 
@@ -288,6 +312,15 @@ Comando de gestión `cleanup_company_logo_orphans`:
 - No hay `DatabaseCache` ni tarea periódica.
 - La captura de una versión por primera vez con un año de vida útil es el caso
   normal; una versión cercana al vencimiento anuncia solo el tiempo restante.
+
+**Implementado en el ticket 02 (2026-11-16):** `company:logo` sirve
+`/empresa/logo/<version>/display/` y `/small/` sin sesión desde el nombre real
+de la fila de versión; `company:logo_master` exige `company.manage_logo` y
+responde `private, no-store`. La aritmética vive en
+`apps/company/retention.py`: una versión fresca anuncia `max-age=31536000`,
+una de 394 días solo lo que resta menos 60 s, y una vencida o un 404 usan
+`no-store`. La ruta pública está exenta del bloqueo al superusuario; la maestra
+no.
 
 ---
 
@@ -497,6 +530,12 @@ la versión 2.3.1:
 - `alt=""`; el enlace conserva `aria-label="Ir al inicio"`.
 - Si la imagen falla, se revela la inicial sin mover el layout.
 
+**Implementado en el ticket 02 (2026-11-16):** la sidebar/drawer muestra la
+variante small de 40 px cuando hay logo y conserva la inicial como fallback en
+el DOM (revelada si la imagen falla); el drawer y la sidebar contraída siguen
+mostrando solo la marca. El bloque de login/restablecimiento muestra la small
+de 56 px y el nombre, o solo el nombre sin logo.
+
 ### 9.2 Login y restablecimiento
 
 - Bloque de identidad sobre el formulario: logo de 56 px si existe y nombre;
@@ -559,6 +598,15 @@ la versión 2.3.1:
 - Filtro Módulo «Empresa». Resolver «Identidad de la empresa» con enlace solo
   para quien tiene el permiso.
 - Inventario no se toca: sus filas se auditan contra `products.product`.
+
+**Implementado en el ticket 02 (2026-11-16):** `company.manage_logo` está
+materializado por `accounts.0008` (catálogo 32, Administrador 28, Usuario
+general 6) y anclado a `company.CompanyLogo`; la pantalla de permisos de
+Usuario general no cambia. `COMPANY_LOGO_UPDATED` es la acción 31 del enum. Una
+operación real escribe una fila por campo (`logo` con `vN`/`""`, `shape` con
+sus etiquetas) bajo `company.companylogo` y el UUID fijo, sin bytes, rutas ni
+nombres de archivo. El filtro Módulo «Empresa» de la pantalla de Auditoría y su
+resolver pertenecen al ticket 08.
 
 ---
 
@@ -674,6 +722,16 @@ y de las páginas independientes.
 - 6 páginas independientes, correo, sidebar y comprobante con el nombre.
 - Referencias técnicas intactas.
 - Exportaciones CSV/XLSX con encabezado en la fila 1.
+
+**Implementado en el ticket 02 (2026-11-16):** la suite de `apps/company`
+cubre el singleton y su `CheckConstraint`, las versiones reales, el servicio de
+escritura y sus fallos de almacenamiento/base, la limpieza de intentos
+parciales, el reintento con token nuevo, los nombres reales de un backend con
+sufijo, la validación y recodificación PNG, las tres máscaras, los dos tramos
+de la caché, los 404 `no-store`, la vista maestra protegida, la exención del
+superusuario solo para la ruta pública, las superficies de sidebar/login y el
+presupuesto 14 del dashboard. Las pruebas de Cropper, SVG, poda, eliminación y
+filtro de auditoría corresponden a los tickets 03-08.
 
 ---
 
@@ -868,7 +926,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
 | `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación pendiente. |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
-| `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: identidad añade una lectura; el GET completo pasa a 14 al implementarse. |
+| `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |
 
 ---
