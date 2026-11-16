@@ -23,6 +23,14 @@ LOGO_TRANSPARENT_MESSAGE = "El logo no puede ser totalmente transparente."
 LOGO_TOO_MANY_PIXELS_MESSAGE = "La imagen del logo es demasiado grande."
 LOGO_INVALID_SHAPE_MESSAGE = "La forma del logo no es válida."
 LOGO_STORAGE_MESSAGE = "No se pudo guardar el logo. Inténtalo de nuevo."
+LOGO_NOT_SET_MESSAGE = "Sube un logo antes de elegir una forma."
+LOGO_VERSION_CONFLICT_MESSAGE = (
+    "El logo cambió en otra sesión. Recarga la identidad vigente antes de "
+    "volver a intentarlo."
+)
+LOGO_MASTER_UNAVAILABLE_MESSAGE = (
+    "No se pudo leer el logo actual. Vuelve a subir una imagen."
+)
 
 
 class CompanyLogoPermissionDeniedError(SnackSalesError):
@@ -67,3 +75,45 @@ class CompanyLogoStorageError(SnackSalesError):
     def __init__(self) -> None:
         """Initialize with the canonical storage message."""
         super().__init__(LOGO_STORAGE_MESSAGE)
+
+
+class CompanyLogoNotSetError(SnackSalesError):
+    """Raised when a shape change is requested without a stored logo.
+
+    The shape is applied to generated display/small variants, so there is no
+    master to regenerate while the identity has no logo. The page disables the
+    selector in that state; the service still rejects a direct call instead of
+    pretending the shape changed.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the canonical no-logo message."""
+        super().__init__(LOGO_NOT_SET_MESSAGE)
+
+
+class CompanyLogoVersionConflictError(SnackSalesError):
+    """Raised when a shape change was built against an outdated version.
+
+    ``expected_version`` is compared after the singleton row is locked, so a
+    page opened before another Administrator's change cannot re-apply the old
+    shape (or resurrect the old files). The page answers with the current
+    identity and a reload action; nothing is written.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the canonical conflict message."""
+        super().__init__(LOGO_VERSION_CONFLICT_MESSAGE)
+
+
+class CompanyLogoMasterUnavailableError(SnackSalesError):
+    """Raised when the stored master cannot be read for a shape change.
+
+    The master is the source of a shape-only regeneration. A missing or
+    corrupt file is a storage-state failure, not an upload validation error,
+    so the Administrator is told to upload a new image rather than to fix a
+    file they did not submit. Nothing is written.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with the canonical master message."""
+        super().__init__(LOGO_MASTER_UNAVAILABLE_MESSAGE)

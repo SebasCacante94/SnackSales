@@ -9,18 +9,26 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier, Thread
 from typing import cast
 from unittest.mock import patch
 
 import pytest
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connections
 from PIL import Image
 
+from apps.accounts.models import User
+from apps.accounts.permissions import sync_permission_catalog
 from apps.audit.models import AuditLog
 from apps.company.exceptions import (
+    CompanyLogoMasterUnavailableError,
+    CompanyLogoNotSetError,
     CompanyLogoPermissionDeniedError,
     CompanyLogoStorageError,
+    CompanyLogoVersionConflictError,
     InvalidCompanyLogoError,
     InvalidCompanyLogoShapeError,
 )
@@ -29,14 +37,18 @@ from apps.company.models import (
     CompanyLogo,
     CompanyLogoVersion,
 )
-from apps.company.services import set_company_logo
+from apps.company.services import (
+    change_company_logo_shape,
+    remove_company_logo,
+    set_company_logo,
+)
 from apps.company.shapes import LogoShape
 from apps.company.tests.images import (
     animated_webp_upload,
     logo_upload,
     transparent_logo_upload,
 )
-from apps.company.tests.support import administrator, vendor
+from apps.company.tests.support import administrator, stored_logo, vendor
 
 pytestmark = pytest.mark.django_db
 
@@ -152,6 +164,21 @@ class TestSetCompanyLogo:
         assert rows["shape"].new_value == "Cuadrada"
         # No image bytes or storage paths ever reach the audit trail.
         assert "company/logo/" not in (rows["logo"].new_value or "")
+
+    def test_when_shape_is_omitted_should_preserve_the_stored_shape(self) -> None:
+        """A direct image post without a shape never re-masks the logo."""
+        set_company_logo(
+            actor=administrator(),
+            image=logo_upload(size=1024),
+            shape="rounded",
+        )
+        shape_rows = _shape_rows()
+
+        logo = set_company_logo(actor=administrator(), image=logo_upload(size=512))
+
+        assert logo.version == 2
+        assert logo.shape == "rounded"
+        assert len(_shape_rows()) == len(shape_rows) == 1
 
     def test_when_replacing_should_keep_previous_version_and_audit_v1_to_v2(
         self,
@@ -409,3 +436,415 @@ class TestSetCompanyLogoFailures:
         assert version.master_name == master_name
         assert default_storage.exists(master_name)
         assert _stored_image(master_name).size == (1024, 1024)
+
+
+def _shape_rows() -> list[AuditLog]:
+    """Return the shape audit rows in creation order."""
+    return list(
+        AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="shape",
+        ).order_by("created_at", "id")
+    )
+
+
+class TestChangeCompanyLogoShape:
+    """A shape-only change regenerates from the master without a new upload."""
+
+    def test_when_shape_changes_should_regenerate_and_create_a_version(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        first = stored_logo(shape="circle")
+        first_version = CompanyLogoVersion.objects.get(version=1)
+        first_names = (
+            first.master.name,
+            first.display.name,
+            first.small.name,
+        )
+
+        result = change_company_logo_shape(
+            actor=admin,
+            shape="square",
+            expected_version=1,
+        )
+        changed = result.logo
+        changed.refresh_from_db()
+
+        assert result.changed is True
+        assert changed.version == 2
+        assert changed.shape == "square"
+        assert CompanyLogoVersion.objects.count() == 2
+        second_version = CompanyLogoVersion.objects.get(version=2)
+        assert second_version.token != first_version.token
+        assert second_version.master_name == changed.master.name
+        assert changed.master.name != first_names[0]
+        assert changed.display.name != first_names[1]
+        assert changed.small.name != first_names[2]
+        assert (changed.master.name, changed.display.name, changed.small.name) == (
+            second_version.master_name,
+            second_version.display_name,
+            second_version.small_name,
+        )
+        assert _stored_image(changed.master.name).size == (1024, 1024)
+        assert _stored_image(changed.display.name).size == (512, 512)
+        assert _stored_image(changed.small.name).size == (128, 128)
+        # The square mask leaves the corner opaque; the circle version did not.
+        assert _alpha(_stored_image(changed.display.name), (0, 0)) == 255
+        assert _alpha(_stored_image(first.display.name), (0, 0)) == 0
+        # The previous version and its files are retained.
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+        for name in first_names:
+            assert default_storage.exists(name)
+        assert len(_files_under(media_root)) == 6
+
+    def test_when_only_shape_changes_should_audit_only_the_shape(self) -> None:
+        admin = administrator()
+        stored_logo(shape="circle")
+
+        change_company_logo_shape(
+            actor=admin,
+            shape="rounded",
+            expected_version=1,
+        )
+
+        rows = _shape_rows()
+        assert len(rows) == 1
+        assert rows[0].old_value == "Circular"
+        assert rows[0].new_value == "Redondeada"
+        assert rows[0].user is not None
+        # The image itself did not change, so no second logo row is written.
+        logo_rows = AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="logo",
+        )
+        assert logo_rows.count() == 1
+        assert logo_rows.get().new_value == "v1"
+
+    def test_when_shape_is_the_stored_one_should_not_bump_or_audit(self) -> None:
+        admin = administrator()
+        stored_logo(shape="circle")
+
+        result = change_company_logo_shape(
+            actor=admin,
+            shape="circle",
+            expected_version=1,
+        )
+
+        assert result.changed is False
+        assert result.logo.version == 1
+        assert CompanyLogoVersion.objects.count() == 1
+        assert _shape_rows() == []
+
+    def test_when_expected_version_is_stale_should_reject_and_keep_current(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        stored_logo(shape="circle")
+        result = change_company_logo_shape(
+            actor=admin,
+            shape="square",
+            expected_version=1,
+        )
+        current = result.logo
+        current.refresh_from_db()
+        assert result.changed is True
+        current_names = (current.master.name, current.display.name, current.small.name)
+        files_before = _files_under(media_root)
+        audit_before = _shape_rows()
+
+        with pytest.raises(CompanyLogoVersionConflictError):
+            change_company_logo_shape(
+                actor=admin,
+                shape="rounded",
+                expected_version=1,
+            )
+
+        refreshed = _logo()
+        assert refreshed.version == 2
+        assert refreshed.shape == "square"
+        assert (
+            refreshed.master.name,
+            refreshed.display.name,
+            refreshed.small.name,
+        ) == current_names
+        assert CompanyLogoVersion.objects.count() == 2
+        assert _files_under(media_root) == files_before
+        assert _shape_rows() == audit_before
+
+    def test_when_there_is_no_logo_should_reject_without_writing(
+        self, media_root: Path
+    ) -> None:
+        with pytest.raises(CompanyLogoNotSetError):
+            change_company_logo_shape(
+                actor=administrator(),
+                shape="square",
+                expected_version=0,
+            )
+
+        assert _logo().version == 0
+        assert CompanyLogoVersion.objects.count() == 0
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED
+        ).exists()
+        assert _files_under(media_root) == []
+
+    def test_when_master_file_is_gone_should_reject_and_keep_current(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        logo = stored_logo(shape="circle")
+        names = (logo.master.name, logo.display.name, logo.small.name)
+        default_storage.delete(logo.master.name)
+        files_before = _files_under(media_root)
+
+        with pytest.raises(CompanyLogoMasterUnavailableError):
+            change_company_logo_shape(
+                actor=admin,
+                shape="square",
+                expected_version=1,
+            )
+
+        refreshed = _logo()
+        assert refreshed.version == 1
+        assert refreshed.shape == "circle"
+        assert (
+            refreshed.master.name,
+            refreshed.display.name,
+            refreshed.small.name,
+        ) == names
+        assert CompanyLogoVersion.objects.count() == 1
+        assert _files_under(media_root) == files_before
+        assert _shape_rows() == []
+
+    def test_when_master_is_corrupt_should_reject_and_keep_current(self) -> None:
+        admin = administrator()
+        logo = stored_logo(shape="circle")
+        default_storage.delete(logo.master.name)
+        corrupt_name = default_storage.save(
+            logo.master.name,
+            ContentFile(b"not an image"),
+        )
+
+        with pytest.raises(CompanyLogoMasterUnavailableError):
+            change_company_logo_shape(
+                actor=admin,
+                shape="square",
+                expected_version=1,
+            )
+
+        refreshed = _logo()
+        assert refreshed.version == 1
+        assert refreshed.shape == "circle"
+        assert refreshed.master.name == corrupt_name
+        assert CompanyLogoVersion.objects.count() == 1
+        assert _shape_rows() == []
+
+    def test_when_shape_change_storage_fails_should_keep_previous(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        logo = stored_logo(shape="circle")
+        names = (logo.master.name, logo.display.name, logo.small.name)
+        files_before = _files_under(media_root)
+
+        with (
+            patch(
+                "apps.company.services.default_storage.save",
+                side_effect=OSError("storage is unavailable"),
+            ),
+            pytest.raises(CompanyLogoStorageError),
+        ):
+            change_company_logo_shape(
+                actor=admin,
+                shape="square",
+                expected_version=1,
+            )
+
+        refreshed = _logo()
+        assert refreshed.version == 1
+        assert refreshed.shape == "circle"
+        assert (
+            refreshed.master.name,
+            refreshed.display.name,
+            refreshed.small.name,
+        ) == names
+        assert CompanyLogoVersion.objects.count() == 1
+        assert _files_under(media_root) == files_before
+        assert _shape_rows() == []
+
+    def test_when_actor_cannot_manage_should_deny(self) -> None:
+        stored_logo()
+
+        with pytest.raises(CompanyLogoPermissionDeniedError):
+            change_company_logo_shape(
+                actor=None,
+                shape="square",
+                expected_version=1,
+            )
+        with pytest.raises(CompanyLogoPermissionDeniedError):
+            change_company_logo_shape(
+                actor=vendor(),
+                shape="square",
+                expected_version=1,
+            )
+
+        assert _logo().version == 1
+        assert _shape_rows() == []
+
+    def test_when_shape_is_unknown_should_reject_before_locking(self) -> None:
+        stored_logo()
+
+        with pytest.raises(InvalidCompanyLogoShapeError):
+            change_company_logo_shape(
+                actor=administrator(),
+                shape=cast(LogoShape, "hexagon"),
+                expected_version=1,
+            )
+
+        assert _logo().version == 1
+
+
+class TestChangeCompanyLogoShapeConcurrency:
+    """The version check happens after the row lock, against committed state."""
+
+    @pytest.mark.django_db(transaction=True)
+    def test_when_two_shape_changes_race_should_apply_exactly_one(self) -> None:
+        """A transaction test starts from a flushed DB, so reseed the catalog.
+
+        The two connections exercise the singleton lock: one change commits,
+        and the other compares ``expected_version`` against the committed row
+        after acquiring the lock, so exactly one wins and one conflicts.
+        """
+        sync_permission_catalog()
+        # Transaction tests run against a flushed database. The permission
+        # catalog and the CompanyLogo singleton are data-migration rows, so
+        # both must exist again before the service can lock the singleton.
+        CompanyLogo.objects.get_or_create(pk=COMPANY_LOGO_ID)
+        admin = administrator()
+        stored_logo(shape="circle")
+        actor_id = admin.pk
+        barrier = Barrier(2)
+        outcomes: dict[str, str] = {}
+        errors: list[BaseException] = []
+
+        def worker(label: str, shape: LogoShape) -> None:
+            connections.close_all()
+            try:
+                actor = User.objects.get(pk=actor_id)
+                barrier.wait()
+                try:
+                    result = change_company_logo_shape(
+                        actor=actor,
+                        shape=shape,
+                        expected_version=1,
+                    )
+                    outcomes[label] = "changed" if result.changed else "unchanged"
+                except CompanyLogoVersionConflictError:
+                    outcomes[label] = "conflict"
+            except BaseException as exc:  # pragma: no cover - unexpected
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [
+            Thread(target=worker, args=("square", "square")),
+            Thread(target=worker, args=("rounded", "rounded")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert not errors
+        assert not any(thread.is_alive() for thread in threads)
+        assert sorted(outcomes.values()) == ["changed", "conflict"]
+        current = _logo()
+        assert current.version == 2
+        assert current.shape in {"square", "rounded"}
+        assert CompanyLogoVersion.objects.count() == 2
+        assert len(_shape_rows()) == 1
+
+
+class TestRemoveCompanyLogo:
+    """Removal returns to the initial fallback and retains every version."""
+
+    def test_when_logo_is_removed_should_clear_fields_and_audit_both(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        logo = stored_logo(shape="rounded")
+        names = (logo.master.name, logo.display.name, logo.small.name)
+
+        result = remove_company_logo(actor=admin)
+        removed = result.logo
+        removed.refresh_from_db()
+
+        assert result.changed is True
+        assert removed.version == 2
+        assert removed.has_logo is False
+        assert removed.shape == "circle"
+        assert removed.updated_at is None
+        assert (removed.master.name, removed.display.name, removed.small.name) == (
+            "",
+            "",
+            "",
+        )
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+        for name in names:
+            assert default_storage.exists(name)
+        assert len(_files_under(media_root)) == 3
+
+        audit = AuditLog.objects.filter(action=AuditLog.Action.COMPANY_LOGO_UPDATED)
+        logo_row = audit.get(field="logo", old_value="v1")
+        assert logo_row.new_value == ""
+        shape_row = audit.get(
+            field="shape",
+            old_value="Redondeada",
+            new_value="Circular",
+        )
+        assert shape_row.user is not None
+
+    def test_when_logo_was_already_circular_should_audit_only_the_logo(
+        self,
+    ) -> None:
+        logo = stored_logo(shape="circle")
+        assert logo.version == 1
+
+        remove_company_logo(actor=administrator())
+
+        rows = list(
+            AuditLog.objects.filter(
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                field="logo",
+            )
+        )
+        assert {(row.old_value, row.new_value) for row in rows} == {
+            ("", "v1"),
+            ("v1", ""),
+        }
+        assert _shape_rows() == []
+        assert _logo().version == 2
+
+    def test_when_there_is_no_logo_and_circle_should_not_write(self) -> None:
+        result = remove_company_logo(actor=administrator())
+
+        assert result.changed is False
+        assert result.logo.version == 0
+        assert CompanyLogoVersion.objects.count() == 0
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED
+        ).exists()
+
+    def test_when_actor_cannot_manage_should_deny_and_keep_the_logo(self) -> None:
+        logo = stored_logo(shape="rounded")
+
+        with pytest.raises(CompanyLogoPermissionDeniedError):
+            remove_company_logo(actor=None)
+        with pytest.raises(CompanyLogoPermissionDeniedError):
+            remove_company_logo(actor=vendor())
+
+        refreshed = _logo()
+        assert refreshed.version == logo.version
+        assert refreshed.has_logo is True
+        assert refreshed.shape == "rounded"

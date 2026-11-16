@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import Permission
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse
 from django.test import Client, override_settings
@@ -29,11 +30,16 @@ from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.tests.factories import AdminFactory
 from apps.audit.models import AuditLog
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
-from apps.company.services import set_company_logo
+from apps.company.services import (
+    change_company_logo_shape,
+    set_company_logo,
+)
 from apps.company.tests.images import logo_upload, transparent_logo_upload
-from apps.company.tests.support import administrator, vendor
+from apps.company.tests.support import administrator, stored_logo, vendor
 from tests.markup import (
     anchor_with_nav_name,
+    confirm_trigger_count,
+    control_opening_tag,
     input_opening_tag,
     page_body,
     page_head,
@@ -75,11 +81,6 @@ def _revoke_logo_permission(user: User) -> None:
         user=user,
         permission=Permission.objects.get(codename="company.manage_logo"),
     )
-
-
-def _stored_logo(actor: User) -> CompanyLogo:
-    """Store one valid logo for the current identity."""
-    return set_company_logo(actor=actor, image=logo_upload(size=1024))
 
 
 class TestAccess:
@@ -181,7 +182,7 @@ class TestPage:
 
     def test_when_logo_exists_should_show_the_current_master_and_display(self) -> None:
         admin = administrator()
-        logo = _stored_logo(admin)
+        logo = stored_logo()
 
         response = signed_in_as(admin).get(_url())
 
@@ -221,7 +222,7 @@ class TestPage:
 
         body = _body(response)
         assert 'role="dialog"' not in body
-        assert "Guardar logo" in body
+        assert "Guardar cambios" in body
 
     def test_when_rendered_should_offer_the_empresa_sidebar_entry(self) -> None:
         response = signed_in_as(administrator()).get(_url())
@@ -316,6 +317,15 @@ class TestTemplateContract:
     ) -> None:
         assert "Guardando…" in template
         assert "beforeunload" in template
+
+    def test_when_no_file_is_selected_should_let_the_shape_save_pass(
+        self, template: str
+    ) -> None:
+        """The shape-only save is a normal submit, not a crop export."""
+        assert "if (pendingSubmit || !selectedFile)" in template
+        assert "function updateSubmitState" in template
+        assert "updateSubmitState();" in template
+        assert "shapeChanged()" in template
 
     def test_when_page_renders_should_accept_only_raster_formats(self) -> None:
         response = signed_in_as(administrator()).get(_url())
@@ -455,7 +465,7 @@ class TestHtmxSave:
         self,
     ) -> None:
         admin = administrator()
-        logo = _stored_logo(admin)
+        logo = stored_logo()
         version_rows = CompanyLogoVersion.objects.count()
 
         with patch(
@@ -529,3 +539,492 @@ class TestNoJavaScript:
 
         assert response.status_code == 400
         assert "Selecciona una imagen para el logo." in _body(response)
+
+
+class TestShapeSelector:
+    """The shape control, its previews and the removal trigger (ticket 04)."""
+
+    def test_when_logo_exists_should_render_three_enabled_options(self) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="rounded",
+        )
+
+        body = _body(signed_in_as(admin).get(_url()))
+
+        for value, label in (
+            ("square", "Cuadrada"),
+            ("rounded", "Redondeada"),
+            ("circle", "Circular"),
+        ):
+            tag = input_opening_tag(body, f"logo-shape-{value}")
+            assert 'name="shape"' in tag
+            assert f'value="{value}"' in tag
+            assert "disabled" not in tag
+            assert label in body
+        assert "checked" in input_opening_tag(body, "logo-shape-rounded")
+        assert 'value="1"' in input_opening_tag(body, "id_expected_version")
+        assert "Forma Redondeada" in body
+        assert "Cambiar la forma regenera las variantes" in body
+
+    def test_when_logo_exists_should_preview_the_three_shapes(self) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+
+        body = _body(signed_in_as(admin).get(_url()))
+
+        assert "Vistas previas" in body
+        assert "Soportes" in body
+        assert body.count("h-16 w-16 shrink-0 object-cover") == 3
+        assert "rounded-none" in body
+        assert "rounded-[22%]" in body
+        assert "rounded-full" in body
+        assert body.count(reverse("company:logo_master")) >= 3
+        assert "Barra lateral" in body
+        assert "Barra contraída" in body
+        assert "Comprobante" in body
+
+    def test_when_no_logo_should_disable_the_selector_and_hide_removal(self) -> None:
+        html = _html(signed_in_as(administrator()).get(_url()))
+        body = page_body(html)
+
+        for value in ("square", "rounded", "circle"):
+            assert "disabled" in input_opening_tag(body, f"logo-shape-{value}")
+        assert '<input type="hidden" name="shape" value="circle">' in body
+        assert "Sube un logo para elegir la forma." in body
+        assert "Sin logo" in body
+        assert "Cuadrada" in body
+        assert "Redondeada" in body
+        assert "Circular" in body
+        assert confirm_trigger_count(html) == 0
+
+    def test_when_logo_exists_should_offer_the_shared_removal_dialog(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        html = _html(signed_in_as(admin).get(_url()))
+        trigger = control_opening_tag(page_body(html), "Quitar logo")
+
+        assert confirm_trigger_count(html) == 1
+        assert 'data-confirm-title="Quitar logo"' in trigger
+        assert 'data-confirm-mode="form"' in trigger
+        assert 'data-confirm-method="POST"' in trigger
+        assert f'data-confirm-url="{reverse("company:remove_logo")}"' in trigger
+        assert 'data-confirm-tone="danger"' in trigger
+        assert 'data-confirm-icon="danger"' in trigger
+        assert "Las versiones anteriores se conservan" in trigger
+        assert "hx-confirm" not in page_body(html)
+        assert "window.confirm" not in page_body(html)
+
+    def test_when_no_logo_should_not_offer_removal_or_a_removal_endpoint(
+        self,
+    ) -> None:
+        html = _html(signed_in_as(administrator()).get(_url()))
+
+        assert confirm_trigger_count(html) == 0
+        assert "Quitar logo" not in page_body(html)
+
+
+class TestShapeSave:
+    """Saving only the shape, the no-op and the version conflict."""
+
+    def test_when_only_shape_is_posted_should_bump_version_and_audit_it(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+        http = signed_in_as(admin)
+
+        response = http.post(
+            _url(),
+            {"shape": "square", "expected_version": "1"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert response["HX-Redirect"] == _url()
+        logo = _logo()
+        assert logo.version == 2
+        assert logo.shape == "square"
+        assert logo.has_logo is True
+        assert CompanyLogoVersion.objects.filter(version=2).exists()
+        shape_rows = AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="shape",
+        )
+        assert shape_rows.count() == 1
+        assert shape_rows.get().old_value == "Circular"
+        assert shape_rows.get().new_value == "Cuadrada"
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                field="logo",
+            ).count()
+            == 1
+        )
+
+        page = http.get(response["HX-Redirect"])
+        html = _html(page)
+        assert "Logo actualizado." in html
+        assert "Forma Cuadrada" in _body(page)
+        assert 'src="/empresa/logo/2/small/"' in sidebar_markup(html)
+
+    def test_when_shape_is_unchanged_should_not_bump_and_should_say_so(self) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+        http = signed_in_as(admin)
+
+        response = http.post(
+            _url(),
+            {"shape": "circle", "expected_version": "1"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert _logo().version == 1
+        assert CompanyLogoVersion.objects.count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="shape",
+        ).exists()
+
+        page = http.get(response["HX-Redirect"])
+        assert "No hubo cambios en el logo." in _html(page)
+
+    def test_when_only_shape_is_posted_without_javascript_should_redirect(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {"shape": "rounded", "expected_version": "1"},
+        )
+
+        assert response.status_code == 302
+        assert response["Location"] == _url()
+        assert _logo().version == 2
+        assert _logo().shape == "rounded"
+
+    def test_when_expected_version_is_stale_should_show_current_and_reload(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+        change_company_logo_shape(
+            actor=administrator(),
+            shape="square",
+            expected_version=1,
+        )
+        current = _logo()
+        current_names = (current.master.name, current.display.name, current.small.name)
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {"shape": "rounded", "expected_version": "1"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        body = _html(response)
+        assert response.status_code == 200
+        assert "HX-Redirect" not in response.headers
+        assert "El logo cambió en otra sesión." in body
+        assert "Identidad vigente: versión 2, forma Cuadrada." in body
+        assert "/empresa/logo/2/display/" in body
+        assert 'href="/empresa/"' in control_opening_tag(body, "Recargar identidad")
+        assert 'hx-boost="false"' in control_opening_tag(body, "Recargar identidad")
+
+        refreshed = _logo()
+        assert refreshed.version == 2
+        assert refreshed.shape == "square"
+        assert (
+            refreshed.master.name,
+            refreshed.display.name,
+            refreshed.small.name,
+        ) == current_names
+        assert CompanyLogoVersion.objects.count() == 2
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                field="shape",
+            ).count()
+            == 1
+        )
+
+    def test_when_expected_version_is_stale_without_javascript_should_render_400(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024), shape="circle")
+        change_company_logo_shape(
+            actor=administrator(),
+            shape="square",
+            expected_version=1,
+        )
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {"shape": "rounded", "expected_version": "1"},
+        )
+
+        body = _body(response)
+        assert response.status_code == 400
+        assert "El logo cambió en otra sesión." in body
+        assert "Identidad vigente: versión 2, forma Cuadrada." in body
+        assert "Recargar identidad" in body
+        assert _logo().version == 2
+        assert _logo().shape == "square"
+
+    def test_when_shape_is_posted_without_expected_version_should_ask_to_reload(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {"shape": "square"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        body = _html(response)
+        assert response.status_code == 200
+        assert "HX-Redirect" not in response.headers
+        assert "La página está desactualizada. Recarga e inténtalo de nuevo." in body
+        assert "El logo cambió en otra sesión." not in body
+        assert 'data-field-for="id_expected_version"' in body
+        assert _logo().version == 1
+        assert _logo().shape == "circle"
+        assert CompanyLogoVersion.objects.count() == 1
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="shape",
+        ).exists()
+
+    def test_when_no_logo_and_only_shape_is_posted_should_ask_for_an_image(
+        self,
+    ) -> None:
+        response = signed_in_as(administrator()).post(
+            _url(),
+            {"shape": "circle", "expected_version": "0"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert "Selecciona una imagen para el logo." in _html(response)
+        assert _logo().version == 0
+        assert not CompanyLogoVersion.objects.exists()
+
+    def test_when_image_and_shape_are_posted_should_apply_both_last_write_wins(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {
+                "image": logo_upload(size=512),
+                "shape": "rounded",
+                "expected_version": "0",
+            },
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert response["HX-Redirect"] == _url()
+        logo = _logo()
+        assert logo.version == 2
+        assert logo.shape == "rounded"
+        shape_rows = AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            field="shape",
+        )
+        assert shape_rows.count() == 1
+        assert shape_rows.get().new_value == "Redondeada"
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                field="logo",
+                new_value="v2",
+            ).count()
+            == 1
+        )
+
+    def test_when_shape_change_storage_fails_should_answer_feedback_and_keep_it(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+
+        with patch(
+            "apps.company.services.default_storage.save",
+            side_effect=OSError("storage is unavailable"),
+        ):
+            response = signed_in_as(admin).post(
+                _url(),
+                {"shape": "square", "expected_version": "1"},
+                HTTP_HX_REQUEST="true",
+            )
+
+        assert response.status_code == 200
+        assert "No se pudo guardar el logo. Inténtalo de nuevo." in _html(response)
+        assert _logo().version == 1
+        assert _logo().shape == "circle"
+        assert CompanyLogoVersion.objects.count() == 1
+
+    def test_when_master_is_unavailable_should_answer_feedback_and_keep_it(
+        self,
+    ) -> None:
+        admin = administrator()
+        logo = set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="circle",
+        )
+        default_storage.delete(logo.master.name)
+
+        response = signed_in_as(admin).post(
+            _url(),
+            {"shape": "square", "expected_version": "1"},
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert "No se pudo leer el logo actual" in _html(response)
+        assert _logo().version == 1
+        assert _logo().shape == "circle"
+
+
+class TestRemoval:
+    """Removing the logo: PRG, shared dialog and retained versions."""
+
+    def test_when_removal_is_posted_should_clear_the_identity_and_retain_history(
+        self,
+    ) -> None:
+        admin = administrator()
+        logo = set_company_logo(
+            actor=admin,
+            image=logo_upload(size=1024),
+            shape="rounded",
+        )
+        version = CompanyLogoVersion.objects.get(version=logo.version)
+        http = signed_in_as(admin)
+
+        response = http.post(reverse("company:remove_logo"))
+
+        assert response.status_code == 302
+        assert response["Location"] == _url()
+        removed = _logo()
+        assert removed.version == 2
+        assert removed.has_logo is False
+        assert removed.shape == "circle"
+        assert removed.updated_at is None
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+        for name in (
+            version.master_name,
+            version.display_name,
+            version.small_name,
+        ):
+            assert default_storage.exists(name)
+
+        page = http.get(response["Location"])
+        html = _html(page)
+        body = _body(page)
+        assert "Logo eliminado. Se muestra la inicial de la empresa." in html
+        assert "Sin logo" in body
+        assert "Se muestra la inicial «S»" in body
+        assert "Sube un logo para elegir la forma." in body
+        assert "Cuadrada" in body
+        assert "Redondeada" in body
+        assert "Circular" in body
+        assert "Quitar logo" not in body
+        assert confirm_trigger_count(html) == 0
+        assert "/empresa/logo/" not in sidebar_markup(html)
+
+        # The retained version still serves its versioned URL.
+        old_asset = Client().get(reverse("company:logo", args=[1, "display"]))
+        assert old_asset.status_code == 200
+
+    def test_when_removal_is_posted_with_htmx_should_redirect_via_header(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        response = signed_in_as(admin).post(
+            reverse("company:remove_logo"),
+            HTTP_HX_REQUEST="true",
+        )
+
+        assert response.status_code == 200
+        assert response["HX-Redirect"] == _url()
+        assert _logo().has_logo is False
+
+    def test_when_removal_is_requested_with_get_should_be_rejected(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        response = signed_in_as(admin).get(reverse("company:remove_logo"))
+
+        assert response.status_code == 405
+        assert _logo().has_logo is True
+
+    def test_when_vendor_posts_removal_should_forbid_and_keep_the_logo(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        response = signed_in_as(vendor()).post(reverse("company:remove_logo"))
+
+        assert response.status_code == 403
+        assert _logo().has_logo is True
+        assert _logo().version == 1
+
+    def test_when_there_is_no_logo_should_redirect_without_writing(self) -> None:
+        response = signed_in_as(administrator()).post(
+            reverse("company:remove_logo"),
+            follow=True,
+        )
+
+        assert response.status_code == 200
+        assert "La empresa no tiene logo." in _html(response)
+        assert _logo().version == 0
+        assert not CompanyLogoVersion.objects.exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED
+        ).exists()

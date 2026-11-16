@@ -3,8 +3,8 @@
 The public versioned display/small route is the one brand asset the anonymous
 login page and every open page need; it is deliberately a single URL name with
 the variant in the path, so the superuser boundary has one public exemption to
-declare. The master and the Empresa page are protected assets and are never
-exempt from the technical-superuser boundary.
+declare. The master, the Empresa page and the removal endpoint are protected
+assets and are never exempt from the technical-superuser boundary.
 """
 
 from django.urls import path
@@ -23,6 +23,11 @@ urlpatterns = [
         "empresa/logo/maestro/",
         views.master_logo,
         name="logo_master",
+    ),
+    path(
+        "empresa/logo/quitar/",
+        views.remove_logo,
+        name="remove_logo",
     ),
     path(
         "empresa/logo/<int:version>/<str:variant>/",

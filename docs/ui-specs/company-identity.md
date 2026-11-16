@@ -279,6 +279,17 @@ muestra el fallback, pero las páginas abiertas con URLs antiguas siguen
 recibiendo 200. La poda posterior elimina las versiones vencidas aunque la
 identidad actual no tenga logo. La auditoría permanece.
 
+**Implementado en el ticket 04 (2026-11-16):** `remove_company_logo(actor)`
+bloquea el singleton, incrementa la versión, vacía `master`/`display`/`small`,
+vuelve la forma a `circle`, deja `updated_at` vacío y audita `logo` con
+`vN → ""` y, solo si la forma cambió, `shape`. No borra ninguna fila de
+`CompanyLogoVersion` ni ningún archivo: las URL versionadas anteriores siguen
+respondiendo 200 y la poda sigue siendo responsabilidad del ticket 06. Sin
+logo y con forma circular no escribe versión, archivos ni auditoría. El
+endpoint POST `company:remove_logo` es el destino del diálogo compartido; el
+mensaje es «Logo eliminado. Se muestra la inicial de la empresa.» y una
+petición directa sin logo informa «La empresa no tiene logo.» sin escribir.
+
 ### 5.6 Limpieza de huérfanos
 
 Comando de gestión `cleanup_company_logo_orphans`:
@@ -400,6 +411,14 @@ decodifica y recodifica.
   servidor.
 - La forma se aplica en el servidor; el cliente no exporta con `borderRadius`.
 
+**Implementado en el ticket 04 (2026-11-16):** `change_company_logo_shape`
+regenera display y small desde el maestro almacenado y vuelve a escribir el
+maestro bajo un token nuevo, de modo que cada versión queda autocontenida para
+la poda futura. El selector de la página usa las tres formas de
+`COMPANY_LOGO_SHAPES`, la etiqueta española compartida y la clase CSS derivada
+de `ROUNDED_LOGO_RADIUS_RATIO`; las previsualizaciones usan el maestro sin
+forma y CSS. La forma servida sigue aplicándose en el servidor.
+
 ### 7.5 Calidad
 
 - Solo en el cliente.
@@ -471,10 +490,31 @@ cropper y el archivo elegido siguen en pantalla. Como no hay selector, la págin
 no inventa una forma: sin logo usa la circular documentada y con un logo
 existente conserva la forma almacenada, de modo que reemplazar la imagen no
 vuelve a enmascarar un logo redondeado o cuadrado ni escribe una auditoría de
-forma. El selector de forma, el cambio de forma sin re-subida, el conflicto de
-versión, «Quitar logo» y las previsualizaciones de sidebar/comprobante
-pertenecen al ticket 04. La sustitución de imagen no tiene un estado «sin
-cambios»: cada archivo nuevo es un cambio real.
+forma. La sustitución de imagen no tiene un estado «sin cambios»: cada archivo
+nuevo es un cambio real.
+
+**Implementado en el ticket 04 (2026-11-16):** la página añade el selector de
+forma con las tres opciones lado a lado, cada una con su etiqueta y una
+miniatura de 64 px sobre el maestro con la forma estática; la opción vigente
+queda marcada. Con logo las opciones están
+habilitadas y el botón «Guardar cambios» se habilita al elegir una forma
+distinta o un archivo válido; sin logo quedan deshabilitadas, un campo oculto
+envía `circle` y la nota explica que la forma es circular hasta subir una
+imagen. Un bloque «Vistas previas» añade la fila «Soportes» con barra lateral,
+barra contraída y comprobante; Alpine la actualiza al cambiar el selector. El
+archivo es opcional con logo: sin archivo se guarda solo la
+forma mediante `change_company_logo_shape` y el `expected_version` oculto; con
+archivo se reemplaza la imagen y se aplica también la forma elegida con la
+política de último guardado válido. Un cambio de forma sin diferencia real
+redirige con «No hubo cambios en el logo.» sin versión ni auditoría. Un
+`expected_version` obsoleto responde con «El logo cambió en otra sesión», la
+identidad vigente y el enlace «Recargar identidad», sin sobrescribir; una
+página sin ese campo (POST antiguo o malformado) recibe el error de validación
+«La página está desactualizada. Recarga e inténtalo de nuevo.» y no un falso
+conflicto de sesión. «Quitar logo» abre el diálogo compartido en modo
+formulario, hace PRG y deja la inicial circular; no borra versiones ni
+archivos. Una forma elegida sin guardar cuenta como cambio pendiente para el
+guard de `beforeunload`, igual que un archivo recortado.
 
 ### 8.3 Cropper.js 2.3.1
 
@@ -571,6 +611,17 @@ contrato del servidor (cuadrado de 512 a 1024 px). La página lo advierte en un
 bloque `<noscript>` y el archivo no se conserva ante un error del servidor en
 ese camino, porque el navegador no permite repoblarlo.
 
+**Implementado en el ticket 04 (2026-11-16):** el mismo formulario envía la
+forma y el `expected_version`. Sin archivo seleccionado, la captura del
+`submit` no interviene: la petición es HTMX normal o un POST nativo. Un
+conflicto de versión se traduce en `200` con el fragmento (identidad vigente y
+«Recargar identidad», que navega completo con `hx-boost="false"`) y en `400`
+con la página completa sin JavaScript; una autorización insuficiente sigue
+siendo `403` y nunca se convierte en éxito. «Quitar logo» usa el diálogo
+compartido en modo `form` con su POST nativo (`hx-boost="false"`) y responde
+`302`; una petición HTMX recibe `200 + HX-Redirect`. Un guardado sin cambios
+responde igual pero informa «No hubo cambios en el logo.».
+
 ### 8.5 Accesibilidad y responsive
 
 - Botones de al menos 44 px en táctil.
@@ -591,10 +642,18 @@ con etiqueta y la calidad se comunica con texto, no solo con color (región
 pareja de UIX-088 (`aria-invalid` en el control, `data-field-error` y
 `data-field-for` en el mensaje) y el controlador global lo pinta también tras el
 swap. En móvil el editor ocupa el ancho disponible y las acciones quedan al
-final; la página no es un modal ni atrapa el foco. Las vistas previas de las
-tres formas y de los soportes (sidebar desplegada/contraída y comprobante)
-pertenecen al ticket 04. La interacción del cropper se verifica manualmente en
-navegador; no se introduce un arnés JavaScript.
+final; la página no es un modal ni atrapa el foco. La interacción del cropper se
+verifica manualmente en navegador; no se introduce un arnés JavaScript.
+
+**Implementado en el ticket 04 (2026-11-16):** el selector es un `<fieldset>`
+con leyenda y radios nativos dentro de etiquetas clicables; cada opción lleva su
+etiqueta textual además de la miniatura, y la opción vigente se marca con
+`checked` más borde y anillo. Sin logo los radios son `disabled` y una nota
+explica el estado circular. Un error de forma usa `data-field-name="shape"`,
+por lo que el controlador UIX-088 marca todo el grupo. Las previsualizaciones de
+barra lateral, barra contraída, comprobante y las tres formas son texto más
+imagen, no solo color. El aviso de conflicto y el enlace de recarga viven dentro
+de la región `role="alert"`; el enlace fuerza navegación completa.
 
 ---
 
@@ -824,8 +883,22 @@ almacenamiento que conserva la versión anterior y el camino sin JavaScript
 `400`/`302` sin repoblación del archivo. La interacción real de Cropper
 (teclado, táctil, exportación con marcador fuera de la selección y desmontaje
 en el navegador) sigue siendo una prueba manual; no se introduce arnés
-JavaScript. Las pruebas de SVG, poda, eliminación y filtro de auditoría
-corresponden a los tickets 04-08.
+JavaScript. **Implementado en el ticket 04 (2026-11-16):** la suite cubre el
+selector con las tres opciones (habilitadas con logo, deshabilitadas y con
+`circle` oculto sin logo), las tres miniaturas y las previsualizaciones de
+soporte, el cambio solo de forma con versión nueva y auditoría `shape` sin
+fila `logo`, el no-op sin versión ni auditoría, el conflicto de
+`expected_version` léido tras el bloqueo (secuencial y con dos conexiones
+reales, donde exactamente un cambio gana) con la identidad vigente y el enlace
+de recarga en `200` HTMX y `400` sin JavaScript, más el error de página
+desactualizada cuando el campo falta; el reemplazo de imagen con
+forma y `expected_version` obsoleto que mantiene último guardado válido, el
+maestro ausente o corrupto sin escritura, el fallo de almacenamiento sin tocar
+el logo anterior, la eliminación con PRG, HX-Redirect, GET `405` y Vendedor
+`403`, la retención de versiones y archivos con la URL antigua todavía `200`,
+la auditoría `logo` (`vN → ""`) y `shape`, el no-op sin escritura y el estado
+sin logo de la página. Las pruebas de SVG, poda, comprobante y filtro de
+auditoría corresponden a los tickets 05-08.
 
 ---
 
@@ -1018,7 +1091,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-03). |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-04). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |

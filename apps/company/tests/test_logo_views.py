@@ -25,9 +25,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.company.identity import company_identity
 from apps.company.models import CompanyLogoVersion
-from apps.company.services import set_company_logo
-from apps.company.tests.images import logo_upload
-from apps.company.tests.support import administrator, vendor
+from apps.company.tests.support import administrator, stored_logo, vendor
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -35,8 +33,8 @@ pytestmark = pytest.mark.django_db
 
 def _stored_logo() -> CompanyLogoVersion:
     """Store one valid logo and return its version row."""
-    set_company_logo(actor=administrator(), image=logo_upload(size=1024))
-    return CompanyLogoVersion.objects.get(version=1)
+    logo = stored_logo()
+    return CompanyLogoVersion.objects.get(version=logo.version)
 
 
 def _body(response: HttpResponseBase) -> bytes:

@@ -1,0 +1,20 @@
+{% comment %}
+  Preview-only avatar for the selected shape (ticket 04).
+
+  It renders the unshaped master, or the initial fallback, and applies the
+  shape with CSS so the "Vistas previas" block follows the selector before the
+  server regenerates the masked variants. It is not a surface: the sidebar,
+  login and receipt keep rendering the stored display/small images, whose
+  shape is already in the alpha channel. The surrounding Alpine scope owns
+  ``shape``; ``box_class`` carries the size and text utilities.
+{% endcomment %}
+{% if company.has_logo %}
+  <img src="{% url 'company:logo_master' %}"
+       alt=""
+       class="{{ box_class }} shrink-0 object-cover"
+       :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
+{% else %}
+  <span aria-hidden="true"
+        class="{{ box_class }} flex shrink-0 items-center justify-center bg-blue-600 font-bold text-white {{ company.fallback_shape_class }}"
+        :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">{{ company.initial }}</span>
+{% endif %}

@@ -1,17 +1,19 @@
 {% comment %}
-  Feedback returned for an HTMX save attempt (ticket 03, ADR 0019 section 8.4).
+  Feedback returned for an HTMX logo/shape save attempt (tickets 03-04,
+  ADR 0019 section 8.4).
 
-  Only this fragment is swapped. The page, the Cropper instance and the file
-  the Administrator chose stay exactly where they were, which is what "keep
-  the crop on an error" means in practice. A field error carries the UIX-088
-  pair (``data-field-error`` plus the input id) so the shared form-validation
-  controller paints the file input invalid after the swap; a storage failure
-  is a non-field error and is announced on its own.
-
+  Only this fragment is swapped. The page, the Cropper instance, the file the
+  Administrator chose and the selected shape stay exactly where they were,
+  which is what "keep the crop on an error" means in practice. A field error
+  carries the UIX-088 pair (``data-field-error`` plus the input id, or
+  ``data-field-name`` for the shape radio group) so the shared form-validation
+  controller paints the control invalid after the swap; a storage, master or
+  conflict failure is a non-field error and is announced on its own. A version
+  conflict additionally names the current identity and offers a full reload.
   Authorization never reaches this template: a 403 keeps its status and is
   never turned into a success to force a swap.
 {% endcomment %}
-{% if form.non_field_errors or form.image.errors %}
+{% if form.non_field_errors or form.image.errors or form.shape.errors or form.expected_version.errors or conflict %}
   <div role="alert"
        class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
     {% for error in form.non_field_errors %}
@@ -20,5 +22,14 @@
     {% for error in form.image.errors %}
       <p data-field-error="true" data-field-for="{{ form.image.auto_id }}">{{ error }}</p>
     {% endfor %}
+    {% for error in form.shape.errors %}
+      <p data-field-error="true" data-field-name="shape">{{ error }}</p>
+    {% endfor %}
+    {% for error in form.expected_version.errors %}
+      <p data-field-error="true" data-field-for="{{ form.expected_version.auto_id }}">{{ error }}</p>
+    {% endfor %}
+    {% if conflict %}
+      {% include "company/_version_conflict.html" %}
+    {% endif %}
   </div>
 {% endif %}

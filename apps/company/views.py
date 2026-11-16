@@ -1,17 +1,20 @@
 """Public, protected and administration views for the company identity.
 
-Three surfaces, three audiences:
+Four surfaces, three audiences:
 
 - the public, versioned display/small image the shell, the login page and the
   receipt render (``company:logo``). It needs no session because the anonymous
   login page shows the brand; its URL identifies the stored version, so an
   open page keeps loading after a replacement;
-- the protected master the Empresa editor reads (``company:logo_master``). It
-  requires a session and ``company.manage_logo``, and it is never cached;
+- the protected master the Empresa editor and its previews read
+  (``company:logo_master``). It requires a session and ``company.manage_logo``,
+  and it is never cached;
 - the Empresa page itself (``company:identity``, ``/empresa/``), where an
-  authorized Administrator replaces the logo through the cropper editor. It is
-  a full in-shell page, not a modal, and it is the only surface that loads the
-  vendored Cropper bundle.
+  authorized Administrator replaces the logo, changes only its shape and opens
+  the removal dialog. It is a full in-shell page, not a modal, and it is the
+  only surface that loads the vendored Cropper bundle;
+- the removal endpoint (``company:remove_logo``) the shared confirmation
+  dialog posts to with a native form, ending in a full POST/redirect/GET.
 
 The image routes resolve the real storage name from ``CompanyLogoVersion``
 (public) or the singleton (master); a requested name is never reconstructed
@@ -20,12 +23,12 @@ into a path. The public cache lifetime is computed from the version's
 year and an old one only the remaining time minus the safety margin. A missing
 version or file, and an expired version, answer ``no-store``.
 
-The page follows the capability's HTMX contract (ADR 0019): validation and
-storage errors that must render feedback answer ``200`` with the fragment,
-authorization stays ``403``, and a successful save answers ``200`` plus
-``HX-Redirect`` so the browser performs a full GET and the sidebar and login
-brand are rebuilt. Without JavaScript the same form is a native POST with
-``400`` on validation and ``302`` on success.
+The page follows the capability's HTMX contract (ADR 0019): validation,
+storage and version-conflict errors that must render feedback answer ``200``
+with the fragment, authorization stays ``403``, and a successful save answers
+``200`` plus ``HX-Redirect`` so the browser performs a full GET and the
+sidebar and login brand are rebuilt. Without JavaScript the same form is a
+native POST with ``400`` on validation/conflict and ``302`` on success.
 """
 
 from __future__ import annotations
@@ -46,17 +49,26 @@ from django.http import (
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
 from apps.accounts.permissions import require_catalog_permission
 from apps.company.exceptions import (
+    LOGO_VERSION_CONFLICT_MESSAGE,
+    CompanyLogoMasterUnavailableError,
+    CompanyLogoNotSetError,
     CompanyLogoPermissionDeniedError,
     CompanyLogoStorageError,
+    CompanyLogoVersionConflictError,
     InvalidCompanyLogoError,
 )
-from apps.company.forms import CompanyLogoForm
+from apps.company.forms import (
+    COMPANY_LOGO_REQUIRED_MESSAGE,
+    COMPANY_LOGO_STALE_FORM_MESSAGE,
+    CompanyLogoForm,
+)
+from apps.company.identity import shape_preview_class
 from apps.company.images import (
     MASTER_SIZE,
     MAX_COMPANY_LOGO_BYTES,
@@ -65,8 +77,17 @@ from apps.company.images import (
 )
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
 from apps.company.retention import public_logo_max_age
-from apps.company.services import COMPANY_LOGO_PERMISSION, set_company_logo
-from apps.company.shapes import DEFAULT_LOGO_SHAPE, LogoShape
+from apps.company.services import (
+    COMPANY_LOGO_PERMISSION,
+    change_company_logo_shape,
+    remove_company_logo,
+    set_company_logo,
+)
+from apps.company.shapes import (
+    COMPANY_LOGO_SHAPE_LABELS,
+    COMPANY_LOGO_SHAPES,
+    LogoShape,
+)
 
 #: The two public variants the versioned URL serves. The master is a separate
 #: protected route and never appears in this vocabulary.
@@ -177,6 +198,9 @@ def master_logo(_request: HttpRequest) -> HttpResponseBase:
 COMPANY_IDENTITY_URL_NAME = "company:identity"
 COMPANY_IDENTITY_PAGE_TITLE = "Identidad de la empresa"
 COMPANY_LOGO_UPDATED_MESSAGE = "Logo actualizado."
+COMPANY_LOGO_UNCHANGED_MESSAGE = "No hubo cambios en el logo."
+COMPANY_LOGO_REMOVED_MESSAGE = "Logo eliminado. Se muestra la inicial de la empresa."
+COMPANY_LOGO_NOTHING_TO_REMOVE_MESSAGE = "La empresa no tiene logo."
 
 #: The feedback fragment the HTMX form swaps in. It is the only region a
 #: validation answer replaces, which is what keeps the cropper and the chosen
@@ -198,17 +222,36 @@ def _is_htmx(request: HttpRequest) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
-def _identity_context(request: HttpRequest, form: CompanyLogoForm) -> dict[str, Any]:
+def _identity_context(
+    request: HttpRequest,
+    form: CompanyLogoForm,
+    *,
+    conflict: bool = False,
+) -> dict[str, Any]:
     """Build the page context shared by the GET and the no-JS rejection.
 
     The company identity itself comes from the context processor, the single
     composition point (ADR 0019). This helper only adds what the screen owns:
-    the form, the copy's numbers read from the image contract and the shell's
-    navigation. It deliberately does not read the logo a second time.
+    the form, the shape selector's options with the preview classes derived
+    from the server mask's constant, the copy's numbers read from the image
+    contract and the shell's navigation. It deliberately does not read the
+    logo a second time.
     """
     user = cast(User, request.user)
     return {
         "form": form,
+        "conflict": conflict,
+        "logo_shapes": [
+            {
+                "value": shape,
+                "label": COMPANY_LOGO_SHAPE_LABELS[shape],
+                "css_class": shape_preview_class(shape),
+            }
+            for shape in COMPANY_LOGO_SHAPES
+        ],
+        "logo_shape_classes": {
+            shape: shape_preview_class(shape) for shape in COMPANY_LOGO_SHAPES
+        },
         "sidebar_nav": sidebar_groups_for(user),
         "active_nav": COMPANY_IDENTITY_URL_NAME,
         "page_title": COMPANY_IDENTITY_PAGE_TITLE,
@@ -225,12 +268,13 @@ def _render_identity(
     *,
     form: CompanyLogoForm,
     status: int = 200,
+    conflict: bool = False,
 ) -> HttpResponse:
     """Render the full Empresa page, with or without form errors."""
     return render(
         request,
         _IDENTITY_TEMPLATE,
-        _identity_context(request, form),
+        _identity_context(request, form, conflict=conflict),
         status=status,
     )
 
@@ -239,6 +283,7 @@ def _reject_logo_form(
     request: HttpRequest,
     *,
     form: CompanyLogoForm,
+    conflict: bool = False,
 ) -> HttpResponse:
     """Answer a rejected save in the shape its caller can consume.
 
@@ -247,22 +292,51 @@ def _reject_logo_form(
     A native form gets ``400`` with the full page and its errors inline. The
     file itself is never re-rendered: browsers cannot repopulate a file input,
     which is why the no-JS error path is documented as not preserving it.
+    ``conflict`` adds the current identity and the reload action to the
+    feedback; the message itself is a non-field error so both callers show it.
     """
     if _is_htmx(request):
-        return render(request, _LOGO_FEEDBACK_TEMPLATE, {"form": form}, status=200)
-    return _render_identity(request, form=form, status=400)
+        return render(
+            request,
+            _LOGO_FEEDBACK_TEMPLATE,
+            {"form": form, "conflict": conflict},
+            status=200,
+        )
+    return _render_identity(request, form=form, status=400, conflict=conflict)
+
+
+def _reject_version_conflict(
+    request: HttpRequest,
+    *,
+    form: CompanyLogoForm,
+) -> HttpResponse:
+    """Reject a shape change built against an outdated identity.
+
+    Nothing was written: the service compared ``expected_version`` after
+    locking the singleton and raised. The feedback names the current version
+    (read fresh by the context processor) and offers a full-page reload, so
+    the Administrator can see the change another session made.
+    """
+    form.add_error(None, LOGO_VERSION_CONFLICT_MESSAGE)
+    return _reject_logo_form(request, form=form, conflict=True)
 
 
 @login_required(login_url="accounts:login")
 @require_catalog_permission(COMPANY_LOGO_PERMISSION)
 @require_http_methods(["GET", "POST"])
 def identity(request: HttpRequest) -> HttpResponse:
-    """Open the Empresa page or replace the logo from its editor.
+    """Open the Empresa page or save its logo image and/or shape.
 
     The permission is enforced twice on purpose: the decorator protects the
-    screen, and :func:`set_company_logo` checks it again after the form has
-    been read, so a permission revoked between the two steps is still denied
-    with ``403`` and nothing is written.
+    screen, and every service checks it again after the form has been read, so
+    a permission revoked between the two steps is still denied with ``403``
+    and nothing is written.
+
+    One form, two write paths. A submitted image is a replacement and keeps
+    the last-saved-wins policy (``expected_version`` is ignored). Without an
+    image, the selected shape is regenerated from the stored master and the
+    page's ``expected_version`` is required, so a stale page is rejected
+    before it can re-apply an old shape.
     """
     if request.method == "GET":
         return _render_identity(request, form=CompanyLogoForm())
@@ -272,37 +346,78 @@ def identity(request: HttpRequest) -> HttpResponse:
         return _reject_logo_form(request, form=form)
 
     actor = cast(User, request.user)
-    # The page has no shape selector yet (ticket 04), so it never invents a
-    # shape: without a logo it uses the documented circular default, and with
-    # one it preserves the shape the stored logo already carries. Replacing an
-    # image must not silently re-mask a rounded or square logo.
-    stored_shape = (
-        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
-        .only("shape")
-        .values_list("shape", flat=True)
-        .first()
-    )
-    shape = (
-        cast(LogoShape, stored_shape)
-        if stored_shape is not None
-        else DEFAULT_LOGO_SHAPE
-    )
+    image = cast(Any, form.cleaned_data.get("image"))
+    shape_value = form.cleaned_data.get("shape") or None
+    expected_version = form.cleaned_data.get("expected_version")
+
     try:
-        set_company_logo(
-            actor=actor,
-            image=cast(Any, form.cleaned_data["image"]),
-            shape=shape,
-        )
+        if image is not None:
+            set_company_logo(
+                actor=actor,
+                image=image,
+                shape=cast(LogoShape, shape_value) if shape_value is not None else None,
+            )
+            changed = True
+        else:
+            if shape_value is None:
+                form.add_error("image", COMPANY_LOGO_REQUIRED_MESSAGE)
+                return _reject_logo_form(request, form=form)
+            if expected_version is None:
+                form.add_error("expected_version", COMPANY_LOGO_STALE_FORM_MESSAGE)
+                return _reject_logo_form(request, form=form)
+            result = change_company_logo_shape(
+                actor=actor,
+                shape=cast(LogoShape, shape_value),
+                expected_version=expected_version,
+            )
+            changed = result.changed
     except CompanyLogoPermissionDeniedError as exc:
         return HttpResponseForbidden(str(exc))
+    except CompanyLogoVersionConflictError:
+        return _reject_version_conflict(request, form=form)
+    except CompanyLogoNotSetError:
+        form.add_error("image", COMPANY_LOGO_REQUIRED_MESSAGE)
+        return _reject_logo_form(request, form=form)
     except InvalidCompanyLogoError as exc:
         form.add_error("image", str(exc))
         return _reject_logo_form(request, form=form)
-    except CompanyLogoStorageError as exc:
+    except (CompanyLogoMasterUnavailableError, CompanyLogoStorageError) as exc:
         form.add_error(None, str(exc))
         return _reject_logo_form(request, form=form)
 
-    messages.success(request, COMPANY_LOGO_UPDATED_MESSAGE)
+    if changed:
+        messages.success(request, COMPANY_LOGO_UPDATED_MESSAGE)
+    else:
+        messages.info(request, COMPANY_LOGO_UNCHANGED_MESSAGE)
+    return _answer_identity_saved(request)
+
+
+@login_required(login_url="accounts:login")
+@require_catalog_permission(COMPANY_LOGO_PERMISSION)
+@require_POST
+def remove_logo(request: HttpRequest) -> HttpResponse:
+    """Remove the current logo behind the shared confirmation dialog.
+
+    The dialog posts a native form, so the normal outcome is a POST/redirect/
+    GET (``302``) that rebuilds the whole shell and its now-fallback brand. An
+    HTMX caller is answered ``200`` plus ``HX-Redirect`` for the same full
+    page. The service keeps every retained version and file; only the current
+    fields, the version and the shape change.
+    """
+    actor = cast(User, request.user)
+    try:
+        result = remove_company_logo(actor=actor)
+    except CompanyLogoPermissionDeniedError as exc:
+        return HttpResponseForbidden(str(exc))
+    if result.changed:
+        messages.success(request, COMPANY_LOGO_REMOVED_MESSAGE)
+    else:
+        messages.info(request, COMPANY_LOGO_NOTHING_TO_REMOVE_MESSAGE)
+    return _answer_identity_saved(request)
+
+
+def _answer_identity_saved(request: HttpRequest) -> HttpResponse:
+    """Return the full-navigation answer shared by save and removal."""
     destination = reverse(COMPANY_IDENTITY_URL_NAME)
     if _is_htmx(request):
         response = HttpResponse(status=200)

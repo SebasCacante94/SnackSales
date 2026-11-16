@@ -128,9 +128,16 @@ explains how to build the system correctly.
   states, the local Cropper 2.3.1 raster editor with its fixed square
   selection, image move/zoom keyboard and buttons, explicit teardown,
   browser-only raster-quality guidance, and the HTMX/no-JS save contract that
-  preserves the stored shape (circular while no logo exists). Shape editing,
-  removal, pruning/orphan cleanup, the shared receipt identity header, SVG
-  inspection and the "Empresa" audit filter remain pending. Specification:
+  preserves the stored shape (circular while no logo exists). **Ticket 04
+  shipped (2026-11-16):** the three-shape selector with its live previews, the
+  shape-only save that regenerates display/small from the stored master
+  (`change_company_logo_shape`) under a locked `expected_version` check, the
+  version-conflict feedback with the current identity and a full reload, the
+  last-saved-wins image replacement, and `remove_company_logo` behind the
+  shared confirmation dialog (`company:remove_logo`) returning to the circular
+  initial without deleting retained versions or files. Pruning/orphan cleanup,
+  the shared receipt identity header, SVG inspection and the "Empresa" audit
+  filter remain pending. Specification:
   `docs/ui-specs/company-identity.md`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
@@ -337,7 +344,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions |
-| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page and its local Cropper raster editor, and the logo image-processing/retention services (ADR 0019; tickets 01-03 shipped, shape editing, removal, pruning, the receipt identity header, SVG and the audit filter still pending) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save |
+| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews and local Cropper raster editor, the removal endpoint and the logo image-processing/retention services (ADR 0019; tickets 01-04 shipped, pruning, the receipt identity header, SVG and the audit filter still pending) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment / no-restock-on-cancellation (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the eight-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
@@ -477,6 +484,15 @@ executable checks in services, not as comments:
   server, not by CSS or client-side export. Without a logo the shape is
   `circle`; screen surfaces show the name's initial and documents show only
   the name. The initial is the first alphanumeric character of the name.
+- A shape-only change regenerates display/small from the stored master, writes
+  the master back under a fresh token so the version is self-contained, audits
+  `shape` alone and does nothing (no version, no audit) when the shape is
+  unchanged. Its `expected_version` is compared in the service after locking
+  the singleton; a stale page is rejected with the current identity instead of
+  re-applying the old shape. Replacing the image is last-saved-wins and may
+  carry the selected shape. Removal increments the version, clears the current
+  fields, returns the shape to `circle` and audits `logo` plus `shape` only
+  when it changed; it never deletes retained version rows, files or metadata.
 - Logo writes are service-only, permission-gated and audited. `CompanyLogo` is
   never registered in Django Admin. The server never trusts the browser's
   validation: it decodes with Pillow, rejects non-raster/SVG content,
@@ -727,9 +743,8 @@ the `customers:toggle_status` endpoint, the product management screens
   `inventory:stocks | movements | count | batch_count | activate | history`
   plus the row-expansion fragment endpoints (entry, loss,
   configure, deactivate control, integrity verdict), the company identity page
-  `company:identity` (ticket 03) plus the public `company:logo`, protected
-  `company:logo_master` and the POST `company:remove_logo` endpoint of ticket
-  04, and the
+  `company:identity` (tickets 03-04) plus the public `company:logo`, protected
+  `company:logo_master` and the POST `company:remove_logo` endpoint, and the
   `reports` dashboard). The business roles never reach Django Admin (ADR
 0014): the custom screens are their only CRUD surface, and the Admin
 registrations are retained solely as the technical-superuser console - do not
@@ -828,8 +843,8 @@ For the custom (non-Admin) views, keep them disciplined:
   permission for the company identity and is Administrator-only. The catalog
   target is those 32 codenames; `accounts.0008` landed the 32nd (ticket 02,
   2026-11-16) and the permission gates the shipped logo services, the
-  protected master view and the Empresa page (ticket 03, 2026-11-16); the
-  removal endpoint arrives with ticket 04.
+  protected master view, the Empresa page (ticket 03, 2026-11-16) and the
+  shape-only and removal paths (ticket 04, 2026-11-16).
   Manual inventory writes require
   them (Administrator-only); sale-derived stock movements require no
   inventory permission - they ride on the sale permissions - and
@@ -843,8 +858,9 @@ For the custom (non-Admin) views, keep them disciplined:
   the dashboard Existencias section and the informational Vendor availability
   in the sale flow.
   `company.manage_logo` is the company identity's only codename: it gates the
-  `company:identity` page, the protected master logo view and the removal
-  endpoint, and the company services also check it. The Vendor sees the
+  `company:identity` page (image, shape-only save and removal), the protected
+  master logo view and the removal endpoint, and the company services also
+  check it. The Vendor sees the
   identity but never the administration entry or endpoints. The
   `accounts:user_permissions` screen remains scoped to the six `Usuario
   general` baseline permissions and does not expose this codename.
@@ -1308,8 +1324,12 @@ treat these as non-negotiable coverage, not aspirational:
     name contract and the visible surfaces; ticket 02 (2026-11-16) shipped the
     singleton, version metadata, one-write-path service, public/master views,
     cache, permission and audit rows; ticket 03 (2026-11-16) shipped the
-    Empresa page and its raster editor. Shape editing, removal,
-    pruning/orphan cleanup, SVG inspection and the "Empresa" audit filter
+    Empresa page and its raster editor; ticket 04 (2026-11-16) shipped the
+    shape selector and previews, the shape-only regeneration with
+    `expected_version` and its conflict, the last-saved-wins image replacement
+    and the logo removal behind the shared dialog.
+    Pruning/orphan cleanup, the shared receipt identity header, SVG inspection
+    and the "Empresa" audit filter
     remain pending. **Shipped ticket 02 coverage:** the fixed-UUID singleton,
     `CheckConstraint` and seeded row; `CompanyLogoVersion` real names/token/
     `created_at`; the permission seed (32/28) and its `CompanyLogo` anchor; the
@@ -1333,7 +1353,26 @@ treat these as non-negotiable coverage, not aspirational:
     disclaimer, the HTMX `200` feedback that leaves the cropper and file in
     place, `403` authorization, `200 + HX-Redirect` success, and the no-JS
     `400` full page / `302` redirect fallback whose error path does not
-    repopulate the file input. Required coverage across the whole capability:
+    repopulate the file input.
+    **Shipped ticket 04 coverage:** the three-shape selector (enabled with a
+    logo, disabled and submitting the hidden circular default without one), its
+    64 px side-by-side three-shape previews and the Alpine support previews;
+    the shape-only service that reads the stored master, writes a self-contained
+    version and audits `shape` without a second `logo` row; the no-op that
+    writes no version or audit; `expected_version` compared after the
+    singleton lock with a sequential stale rejection, a real two-connection
+    race where exactly one change wins, the conflict feedback naming the
+    current identity and its full reload action (`200` HTMX / `400` no-JS),
+    with the current names and files untouched, plus the stale-form validation
+    when the field is absent; the image replacement that
+    applies the chosen shape and ignores a stale `expected_version`; the
+    missing/corrupt master and storage failures that keep the previous
+    identity; and removal behind the shared dialog (PRG `302`,
+    `200 + HX-Redirect`, `405` on GET, `403` for a Vendor, a no-logo no-op)
+    that clears the current fields, resets `updated_at`, returns the shape to
+    circular, audits `logo` (`vN -> ""`) plus `shape` only when it changed,
+    and retains every version row, file and still-working versioned URL.
+    Required coverage across the whole capability:
     the name contract
     (default `Snacksales`, production `Snacho's`, normalization, invalid value
     raising `ImproperlyConfigured`, first-alphanumeric initial, one
@@ -2013,9 +2052,25 @@ floor, and nothing more.
   from 256 px; the server validates and re-encodes only the received PNG and
   never claims to verify the original resolution. A rejected save keeps the
   cropper and the chosen file because only the feedback fragment is swapped.
-  The page has no shape selector (ticket 04): without a logo it saves the
-  circular default, and with a logo it preserves the stored shape instead of
-  silently re-masking it. Without JavaScript the file is submitted uncropped,
+  **Ticket 04 (2026-11-16) ships the shape and removal controls:** the
+  selector offers Cuadrada/Redondeada/Circular side by side, each with a 64 px
+  miniature of the current master in that shape (the explicit three-shape
+  preview), plus Alpine live support previews (sidebar, collapsed sidebar,
+  receipt); the button is enabled by a shape difference alone or by a valid
+  file.
+  Without a logo the selector is disabled, a hidden `circle` is submitted and
+  the initial circular fallback stays. A shape-only save posts the hidden
+  `expected_version`; the service compares it after locking the singleton and
+  regenerates display/small from the stored master, so a stale page gets
+  "El logo cambió en otra sesión", the current identity and "Recargar
+  identidad" instead of re-applying the old shape. A page that omits the field
+  is a stale-form validation error, not a false session conflict. An image
+  replacement keeps last-saved-wins and applies the selected shape.
+  "Quitar logo" opens the
+  shared confirmation dialog in native form mode against `company:remove_logo`
+  and ends in a full POST/redirect/GET, so the shell and sidebar rebuild
+  around the initial; removal never deletes retained versions or files.
+  Without JavaScript the file is submitted uncropped,
   so the `<noscript>` note explains that only a square 512-1024 px file can
   satisfy the server instead of the browser's editor.
   SVG is inspected structurally in the browser (DOM walk, URL/CSS checks,

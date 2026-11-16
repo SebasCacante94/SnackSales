@@ -39,6 +39,7 @@ __all__ = [
     "CompanyIdentity",
     "LogoShape",
     "company_identity",
+    "shape_preview_class",
 ]
 
 #: The CSS classes that give the initial fallback the current shape's
@@ -49,6 +50,18 @@ _FALLBACK_SHAPE_CLASSES: dict[LogoShape, str] = {
     "rounded": f"rounded-[{round(ROUNDED_LOGO_RADIUS_RATIO * 100)}%]",
     "circle": "rounded-full",
 }
+
+
+def shape_preview_class(shape: LogoShape) -> str:
+    """Return the CSS rounding of a logo shape for previews and fallbacks.
+
+    The Empresa previews use the same ``ROUNDED_LOGO_RADIUS_RATIO`` constant
+    that generates the server mask, so a selected shape cannot look different
+    from the stored one. The served display/small variants already carry the
+    shape in their alpha channel; this class is only for an unshaped master
+    preview and the initial fallback.
+    """
+    return _FALLBACK_SHAPE_CLASSES[shape]
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +96,7 @@ class CompanyIdentity:
         means the sidebar and the public authentication block cannot disagree
         about what "the shape" looks like when no image is available.
         """
-        return _FALLBACK_SHAPE_CLASSES[self.shape]
+        return shape_preview_class(self.shape)
 
     @property
     def shape_label(self) -> str:

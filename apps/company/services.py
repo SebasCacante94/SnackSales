@@ -1,11 +1,22 @@
-"""Write path for the global company logo (ADR 0019).
+"""Write paths for the global company logo (ADR 0019).
 
-There is exactly one way to store the logo: :func:`set_company_logo`. The
-service validates and re-encodes the already-cropped raster in memory, locks
-the singleton row, writes the three variants under a fresh storage token,
-captures the real names the backend returns, creates the version row, updates
-the singleton and writes the audit rows - the last four inside one database
-transaction.
+There are three use cases, all in this module so the singleton has one write
+authority:
+
+- :func:`set_company_logo` stores a new uploaded image;
+- :func:`change_company_logo_shape` regenerates the shaped variants from the
+  already stored master, without a new upload;
+- :func:`remove_company_logo` clears the current identity back to the initial
+  fallback without deleting the retained versions.
+
+The two save paths validate and process in memory first, lock the singleton
+row, write every variant under a fresh storage token, capture the real names
+the backend returns, create the version row, update the singleton and write
+the audit rows - the last four inside one database transaction. Removal writes
+no files and no version row: it increments the version, clears the current
+fields and audits the real change under the same lock. Both the shape-only
+path and removal report whether they actually changed anything, so no view has
+to re-derive that decision from a version comparison or a second read.
 
 The PostgreSQL transaction is deliberately not presented as atomic with
 storage. Two failure paths are explicit:
@@ -25,6 +36,7 @@ data migration and every write path locks and updates it.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
@@ -39,11 +51,19 @@ from apps.accounts.permissions import has_permission
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
 from apps.company.exceptions import (
+    CompanyLogoMasterUnavailableError,
+    CompanyLogoNotSetError,
     CompanyLogoPermissionDeniedError,
     CompanyLogoStorageError,
+    CompanyLogoVersionConflictError,
+    InvalidCompanyLogoError,
     InvalidCompanyLogoShapeError,
 )
-from apps.company.images import ProcessedLogo, process_logo_image
+from apps.company.images import (
+    ProcessedLogo,
+    process_logo_image,
+    process_master_image,
+)
 from apps.company.models import (
     COMPANY_LOGO_ID,
     CompanyLogo,
@@ -67,11 +87,30 @@ COMPANY_LOGO_PERMISSION = "company.manage_logo"
 _VARIANT_KEYS: tuple[str, ...] = ("master", "display", "small")
 
 
+@dataclass(frozen=True, slots=True)
+class LogoChange:
+    """The resulting singleton and whether the call actually wrote a change.
+
+    A shape-only save and a removal are both idempotent: the page must tell a
+    real change from a no-op for its flash message. The service is the
+    authority for that decision, so it reports it here instead of making the
+    view compare versions or re-read the row (AGENTS section 3).
+
+    Attributes:
+        logo: The singleton after the call.
+        changed: Whether this call created a version or wrote an audit row, or
+            only confirmed the requested state was already current.
+    """
+
+    logo: CompanyLogo
+    changed: bool
+
+
 def set_company_logo(
     *,
     actor: User | None = None,
     image: File[Any],
-    shape: LogoShape = DEFAULT_LOGO_SHAPE,
+    shape: LogoShape | None = None,
 ) -> CompanyLogo:
     """Store a new version of the global logo.
 
@@ -79,7 +118,10 @@ def set_company_logo(
         actor: The Administrator performing the change. ``None`` is never
             authorized.
         image: The square, already-cropped PNG/JPEG/WebP upload.
-        shape: The shape to apply to the display and small variants.
+        shape: The shape to apply to the display and small variants. ``None``
+            means the caller did not send one; the stored shape is preserved
+            (circular while no logo exists), so a direct or legacy image post
+            never silently re-masks a rounded or square logo.
 
     Returns:
         The updated singleton with its new version and real storage names.
@@ -87,44 +129,138 @@ def set_company_logo(
     Raises:
         CompanyLogoPermissionDeniedError: If ``actor`` does not effectively
             hold ``company.manage_logo``.
-        InvalidCompanyLogoShapeError: If ``shape`` is outside the closed
-            vocabulary.
+        InvalidCompanyLogoShapeError: If a submitted ``shape`` is outside the
+            closed vocabulary.
         InvalidCompanyLogoError: If the image violates the logo contract.
         CompanyLogoStorageError: If writing any variant fails. The variants
             already written are deleted before raising.
     """
     if actor is None or not has_permission(actor, COMPANY_LOGO_PERMISSION):
         raise CompanyLogoPermissionDeniedError()
+    if shape is not None and not is_logo_shape(shape):
+        raise InvalidCompanyLogoShapeError()
+
+    effective_shape = shape if shape is not None else _stored_shape()
+    processed = process_logo_image(image, shape=effective_shape)
+
+    with transaction.atomic():
+        logo = CompanyLogo.objects.select_for_update().get(pk=COMPANY_LOGO_ID)
+        return _store_processed_version(
+            logo,
+            processed,
+            actor=actor,
+            shape=effective_shape,
+        )
+
+
+def change_company_logo_shape(
+    *,
+    actor: User | None = None,
+    shape: LogoShape,
+    expected_version: int,
+) -> LogoChange:
+    """Regenerate display and small variants with a new shape only.
+
+    The current master is read from storage, re-encoded and written back under
+    a fresh version token together with the two new shaped variants. No image
+    is uploaded, so the Administrator does not repeat the crop. The singleton
+    is locked before ``expected_version`` is compared: a page opened before
+    another Administrator's change is rejected instead of re-applying the old
+    shape or resurrecting its files.
+
+    Args:
+        actor: The Administrator performing the change. ``None`` is never
+            authorized.
+        shape: The new shape from the closed vocabulary.
+        expected_version: The version the caller's page rendered.
+
+    Returns:
+        The updated singleton and ``changed=False`` when the requested shape
+        already matches the stored one (no version bump, no audit row).
+
+    Raises:
+        CompanyLogoPermissionDeniedError: If ``actor`` does not effectively
+            hold ``company.manage_logo``.
+        InvalidCompanyLogoShapeError: If ``shape`` is outside the closed
+            vocabulary.
+        CompanyLogoVersionConflictError: If the locked row's version differs
+            from ``expected_version``. Nothing is written.
+        CompanyLogoNotSetError: If the identity has no logo to regenerate.
+        CompanyLogoMasterUnavailableError: If the stored master cannot be
+            read or decoded. Nothing is written.
+        CompanyLogoStorageError: If writing any variant fails, after the
+            variants already written by this attempt are deleted.
+    """
+    if actor is None or not has_permission(actor, COMPANY_LOGO_PERMISSION):
+        raise CompanyLogoPermissionDeniedError()
     if not is_logo_shape(shape):
         raise InvalidCompanyLogoShapeError()
 
-    processed = process_logo_image(image, shape=shape)
+    with transaction.atomic():
+        logo = CompanyLogo.objects.select_for_update().get(pk=COMPANY_LOGO_ID)
+        # The version is compared after the row lock, so a concurrent change
+        # committed before this transaction acquired the lock is visible here.
+        if logo.version != expected_version:
+            raise CompanyLogoVersionConflictError()
+        if not logo.has_logo:
+            raise CompanyLogoNotSetError()
+        if cast(LogoShape, logo.shape) == shape:
+            return LogoChange(logo=logo, changed=False)
+
+        master = _read_master(logo)
+        try:
+            processed = process_master_image(master, shape=shape)
+        except InvalidCompanyLogoError as exc:
+            raise CompanyLogoMasterUnavailableError() from exc
+        changed_logo = _store_processed_version(
+            logo,
+            processed,
+            actor=actor,
+            shape=shape,
+            audit_logo=False,
+        )
+        return LogoChange(logo=changed_logo, changed=True)
+
+
+def remove_company_logo(*, actor: User | None = None) -> LogoChange:
+    """Clear the current logo and return the identity to its initial fallback.
+
+    The version increments and the current fields are emptied, but no version
+    row and no file is deleted: earlier versions stay served by their
+    versioned URLs until their retention expires (the pruning belongs to a
+    later ticket and runs after this success too). The shape returns to the
+    documented circular default.
+
+    Args:
+        actor: The Administrator performing the removal. ``None`` is never
+            authorized.
+
+    Returns:
+        The updated singleton and ``changed=False`` when there is no logo and
+        the shape is already circular (no version bump, no audit row).
+
+    Raises:
+        CompanyLogoPermissionDeniedError: If ``actor`` does not effectively
+            hold ``company.manage_logo``.
+    """
+    if actor is None or not has_permission(actor, COMPANY_LOGO_PERMISSION):
+        raise CompanyLogoPermissionDeniedError()
 
     with transaction.atomic():
         logo = CompanyLogo.objects.select_for_update().get(pk=COMPANY_LOGO_ID)
         previous_version = logo.version
         previous_shape = cast(LogoShape, logo.shape)
-        previous_logo_label = f"v{previous_version}" if logo.has_logo else ""
+        had_logo = logo.has_logo
+        if not had_logo and previous_shape == DEFAULT_LOGO_SHAPE:
+            return LogoChange(logo=logo, changed=False)
+
         new_version = previous_version + 1
-        token = generate_uuid7()
-        names = _write_variants(processed, token)
-        now = timezone.now()
-
-        CompanyLogoVersion.objects.create(
-            version=new_version,
-            token=token,
-            master_name=names["master"],
-            display_name=names["display"],
-            small_name=names["small"],
-            created_at=now,
-        )
-
         logo.version = new_version
-        logo.shape = shape
-        logo.master = names["master"]
-        logo.display = names["display"]
-        logo.small = names["small"]
-        logo.updated_at = now
+        logo.shape = DEFAULT_LOGO_SHAPE
+        logo.master = ""
+        logo.display = ""
+        logo.small = ""
+        logo.updated_at = None
         logo.save(
             update_fields=[
                 "version",
@@ -136,6 +272,109 @@ def set_company_logo(
             ]
         )
 
+        if had_logo:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                entity_type=COMPANY_LOGO_ENTITY_TYPE,
+                entity_id=COMPANY_LOGO_ID,
+                field="logo",
+                old_value=f"v{previous_version}",
+                new_value="",
+            )
+        if previous_shape != DEFAULT_LOGO_SHAPE:
+            log_action(
+                user=actor,
+                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+                entity_type=COMPANY_LOGO_ENTITY_TYPE,
+                entity_id=COMPANY_LOGO_ID,
+                field="shape",
+                old_value=COMPANY_LOGO_SHAPE_LABELS[previous_shape],
+                new_value=COMPANY_LOGO_SHAPE_LABELS[DEFAULT_LOGO_SHAPE],
+            )
+
+    return LogoChange(logo=logo, changed=True)
+
+
+def _stored_shape() -> LogoShape:
+    """Return the stored shape an image upload without one must preserve.
+
+    The Empresa form always submits the selected shape, so this is the
+    service's defensive rule for a direct or legacy post: a new image must not
+    silently re-mask a rounded or square logo. The read happens before
+    processing; a concurrent shape change between this read and the lock is
+    outside the UI's path (the UI sends the shape), and the stored value is
+    always from the closed vocabulary.
+    """
+    stored = (
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
+        .only("shape")
+        .values_list("shape", flat=True)
+        .first()
+    )
+    return cast(LogoShape, stored) if stored is not None else DEFAULT_LOGO_SHAPE
+
+
+def _store_processed_version(
+    logo: CompanyLogo,
+    processed: ProcessedLogo,
+    *,
+    actor: User,
+    shape: LogoShape,
+    audit_logo: bool = True,
+) -> CompanyLogo:
+    """Write one processed version of the (already locked) singleton.
+
+    Shared by the upload path and the shape-only path: both create a version
+    row, move the singleton to the new real names and audit the shape when it
+    changed. Only the upload path audits ``logo``; a shape-only regeneration
+    keeps the same image and is audited as a shape change alone.
+
+    Args:
+        logo: The locked singleton row.
+        processed: The three encoded variants to store.
+        actor: The authorized Administrator.
+        shape: The shape the variants carry.
+        audit_logo: Whether the image itself changed (a new upload).
+
+    Returns:
+        The updated singleton.
+    """
+    previous_version = logo.version
+    previous_shape = cast(LogoShape, logo.shape)
+    previous_logo_label = f"v{previous_version}" if logo.has_logo else ""
+    new_version = previous_version + 1
+    token = generate_uuid7()
+    names = _write_variants(processed, token)
+    now = timezone.now()
+
+    CompanyLogoVersion.objects.create(
+        version=new_version,
+        token=token,
+        master_name=names["master"],
+        display_name=names["display"],
+        small_name=names["small"],
+        created_at=now,
+    )
+
+    logo.version = new_version
+    logo.shape = shape
+    logo.master = names["master"]
+    logo.display = names["display"]
+    logo.small = names["small"]
+    logo.updated_at = now
+    logo.save(
+        update_fields=[
+            "version",
+            "shape",
+            "master",
+            "display",
+            "small",
+            "updated_at",
+        ]
+    )
+
+    if audit_logo:
         log_action(
             user=actor,
             action=AuditLog.Action.COMPANY_LOGO_UPDATED,
@@ -145,18 +384,35 @@ def set_company_logo(
             old_value=previous_logo_label,
             new_value=f"v{new_version}",
         )
-        if previous_shape != shape:
-            log_action(
-                user=actor,
-                action=AuditLog.Action.COMPANY_LOGO_UPDATED,
-                entity_type=COMPANY_LOGO_ENTITY_TYPE,
-                entity_id=COMPANY_LOGO_ID,
-                field="shape",
-                old_value=COMPANY_LOGO_SHAPE_LABELS[previous_shape],
-                new_value=COMPANY_LOGO_SHAPE_LABELS[shape],
-            )
+    if previous_shape != shape:
+        log_action(
+            user=actor,
+            action=AuditLog.Action.COMPANY_LOGO_UPDATED,
+            entity_type=COMPANY_LOGO_ENTITY_TYPE,
+            entity_id=COMPANY_LOGO_ID,
+            field="shape",
+            old_value=COMPANY_LOGO_SHAPE_LABELS[previous_shape],
+            new_value=COMPANY_LOGO_SHAPE_LABELS[shape],
+        )
 
     return logo
+
+
+def _read_master(logo: CompanyLogo) -> bytes:
+    """Read the stored master bytes, translating a storage failure.
+
+    Raises:
+        CompanyLogoMasterUnavailableError: If the master has no name or the
+            storage backend cannot open it.
+    """
+    master_name = logo.master.name
+    if not master_name:
+        raise CompanyLogoMasterUnavailableError()
+    try:
+        with default_storage.open(master_name, "rb") as stored:
+            return cast(bytes, stored.read())
+    except OSError as exc:
+        raise CompanyLogoMasterUnavailableError() from exc
 
 
 def _write_variants(

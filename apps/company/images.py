@@ -98,18 +98,8 @@ def process_logo_image(image: File[Any], *, shape: LogoShape) -> ProcessedLogo:
     if image.size is not None and image.size > MAX_COMPANY_LOGO_BYTES:
         raise InvalidCompanyLogoError(LOGO_TOO_LARGE_MESSAGE)
 
-    try:
-        with Image.open(image) as opened:
-            _validate_format_and_animation(opened)
-            oriented = ImageOps.exif_transpose(opened)
-            _validate_square(oriented)
-            rgba = _as_rgba(oriented)
-    except InvalidCompanyLogoError:
-        raise
-    except Image.DecompressionBombError as exc:
-        raise InvalidCompanyLogoError(LOGO_TOO_MANY_PIXELS_MESSAGE) from exc
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise InvalidCompanyLogoError(LOGO_NOT_IMAGE_MESSAGE) from exc
+    rgba = _load_rgba(image)
+    _validate_square(rgba)
 
     master = _resize_square(rgba, MASTER_SIZE)
     display = _apply_shape(_resize_square(master, DISPLAY_SIZE), shape)
@@ -119,6 +109,67 @@ def process_logo_image(image: File[Any], *, shape: LogoShape) -> ProcessedLogo:
         display=_encode_png(display),
         small=_encode_png(small),
     )
+
+
+def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
+    """Regenerate the three variants from the stored master, without an upload.
+
+    A shape-only change reads the current 1024 master (which deliberately
+    carries no shape mask) and writes the same master bytes back under the new
+    version token, with fresh display/small variants masked with ``shape``.
+    Rewriting the master keeps every version self-contained, so the future
+    retention pruning can delete a version's three names without touching a
+    master another version still references.
+
+    Args:
+        master: The bytes read from the current master storage name.
+        shape: The new shape to apply to the display and small variants.
+
+    Returns:
+        The three PNG payloads for the new version.
+
+    Raises:
+        InvalidCompanyLogoError: If the stored master is not a clean 1024
+            square PNG. The service translates this into a user-facing
+            "upload a new image" failure; it is never an upload rejection.
+    """
+    rgba = _load_rgba(io.BytesIO(master))
+    if rgba.size != (MASTER_SIZE, MASTER_SIZE):
+        raise InvalidCompanyLogoError(LOGO_NOT_SQUARE_MESSAGE)
+
+    clean_master = _resize_square(rgba, MASTER_SIZE)
+    display = _apply_shape(_resize_square(clean_master, DISPLAY_SIZE), shape)
+    small = _apply_shape(_resize_square(clean_master, SMALL_SIZE), shape)
+    return ProcessedLogo(
+        master=_encode_png(clean_master),
+        display=_encode_png(display),
+        small=_encode_png(small),
+    )
+
+
+def _load_rgba(source: Any) -> Image.Image:
+    """Open ``source``, reject the format contract and return RGBA pixels.
+
+    Shared by the upload path and the stored-master path so the decode errors
+    are translated once: a decodable but unsupported format, an animation, a
+    decompression bomb, and a non-image all become the same typed rejection.
+    EXIF orientation is applied here; the stored master has none, so the same
+    step is a no-op there.
+
+    Raises:
+        InvalidCompanyLogoError: If Pillow cannot decode the source or the
+            format/animation is outside the contract.
+    """
+    try:
+        with Image.open(source) as opened:
+            _validate_format_and_animation(opened)
+            return _as_rgba(ImageOps.exif_transpose(opened))
+    except InvalidCompanyLogoError:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise InvalidCompanyLogoError(LOGO_TOO_MANY_PIXELS_MESSAGE) from exc
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise InvalidCompanyLogoError(LOGO_NOT_IMAGE_MESSAGE) from exc
 
 
 def _validate_format_and_animation(opened: Image.Image) -> None:

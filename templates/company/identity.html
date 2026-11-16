@@ -50,8 +50,11 @@
       </div>
     </section>
 
-    {# ── Logo state and editor ────────────────────────────────────────── #}
-    <section class="space-y-4 rounded-lg border border-gray-200 bg-white p-4">
+    {# ── Logo state, shape selector and editor ────────────────────────── #}
+    {# The Alpine scope owns the selected shape: the selector updates the    #}
+    {# live previews before the server regenerates the masked variants.     #}
+    <section class="space-y-4 rounded-lg border border-gray-200 bg-white p-4"
+             x-data="{ shape: '{{ company.shape }}' }">
       <div class="flex flex-wrap items-center gap-4">
         {% if company.has_logo %}
           <img src="{{ company.logo_url }}"
@@ -89,15 +92,20 @@
             hx-select="unset"
             class="space-y-4">
         {% csrf_token %}
+        <input type="hidden"
+               name="expected_version"
+               id="{{ form.expected_version.auto_id }}"
+               value="{{ company.version }}">
 
         <div>
           <label for="{{ form.image.id_for_label }}"
                  class="block text-sm font-medium text-gray-700">
-            {% if company.has_logo %}Cambiar imagen{% else %}Imagen del logo{% endif %}
+            {% if company.has_logo %}Cambiar imagen (opcional){% else %}Imagen del logo{% endif %}
           </label>
           {{ form.image }}
           <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">
             PNG, JPEG o WebP de hasta {{ logo_max_mb }} MB. El recorte se guarda cuadrado de {{ logo_master_size }} × {{ logo_master_size }} px.
+            {% if company.has_logo %}Si no eliges una imagen, se guarda solo la forma.{% endif %}
           </p>
           <noscript>
             <p class="mt-1 text-xs text-amber-700">
@@ -111,6 +119,52 @@
                class="mt-2 text-sm text-red-600">{{ error }}</p>
           {% endfor %}
         </div>
+
+        {# ── Shape selector ────────────────────────────────────────────── #}
+        <fieldset class="space-y-2">
+          <legend class="block text-sm font-medium text-gray-700">Forma del logo</legend>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {% for option in logo_shapes %}
+              <label for="logo-shape-{{ option.value }}"
+                     class="flex items-center gap-3 rounded border bg-white p-3{% if not company.has_logo %} cursor-not-allowed opacity-60{% else %} cursor-pointer{% endif %}"
+                     :class="shape === '{{ option.value }}' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-gray-300'">
+                <input type="radio"
+                       id="logo-shape-{{ option.value }}"
+                       name="shape"
+                       value="{{ option.value }}"
+                       x-model="shape"
+                       {% if company.shape == option.value %}checked{% endif %}
+                       {% if not company.has_logo %}disabled{% endif %}
+                       class="h-4 w-4 shrink-0 text-blue-600 focus:ring-blue-500">
+                {% if company.has_logo %}
+                  <img src="{% url 'company:logo_master' %}"
+                       alt=""
+                       width="64"
+                       height="64"
+                       class="h-16 w-16 shrink-0 object-cover {{ option.css_class }}">
+                {% else %}
+                  <span aria-hidden="true" class="h-16 w-16 shrink-0 bg-gray-300 {{ option.css_class }}"></span>
+                {% endif %}
+                <span class="text-sm font-medium text-gray-700">{{ option.label }}</span>
+              </label>
+            {% endfor %}
+          </div>
+          {% if company.has_logo %}
+            <p class="text-xs text-gray-500">
+              Cambiar la forma regenera las variantes desde el logo actual, sin volver a subir la imagen.
+            </p>
+          {% else %}
+            <p class="text-xs text-gray-500">
+              Sube un logo para elegir la forma. Sin logo se muestra la inicial circular.
+            </p>
+            <input type="hidden" name="shape" value="circle">
+          {% endif %}
+          {% for error in form.shape.errors %}
+            <p data-field-error="true"
+               data-field-name="shape"
+               class="text-sm text-red-600">{{ error }}</p>
+          {% endfor %}
+        </fieldset>
 
         <div class="space-y-2">
           <p id="company-logo-empty"
@@ -165,11 +219,19 @@
         </div>
 
         <div id="company-logo-feedback" role="status" aria-live="polite">
-          {% if form.non_field_errors %}
-            <div role="alert" class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {% if form.non_field_errors or form.expected_version.errors or conflict %}
+            <div role="alert"
+                 class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
               {% for error in form.non_field_errors %}
                 <p>{{ error }}</p>
               {% endfor %}
+              {% for error in form.expected_version.errors %}
+                <p data-field-error="true"
+                   data-field-for="{{ form.expected_version.auto_id }}">{{ error }}</p>
+              {% endfor %}
+              {% if conflict %}
+                {% include "company/_version_conflict.html" %}
+              {% endif %}
             </div>
           {% endif %}
         </div>
@@ -178,7 +240,7 @@
           <button type="submit"
                   id="company-logo-submit"
                   class="min-h-11 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-            Guardar logo
+            Guardar cambios
           </button>
           <a href="{{ back_url }}"
              class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
@@ -186,6 +248,63 @@
           </a>
         </div>
       </form>
+
+      {# ── Live previews of the selected shape ─────────────────────────── #}
+      {# The master is the unshaped square, so CSS can approximate any shape  #}
+      {# before saving; the served display/small variants carry the real      #}
+      {# server mask. Without a logo the initial fallback is previewed.       #}
+      <div class="rounded-lg border border-gray-200 bg-gray-50 p-4">
+        <p class="text-sm font-medium text-gray-900">Vistas previas</p>
+        <p class="mt-3 mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Soportes</p>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <div>
+            <p class="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Barra lateral</p>
+            <div class="flex items-center gap-2 rounded border border-gray-200 bg-white p-2">
+              {% include "company/_logo_avatar.html" with box_class="h-10 w-10 text-base" %}
+              <span class="truncate text-sm text-gray-700">{{ company.name }}</span>
+            </div>
+          </div>
+          <div>
+            <p class="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Barra contraída</p>
+            <div class="flex justify-center rounded border border-gray-200 bg-white p-2">
+              {% include "company/_logo_avatar.html" with box_class="h-10 w-10 text-base" %}
+            </div>
+          </div>
+          <div>
+            <p class="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Comprobante</p>
+            <div class="flex items-center gap-2 rounded border border-gray-200 bg-white p-2">
+              {% include "company/_logo_avatar.html" with box_class="h-12 w-12 text-lg" %}
+              <div class="min-w-0">
+                <p class="truncate text-sm font-semibold text-gray-900">{{ company.name }}</p>
+                <p class="text-xs text-gray-500">Comprobante</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="mt-2 text-xs text-gray-500">
+          La forma se aplica en el servidor al guardar; estas vistas son orientativas.
+        </p>
+      </div>
+
+      {# ── Removal ─────────────────────────────────────────────────────── #}
+      {% if company.has_logo %}
+        <div class="border-t border-gray-100 pt-4">
+          <button type="button"
+                  data-confirm-open
+                  data-confirm-title="Quitar logo"
+                  data-confirm-entity="{{ company.name }}"
+                  data-confirm-body="Se ocultará el logo y volverá a mostrarse la inicial de la empresa. Las versiones anteriores se conservan hasta que venza su retención."
+                  data-confirm-label="Quitar logo"
+                  data-confirm-tone="danger"
+                  data-confirm-icon="danger"
+                  data-confirm-mode="form"
+                  data-confirm-method="POST"
+                  data-confirm-url="{% url 'company:remove_logo' %}"
+                  class="min-h-11 rounded border border-red-200 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50">
+            Quitar logo
+          </button>
+        </div>
+      {% endif %}
     </section>
   </div>
 
@@ -238,17 +357,41 @@
         var cropper = null;
         var objectURL = null;
         var selectedFile = null;
+        var fileReady = false;
         var dirty = false;
         var pendingSubmit = false;
         var pageListenersAttached = false;
         var initialSubmitLabel = submit.textContent;
         var currentMasterUrl = source.getAttribute('src') || '';
+        var initialShape = form.querySelector('input[name="shape"]:checked');
+        initialShape = initialShape ? initialShape.value : 'circle';
 
         if (!window.Cropper) {
           feedback.innerHTML = '<div role="alert" class="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">'
             + 'No se pudo cargar el editor de recorte. Recarga la página para intentarlo de nuevo.'
             + '</div>';
           return;
+        }
+
+        function checkedShape() {
+          var checked = form.querySelector('input[name="shape"]:checked');
+          return checked ? checked.value : null;
+        }
+
+        function shapeChanged() {
+          var value = checkedShape();
+          return value !== null && value !== initialShape;
+        }
+
+        function updateSubmitState() {
+          // A new file (once its quality allows the crop) or a shape different
+          // from the stored one is a real save. Without a logo there is no
+          // radio and no shape-only path: a file is the only valid input.
+          submit.disabled = !(fileReady || (!selectedFile && shapeChanged()));
+        }
+
+        function refreshDirty() {
+          setDirty(selectedFile !== null || shapeChanged());
         }
 
         function setQuality(kind, message) {
@@ -262,14 +405,6 @@
           quality.classList.add('hidden');
           quality.className = 'hidden rounded border px-3 py-2 text-sm';
           quality.textContent = '';
-        }
-
-        function disableSubmit() {
-          submit.disabled = true;
-        }
-
-        function enableSubmit() {
-          submit.disabled = false;
         }
 
         function setDirty(value) {
@@ -352,7 +487,7 @@
         function dispose() {
           teardownCropper();
           releaseObjectURL();
-          setDirty(false);
+          fileReady = false;
           selectedFile = null;
           pendingSubmit = false;
           input.value = '';
@@ -360,7 +495,8 @@
             fileName.textContent = '';
           }
           clearQuality();
-          disableSubmit();
+          refreshDirty();
+          updateSubmitState();
         }
 
         function resetEditor() {
@@ -470,25 +606,27 @@
                 'La imagen es demasiado pequeña: el lado menor debe tener al menos '
                   + MIN_ALLOWED_SIDE + ' píxeles.'
               );
-              disableSubmit();
+              fileReady = false;
             } else if (side < MIN_RECOMMENDED_SIDE) {
               setQuality(
                 'warning',
                 'La imagen se verá borrosa al imprimir. Usa una imagen de al menos '
                   + MIN_RECOMMENDED_SIDE + ' píxeles por lado.'
               );
-              enableSubmit();
+              fileReady = true;
             } else {
               setQuality('good', 'Resolución adecuada para imprimir.');
-              enableSubmit();
+              fileReady = true;
             }
+            updateSubmitState();
           };
           probe.onerror = function () {
             if (selectedFile !== file) {
               return;
             }
             setQuality('error', 'No se pudo leer la imagen. Prueba con otro archivo.');
-            disableSubmit();
+            fileReady = false;
+            updateSubmitState();
           };
           probe.src = url;
         }
@@ -508,14 +646,15 @@
           teardownCropper();
           releaseObjectURL();
           selectedFile = file;
+          fileReady = false;
           objectURL = window.URL.createObjectURL(file);
           source.setAttribute('src', objectURL);
           if (fileName) {
             fileName.textContent = file.name;
           }
           initCropper();
-          setDirty(true);
-          disableSubmit();
+          refreshDirty();
+          updateSubmitState();
           measureQuality(file, objectURL);
         }
 
@@ -554,16 +693,18 @@
           });
         }
 
-        // Capture phase: this runs before htmx's own submit listener, so the
-        // original file never leaves the browser. Once the cropped PNG is in
-        // the input, the second requestSubmit passes through (pendingSubmit).
+        // Capture phase: this runs before htmx's own submit listener. With a
+        // chosen file the original never leaves the browser: it is replaced by
+        // the cropped PNG and the second requestSubmit passes through
+        // (pendingSubmit). Without a file the submission is the shape-only
+        // save, and the server is the authority on whether it changes anything.
         form.addEventListener('submit', function (event) {
-          if (pendingSubmit) {
+          if (pendingSubmit || !selectedFile) {
             return;
           }
           event.preventDefault();
           event.stopImmediatePropagation();
-          if (!selectedFile || !cropper || submit.disabled) {
+          if (!cropper || !fileReady || submit.disabled) {
             setQuality('error', 'Selecciona una imagen con resolución suficiente.');
             return;
           }
@@ -586,19 +727,32 @@
             ? event.detail.xhr.getResponseHeader('HX-Redirect')
             : null;
           if (redirect) {
-            // The server accepted the logo; dispose of the editor before the
-            // browser performs the full GET. This clears the dirty flag, the
-            // canvas, the file input, its object URL and the editor state.
+            // The server accepted the identity; dispose of the editor before
+            // the browser performs the full GET. This clears the dirty flag,
+            // the canvas, the file input, its object URL and the editor state.
             dispose();
             return;
           }
           pendingSubmit = false;
           submit.removeAttribute('aria-busy');
           submit.textContent = initialSubmitLabel;
-          submit.disabled = !selectedFile;
+          updateSubmitState();
         });
 
         input.addEventListener('change', handleFileChange);
+
+        // A shape change is unsaved work and can also enable the save button
+        // on its own. Alpine owns the previews through x-model; this listener
+        // only keeps the button and the beforeunload guard honest.
+        Array.prototype.forEach.call(
+          form.querySelectorAll('input[name="shape"]'),
+          function (radio) {
+            radio.addEventListener('change', function () {
+              refreshDirty();
+              updateSubmitState();
+            });
+          }
+        );
 
         Array.prototype.forEach.call(
           document.querySelectorAll('[data-cropper-action]'),
@@ -627,9 +781,10 @@
         if (currentMasterUrl) {
           initCropper();
         }
-        // The editor never starts with a verified local crop: saving requires
-        // choosing a new file, which is what enables the button.
-        disableSubmit();
+        // Nothing is dirty on arrival: with a logo the shape starts equal to
+        // the stored one and without a logo a file is required.
+        setDirty(false);
+        updateSubmitState();
       }
 
       if (document.readyState === 'loading') {
