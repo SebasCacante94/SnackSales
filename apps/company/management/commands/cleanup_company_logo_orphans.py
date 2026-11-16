@@ -35,7 +35,11 @@ class Command(BaseCommand):
             help="Informa los tokens huérfanos sin eliminarlos.",
         )
 
-    def handle(self, *args: object, **options: object) -> None:  # noqa: ARG002
+    def handle(
+        self,
+        *args: object,  # noqa: ARG002 - Django passes positional args; none are defined
+        **options: object,
+    ) -> None:
         """Run the cleanup and report what was found and deleted."""
         dry_run = bool(options.get("dry_run"))
         try:

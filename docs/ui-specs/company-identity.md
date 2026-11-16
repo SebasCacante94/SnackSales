@@ -272,7 +272,9 @@ programa nada. Elimina solo versiones con `created_at` estrictamente anterior a
 se tolera, y si otro borrado falla, la fila y sus nombres se conservan para el
 siguiente guardado. Si el singleton no existe, no poda nada porque no puede
 excluir la versión vigente. La poda es de mejor esfuerzo y nunca convierte un
-guardado ya confirmado en un error para el Administrador.
+guardado ya confirmado en un error para el Administrador. Borra los tres
+archivos y la fila, pero no el directorio del token, que queda vacío; el comando
+de huérfanos lo elimina después al no estar referenciado.
 
 ### 5.5 Eliminación del logo
 
@@ -334,10 +336,13 @@ falta o una referencia no se puede verificar, aborta con
 `CompanyLogoOrphanCleanupError` y el comando responde `CommandError` sin haber
 tocado el almacenamiento. Solo considera tokens los directorios cuyo nombre es
 un UUID; cualquier otro directorio se conserva y se informa como omitido. Un
-fallo al borrar un token se informa por `stderr` y el token se conserva para un
-intento posterior. `--dry-run` informa «Simulación» y no borra nada. La raíz
+token con subdirectorios anidados tampoco se borra: se conserva y se informa
+como no eliminado, en vez de recorrer contenido desconocido. Un fallo al borrar
+un token se informa por `stderr` y el token se conserva para un intento
+posterior. `--dry-run` informa «Simulación» y no borra nada. La raíz
 inexistente (despliegue nuevo) cuenta como cero tokens; un backend sin
-`listdir` funcional o cuyo listado falla se rechaza como caso inseguro.
+`listdir` funcional, un error de listado del proveedor o un fallo local de
+lectura se rechazan como caso inseguro antes de borrar nada.
 
 ---
 
@@ -447,7 +452,7 @@ decodifica y recodifica.
 **Implementado en el ticket 04 (2026-11-16):** `change_company_logo_shape`
 regenera display y small desde el maestro almacenado y vuelve a escribir el
 maestro bajo un token nuevo, de modo que cada versión queda autocontenida para
-la poda futura. El selector de la página usa las tres formas de
+la poda. El selector de la página usa las tres formas de
 `COMPANY_LOGO_SHAPES`, la etiqueta española compartida y la clase CSS derivada
 de `ROUNDED_LOGO_RADIUS_RATIO`; las previsualizaciones usan el maestro sin
 forma y CSS. La forma servida sigue aplicándose en el servidor.
@@ -950,8 +955,8 @@ maestro ausente o corrupto sin escritura, el fallo de almacenamiento sin tocar
 el logo anterior, la eliminación con PRG, HX-Redirect, GET `405` y Vendedor
 `403`, la retención de versiones y archivos con la URL antigua todavía `200`,
 la auditoría `logo` (`vN → ""`) y `shape`, el no-op sin escritura y el estado
-sin logo de la página. Las pruebas de poda, SVG y filtro de auditoría
-corresponden a los tickets 06-08.
+sin logo de la página. Las pruebas de SVG y filtro de auditoría
+corresponden a los tickets 07-08.
 
 **Implementado en el ticket 05 (2026-11-16):** `apps/company/tests/
 test_receipt_header.py` recorre las cuatro superficies
@@ -970,17 +975,20 @@ test_pruning.py` fija la poda y la limpieza de huérfanos. Cubre la versión
 vencida que pierde fila y tres archivos mientras la vigente se conserva; la
 versión dentro de la retención y la que está exactamente en el borde; la
 versión vigente vencida que nunca se elimina; la poda parcial donde un borrado
-falla y conserva la fila con sus nombres, con reintento posterior que tolera los
-archivos ya ausentes; la auditoría intacta; el singleton ausente que no poda
-nada; la poda programada en `on_commit` tras un guardado y tras una eliminación;
-la retención tras la eliminación con la URL antigua todavía `200`; y la URL
-podada que responde `404 no-store`. Para la limpieza: el token no referenciado
-que se borra sin tocar el vigente ni los referenciados, `--dry-run` que informa
-sin borrar, el directorio que no es token que se omite, el fallo de borrado que
-conserva el token y lo informa, el backend sin `listdir` y las referencias
-inverificables (fila vigente ausente o nombre fuera de su token) que abortan sin
-eliminar nada. Las pruebas de SVG y filtro de auditoría corresponden a los
-tickets 07-08.
+falla y conserva la fila con sus nombres, con un reintento directo y otro en un
+guardado posterior que toleran los archivos ya ausentes; la auditoría intacta;
+el singleton ausente que no poda nada; la poda programada en `on_commit` tras un
+guardado y tras una eliminación, sin programarse en los no-op de forma y
+eliminación; la retención tras la eliminación con la URL antigua todavía `200`;
+y la URL podada que responde `404 no-store`. Para la limpieza: el token no
+referenciado que se borra sin tocar el vigente ni los referenciados, `--dry-run`
+que informa sin borrar, el directorio que no es token que se omite, el despliegue
+nuevo sin raíz que informa cero tokens, la limpieza sin logo, el singleton
+ausente que aborta, el directorio con una entrada anidada que se conserva, el
+fallo de borrado que conserva el token y lo informa, el backend sin `listdir` y
+las referencias inverificables (fila vigente ausente o nombre fuera de su token)
+que abortan sin eliminar nada. Las pruebas de SVG y filtro de auditoría
+corresponden a los tickets 07-08.
 
 ---
 

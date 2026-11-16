@@ -33,17 +33,20 @@ from apps.audit.models import AuditLog
 from apps.company.exceptions import CompanyLogoOrphanCleanupError
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
 from apps.company.pruning import (
+    LOGO_STORAGE_ROOT,
     cleanup_company_logo_orphans,
     prune_company_logo_versions,
 )
 from apps.company.retention import LOGO_RETENTION_DAYS
-from apps.company.services import remove_company_logo, set_company_logo
+from apps.company.services import (
+    change_company_logo_shape,
+    remove_company_logo,
+    set_company_logo,
+)
 from apps.company.tests.images import logo_upload
 from apps.company.tests.support import administrator, stored_logo
 
 pytestmark = pytest.mark.django_db
-
-_LOGO_ROOT = "company/logo"
 
 
 def _age_version(version: int, *, days: int, now: datetime) -> None:
@@ -65,7 +68,7 @@ def _orphan_token(token: uuid.UUID) -> tuple[str, ...]:
     for variant in ("master", "display", "small"):
         names.append(
             default_storage.save(
-                f"{_LOGO_ROOT}/{token}/{variant}.png",
+                f"{LOGO_STORAGE_ROOT}/{token}/{variant}.png",
                 ContentFile(b"unreferenced attempt"),
             )
         )
@@ -74,7 +77,7 @@ def _orphan_token(token: uuid.UUID) -> tuple[str, ...]:
 
 def _token_path(media_root: Path, token: object) -> Path:
     """Return the local path of one token directory."""
-    return media_root / _LOGO_ROOT / str(token)
+    return media_root / LOGO_STORAGE_ROOT / str(token)
 
 
 class TestPruneCompanyLogoVersions:
@@ -245,6 +248,68 @@ class TestPruneAfterWrite:
         assert not CompanyLogoVersion.objects.filter(version=1).exists()
         assert CompanyLogoVersion.objects.filter(version=2).exists()
 
+    def test_when_shape_change_is_a_noop_should_not_schedule_a_prune(
+        self, media_root: Path
+    ) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+        set_company_logo(actor=admin, image=logo_upload(size=512))
+        now = timezone.now()
+        _age_version(1, days=LOGO_RETENTION_DAYS + 1, now=now)
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            result = change_company_logo_shape(
+                actor=admin,
+                shape="circle",
+                expected_version=2,
+            )
+
+        assert result.changed is False
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+
+    def test_when_removal_is_a_noop_should_not_schedule_a_prune(
+        self, media_root: Path
+    ) -> None:
+        set_company_logo(actor=administrator(), image=logo_upload(size=1024))
+        remove_company_logo(actor=administrator())
+        now = timezone.now()
+        _age_version(1, days=LOGO_RETENTION_DAYS + 1, now=now)
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            result = remove_company_logo(actor=administrator())
+
+        assert result.changed is False
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+
+    def test_when_a_prune_fails_should_retry_on_the_next_save(
+        self, media_root: Path
+    ) -> None:
+        set_company_logo(actor=administrator(), image=logo_upload(size=1024))
+        now = timezone.now()
+        _age_version(1, days=LOGO_RETENTION_DAYS + 1, now=now)
+        stored = CompanyLogoVersion.objects.get(version=1)
+        real_delete = default_storage.delete
+
+        def locked_display(name: str) -> None:
+            if name == stored.display_name:
+                raise OSError("the file is locked")
+            real_delete(name)
+
+        with (
+            patch.object(default_storage, "delete", side_effect=locked_display),
+            TestCase.captureOnCommitCallbacks(execute=True),
+        ):
+            set_company_logo(actor=administrator(), image=logo_upload(size=512))
+
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+        assert default_storage.exists(stored.display_name)
+
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            set_company_logo(actor=administrator(), image=logo_upload(size=512))
+
+        assert not CompanyLogoVersion.objects.filter(version=1).exists()
+        assert not default_storage.exists(stored.display_name)
+
     def test_when_logo_is_removed_should_prune_on_commit(
         self, media_root: Path
     ) -> None:
@@ -289,6 +354,53 @@ class TestPruneAfterWrite:
 class TestCleanupCompanyLogoOrphans:
     """Only unreferenced token directories are deleted, and only when safe."""
 
+    def test_when_there_is_no_logo_should_clean_only_orphans(
+        self, media_root: Path
+    ) -> None:
+        orphan = uuid.uuid4()
+        orphan_names = _orphan_token(orphan)
+
+        result = cleanup_company_logo_orphans()
+
+        assert result.deleted == (str(orphan),)
+        assert result.kept == ()
+        for name in orphan_names:
+            assert not default_storage.exists(name)
+
+    def test_when_logo_root_does_not_exist_should_report_no_tokens(
+        self, media_root: Path
+    ) -> None:
+        result = cleanup_company_logo_orphans()
+
+        assert result.orphans == ()
+        assert result.deleted == ()
+        assert not (media_root / LOGO_STORAGE_ROOT).exists()
+
+    def test_when_singleton_row_is_missing_should_abort(self, media_root: Path) -> None:
+        orphan = uuid.uuid4()
+        _orphan_token(orphan)
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID).delete()
+
+        with pytest.raises(CompanyLogoOrphanCleanupError):
+            cleanup_company_logo_orphans()
+
+        assert _token_path(media_root, orphan).is_dir()
+
+    def test_when_token_directory_has_a_subdirectory_should_keep_it(
+        self, media_root: Path
+    ) -> None:
+        stored_logo()
+        orphan = uuid.uuid4()
+        nested = _token_path(media_root, orphan) / "anidado"
+        nested.mkdir(parents=True)
+        note = nested / "nota.txt"
+        note.write_text("conservar", encoding="utf-8")
+
+        result = cleanup_company_logo_orphans()
+
+        assert result.failed == (str(orphan),)
+        assert note.read_text(encoding="utf-8") == "conservar"
+
     def test_when_token_is_unreferenced_should_delete_only_it(
         self, media_root: Path
     ) -> None:
@@ -328,7 +440,7 @@ class TestCleanupCompanyLogoOrphans:
         self, media_root: Path
     ) -> None:
         stored_logo()
-        stray = media_root / _LOGO_ROOT / "exports"
+        stray = media_root / LOGO_STORAGE_ROOT / "exports"
         stray.mkdir(parents=True)
         note = stray / "nota.txt"
         note.write_text("conservar", encoding="utf-8")
@@ -398,7 +510,7 @@ class TestCleanupCompanyLogoOrphans:
         orphan = uuid.uuid4()
         orphan_names = _orphan_token(orphan)
         CompanyLogoVersion.objects.filter(version=1).update(
-            master_name=f"{_LOGO_ROOT}/another/master.png"
+            master_name=f"{LOGO_STORAGE_ROOT}/another/master.png"
         )
 
         with pytest.raises(CompanyLogoOrphanCleanupError):

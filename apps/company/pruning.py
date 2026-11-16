@@ -233,7 +233,10 @@ def _list_logo_directories() -> list[str]:
         directories, _files = default_storage.listdir(LOGO_STORAGE_ROOT)
     except FileNotFoundError:
         return []
-    except (NotImplementedError, OSError) as exc:
+    except Exception as exc:
+        # A backend without listdir, a provider-specific listing error and a
+        # local I/O failure are all the same unsafe state here: nothing has
+        # been deleted yet, so the run aborts through the documented refusal.
         raise CompanyLogoOrphanCleanupError(LOGO_LISTING_UNAVAILABLE_MESSAGE) from exc
     return directories
 
@@ -246,25 +249,35 @@ def _parse_token(directory: str) -> UUID | None:
         return None
 
 
+def _delete_stored_name(name: str) -> bool:
+    """Delete one stored name and report whether it is gone.
+
+    A name that no longer exists counts as deleted, so a retry after a partial
+    cleanup succeeds on the files already removed. Any other failure - a
+    backend-specific refusal included - returns ``False`` and leaves the
+    caller's row or directory for a later attempt.
+    """
+    try:
+        default_storage.delete(name)
+    except FileNotFoundError:
+        return True
+    except Exception:
+        # Storage backends signal a refusal with their own exception type. The
+        # broad catch is deliberate: an expired version keeps its row and an
+        # orphan token keeps its files for the next run.
+        return False
+    return True
+
+
 def _delete_version_files(stored: CompanyLogoVersion) -> bool:
     """Delete a version's three files and report whether all are gone.
 
-    A file that no longer exists counts as deleted. Any other failure keeps the
-    version row for a later retry; the remaining names are still attempted, so
-    a retry only has to remove the ones that are actually left.
+    Every name is attempted even after a failure, so a retry only has to
+    remove the files that are actually left.
     """
     failed = False
     for name in (stored.master_name, stored.display_name, stored.small_name):
-        if not name:
-            continue
-        try:
-            default_storage.delete(name)
-        except FileNotFoundError:
-            continue
-        except Exception:
-            # Storage backends signal a refusal with their own exception type.
-            # The row must survive so the next save retries the deletion; the
-            # broad catch is deliberate and never hides a database error.
+        if name and not _delete_stored_name(name):
             failed = True
     return not failed
 
@@ -279,11 +292,12 @@ def _delete_token_directory(directory: str) -> bool:
     path = f"{LOGO_STORAGE_ROOT}/{directory}"
     try:
         subdirectories, files = default_storage.listdir(path)
-        if subdirectories:
-            return False
-        for file_name in files:
-            default_storage.delete(f"{path}/{file_name}")
-        default_storage.delete(path)
-    except (NotImplementedError, OSError):
+    except Exception:
+        # The root listing already worked, so a failure here is a per-token
+        # storage problem; the token is kept and reported for a later run.
         return False
-    return True
+    if subdirectories:
+        return False
+    if not all(_delete_stored_name(f"{path}/{name}") for name in files):
+        return False
+    return _delete_stored_name(path)

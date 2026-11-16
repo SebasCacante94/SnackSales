@@ -715,13 +715,15 @@ present as a form/flash error, e.g. `UnresolvablePriceError`,
   strictly older than `now - 395 days`, always excludes the singleton's current
   version, treats a missing file as deleted, and keeps a version's row and
   names when any other file deletion fails, so a later save retries; a prune
-  failure never turns a committed save into an error. `AuditLog` is never
+  failure never turns a committed save into an error. It leaves the now-empty
+  token directory behind for the cleanup command. `AuditLog` is never
   touched. `cleanup_company_logo_orphans` is a manual, dry-run capable recovery
   command that holds the singleton lock, verifies that every stored version and
   the current identity point inside their own token directory, requires a
   working storage `listdir`, and only then deletes unreferenced UUID token
-  directories; a missing singleton or current version row, an unverifiable
-  reference or an unsupported listing backend aborts with nothing deleted.
+  directories, keeping a token that contains nested entries; a missing
+  singleton or current version row, an unverifiable reference or an
+  unsupported/failing listing backend aborts with nothing deleted.
   Removing the logo clears the current fields, increments the version and
   resets the shape, but does not delete prior versions or their metadata
   before retention. The public logo cache `max-age` is computed from
@@ -1404,14 +1406,19 @@ treat these as non-negotiable coverage, not aspirational:
     the version past retention losing its row and three files while the current
     version keeps both; the version inside the window and the one exactly at
     395 days; the expired current version never pruned; the partial prune whose
-    failed file deletion keeps the row and names, with a retry that tolerates
-    the files already gone; the untouched audit trail; a missing singleton row
+    failed file deletion keeps the row and names, with a direct retry that
+    tolerates the files already gone and a later save that retries it; the
+    untouched audit trail; a missing singleton row
     pruning nothing; the prune scheduled in `on_commit` after a save and after a
-    removal; removal inside retention keeping the versions and their old URL
+    removal, with both no-op paths scheduling nothing; removal inside retention
+    keeping the versions and their old URL
     `200`; the pruned URL answering `404 no-store`; and, for
     `cleanup_company_logo_orphans`, the unreferenced token deleted while the
     current/referenced one is kept, `--dry-run` reporting without deleting, the
-    non-UUID directory skipped, a failed deletion kept and reported, an
+    non-UUID directory skipped, a fresh deployment without a logo root reporting
+    zero tokens, the no-logo cleanup, a missing singleton aborting, a nested
+    entry inside a token keeping the directory, a failed deletion kept and
+    reported, an
     unsupported `listdir` backend and unverifiable references (missing current
     version row or a name outside its token) aborting with nothing deleted, and
     the command translating that refusal to `CommandError`.
