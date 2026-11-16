@@ -1,30 +1,52 @@
 {% load money %}
-    <div class="text-center mb-6">
-      <h2 class="text-xl font-bold">{{ company.name }}</h2>
-      <p class="text-gray-500 text-sm">Comprobante de venta</p>
-      {% comment %}
-      One primary state, never a stack: a voided Sale must not read as merely
-      modified, and a modified Sale must not read as freshly registered. The
-      badge follows the Sale's current status; the modification trail is shown
-      separately below so a later cancellation keeps it as history.
-      {% endcomment %}
-      {% if sale.status == sale.Status.CANCELLED %}
-      <p class="mt-1 inline-block bg-red-100 text-red-800 text-xs font-medium px-3 py-1 rounded-full">Venta anulada</p>
-      {% elif sale.status == sale.Status.MODIFIED %}
-      <p class="mt-1 inline-block bg-yellow-100 text-yellow-800 text-xs font-medium px-3 py-1 rounded-full">Venta modificada</p>
-      {% elif show_bad %}
-      <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
+    {% comment %}
+    Ticket 05: the receipt header is the current company identity (ADR 0019),
+    not a per-Sale snapshot. The logo sits at the left - 24 mm on paper and
+    64 px on screen - while the name, the receipt number and the issue date
+    share one right-hand block. The number and the date therefore appear
+    exactly once in the document, here, with no separate bordered row.
+    Without a logo the document shows only the name: the initial is a screen
+    navigation fallback and is deliberately not printed. A failed image hides
+    itself and leaves the name in place.
+    {% endcomment %}
+    <section data-receipt-body>
+    <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
+         data-receipt-identity>
+      {% if company.has_logo %}
+      <img src="{{ company.logo_url }}"
+           alt=""
+           width="64"
+           height="64"
+           data-receipt-logo
+           class="h-16 w-16 shrink-0 object-contain print:h-[24mm] print:w-[24mm]"
+           onerror="this.style.display='none';">
       {% endif %}
-    </div>
-
-    <div class="border-b pb-4 mb-4 text-sm">
-      <div class="flex justify-between">
-        <span class="font-semibold text-gray-500">N&uacute;mero:</span>
-        <span class="text-gray-900">{{ sale.receipt.number }}</span>
-      </div>
-      <div class="flex justify-between">
-        <span class="font-semibold text-gray-500">Fecha:</span>
-        <span class="text-gray-900">{{ sale.receipt.generated_at|date:"d/m/Y H:i" }}</span>
+      <div class="min-w-0 sm:ml-auto sm:text-right">
+        <h2 class="text-xl font-bold break-words">{{ company.name }}</h2>
+        <p class="text-gray-500 text-sm">Comprobante de venta</p>
+        {% comment %}
+        One primary state, never a stack: a voided Sale must not read as merely
+        modified, and a modified Sale must not read as freshly registered. The
+        badge follows the Sale's current status; the modification trail is shown
+        separately below so a later cancellation keeps it as history.
+        {% endcomment %}
+        {% if sale.status == sale.Status.CANCELLED %}
+        <p class="mt-1 inline-block bg-red-100 text-red-800 text-xs font-medium px-3 py-1 rounded-full">Venta anulada</p>
+        {% elif sale.status == sale.Status.MODIFIED %}
+        <p class="mt-1 inline-block bg-yellow-100 text-yellow-800 text-xs font-medium px-3 py-1 rounded-full">Venta modificada</p>
+        {% elif show_bad %}
+        <p class="mt-1 inline-block bg-green-100 text-green-800 text-xs font-medium px-3 py-1 rounded-full">Venta registrada</p>
+        {% endif %}
+        <div class="mt-3 text-sm">
+          <p>
+            <span class="font-semibold text-gray-500">N&uacute;mero:</span>
+            <span class="text-gray-900">{{ sale.receipt.number }}</span>
+          </p>
+          <p class="mt-1">
+            <span class="font-semibold text-gray-500">Fecha:</span>
+            <span class="text-gray-900">{{ sale.receipt.generated_at|date:"d/m/Y H:i" }}</span>
+          </p>
+        </div>
       </div>
     </div>
 
@@ -52,7 +74,7 @@
 
     <div class="border-b pb-4 mb-4 text-sm">
       <div class="flex justify-between gap-4">
-        <span class="font-semibold text-gray-500">Negocio:</span>
+        <span class="font-semibold text-gray-500">Cliente:</span>
         <span class="text-gray-900 text-right">{{ sale.client_business_name }}</span>
       </div>
       {% if sale.client_full_name %}
@@ -136,3 +158,4 @@
       {% endif %}
     </div>
     {% endif %}
+    </section>

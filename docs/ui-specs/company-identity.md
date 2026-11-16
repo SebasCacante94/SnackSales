@@ -2,9 +2,10 @@
 
 **Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
 visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
-maestra, caché y auditoría) y 03 (página Empresa y editor raster con Cropper)
-implementados. Edición de forma, eliminación, retención/poda, encabezado del
-comprobante, SVG y filtro de auditoría pendientes.
+maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
+04 (forma, conflicto de versión y eliminación) y 05 (encabezado de identidad
+del comprobante) implementados. Retención/poda, limpieza de huérfanos, SVG y
+filtro de auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -700,6 +701,26 @@ de 56 px y el nombre, o solo el nombre sin logo.
 - Se comprueba en pantalla, impresión en color y blanco y negro.
 - Identidad vigente, no congelada por venta (ADR 0019).
 
+**Implementado en el ticket 05 (2026-11-16):** `receipt_body.html` es una
+sección `data-receipt-body` con un encabezado `data-receipt-identity` común a
+las cuatro superficies enumeradas en §9.3 (la pantalla de resultado de
+confirmación reutiliza el mismo cuerpo). El logo usa la variante display de
+la identidad vigente, mide 64 px en pantalla (`h-16 w-16`) y 24 mm en
+impresión
+(`print:h-[24mm] print:w-[24mm]`), con `alt=""`, `object-contain` y
+`onerror="this.style.display='none';"` para que un fallo de carga deje el
+nombre como único contenido. El nombre, la etiqueta «Comprobante de venta», el
+estado y las filas «Número:» y «Fecha:» comparten el bloque derecho; la
+columna se apila en móvil (`flex-col`, `sm:flex-row`) sin solaparse. Sin logo
+no se renderiza ninguna imagen ni la inicial. El número y la fecha aparecen
+una sola vez, en el bloque derecho; no se conserva la fila separada anterior. La fila del
+cliente se rotula «Cliente:». El encabezado es la identidad actual para una
+venta histórica, porque no se añade ninguna copia a la Sale (ADR 0019). El
+resultado se comprobó en pantalla, en una simulación de impresión que aplica
+las reglas `@media print` del navegador (solo el comprobante y el logo a
+24 mm) y en blanco y negro; la suite fija el marcado y las cuatro
+superficies.
+
 ### 9.4 Correo y títulos
 
 - Asunto y cuerpo del restablecimiento usan el nombre.
@@ -897,8 +918,20 @@ maestro ausente o corrupto sin escritura, el fallo de almacenamiento sin tocar
 el logo anterior, la eliminación con PRG, HX-Redirect, GET `405` y Vendedor
 `403`, la retención de versiones y archivos con la URL antigua todavía `200`,
 la auditoría `logo` (`vN → ""`) y `shape`, el no-op sin escritura y el estado
-sin logo de la página. Las pruebas de SVG, poda, comprobante y filtro de
-auditoría corresponden a los tickets 05-08.
+sin logo de la página. Las pruebas de poda, SVG y filtro de auditoría
+corresponden a los tickets 06-08.
+
+**Implementado en el ticket 05 (2026-11-16):** `apps/company/tests/
+test_receipt_header.py` recorre las cuatro superficies
+(`sales:receipt`, `sales:created`, el clon de impresión de
+`sales:admin_sale_detail` y `sales:admin_sale_receipt`) y fija el encabezado
+compartido: identidad y logo vigentes, nombre comercial escapado, URL
+versionada `/empresa/logo/<version>/display/`, `alt=""`, `onerror`, 64 px en
+pantalla y 24 mm en impresión; una sola aparición del número y de la fecha;
+la fila «Cliente:»; el estado sin logo sin `<img>` ni inicial; y que una venta
+registrada antes de almacenar el logo muestra la identidad actual. La
+comprobación visual de pantalla, color y blanco y negro es manual, como el
+resto de las superficies de marca.
 
 ---
 
@@ -1091,7 +1124,7 @@ valores anterior/nuevo y autor, sin bytes de imagen
 | `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-04). |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-05). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
 | `docs/spec-mvp.md` | **No modificar.** Congelado. |

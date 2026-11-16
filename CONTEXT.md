@@ -83,7 +83,7 @@ _Avoid_: precio de lista, entrada de precio
 ### Company Identity
 
 **Company identity**:
-Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. El nombre comercial (ticket 01, 2026-11-15) y el logo global (ticket 02, 2026-11-16) están implementados; la página Empresa, la forma editable, la eliminación, la poda y el encabezado del comprobante quedan pendientes.
+Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. Los tickets 01-05 (2026-11-15/16) están implementados: nombre, logo global, página Empresa, forma editable, eliminación y encabezado de identidad de los comprobantes; la poda, la limpieza de huérfanos, el SVG y el filtro de auditoría quedan pendientes.
 _Avoid_: marca, branding, identidad de usuario
 
 **Company name**:
@@ -151,7 +151,7 @@ Línea de producto dentro de una Sale. Contiene product, quantity, unit_price (c
 _Avoid_: detalle de venta, línea de venta
 
 **Receipt**:
-Documento digital interno generado automáticamente al confirmar una Sale. Se renderiza al leerlo, desde los Frozen Data de la venta, y es accesible por URL, optimizado para pantalla e impresión. Solo persiste su identidad: número secuencial inmutable por año (YYYY-NNNNN) y fecha de generación. Se crea en la misma transacción atómica que la Sale. Si la Sale fue modificada, el comprobante lo indica y referencia la última modificación registrada en la auditoría; si además fue anulada, el estado principal es anulado y la modificación queda como referencia histórica. Una modificación no emite un comprobante nuevo.
+Documento digital interno generado automáticamente al confirmar una Sale. Se renderiza al leerlo, desde los Frozen Data de la venta, y es accesible por URL, optimizado para pantalla e impresión. Solo persiste su identidad: número secuencial inmutable por año (YYYY-NNNNN) y fecha de generación. Se crea en la misma transacción atómica que la Sale. Su encabezado muestra la Company identity vigente al renderizar (nombre y logo opcional, 24 mm impreso), nunca una copia congelada por venta. Si la Sale fue modificada, el comprobante lo indica y referencia la última modificación registrada en la auditoría; si además fue anulada, el estado principal es anulado y la modificación queda como referencia histórica. Una modificación no emite un comprobante nuevo.
 _Avoid_: comprobante, factura
 
 **ReceiptSequence**:

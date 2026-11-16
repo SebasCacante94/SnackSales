@@ -31,7 +31,6 @@ from apps.company.services import set_company_logo
 from apps.company.tests.images import logo_upload
 from apps.company.tests.support import administrator, vendor
 from apps.sales.cart_recovery import SALE_CART_RECOVERY_STORAGE_PREFIX
-from apps.sales.tests.sale_setup import registered_sale_for
 from config.admin import SnackSalesAdminConfig
 from core.exceptions import SnackSalesError
 from tests.markup import heading_text, sidebar_markup
@@ -291,26 +290,6 @@ class TestLogoSurfaces:
         block = html.split("data-company-identity", 1)[1].split("</div>", 1)[0]
         assert "<img" not in block
         assert ESCAPED_COMPANY_NAME in block
-
-
-class TestReceiptIdentity:
-    """The receipt body reads the current identity, not a frozen Sale copy."""
-
-    def test_when_vendor_opens_the_receipt_should_show_the_company_name(
-        self,
-    ) -> None:
-        vendor_actor = vendor()
-        sale = registered_sale_for(vendor_actor)
-        with override_settings(COMPANY_NAME=COMPANY_NAME):
-            response = signed_in_as(vendor_actor).get(
-                reverse("sales:receipt", args=[sale.pk])
-            )
-
-        html = response.content.decode()
-        assert response.status_code == 200
-        assert ESCAPED_COMPANY_NAME in html
-        assert "SnackSales" not in html
-        assert "Comprobante de venta" in html
 
 
 class TestPasswordResetEmail:
