@@ -4598,6 +4598,13 @@ class AdminSaleDetailView(View):
         effective = get_effective_permissions(user)
         ctx = {
             "sale": sale,
+            # UIX-093: the print-only receipt clone is the shared receipt body,
+            # so it needs the same modification trail the standalone receipt
+            # renders. An active Sale has no such trail, so skipping the read
+            # keeps this screen's fixed cost where it was.
+            "transitions": (
+                _sale_transitions(sale) if sale.status != Sale.Status.ACTIVE else None
+            ),
             # UIX-072: the modification POST redirects here with its success
             # message. This screen owns a transient acknowledgement, so the
             # shared message component gains its close control and the

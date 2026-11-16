@@ -9,16 +9,17 @@ Two low-severity inconsistencies reported on ``/ventas/<uuid>/``:
   static block, with no close control and no fade, instead of the shared
   message component's transient variant the receipt already uses.
 
-The same ticket consolidates the palette: the list's "Ver", the detail's back
-link and its clickable receipt number are one visual family. These tests pin
-those decisions through the rendered screens (the markup is the contract; no
-browser is involved), and drive the real modification POST so the banner is
-observed where the Administrator actually sees it.
+The same ticket consolidates the palette: the list's "Ver" and the detail's
+back link are one visual family. The receipt number was part of that family
+until UIX-093 made it plain data on the in-place print flow, so it is no
+longer asserted here. These tests pin the remaining decisions through the
+rendered screens (the markup is the contract; no browser is involved), and
+drive the real modification POST so the banner is observed where the
+Administrator actually sees it.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import cast
 
@@ -77,23 +78,8 @@ def _assert_interactive_blue(anchor: str) -> None:
         assert token in anchor, f"{token!r} missing from {anchor}"
 
 
-def _receipt_number_link(body: str, sale: Sale) -> str:
-    """Return the anchor whose visible text is the receipt number.
-
-    The header already renders an "Imprimir comprobante" anchor with the same
-    ``href``, so ``anchor_with_attribute`` would return the wrong control. The
-    number itself is what this ticket makes clickable.
-    """
-    receipt_url = reverse("sales:admin_sale_receipt", args=[sale.pk])
-    for match in re.finditer(r"<a\b[^>]*>.*?</a>", body, re.DOTALL):
-        anchor = match.group(0)
-        if f'href="{receipt_url}"' in anchor and sale.receipt.number in anchor:
-            return anchor
-    raise AssertionError("the receipt number is not a link to the receipt")
-
-
 class TestSalesActionLinks:
-    """The list, the way back and the receipt number speak one visual language."""
+    """The list and the way back speak one visual language."""
 
     def test_back_link_when_rendered_should_use_the_interactive_blue(self) -> None:
         """The detail's way back is a control, not passive secondary text."""
@@ -106,18 +92,6 @@ class TestSalesActionLinks:
 
         _assert_interactive_blue(back)
         assert "text-gray-600" not in back
-
-    def test_receipt_number_when_rendered_should_link_to_the_receipt(self) -> None:
-        """The number stays the document's identity and a real way to it."""
-        scenario = _admin_sale()
-
-        body = screen_markup(scenario.http.get(scenario.detail_url))
-        link = _receipt_number_link(body, scenario.sale)
-
-        _assert_interactive_blue(link)
-        assert 'target="_blank"' in link
-        assert 'rel="noopener"' in link
-        assert 'hx-boost="false"' in link
 
     def test_view_action_when_rendered_should_use_the_interactive_blue(self) -> None:
         """The list's row action shares the detail's palette."""

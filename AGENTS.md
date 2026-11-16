@@ -1440,13 +1440,22 @@ floor, and nothing more.
   clear flag still ships so the shell purges `localStorage`, but a discarded
   draft is never offered back.
 - **The sales module's action links share one interactive palette (UIX-072).**
-  The Administrator list's "Ver", the sale detail's `← Volver a Ventas` and the
-  clickable receipt number use `text-blue-600`, darken to `text-blue-800` and
-  underline on hover. The receipt number in "Información de la venta" is a real
-  link to the standalone receipt (new tab, `hx-boost="false"`), not plain text;
-  do not drop it in a detail redesign. The Administrator detail sets
-  `messages_auto_dismiss_ms` so a successful modification is acknowledged by
-  the shared transient banner rather than the historical static block.
+  The Administrator list's "Ver" and the sale detail's `← Volver a Ventas` use
+  `text-blue-600`, darken to `text-blue-800` and underline on hover. The
+  Administrator detail sets `messages_auto_dismiss_ms` so a successful
+  modification is acknowledged by the shared transient banner rather than the
+  historical static block.
+- **The Administrator prints the receipt from the sale detail (UIX-093).**
+  `/ventas/<uuid>/` renders the shared receipt body in a `hidden print:block`
+  region and marks the whole administrative layout `print:hidden`, so paper
+  carries the Receipt alone (including the modification trail of a modified
+  Sale). "Imprimir comprobante" is a `type="button"` calling `window.print()`
+  in place; the Receipt number in "Información de la venta" is plain data, not
+  a link. `sales:admin_sale_receipt` stays registered for direct/legacy access
+  but is no longer offered from the detail. The Vendor flow is deliberately
+  excluded and must stay so: `/mis-ventas/<uuid>/` keeps "Ver comprobante" →
+  `sales:receipt`, the in-shell mobile receipt that serves as the field's
+  digital slip and sharing base.
 - **Every module's "← Volver a ..." link is one shared component (UIX-089).**
   Form/detail screens and the inventory ledger pages include
   `templates/components/back_link.html` with a resolved `href` and a Spanish

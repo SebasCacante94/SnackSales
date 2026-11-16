@@ -7,6 +7,7 @@ integration tests exercising ORM queries and template rendering.
 """
 
 import datetime
+import re
 
 import pytest
 from django.db import connection
@@ -33,7 +34,7 @@ from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, register_sale
 from apps.sales.tests.factories import SaleFactory
 from apps.sales.views import ADMIN_SALES_LIST_PAGE_SIZE
-from tests.markup import anchor_with_attribute, control_opening_tag, page_body
+from tests.markup import control_opening_tag, page_body
 
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "password123"
@@ -531,8 +532,8 @@ class TestAdminSaleDetail:
         )
         assert response.status_code == 404
 
-    def test_detail_links_to_receipt(self) -> None:
-        """The detail view provides a link to the receipt page."""
+    def test_detail_prints_in_place_without_the_receipt_tab(self) -> None:
+        """UIX-093: the print action calls the browser, not a second page."""
         vendor = VendorFactory()
         client_obj = ClientFactory()
         product = ProductFactory()
@@ -543,9 +544,11 @@ class TestAdminSaleDetail:
         response = client.get(
             reverse("sales:admin_sale_detail", args=[sale.pk]),
         )
-        content = response.content.decode()
+        body = page_body(response.content.decode())
         receipt_url = reverse("sales:admin_sale_receipt", args=[sale.pk])
-        assert receipt_url in content
+
+        assert 'onclick="window.print()"' in body
+        assert receipt_url not in body
 
     def test_detail_when_rendered_should_lead_with_receipt_number(self) -> None:
         """UIX-047: the business identifier is the title, the UUID is secondary."""
@@ -567,7 +570,7 @@ class TestAdminSaleDetail:
         assert "Copiar ID" in body
 
     def test_detail_should_offer_print_action_in_the_header(self) -> None:
-        """UIX-047: the receipt action sits with the title, before the lines."""
+        """UIX-047/UIX-093: the in-place print action sits with the title."""
         vendor = VendorFactory()
         client_obj = ClientFactory()
         product = ProductFactory()
@@ -579,16 +582,18 @@ class TestAdminSaleDetail:
             .get(reverse("sales:admin_sale_detail", args=[sale.pk]))
             .content.decode()
         )
-        receipt_url = reverse("sales:admin_sale_receipt", args=[sale.pk])
-        print_action = anchor_with_attribute(body, f'href="{receipt_url}"')
-
-        assert "Imprimir comprobante" in print_action
-        assert 'target="_blank"' in print_action
-        assert 'rel="noopener"' in print_action
-        assert 'hx-boost="false"' in print_action
-        assert body.index("data-sale-detail-actions") < body.index(
-            "Detalle de productos"
+        print_button = re.search(
+            r'<button\b[^>]*\bonclick="window\.print\(\)"[^>]*>',
+            body,
         )
+
+        assert print_button is not None
+        assert 'type="button"' in print_button.group(0)
+        assert "Imprimir comprobante" in body
+        assert body.index("data-sale-detail-actions") < body.index(
+            "Imprimir comprobante"
+        )
+        assert body.index("Imprimir comprobante") < body.index("Detalle de productos")
 
     def test_detail_should_group_transaction_and_client_information(self) -> None:
         """UIX-047: the metadata card separates the Sale from the Client."""
@@ -631,7 +636,9 @@ class TestAdminSaleDetail:
             ).content.decode()
         )
 
-        assert reverse("sales:admin_sale_receipt", args=[sale.pk]) in body
+        assert "Imprimir comprobante" in body
+        assert 'onclick="window.print()"' in body
+        assert reverse("sales:admin_sale_receipt", args=[sale.pk]) not in body
         assert reverse("sales:modify", args=[sale.pk]) not in body
         assert reverse("sales:cancel", args=[sale.pk]) not in body
         assert "Cancelada" in body
