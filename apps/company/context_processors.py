@@ -1,0 +1,17 @@
+"""Template context for the company identity surfaces.
+
+The shell, the standalone authentication pages and the receipt all read the
+single ``company`` context variable. It is composed by
+:func:`apps.company.identity.company_identity` and performs no database read;
+the logo tickets keep this same context processor and enrich the object it
+already exposes.
+"""
+
+from django.http import HttpRequest
+
+from apps.company.identity import CompanyIdentity, company_identity
+
+
+def company_identity_context(_request: HttpRequest) -> dict[str, CompanyIdentity]:
+    """Expose the current company identity as ``company`` to every template."""
+    return {"company": company_identity()}

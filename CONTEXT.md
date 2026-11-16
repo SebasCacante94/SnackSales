@@ -83,11 +83,11 @@ _Avoid_: precio de lista, entrada de precio
 ### Company Identity
 
 **Company identity**:
-Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes.
+Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. El nombre comercial está implementado (ticket 01, 2026-11-15); el logo global queda pendiente.
 _Avoid_: marca, branding, identidad de usuario
 
 **Company name**:
-Nombre comercial visible de la empresa. Por defecto `Snacksales`; el negocio actual usa `Snacho's`. Es distinto de `SnackSales`, nombre técnico del proyecto, y no se congela en los comprobantes. No se edita desde la interfaz en el MVP.
+Nombre comercial visible de la empresa. Por defecto `Snacksales`; el negocio actual usa `Snacho's`. Es distinto de `SnackSales`, nombre técnico del proyecto, y no se congela en los comprobantes. No se edita desde la interfaz en el MVP. Se normaliza al arrancar (recorte, espacios colapsados, una línea, máximo 60 caracteres) y se compone en `company_identity()`; ninguna plantilla lee `COMPANY_NAME`.
 _Avoid_: nombre del sistema, nombre del proyecto, SnackSales (como identidad comercial)
 
 **Company logo**:

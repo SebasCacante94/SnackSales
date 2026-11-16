@@ -24,10 +24,12 @@ from typing import cast
 from urllib.parse import urlsplit
 
 import pytest
+from django.conf import settings
 from django.contrib.auth.models import Group
 from django.template.loader import get_template
 from django.test import Client
 from django.urls import Resolver404, resolve, reverse
+from django.utils.html import escape
 
 from apps.accounts.models import User
 from apps.accounts.navigation import NavItem, SidebarGroup
@@ -37,25 +39,21 @@ from apps.accounts.permissions import (
     set_user_permission,
 )
 from apps.accounts.tests.factories import AdminFactory, UserFactory, VendorFactory
+from apps.company.identity import company_identity
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import PriceListFactory
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import register_sale
-from tests.markup import active_nav_state, anchor_with_nav_name, page_head
+from tests.markup import (
+    active_nav_state,
+    anchor_with_nav_name,
+    page_head,
+    sidebar_markup,
+)
 
 pytestmark = pytest.mark.django_db
-
-
-def _sidebar_html(html: str) -> str:
-    """Return the ``#shell-sidebar`` region of a rendered page.
-
-    The active highlight is applied client-side against anchors inside this
-    element (``#shell-sidebar a[data-nav-name]``), so assertions about the
-    sidebar's own entries scope to it rather than the whole page.
-    """
-    return html[html.index('id="shell-sidebar"') : html.index("</aside>")]
 
 
 def _login(django_client: Client, user: User) -> None:
@@ -306,14 +304,14 @@ class TestSidebarBrand:
             client = Client()
             _login(client, user)
             html = client.get(reverse("accounts:dashboard")).content.decode()
-            sidebar = _sidebar_html(html)
+            sidebar = sidebar_markup(html)
             marker = sidebar.index('aria-label="Ir al inicio"')
             start = sidebar.rindex("<a", 0, marker)
             end = sidebar.index("</a>", marker)
             brand = sidebar[start:end]
 
             assert f'href="{reverse("accounts:dashboard")}"' in brand
-            assert "SnackSales" in brand
+            assert escape(settings.COMPANY_NAME) in brand
 
 
 class TestAdminHasNoVendorHomeEntry:
@@ -511,7 +509,7 @@ class TestCollapsedSidebar:
         client = Client()
         _login(client, administrador)
         html = client.get(reverse("accounts:dashboard")).content.decode()
-        general_label = re.search(r"<p[^>]*>\s*GENERAL", _sidebar_html(html))
+        general_label = re.search(r"<p[^>]*>\s*GENERAL", sidebar_markup(html))
 
         assert general_label is not None
         assert "data-sidebar-label" in general_label.group(0)
@@ -599,7 +597,7 @@ class TestSidebarInitialState:
     ) -> None:
         html = self._dashboard_html(usuario_general)
         css = page_head(html)
-        sidebar = _sidebar_html(html)
+        sidebar = sidebar_markup(html)
 
         self._assert_rule(
             css,
@@ -616,23 +614,33 @@ class TestSidebarInitialState:
         assert 'x-show="!collapsed' not in sidebar
         assert 'x-show="collapsed' not in sidebar
 
-    def test_collapsed_brand_should_switch_before_alpine_boots(
+    def test_collapsed_brand_should_keep_only_the_initial_circle(
         self, usuario_general: User
     ) -> None:
-        css = page_head(self._dashboard_html(usuario_general))
+        """ADR 0019: the collapsed bar shows the identity fallback alone.
 
-        self._assert_rule(css, "#sidebar-brand-short", "display: none")
+        The name carries ``data-sidebar-label``, which the shell CSS hides at
+        72 px; the 40 px circle must remain and no separate short brand
+        ("SS") may be painted next to it.
+        """
+        html = self._dashboard_html(usuario_general)
+        css = page_head(html)
+        sidebar = sidebar_markup(html)
+
         self._assert_rule(
             css,
-            'html[data-sidebar-collapsed="true"] #sidebar-brand-short',
-            "display: inline",
+            'html[data-sidebar-collapsed="true"] #shell-sidebar [data-sidebar-label]',
+            "display: none",
         )
+        assert 'id="sidebar-brand-short"' not in sidebar
+        assert "rounded-full" in sidebar
+        assert 'aria-hidden="true"' in sidebar
 
     def test_layout_should_not_wait_for_alpine_class_bindings(
         self, usuario_general: User
     ) -> None:
         html = self._dashboard_html(usuario_general)
-        sidebar = _sidebar_html(html)
+        sidebar = sidebar_markup(html)
 
         assert "w-[250px]" not in sidebar
         assert "w-[72px]" not in sidebar
@@ -661,7 +669,13 @@ class TestIconFallback:
             ),
         )
         template = get_template("components/sidebar.html")
-        html = template.render({"sidebar_nav": nav, "active_nav": ""})
+        html = template.render(
+            {
+                "sidebar_nav": nav,
+                "active_nav": "",
+                "company": company_identity(),
+            }
+        )
 
         assert "<circle" in html
 
@@ -755,7 +769,7 @@ class TestMyProfileNavigationEntry:
     def test_entry_should_sit_above_the_logout_trigger(
         self, usuario_general: User
     ) -> None:
-        sidebar = _sidebar_html(self._dashboard_html(usuario_general))
+        sidebar = sidebar_markup(self._dashboard_html(usuario_general))
 
         # Scoped to the sidebar and keyed on the logout endpoint, which only
         # the trigger carries; the shared dialog's script mentions
@@ -789,7 +803,7 @@ class TestMyProfileNavigationEntry:
         assert active_nav_state(html) == ("accounts:my_profile", 1)
         # The highlight runs on ``#shell-sidebar a[data-nav-name]``, so the
         # matched anchor must actually live inside the sidebar.
-        assert 'data-nav-name="accounts:my_profile"' in _sidebar_html(html)
+        assert 'data-nav-name="accounts:my_profile"' in sidebar_markup(html)
 
     def test_desktop_header_name_should_link_to_profile(
         self, usuario_general: User, administrador: User

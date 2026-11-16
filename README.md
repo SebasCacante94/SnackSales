@@ -29,7 +29,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | Área | Qué cubre |
 |------|-----------|
 | **Autenticación y usuarios** | Login con email/contraseña, recuperación por email, roles (Administrador / Usuario general), alta por invitación con enlace de activación, permisos efectivos con revocaciones explícitas |
-| **Identidad de la empresa** | Nombre comercial configurable por despliegue y logo global opcional con recorte, formas, previsualización, fallback de inicial y presencia en navegación, login, restablecimiento y comprobantes (ADR 0019; especificación aprobada, implementación pendiente) |
+| **Identidad de la empresa** | Nombre comercial configurable por despliegue y logo global opcional con recorte, formas, previsualización, fallback de inicial y presencia en navegación, login, restablecimiento y comprobantes (ADR 0019; ticket 01 implementado: nombre y superficies visibles; logo pendiente) |
 | **Clientes** | Cartera de clientes, activación/desactivación, asignación obligatoria de lista de precios, búsqueda, preservación de histórico |
 | **Productos** | Catálogo de snacks, activación/desactivación, foto opcional, gestión en el shell (`products:admin_list`, ADR 0008); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
 | **Precios** | Listas de precios, lista predeterminada (fallback), resolución de precio por cliente, protección de reglas de negocio (máx. 5 activas, predeterminada intocable), gestión en el shell (`pricing:admin_list`, ADR 0009); Django Admin queda reservado al Superusuario técnico (ADR 0014) |
@@ -121,7 +121,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Los comprobantes muestran la identidad vigente, no una copia congelada por venta (ADR 0019; los datos de Cliente/Vendedor/Producto siguen congelados por ADR 0010).
 - Cropper.js 2.3.1 se sirve localmente, solo en la página de identidad, sin CDN ni Node. La exportación se hace con `cropper-selection.$toCanvas`; el teclado mueve y amplía la imagen, no la selección.
 - Las versiones se conservan durante 395 días; la vista pública calcula un `max-age` que nunca supera la retención restante. Quitar el logo no borra versiones antes de tiempo.
-- Los cambios reales del logo y la forma se auditan como `COMPANY_LOGO_UPDATED`; el nombre no se audita. La especificación aprobada está en `docs/ui-specs/company-identity.md`; la implementación está pendiente.
+- Los cambios reales del logo y la forma se auditan como `COMPANY_LOGO_UPDATED`; el nombre no se audita. Ticket 01 implementado (2026-11-15): normalización de `COMPANY_NAME`, `company_identity()` sin lectura de base, barra lateral/drawer con inicial circular, login y cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante. El logo y la página Empresa quedan pendientes. La especificación aprobada está en `docs/ui-specs/company-identity.md`.
 
 ---
 
@@ -292,7 +292,7 @@ SnackSales/
 | App | Owns | Reglas clave |
 |-----|------|--------------|
 | `accounts` | `User`, Groups, Catálogo permisos, `UserPermissionOverride`, Hub Dashboard/Workspace (Inicio del Vendedor) | Email login, nombre obligatorio para Vendedores, permisos efectivos, navegación por rol |
-| `company` | `CompanyLogo`, `CompanyLogoVersion`, página Empresa, composición `company_identity()`, vistas pública/maestra y servicios de retención | Identidad global, nombre por despliegue, singleton de logo, una sola vía de escritura, forma y recodificación en servidor, caché acotada por retención (ADR 0019) |
+| `company` | `CompanyLogo`, `CompanyLogoVersion`, página Empresa, composición `company_identity()`, vistas pública/maestra y servicios de retención | Identidad global, nombre por despliegue, singleton de logo, una sola vía de escritura, forma y recodificación en servidor, caché acotada por retención (ADR 0019). Ticket 01 implementado: normalización del nombre, composición sin consulta y superficies visibles; logo pendiente |
 | `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
@@ -407,7 +407,7 @@ Variables de entorno reales usadas (ver `.env.example` y `config/settings/base.p
 - `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `DJANGO_SETTINGS_MODULE`
 
 ### Identidad de la empresa
-- `COMPANY_NAME`: nombre comercial visible. Por defecto `Snacksales`; el despliegue real usa `Snacho's`. Se valida al arrancar (no vacío, una línea, máximo 60 caracteres) y cambiarlo requiere reiniciar o recrear el contenedor.
+- `COMPANY_NAME`: nombre comercial visible. Por defecto `Snacksales`; el despliegue real usa `Snacho's`. Se recorta, colapsa espacios internos y se valida al arrancar (no vacío, una línea, sin caracteres de control, máximo 60 caracteres); cambiarlo requiere reiniciar o recrear el contenedor.
 - El logo no se configura por entorno: se administra desde `/empresa/` con `company.manage_logo` y se guarda en el volumen de media.
 
 ### Base de datos
@@ -591,7 +591,7 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 ✅ **MVP funcional implementado** — las funcionalidades planificadas y aprobadas antes de esta revisión están implementadas y probadas. La especificación de Inicio del Vendedor (`docs/ui-specs/vendor-home.md`) fue aprobada, implementada y aceptada el 2026-11-06 (tickets 01-04 en `.scratch/vendor-home/issues/`).
 
-**Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019); implementación pendiente. El nombre comercial queda como configuración de despliegue; el logo se administrará desde `/empresa/` con `company.manage_logo`.
+**Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Ticket 01 implementado: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante, sin lectura de base. El logo y la página Empresa se administrarán desde `/empresa/` con `company.manage_logo` y quedan pendientes.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).

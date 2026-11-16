@@ -38,17 +38,24 @@
   {# The brand is the consistent way home for both business roles. It carries #}
   {# no ``data-nav-name`` on purpose: the sidebar highlight matches exactly one #}
   {# entry, and Inicio/Dashboard already own that name (vendor-home ticket 02). #}
+  {# The identity comes from company_identity() (ADR 0019): without a logo the #}
+  {# 40 px circle shows the initial and the name is truncated with a tooltip.  #}
+  {# The collapsed width hides ``data-sidebar-label`` in the shell CSS, so only #}
+  {# the circle remains; the name is never painted as an empty brand.          #}
   <a href="{% url 'accounts:dashboard' %}"
      aria-label="Ir al inicio"
      title="Ir al inicio"
      @click="mobileDrawerOpen = false"
-     class="flex items-center h-16 px-4 border-b border-gray-200 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600"
+     class="flex items-center gap-3 h-16 px-4 border-b border-gray-200 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600"
      data-sidebar-center>
-    <span class="text-lg font-bold text-gray-900 whitespace-nowrap" data-sidebar-label>
-      SnackSales
+    <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm font-bold text-white"
+          aria-hidden="true">
+      {{ company.initial }}
     </span>
-    <span id="sidebar-brand-short" class="text-lg font-bold text-gray-900">
-      SS
+    <span class="min-w-0 truncate text-lg font-bold text-gray-900"
+          data-sidebar-label
+          title="{{ company.name }}">
+      {{ company.name }}
     </span>
   </a>
 

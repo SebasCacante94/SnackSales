@@ -24,6 +24,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import (
     AuthenticationForm,
     PasswordChangeForm,
+    PasswordResetForm,
     SetPasswordForm,
 )
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -93,6 +94,7 @@ from apps.accounts.services import (
 )
 from apps.audit.models import AuditLog
 from apps.audit.services import log_action
+from apps.company.identity import company_identity
 from apps.reports.services import (
     PERIOD_CHOICES,
     dashboard_sections,
@@ -1003,6 +1005,18 @@ class PasswordResetView(auth_views.PasswordResetView):
     email_template_name = "accounts/password_reset_email.html"
     subject_template_name = "accounts/password_reset_subject.txt"
     success_url = reverse_lazy("accounts:password_reset_done")
+
+    def form_valid(self, form: PasswordResetForm) -> HttpResponse:
+        """Send the reset mail with the current company identity.
+
+        Django's view only knows ``site_name``; the subject and body read the
+        same ``company`` object the screens use, so a deployment that changes
+        ``COMPANY_NAME`` never sends mail branded with the technical project
+        name. Resolving it per request keeps ``override_settings`` and a
+        runtime restart behaving the same way.
+        """
+        self.extra_email_context = {"company": company_identity()}
+        return super().form_valid(form)
 
 
 class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):

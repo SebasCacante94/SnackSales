@@ -1,6 +1,6 @@
 # Company Identity (nombre y logo de la empresa)
 
-**Estado:** aprobada 2026-11-15. Implementación pendiente.
+**Estado:** aprobada 2026-11-15. Ticket 01 implementado (nombre comercial y superficies visibles, sin logo); logo, página Empresa, permisos y auditoría pendientes.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
@@ -88,7 +88,18 @@ exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
 - `updated_at`
 
 El context processor expone `company`. Ninguna plantilla lee `COMPANY_NAME`
-directamente. Una consulta por página completa.
+directamente. El estado final paga una consulta por página completa (el
+singleton del logo); el ticket 01 no realiza ninguna.
+
+**Implementado en el ticket 01 (2026-11-15), sin lectura de base:**
+`company_identity()` devuelve `name`, `initial`, `has_logo=False`,
+`shape="circle"`, `version=0`, `logo_url=None`, `logo_small_url=None` y
+`updated_at=None`. El ticket del logo amplía este mismo objeto y añade la única
+consulta por página completa; hasta entonces el presupuesto del dashboard sigue
+en 13. La normalización vive en `apps/company/naming.py` (módulo hoja sin
+settings, modelos ni registro de apps) y `config/settings/base.py` la aplica al
+arrancar; la composición vive en `apps/company/identity.py` y el context
+processor en `apps/company/context_processors.py`.
 
 ---
 
@@ -555,14 +566,19 @@ la versión 2.3.1:
 
 | Superficie | Cantidad | Tratamiento |
 |---|---:|---|
-| Plantillas del shell con `{% block title %}` que hoy llevan `SnackSales` | **42** | El bloque queda con la etiqueta de página; `base.html` añade ` - {{ company.name }}`. |
+| Plantillas del shell con `{% block title %}` | **42** | El bloque queda con la etiqueta de página; `base.html` añade ` - {{ company.name }}`. |
 | `base.html` | **1** | Título por defecto y dos fallbacks de `page_title` / `data-page-title`; pasan a `company.name`. |
 | Páginas independientes | **6** | Login, cuatro pantallas de restablecimiento y la página legacy `/ventas/<uuid>/recibo/`; cada una compone su propio `<title>` y su bloque de identidad. |
-| `<h1>` con `SnackSales` | **6** | Login, cuatro restablecimientos y la barra de la página legacy del recibo. |
+| `<h1>` de identidad técnica sustituidos | **6** | Login, cuatro restablecimientos y la barra de la página legacy del recibo. |
 | Correo | **2** | `password_reset_email.html` y `password_reset_subject.txt`. |
 | Sidebar | **1** | `templates/components/sidebar.html`. |
 | Cuerpo del comprobante | **1** | `templates/sales/partials/receipt_body.html`. |
-| Coincidencias HTML totales de `SnackSales` | **62** | 43 archivos con título (42 + base), 6 h1 y el resto en sidebar, recibo, correo y fallbacks. |
+| Coincidencias de identidad técnica en el inventario previo | **62** | 43 archivos con título (42 + base), 6 h1 y el resto en sidebar, recibo, correo y fallbacks. |
+
+**Implementado en el ticket 01 (2026-11-15):** las 42 plantillas llevan solo la
+etiqueta de página y `base.html` compone el nombre; las seis páginas
+independientes, el correo, la sidebar y el comprobante leen `company.name`. El
+barrido de `templates/` no encuentra `SnackSales` ni `COMPANY_NAME`.
 
 Desglose de las 42 plantillas del shell:
 

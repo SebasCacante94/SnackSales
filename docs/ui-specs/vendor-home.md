@@ -154,8 +154,9 @@ accesible como "Ir al inicio"; el título del header sigue siendo el título de 
 página actual, no un enlace. El nombre se trunca con tooltip; al contraer la
 barra queda solo el logo o la inicial. No se superpone lápiz ni otra acción de
 edición: la administración del logo vive en la página `company:identity`.
-Actualización datada 2026-11-15; la autoridad es
-`docs/ui-specs/company-identity.md` y la implementación está pendiente.
+Actualización datada 2026-11-15: ticket 01 implementado (nombre comercial e
+inicial circular); el logo y la página `company:identity` quedan pendientes. La
+autoridad es `docs/ui-specs/company-identity.md`.
 
 ### 4.4 Catálogo de operaciones
 
@@ -226,7 +227,7 @@ Cartera de clientes y Productos.
 | Mis ventas | Icono de lista, "Mis ventas", "Historial y correcciones" | Solo con `sales.view_own`; enlace a `sales:my_sales`. |
 | Resumen de hoy | Icono de resumen, título, conteo y total; nota de canceladas si aplica | Solo con `sales.view_own`; tarjeta completa enlazada a `sales:my_sales?period=today`; sin consulta si falta el permiso. |
 | Inicio (nav) | Icono `home`, "Inicio" | Solo en el catálogo del Vendedor; `codename=None`; `accounts:dashboard`. |
-| Marca | Logo o inicial + nombre comercial vigente en la sidebar (ADR 0019; implementación pendiente) | Enlace a `/panel/`; sin lápiz de edición. |
+| Marca | Logo o inicial + nombre comercial vigente en la sidebar (ADR 0019; ticket 01 implementado, logo pendiente) | Enlace a `/panel/`; sin lápiz de edición. |
 | Mi perfil | Entrada existente del pie de la sidebar; nombre del header en escritorio | Sin cambios. |
 | Cerrar sesión | Entrada existente | Sin cambios; modal compartido de confirmación. |
 

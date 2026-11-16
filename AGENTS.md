@@ -113,7 +113,11 @@ explains how to build the system correctly.
   (`COMPANY_NAME`), not an editable field; the logo is a singleton managed by
   `company.manage_logo` through `apps/company/services.py`. The page is not a
   Django Admin module and `CompanyLogo` is deliberately not registered in
-  Admin. Specification: `docs/ui-specs/company-identity.md`.
+  Admin. **Ticket 01 shipped (2026-11-15):** the commercial name, its startup
+  normalization, the `company_identity()` composition point and the visible
+  identity surfaces, with no database read; the logo page, singleton,
+  permission and audit rows remain pending. Specification:
+  `docs/ui-specs/company-identity.md`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -446,7 +450,12 @@ executable checks in services, not as comments:
   characters. An invalid value raises `ImproperlyConfigured`; it never falls
   back silently to an empty header. Templates consume the single
   `company_identity()` composition point, never `settings.COMPANY_NAME`
-  directly.
+  directly. The normalizer lives in `apps/company/naming.py`, a leaf module
+  with no settings, models or app-registry imports, so
+  `config/settings/base.py` can call it before the app registry is ready;
+  `apps/company/identity.py` composes the template-facing object and the
+  context processor exposes `company`. Ticket 01 composes the identity from
+  configuration only, with no database read.
 - The logo is a definitive square crop plus server-generated display and small
   variants. The shape (`square`, `rounded`, `circle`) is applied by the
   server, not by CSS or client-side export. Without a logo the shape is
@@ -1246,9 +1255,10 @@ treat these as non-negotiable coverage, not aspirational:
     shipped with ticket 11; dashboard section ceiling 8 and full GET 13 before
     company identity (the badge shares the section read) pinned by the extended
     budget test, including the non-growth proof and the no-inventory-query
-    proof for a viewer without the permission. Company identity adds one
-    context-processor read to the full GET, so its implementation raises the
-    pinned ceiling to 14.
+    proof for a viewer without the permission. Company identity ticket 01
+    composes the name from configuration only and adds no query, so the pinned
+    ceiling stays 13; the logo ticket adds the single `CompanyLogo` read and
+    raises it to 14.
 12. Sale hardening extension (ADR 0017, approved 2026-11): the Q5/Q8
     modification matrix and frozen-price-on-increase behavior; Q3
     new-line reconfirmation; Q2 modified-receipt indication (latest
@@ -1271,7 +1281,10 @@ treat these as non-negotiable coverage, not aspirational:
     boundary in `America/Bogota`. Lock/constraint/composite-FK seams run
     against real PostgreSQL.
 13. Company identity (ADR 0019, approved 2026-11-15; authority
-    `docs/ui-specs/company-identity.md`). Required coverage: the name contract
+    `docs/ui-specs/company-identity.md`). Ticket 01 (2026-11-15) ships the name
+    contract and the visible surfaces listed below; the logo capability and
+    its storage, permission and audit seams remain pending. Required coverage:
+    the name contract
     (default `Snacksales`, production `Snacho's`, normalization, invalid value
     raising `ImproperlyConfigured`, first-alphanumeric initial, one
     `company_identity()` composition point, no template reading

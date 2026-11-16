@@ -129,6 +129,53 @@ def page_head(markup: str) -> str:
     return head[0]
 
 
+def sidebar_markup(markup: str) -> str:
+    """Return the ``#shell-sidebar`` region of a rendered shell page.
+
+    Shell assertions about the brand or the active highlight scope to the
+    sidebar rather than the whole document, where the header and the shared
+    dialog can contain the same labels. Shared by the shell suite and every
+    screen suite that checks the brand.
+
+    Args:
+        markup: A full rendered page inside the Application Shell.
+
+    Returns:
+        The markup between the opening ``<aside id="shell-sidebar">`` and its
+        closing ``</aside>``.
+
+    Raises:
+        AssertionError: If the markup has no sidebar region.
+    """
+    marker = 'id="shell-sidebar"'
+    assert marker in markup, "markup has no #shell-sidebar"
+    start = markup.index(marker)
+    close = markup.find("</aside>", start)
+    assert close != -1, "#shell-sidebar is never closed"
+    return markup[start:close]
+
+
+def heading_text(markup: str) -> str:
+    """Return the text of the first ``<h1>`` in *markup*.
+
+    Independent authentication pages put the company name above the form and
+    keep the page action as the ``h1``; this helper lets a test assert that
+    separation without matching the name by substring.
+
+    Args:
+        markup: A rendered standalone page or a fragment containing an h1.
+
+    Returns:
+        The inner text of the first ``<h1>``.
+
+    Raises:
+        AssertionError: If the markup has no ``<h1>``.
+    """
+    found = re.search(r"<h1[^>]*>(.*?)</h1>", markup, re.DOTALL)
+    assert found is not None, "the markup has no h1"
+    return found.group(1)
+
+
 def confirm_trigger_count(markup: str) -> int:
     """Count the confirmation triggers a screen itself renders.
 

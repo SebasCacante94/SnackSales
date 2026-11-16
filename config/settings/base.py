@@ -8,6 +8,8 @@ from pathlib import Path
 
 import environ
 
+from apps.company.naming import DEFAULT_COMPANY_NAME, normalize_company_name
+
 env = environ.Env()
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -42,6 +44,7 @@ INSTALLED_APPS = [
     "apps.reports",
     "apps.audit",
     "apps.inventory",
+    "apps.company",
 ]
 
 MIDDLEWARE = [
@@ -70,6 +73,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "apps.sales.context_processors.sale_cart_indicator",
+                "apps.company.context_processors.company_identity_context",
             ],
         },
     },
@@ -94,6 +98,14 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
+
+# Company identity (ADR 0019)
+# The commercial name is deployment configuration, not Sale data. It is
+# normalized here so an invalid value fails at startup instead of rendering an
+# empty header later; templates read the company_identity() composition point.
+COMPANY_NAME = normalize_company_name(
+    env.str("COMPANY_NAME", default=DEFAULT_COMPANY_NAME)
+)
 
 # Custom User model
 AUTH_USER_MODEL = "accounts.User"
