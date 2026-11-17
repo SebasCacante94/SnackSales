@@ -102,7 +102,9 @@
                  class="mb-2 block text-sm font-medium text-gray-700">
             {% if company.has_logo %}Cambiar imagen (opcional){% else %}Imagen del logo{% endif %}
           </label>
-          {{ form.image }}
+          {# UIX-100: the group wrapper is exactly the visible box, so hovering  #}
+          {# any point of the input lights both its blue border and the pill.    #}
+          <div class="group">{{ form.image }}</div>
           {# UIX-095: the help states the practical rules, not the internal  #}
           {# server validation pipeline.                                   #}
           <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">

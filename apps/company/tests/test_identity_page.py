@@ -237,6 +237,34 @@ class TestPage:
         assert label is not None
         assert "mb-2" in label.group(0)
 
+    def test_when_rendered_should_share_the_product_file_picker_style(self) -> None:
+        """UIX-099: the same button, neutral status and blue hover box."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+        tag = input_opening_tag(body, "id_image")
+
+        assert "file:bg-blue-50" in tag
+        assert "file:text-blue-700" in tag
+        assert "file:border-0" in tag
+        assert "file:rounded-md" in tag
+        assert "file:font-semibold" in tag
+        assert "hover:file:bg-blue-100" in tag
+        assert "text-gray-600" in tag
+        assert "hover:border-blue-400" in tag
+        assert "transition-colors" in tag
+        assert "cursor-pointer" in tag
+        assert "file:cursor-pointer" in tag
+        assert "group-hover:file:bg-blue-100" in tag
+
+    def test_when_rendered_should_wrap_the_input_in_a_hover_group(self) -> None:
+        """UIX-100: the whole box lights the pill, not only the pill itself."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert re.search(
+            r'<div class="group">\s*<input\b[^>]*\bid="id_image"',
+            body,
+            re.DOTALL,
+        )
+
     def test_when_rendered_should_use_one_wider_centered_column(self) -> None:
         """UIX-096: one centered column, wider on desktop and fluid on mobile."""
         body = _body(signed_in_as(administrator()).get(_url()))

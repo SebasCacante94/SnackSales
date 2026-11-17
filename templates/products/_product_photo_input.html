@@ -25,7 +25,7 @@
 
   <div class="mt-1">
     <label for="{{ field.id_for_label }}"
-           class="group flex cursor-pointer select-none items-start gap-4 rounded-lg border border-transparent p-2 transition hover:border-blue-400 hover:bg-blue-50 focus-within:ring-2 focus-within:ring-blue-500">
+           class="group flex cursor-pointer select-none items-start gap-4 rounded-lg border border-transparent p-2 transition-colors hover:border-blue-400 hover:bg-blue-50 focus-within:ring-2 focus-within:ring-blue-500">
       <div class="pointer-events-none flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
         <template x-if="previewUrl">
           <img :src="previewUrl" alt="Vista previa de la foto" class="h-full w-full object-cover">
@@ -46,8 +46,12 @@
     </label>
 
     <div class="ml-2">
+      {# UIX-100: x-cloak keeps the control out of the first paint. A static   #}
+      {# ``hidden`` class cannot be used with x-show: Alpine clears the inline  #}
+      {# display when the selection appears, but the class would still hide it. #}
       <button type="button"
               x-show="hasSelection"
+              x-cloak
               @click="clearSelection()"
               class="mt-2 text-sm font-medium text-red-600 hover:text-red-700">
         Quitar imagen

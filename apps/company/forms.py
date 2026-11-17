@@ -25,6 +25,7 @@ from django import forms
 
 from apps.company.exceptions import LOGO_INVALID_SHAPE_MESSAGE
 from apps.company.shapes import COMPANY_LOGO_SHAPE_CHOICES
+from core.form_styles import FILE_PICKER_BUTTON_CLASS, FILE_PICKER_STATUS_TEXT_CLASS
 
 #: The formats the browser may pick. SVG is accepted by the file input but is
 #: inspected and rasterized in the browser (ticket 07); it never reaches this
@@ -39,9 +40,8 @@ COMPANY_LOGO_STALE_FORM_MESSAGE = (
 
 _FILE_INPUT_CLASS = (
     "block w-full cursor-pointer rounded border border-gray-300 bg-white "
-    "px-3 py-2 text-sm text-gray-700 file:mr-3 file:rounded file:border-0 "
-    "file:bg-blue-50 file:px-3 file:py-1.5 file:text-sm file:font-medium "
-    "file:text-blue-700 hover:file:bg-blue-100"
+    "px-3 py-2 transition-colors hover:border-blue-400 "
+    f"{FILE_PICKER_STATUS_TEXT_CLASS} {FILE_PICKER_BUTTON_CLASS}"
 )
 
 

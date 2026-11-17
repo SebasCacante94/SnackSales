@@ -12,13 +12,15 @@ from typing import Any
 from django import forms
 
 from apps.products.validators import validate_product_photo
+from core.form_styles import FILE_PICKER_BUTTON_CLASS, FILE_PICKER_STATUS_TEXT_CLASS
 
 _INPUT_CLASS = "w-full rounded border border-gray-300 px-3 py-2 text-sm"
 
+# The surrounding card owns the box border and its hover state; the input
+# composes only the picker button and the neutral status text (UIX-099).
 _PHOTO_INPUT_CLASS = (
-    "block w-full text-sm text-blue-700 "
-    "file:mr-3 file:rounded file:border-r file:border-gray-300 file:bg-gray-100 "
-    "file:px-3 file:py-1.5 file:text-sm file:text-gray-700"
+    f"block w-full cursor-pointer {FILE_PICKER_STATUS_TEXT_CLASS} "
+    f"{FILE_PICKER_BUTTON_CLASS}"
 )
 
 

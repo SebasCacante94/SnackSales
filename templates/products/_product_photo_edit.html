@@ -47,11 +47,15 @@
       <p class="mt-1 text-xs text-gray-500">JPEG, PNG o WebP, hasta 5 MB.</p>
       <button type="button"
               x-show="hasSelection"
+              x-cloak
               @click="clearSelection()"
               class="mt-2 text-sm font-medium text-red-600 hover:text-red-700">
         Cancelar selección
       </button>
+      {# UIX-100: without a stored photo this label is hidden from the first    #}
+      {# paint too; with one it is visible on arrival, so it is not cloaked.    #}
       <label x-show="hasStoredPhoto && !hasSelection"
+             {% if not product.photo %}x-cloak{% endif %}
              class="mt-3 flex cursor-pointer items-center gap-2 text-sm text-gray-700">
         {{ clear_photo_field }}
         {{ clear_photo_field.label }}

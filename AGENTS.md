@@ -1845,6 +1845,33 @@ floor, and nothing more.
   `hx-push-url`; the rest ride boosted navigation. The shared contract is
   asserted in `tests/test_pagination_standard.py`; do not hand-write a
   pagination nav again. Price lists are exempt from the page-size rule.
+- **Every image picker shares one button and one status text (UIX-099).**
+  `core/form_styles.py` owns `FILE_PICKER_BUTTON_CLASS` (the soft-blue
+  `file:` button with its hover state) and `FILE_PICKER_STATUS_TEXT_CLASS`
+  (`text-sm text-gray-600`, so "Ningún archivo seleccionado" never turns
+  blue). The Empresa logo input and the Product photo input compose both; the
+  box utilities stay where the visible border lives - on the input itself in
+  `/empresa/`, on the selectable card in `/productos/nuevo/`, so the create
+  screen keeps its thumbnail, help text and whole-area click. Both boxes carry
+  `hover:border-blue-400 transition-colors cursor-pointer`, and neither
+  reintroduces the browser's native gray `file:` button. The shared contract
+  is asserted in `tests/test_file_picker_standard.py`; do not copy the
+  `file:` classes into a new form.
+- **The picker is one interactive unit and never paints hidden controls
+  (UIX-100).** The shared button adds `file:cursor-pointer`, so the hand
+  cursor covers the pill as well as the rest of the box, and
+  `group-hover:file:bg-blue-100` lights the pill from anywhere in the
+  clickable area. The `group` owner is the selectable card in
+  `/productos/nuevo/` and a neutral wrapper around the input in `/empresa/`,
+  never a broader container that would light the pill from unrelated text.
+  The edit screen, whose input has no clickable card, keeps `hover:file` and
+  its structure. Controls that `x-show` keeps hidden on arrival ("Quitar
+  imagen" and "Cancelar selección", plus the stored-photo removal label when
+  no photo exists) ship `x-cloak` so the first paint already hides them. Do
+  not use a static `hidden` class together with `x-show`: Alpine clears the
+  inline display when the control appears, but the class keeps it hidden.
+  This contract is pinned in `tests/test_file_picker_standard.py` and the
+  products/company screen suites.
 - **The confirmation closes the flow on a full page (UIX-069).** Confirming a
   Sale is a terminal transition, not an in-page fragment: the dialog's native
   form (`status_modal.html`, driven by the trigger in `cart_bar.html`) and the

@@ -40,6 +40,7 @@ from apps.products.tests.factories import ProductFactory
 from apps.products.tests.http_auth import _admin_with, _login
 from apps.products.tests.photo import make_photo
 from apps.products.validators import MAX_PRODUCT_PHOTO_SIZE
+from tests.markup import control_opening_tag
 
 pytestmark = pytest.mark.django_db
 
@@ -55,6 +56,17 @@ def _update_url(pk: object) -> str:
 
 def _detail_url(pk: object) -> str:
     return reverse("products:detail", args=[pk])
+
+
+def _clear_photo_label_tag(markup: str) -> str:
+    """Return the opening tag of the stored-photo removal label."""
+    match = re.search(
+        r'<label\b[^>]*\bx-show="hasStoredPhoto[^"]*"[^>]*>',
+        markup,
+        re.DOTALL,
+    )
+    assert match is not None, "no stored-photo removal label in the markup"
+    return match.group(0)
 
 
 def _update_data(**overrides: object) -> dict[str, object]:
@@ -219,6 +231,29 @@ class TestUpdateFormRender:
         content = _login(admin).get(_update_url(product.pk)).content.decode()
 
         assert product.photo.url in content
+
+    def test_photo_controls_should_be_cloaked_when_nothing_is_stored(self) -> None:
+        """UIX-100: no first-paint flash on a Product without a photo."""
+        admin = _admin_with("products.update")
+        product = ProductFactory()
+
+        content = _login(admin).get(_update_url(product.pk)).content.decode()
+
+        cancel = control_opening_tag(content, "Cancelar selección")
+        assert 'x-show="hasSelection"' in cancel
+        assert "x-cloak" in cancel
+        assert "x-cloak" in _clear_photo_label_tag(content)
+
+    def test_stored_photo_should_show_the_clear_control_without_cloak(self) -> None:
+        """A stored photo has a real control to show on arrival."""
+        admin = _admin_with("products.update")
+        product = ProductFactory(photo=make_photo(name="guardada"))
+
+        content = _login(admin).get(_update_url(product.pk)).content.decode()
+        label = _clear_photo_label_tag(content)
+
+        assert "x-cloak" not in label
+        assert 'x-show="hasStoredPhoto && !hasSelection"' in label
 
 
 class TestUpdateSuccess:

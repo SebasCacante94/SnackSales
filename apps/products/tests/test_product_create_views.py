@@ -34,6 +34,7 @@ from apps.products.models import Product
 from apps.products.tests.http_auth import _admin_with, _login
 from apps.products.tests.photo import make_photo
 from apps.products.validators import MAX_PRODUCT_PHOTO_SIZE
+from tests.markup import control_opening_tag
 
 pytestmark = pytest.mark.django_db
 
@@ -200,16 +201,39 @@ class TestCreatePhotoPartial:
         assert "Vista previa de la foto" in content
         assert 'class="h-16 w-16 text-gray-300"' in content
 
-    def test_photo_input_should_distinguish_picker_button_and_filename(self) -> None:
+    def test_photo_input_should_use_the_shared_file_picker_style(self) -> None:
+        """UIX-099: same soft-blue button and neutral status as Empresa."""
         admin = _admin_with("products.create")
 
         content = _login(admin).get(_create_url()).content.decode()
+        input_tag = re.search(r'<input\b[^>]*\bname="photo"[^>]*>', content)
+        assert input_tag is not None
 
-        assert "file:bg-gray-100" in content
-        assert "file:text-gray-700" in content
-        assert "file:border-r" in content
-        assert "file:border-gray-300" in content
-        assert "text-blue-700" in content
+        tag = input_tag.group(0)
+        assert "file:cursor-pointer" in tag
+        assert "group-hover:file:bg-blue-100" in tag
+        assert "file:bg-blue-50" in tag
+        assert "file:text-blue-700" in tag
+        assert "file:border-0" in tag
+        assert "file:rounded-md" in tag
+        assert "file:font-semibold" in tag
+        assert "hover:file:bg-blue-100" in tag
+        assert "text-gray-600" in tag
+        # The browser's native gray button and the blue status text are gone.
+        assert "file:bg-gray-100" not in tag
+        assert "file:text-gray-700" not in tag
+        assert "file:border-r" not in tag
+        assert " text-blue-700" not in tag
+
+    def test_remove_button_should_be_cloaked_before_alpine_boots(self) -> None:
+        """UIX-100: the remove control never paints on the create screen."""
+        admin = _admin_with("products.create")
+
+        content = _login(admin).get(_create_url()).content.decode()
+        tag = control_opening_tag(content, "Quitar imagen")
+
+        assert 'x-show="hasSelection"' in tag
+        assert "x-cloak" in tag
 
     def test_photo_errors_should_hide_after_selecting_a_new_file(self) -> None:
         admin = _admin_with("products.create")

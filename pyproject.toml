@@ -129,7 +129,7 @@ ignore_missing_imports = true
 # root E2E module that also builds fixtures through factories adds its own
 # name here.
 [[tool.mypy.overrides]]
-module = ["tests.test_vendor_new_sale_flow", "tests.test_form_error_standard", "tests.test_back_link_standard"]
+module = ["tests.test_vendor_new_sale_flow", "tests.test_form_error_standard", "tests.test_back_link_standard", "tests.test_file_picker_standard"]
 disable_error_code = ["no-untyped-call"]
 
 [tool.django-stubs]
