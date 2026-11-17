@@ -44,6 +44,7 @@ from tests.markup import (
     page_body,
     page_head,
     sidebar_markup,
+    submit_button_opening_tag,
 )
 from tests.sessions import signed_in_as
 
@@ -68,6 +69,45 @@ def _html(response: HttpResponse) -> str:
 def _body(response: HttpResponse) -> str:
     """Return the screen region of a full shell response."""
     return page_body(_html(response))
+
+
+def _company_name_section(body: str) -> str:
+    """Return the rendered commercial-name card (UIX-096/097)."""
+    marker = (
+        '<h3 class="text-xs font-medium uppercase tracking-wider '
+        'text-gray-500">Nombre comercial</h3>'
+    )
+    start = body.index(marker)
+    end = body.index("</section>", start)
+    return body[start:end]
+
+
+def _shape_options_tag(body: str) -> str:
+    """Return the opening tag of the shape options grid (UIX-096/097)."""
+    match = re.search(
+        r'<div\b[^>]*\bid="company-logo-shape-options"[^>]*>', body, re.DOTALL
+    )
+    assert match is not None, "no company-logo-shape-options grid in the markup"
+    return match.group(0)
+
+
+def _shape_options_block(body: str) -> str:
+    """Return the shape options grid and its three labels (UIX-097)."""
+    marker = 'id="company-logo-shape-options"'
+    start = body.index(marker)
+    end = body.index("</div>", start)
+    return body[start:end]
+
+
+def _shape_label_tag(body: str, value: str) -> str:
+    """Return the opening tag of one shape option label (UIX-097)."""
+    match = re.search(
+        rf'<label\b[^>]*\bfor="logo-shape-{re.escape(value)}"[^>]*>',
+        body,
+        re.DOTALL,
+    )
+    assert match is not None, f"no label for shape {value!r} in the markup"
+    return match.group(0)
 
 
 def _logo() -> CompanyLogo:
@@ -166,17 +206,100 @@ class TestPage:
         assert 'data-active-nav="company:identity"' in html
         assert "Identidad de la empresa" in _body(response)
 
-    def test_when_rendered_should_show_the_name_read_only(self) -> None:
+    def test_when_rendered_should_show_the_name_as_read_only_data(self) -> None:
+        """UIX-095/097: no editable affordance and a clear type hierarchy."""
         admin = administrator()
 
         with override_settings(COMPANY_NAME=COMPANY_NAME):
             response = signed_in_as(admin).get(_url())
 
         body = _body(response)
-        assert 'id="company-name"' in body
-        assert "readonly" in input_opening_tag(body, "company-name")
-        assert f'value="{ESCAPED_COMPANY_NAME}"' in body
-        assert "Se configura en el despliegue y no se edita desde aquí." in body
+        assert not re.search(r'<input\b[^>]*\bid="company-name"', body)
+        section = _company_name_section(body)
+        assert "<dt" not in section
+        assert "NOMBRE" not in section
+        assert (
+            f'<p id="company-name" class="mt-2 mb-2.5 text-xl font-bold '
+            f'text-gray-900">{ESCAPED_COMPANY_NAME}</p>'
+        ) in section
+        assert (
+            '<p id="company-name-help" class="mt-2 text-xs text-gray-500">' in section
+        )
+        assert "Se configura en el despliegue y no se edita desde aquí." in section
+
+    def test_when_rendered_should_separate_the_image_label_from_the_input(
+        self,
+    ) -> None:
+        """UIX-098: the file label breathes like the shape legend."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+        label = re.search(r'<label\b[^>]*\bfor="id_image"[^>]*>', body)
+
+        assert label is not None
+        assert "mb-2" in label.group(0)
+
+    def test_when_rendered_should_use_one_wider_centered_column(self) -> None:
+        """UIX-096: one centered column, wider on desktop and fluid on mobile."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert '<div class="mx-auto w-full max-w-4xl space-y-6">' in body
+        assert '<div class="mx-auto max-w-3xl space-y-4">' not in body
+
+    def test_when_rendered_should_start_with_the_save_disabled(self) -> None:
+        """UIX-097: no empty submission before a real change exists."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+        tag = submit_button_opening_tag(body, label="Guardar cambios")
+
+        assert "disabled" in tag
+        assert "disabled:cursor-not-allowed" in tag
+        assert "disabled:opacity-50" in tag
+
+    def test_when_rendered_should_start_with_cancel_disabled(self) -> None:
+        """UIX-098: nothing to discard yet, so Cancel is inert."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+        tag = control_opening_tag(body, "Cancelar")
+
+        assert 'type="button"' in tag
+        assert 'id="company-logo-cancel"' in tag
+        assert "disabled" in tag
+        assert "disabled:cursor-not-allowed" in tag
+        assert "disabled:opacity-50" in tag
+
+    def test_when_rendered_should_expose_the_reset_contract(
+        self, template: str
+    ) -> None:
+        """UIX-098: Cancel restores the initial state and follows dirty."""
+        assert "cancel.addEventListener('click', resetToInitialState)" in template
+        assert "cancel.disabled = !hasChange;" in template
+        assert "initialRadio.checked = true;" in template
+        assert (
+            "initialRadio.dispatchEvent(new Event('change', { bubbles: true }));"
+            in (template)
+        )
+        assert "resetEditor();" in template
+        assert "feedback.innerHTML = '';" in template
+        assert (
+            "control.dispatchEvent(new Event('input', { bubbles: true }));" in template
+        )
+        assert "setDirty(false);" in template
+
+    def test_when_javascript_is_unavailable_should_keep_a_native_save(
+        self,
+    ) -> None:
+        """The server-rendered disabled button must not close the no-JS door."""
+        html = _html(signed_in_as(administrator()).get(_url()))
+        body = page_body(html)
+
+        assert (
+            "#company-logo-submit, #company-logo-cancel { display: none; }"
+            in page_head(html)
+        )
+        assert re.search(r"<noscript>\s*<button\b[^>]*type=\"submit\"", body)
+        assert not re.search(r"<noscript>\s*<button\b[^>]*\bdisabled\b", body)
+        assert re.search(
+            rf'<noscript>\s*<a\b[^>]*href="{re.escape(reverse("accounts:dashboard"))}"'
+            r"[^>]*>\s*Cancelar",
+            body,
+        )
 
     def test_when_no_logo_should_show_the_initial_state(self) -> None:
         response = signed_in_as(administrator()).get(_url())
@@ -312,7 +435,29 @@ class TestTemplateContract:
         assert "La imagen es demasiado pequeña" in template
         assert "La imagen se verá borrosa al imprimir" in template
         assert "Resolución adecuada para imprimir" in template
-        assert "no verifica la resolución original" in template
+        assert "Ajusta el encuadre cuadrado antes de guardar." in template
+        assert "no verifica la resolución original" not in template
+
+    def test_when_a_file_is_chosen_should_unlock_the_shape_options(
+        self, template: str
+    ) -> None:
+        """UIX-097: locked without a logo, full and selectable with an image."""
+        assert "syncShapeOptions" in template
+        assert "hasStoredLogo || selectedFile !== null" in template
+        assert "classList.toggle('opacity-50', !available)" in template
+        assert "classList.toggle('pointer-events-none', !available)" in template
+        assert "classList.toggle('select-none', !available)" in template
+        assert "radio.disabled = !available;" in template
+        assert "defaultShape.disabled = available;" in template
+        assert "data-shape-option" in template
+        assert "classList.toggle('border-blue-600', isSelected)" in template
+
+    def test_when_the_editor_initializes_should_resolve_the_real_file_input(
+        self, template: str
+    ) -> None:
+        """UIX-097: a hardcoded id skipped every state update on the page."""
+        assert 'form.querySelector(\'input[type="file"][name="image"]\')' in template
+        assert "getElementById('company-logo-image')" not in template
 
     def test_when_saving_should_state_the_saving_and_unload_contract(
         self, template: str
@@ -328,6 +473,12 @@ class TestTemplateContract:
         assert "function updateSubmitState" in template
         assert "updateSubmitState();" in template
         assert "shapeChanged()" in template
+        assert "if (!hasStoredLogo && selectedFile === null)" in template
+        assert (
+            "submit.disabled = !(fileReady || (!selectedFile && shapeIsChanged));"
+            in template
+        )
+        assert "cancel.disabled = !hasChange;" in template
 
     def test_when_page_renders_should_accept_the_four_supported_formats(self) -> None:
         response = signed_in_as(administrator()).get(_url())
@@ -335,9 +486,9 @@ class TestTemplateContract:
         body = _body(response)
         assert 'accept="image/png,image/jpeg,image/webp,image/svg+xml"' in body
         assert 'data-max-bytes="5242880"' in body
-        assert "PNG, JPEG, WebP o SVG" in body
-        assert "Un SVG se revisa y se convierte a PNG en el navegador" in body
-        assert "el servidor solo recibe el PNG recortado" in body
+        assert "Formatos permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." in body
+        assert "Un SVG se revisa y se convierte a PNG en el navegador" not in body
+        assert "el servidor solo recibe el PNG recortado" not in body
 
 
 class TestSvgInput:
@@ -475,13 +626,16 @@ class TestSvgInput:
         )
         assert "El logo no puede superar los 5 MB." in template
 
-    def test_when_the_page_renders_should_state_where_the_inspection_happens(
+    def test_when_the_page_renders_should_keep_the_help_free_of_server_internals(
         self,
     ) -> None:
+        """UIX-095: the screen teaches the task, not the validation pipeline."""
         body = _body(signed_in_as(administrator()).get(_url()))
 
-        assert "no verifica la resolución original ni la inspección del SVG" in body
-        assert "la inspección del SVG ocurre en el navegador" in body
+        assert "Formatos permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." in body
+        assert "Ajusta el encuadre cuadrado antes de guardar." in body
+        assert "no verifica la resolución original ni la inspección del SVG" not in body
+        assert "la inspección del SVG ocurre en el navegador" not in body
         assert "Los archivos SVG necesitan JavaScript para convertirse a PNG" in body
 
 
@@ -743,6 +897,32 @@ class TestShapeSelector:
         assert "Forma Redondeada" in body
         assert "Cambiar la forma regenera las variantes" in body
 
+    def test_when_no_logo_should_lock_the_shape_options(self) -> None:
+        """UIX-097: no active-looking or selectable shape before an image."""
+        body = _body(signed_in_as(administrator()).get(_url()))
+        tag = _shape_options_tag(body)
+
+        assert "transition-opacity" in tag
+        assert "opacity-50" in tag
+        assert "pointer-events-none" in tag
+        assert "select-none" in tag
+        assert "opacity-60" not in tag
+        assert "border-blue-600" not in _shape_options_block(body)
+        assert "Sube un logo para elegir la forma." in body
+
+    def test_when_logo_exists_should_unlock_the_shape_options(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+
+        body = _body(signed_in_as(admin).get(_url()))
+        tag = _shape_options_tag(body)
+
+        assert "opacity-50" not in tag
+        assert "pointer-events-none" not in tag
+        assert "select-none" not in tag
+        assert "border-blue-600" in _shape_label_tag(body, "circle")
+        assert "border-gray-300" in _shape_label_tag(body, "square")
+
     def test_when_logo_exists_should_preview_the_three_shapes(self) -> None:
         admin = administrator()
         set_company_logo(
@@ -770,7 +950,10 @@ class TestShapeSelector:
 
         for value in ("square", "rounded", "circle"):
             assert "disabled" in input_opening_tag(body, f"logo-shape-{value}")
-        assert '<input type="hidden" name="shape" value="circle">' in body
+        hidden = input_opening_tag(body, "company-logo-default-shape")
+        assert 'name="shape"' in hidden
+        assert 'value="circle"' in hidden
+        assert "disabled" not in hidden
         assert "Sube un logo para elegir la forma." in body
         assert "Sin logo" in body
         assert "Cuadrada" in body

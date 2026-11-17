@@ -19,10 +19,15 @@
       width: 100%;
     }
   </style>
+  <noscript>
+    {# UIX-097/098: the JS-managed primary controls start disabled. The native #}
+    {# fallbacks in the form replace them when scripting is unavailable.       #}
+    <style>#company-logo-submit, #company-logo-cancel { display: none; }</style>
+  </noscript>
 {% endblock %}
 
 {% block content %}
-  <div class="mx-auto max-w-3xl space-y-4">
+  <div class="mx-auto w-full max-w-4xl space-y-6">
     {% include "components/back_link.html" with href=back_url label="Volver al panel" %}
 
     <div>
@@ -33,27 +38,21 @@
     </div>
 
     {# ── Commercial name ──────────────────────────────────────────────── #}
-    <section class="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
-      <h3 class="text-base font-medium text-gray-900">Nombre comercial</h3>
-      <div>
-        <label for="company-name" class="block text-sm font-medium text-gray-700">Nombre</label>
-        <input type="text"
-               id="company-name"
-               name="company_name_display"
-               value="{{ company.name }}"
-               readonly
-               aria-describedby="company-name-help"
-               class="mt-1 block w-full rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-700">
-        <p id="company-name-help" class="mt-1 text-xs text-gray-500">
-          Se configura en el despliegue y no se edita desde aquí.
-        </p>
-      </div>
+    {# UIX-095: the name is deployment configuration, not a field. UIX-097  #}
+    {# separates the label from the value: a secondary uppercase caption    #}
+    {# over the business name, with the deployment note below.              #}
+    <section class="rounded-lg border border-gray-200 bg-white p-6">
+      <h3 class="text-xs font-medium uppercase tracking-wider text-gray-500">Nombre comercial</h3>
+      <p id="company-name" class="mt-2 mb-2.5 text-xl font-bold text-gray-900">{{ company.name }}</p>
+      <p id="company-name-help" class="mt-2 text-xs text-gray-500">
+        Se configura en el despliegue y no se edita desde aquí.
+      </p>
     </section>
 
     {# ── Logo state, shape selector and editor ────────────────────────── #}
     {# The Alpine scope owns the selected shape: the selector updates the    #}
     {# live previews before the server regenerates the masked variants.     #}
-    <section class="space-y-4 rounded-lg border border-gray-200 bg-white p-4"
+    <section class="space-y-4 rounded-lg border border-gray-200 bg-white p-6"
              x-data="{ shape: '{{ company.shape }}' }">
       <div class="flex flex-wrap items-center gap-4">
         {% if company.has_logo %}
@@ -100,13 +99,14 @@
 
         <div>
           <label for="{{ form.image.id_for_label }}"
-                 class="block text-sm font-medium text-gray-700">
+                 class="mb-2 block text-sm font-medium text-gray-700">
             {% if company.has_logo %}Cambiar imagen (opcional){% else %}Imagen del logo{% endif %}
           </label>
           {{ form.image }}
+          {# UIX-095: the help states the practical rules, not the internal  #}
+          {# server validation pipeline.                                   #}
           <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">
-            PNG, JPEG, WebP o SVG de hasta {{ logo_max_mb }} MB. El recorte se guarda cuadrado de {{ logo_master_size }} × {{ logo_master_size }} px.
-            Un SVG se revisa y se convierte a PNG en el navegador; el servidor solo recibe el PNG recortado.
+            Formatos permitidos: PNG, JPEG, WebP o SVG (máx. {{ logo_max_mb }} MB).
             {% if company.has_logo %}Si no eliges una imagen, se guarda solo la forma.{% endif %}
           </p>
           <noscript>
@@ -124,13 +124,17 @@
         </div>
 
         {# ── Shape selector ────────────────────────────────────────────── #}
+        {# UIX-096/097: the three options are locked until a logo exists   #}
+        {# or a file is chosen; the note below stays readable. The editor  #}
+        {# script toggles the lock and the selected highlight on this grid. #}
         <fieldset class="space-y-2">
           <legend class="block text-sm font-medium text-gray-700">Forma del logo</legend>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div id="company-logo-shape-options"
+               class="grid grid-cols-1 gap-3 transition-opacity sm:grid-cols-3{% if not company.has_logo %} pointer-events-none opacity-50 select-none{% endif %}">
             {% for option in logo_shapes %}
               <label for="logo-shape-{{ option.value }}"
-                     class="flex items-center gap-3 rounded border bg-white p-3{% if not company.has_logo %} cursor-not-allowed opacity-60{% else %} cursor-pointer{% endif %}"
-                     :class="shape === '{{ option.value }}' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-gray-300'">
+                     data-shape-option="{{ option.value }}"
+                     class="flex items-center gap-3 rounded border bg-white p-3{% if not company.has_logo %} cursor-not-allowed{% else %} cursor-pointer{% endif %}{% if company.has_logo and company.shape == option.value %} border-blue-600 ring-1 ring-blue-600{% else %} border-gray-300{% endif %}">
                 <input type="radio"
                        id="logo-shape-{{ option.value }}"
                        name="shape"
@@ -160,7 +164,10 @@
             <p class="text-xs text-gray-500">
               Sube un logo para elegir la forma. Sin logo se muestra la inicial circular.
             </p>
-            <input type="hidden" name="shape" value="circle">
+            <input type="hidden"
+                   id="company-logo-default-shape"
+                   name="shape"
+                   value="circle">
           {% endif %}
           {% for error in form.shape.errors %}
             <p data-field-error="true"
@@ -215,10 +222,10 @@
                role="status"
                aria-live="polite"
                class="hidden rounded border px-3 py-2 text-sm"></div>
+          {# UIX-095: only the practical crop instruction; the browser/server #}
+          {# validation detail stays in the specification, not on screen.     #}
           <p class="text-xs text-gray-500">
-            La calidad se estima en tu navegador a partir de la imagen original y es orientativa.
-            El servidor solo valida y recodifica el PNG recortado; no verifica la resolución original ni la inspección del SVG:
-            la inspección del SVG ocurre en el navegador y no es una garantía de seguridad del servidor.
+            Ajusta el encuadre cuadrado antes de guardar.
           </p>
         </div>
 
@@ -241,15 +248,37 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          {# UIX-097: no real change yet on arrival, so the primary starts     #}
+          {# disabled; the editor script enables it for a valid file or a     #}
+          {# different shape. The <noscript> fallback keeps the native form    #}
+          {# usable without JavaScript.                                       #}
           <button type="submit"
                   id="company-logo-submit"
-                  class="min-h-11 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+                  disabled
+                  class="min-h-11 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
             Guardar cambios
           </button>
-          <a href="{{ back_url }}"
-             class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          <noscript>
+            <button type="submit"
+                    class="min-h-11 rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+              Guardar cambios
+            </button>
+          </noscript>
+          {# UIX-098: Cancel resets the form to its initial state and is only   #}
+          {# enabled while there is something to discard. Without JavaScript   #}
+          {# the <noscript> anchor keeps its navigation role.                  #}
+          <button type="button"
+                  id="company-logo-cancel"
+                  disabled
+                  class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">
             Cancelar
-          </a>
+          </button>
+          <noscript>
+            <a href="{{ back_url }}"
+               class="min-h-11 rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+              Cancelar
+            </a>
+          </noscript>
         </div>
       </form>
 
@@ -286,7 +315,7 @@
           </div>
         </div>
         <p class="mt-2 text-xs text-gray-500">
-          La forma se aplica en el servidor al guardar; estas vistas son orientativas.
+          La forma se aplica al guardar; estas vistas son orientativas.
         </p>
       </div>
 
@@ -386,13 +415,19 @@
 
         var editor = document.getElementById('company-logo-editor');
         var source = document.getElementById('company-logo-source');
-        var input = document.getElementById('company-logo-image');
+        // UIX-097: resolve the real field instead of a hardcoded id. The
+        // widget renders as id_image, so a wrong id made this guard return
+        // before the button, shape and editor state were initialized.
+        var input = form.querySelector('input[type="file"][name="image"]');
         var submit = document.getElementById('company-logo-submit');
+        var cancel = document.getElementById('company-logo-cancel');
         var feedback = document.getElementById('company-logo-feedback');
         var quality = document.getElementById('company-logo-quality');
         var fileName = document.getElementById('company-logo-file-name');
         var empty = document.getElementById('company-logo-empty');
         var controls = document.getElementById('company-logo-controls');
+        var shapeOptions = document.getElementById('company-logo-shape-options');
+        var defaultShape = document.getElementById('company-logo-default-shape');
         if (!editor || !source || !input || !submit || !quality || !feedback) {
           return;
         }
@@ -407,6 +442,7 @@
         var pageListenersAttached = false;
         var initialSubmitLabel = submit.textContent;
         var currentMasterUrl = source.getAttribute('src') || '';
+        var hasStoredLogo = currentMasterUrl !== '';
         var initialShape = form.querySelector('input[name="shape"]:checked');
         initialShape = initialShape ? initialShape.value : 'circle';
 
@@ -423,19 +459,75 @@
         }
 
         function shapeChanged() {
+          // UIX-097: without a stored logo the shape only becomes a real
+          // choice once a file is selected; a stale checked radio while the
+          // options are locked must not enable a shape-only save.
+          if (!hasStoredLogo && selectedFile === null) {
+            return false;
+          }
           var value = checkedShape();
           return value !== null && value !== initialShape;
         }
 
+        function hasPendingChange() {
+          return selectedFile !== null || shapeChanged();
+        }
+
         function updateSubmitState() {
           // A new file (once its quality allows the crop) or a shape different
-          // from the stored one is a real save. Without a logo there is no
-          // radio and no shape-only path: a file is the only valid input.
-          submit.disabled = !(fileReady || (!selectedFile && shapeChanged()));
+          // from the stored one is a real save. Without a stored logo a file
+          // is the only valid input; shapeChanged() ignores a stale radio
+          // while the options are still locked. Cancel follows the same
+          // pending-change rule (UIX-098).
+          var shapeIsChanged = shapeChanged();
+          var hasChange = selectedFile !== null || shapeIsChanged;
+          submit.disabled = !(fileReady || (!selectedFile && shapeIsChanged));
+          if (cancel) {
+            cancel.disabled = !hasChange;
+          }
         }
 
         function refreshDirty() {
-          setDirty(selectedFile !== null || shapeChanged());
+          setDirty(hasPendingChange());
+        }
+
+        // UIX-096/097: the shape options are usable only once a logo exists
+        // or a file has been chosen. While locked they are dimmed, ignore
+        // pointer events and show no selected highlight; the preview cards
+        // are never dimmed. A stored logo or a chosen file unlocks them.
+        function syncShapeOptions() {
+          if (!shapeOptions) {
+            return;
+          }
+          var available = hasStoredLogo || selectedFile !== null;
+          shapeOptions.classList.toggle('opacity-50', !available);
+          shapeOptions.classList.toggle('pointer-events-none', !available);
+          shapeOptions.classList.toggle('select-none', !available);
+          Array.prototype.forEach.call(
+            shapeOptions.querySelectorAll('input[name="shape"]'),
+            function (radio) {
+              radio.disabled = !available;
+            }
+          );
+          if (defaultShape) {
+            // The hidden circle only stands in while the radios are locked;
+            // once a file unlocks them the chosen radio must be the one sent.
+            defaultShape.disabled = available;
+          }
+          var selected = available ? checkedShape() : null;
+          Array.prototype.forEach.call(
+            shapeOptions.querySelectorAll('[data-shape-option]'),
+            function (label) {
+              var isSelected =
+                label.getAttribute('data-shape-option') === selected;
+              label.classList.toggle('border-blue-600', isSelected);
+              label.classList.toggle('ring-1', isSelected);
+              label.classList.toggle('ring-blue-600', isSelected);
+              label.classList.toggle('border-gray-300', !isSelected);
+              label.classList.toggle('cursor-not-allowed', !available);
+              label.classList.toggle('cursor-pointer', available);
+            }
+          );
         }
 
         function setQuality(kind, message) {
@@ -540,6 +632,7 @@
             fileName.textContent = '';
           }
           clearQuality();
+          syncShapeOptions();
           refreshDirty();
           updateSubmitState();
         }
@@ -550,6 +643,7 @@
             restoreMasterSource();
             initCropper();
           } else {
+            source.removeAttribute('src');
             editor.classList.add('hidden');
             if (empty) {
               empty.classList.remove('hidden');
@@ -558,6 +652,33 @@
               controls.classList.add('hidden');
             }
           }
+        }
+
+        // UIX-098: Cancel discards the chosen file and the pending shape,
+        // returns the radios and previews to the stored shape and leaves the
+        // editor in its initial state. It never navigates; the shared back
+        // link remains the way out.
+        function resetToInitialState() {
+          var initialRadio = form.querySelector(
+            'input[type="radio"][name="shape"][value="' + initialShape + '"]'
+          );
+          if (initialRadio) {
+            initialRadio.checked = true;
+            initialRadio.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          resetEditor();
+          feedback.innerHTML = '';
+          // Let the shared UIX-088 controller clear any stale red state on
+          // the file input or the shape radios (UIX-098).
+          Array.prototype.forEach.call(
+            form.querySelectorAll('[aria-invalid="true"]'),
+            function (control) {
+              control.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          );
+          setDirty(false);
+          syncShapeOptions();
+          updateSubmitState();
         }
 
         function initCropper() {
@@ -942,6 +1063,7 @@
           selectedFile = file;
           fileReady = false;
           processingSvg = true;
+          syncShapeOptions();
           teardownCropper();
           releaseObjectURL();
           if (fileName) {
@@ -1049,6 +1171,7 @@
           selectedFile = file;
           fileReady = false;
           processingSvg = false;
+          syncShapeOptions();
           objectURL = window.URL.createObjectURL(file);
           source.setAttribute('src', objectURL);
           if (fileName) {
@@ -1070,6 +1193,9 @@
 
           submit.textContent = 'Guardando…';
           submit.setAttribute('aria-busy', 'true');
+          if (cancel) {
+            cancel.disabled = true;
+          }
           image.$ready().then(function () {
             return selection.$toCanvas({ width: 1024, height: 1024 });
           }).then(function (canvas) {
@@ -1092,6 +1218,7 @@
             submit.removeAttribute('aria-busy');
             pendingSubmit = false;
             setQuality('error', 'No se pudo preparar el recorte. Inténtalo de nuevo.');
+            updateSubmitState();
           });
         }
 
@@ -1120,6 +1247,9 @@
         form.addEventListener('htmx:beforeRequest', function (event) {
           if (event.detail && event.detail.elt === form) {
             submit.disabled = true;
+            if (cancel) {
+              cancel.disabled = true;
+            }
             submit.textContent = 'Guardando…';
             submit.setAttribute('aria-busy', 'true');
           }
@@ -1147,13 +1277,18 @@
 
         input.addEventListener('change', handleFileChange);
 
+        if (cancel) {
+          cancel.addEventListener('click', resetToInitialState);
+        }
+
         // A shape change is unsaved work and can also enable the save button
         // on its own. Alpine owns the previews through x-model; this listener
-        // only keeps the button and the beforeunload guard honest.
+        // keeps the highlight, the button and the beforeunload guard honest.
         Array.prototype.forEach.call(
           form.querySelectorAll('input[name="shape"]'),
           function (radio) {
             radio.addEventListener('change', function () {
+              syncShapeOptions();
               refreshDirty();
               updateSubmitState();
             });
@@ -1188,8 +1323,10 @@
           initCropper();
         }
         // Nothing is dirty on arrival: with a logo the shape starts equal to
-        // the stored one and without a logo a file is required.
+        // the stored one and without a logo a file is required. The shape
+        // options start locked only when no logo is stored (UIX-096/097).
         setDirty(false);
+        syncShapeOptions();
         updateSubmitState();
       }
 

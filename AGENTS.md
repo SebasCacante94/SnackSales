@@ -529,7 +529,8 @@ executable checks in services, not as comments:
   DOM is serialized and rasterized to a 1024 square PNG. The original SVG is
   never inserted inline, parsed as HTML, stored or served; the server receives
   only the PNG. This browser inspection is a browser defense, not a server
-  security guarantee, and the page says so.
+  security guarantee; the limitation is documented in the spec, and since
+  UIX-095 the page's user-facing help does not repeat that internal detail.
 - A logo change is audited as `COMPANY_LOGO_UPDATED` with one row per changed
   field (`logo`, `shape`), the actor, old/new version or shape label, and no
   image bytes. The company name is not audited because it is a deployment
@@ -2216,9 +2217,49 @@ floor, and nothing more.
   Spanish error, clears the file and enables nothing. Quality says exactly "SVG
   rasterizado a 1024 px." without comparing intrinsic dimensions to a photo or
   promising print sharpness, and adds the embedded bitmap warning when an
-  `<image>` carries a data raster. The page and docs state that this inspection
-  is a browser defense, not a server security guarantee. Validation/domain
-  errors that
+  `<image>` carries a data raster. The docs state that this inspection is a
+  browser defense, not a server security guarantee; UIX-095 removed that
+  technical disclosure from the page's help copy.
+  **UIX-095 (2026-11-16) simplifies the page's user-facing copy:** the commercial
+  name is static read-only data in a `dl` block (no `<input>`, field border,
+  text cursor or interactive focus); the file help says only "Formatos
+  permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." (plus "Si no eliges una
+  imagen, se guarda solo la forma." with a logo); and the crop box says "Ajusta
+  el encuadre cuadrado antes de guardar.". The removed internal validation
+  detail stays in this document and in `docs/ui-specs/company-identity.md`.
+  **UIX-096 (2026-11-16) finishes the layout polish:** the page keeps one
+  centered column, widened to `mx-auto w-full max-w-4xl` with `space-y-6` and
+  `p-6` cards; the commercial-name card drops the repeated `NOMBRE` sub-label
+  and spaces its title, `text-lg` value (`mt-2`) and `text-xs` note (`mt-2.5`)
+  (UIX-097 refined this hierarchy);
+  and the three shape options are dimmed while no stored logo or selected file
+  exists, leaving the explanatory note readable (UIX-097 later tightened this
+  into a functional lock). The editor
+  script removes that class as soon as a file is chosen and restores it on
+  reset when no logo is stored; the individual shape cards no longer apply
+  their own opacity, so the dimming is not compounded.
+  **UIX-097 (2026-11-16) separates hierarchy and removes invalid actions:** the
+  commercial-name card uses an uppercase `text-xs` caption, a `text-xl
+  font-bold` value and a `mt-2` note; the shape options are locked with
+  `opacity-50 pointer-events-none select-none` and no selected blue border
+  until a stored logo or a chosen file unlocks the radios (the hidden `circle`
+  is disabled so the chosen shape submits). "Guardar cambios" is
+  server-rendered `disabled` and only `updateSubmitState` enables it for a ready
+  file or a real shape change; a `<noscript>` fallback keeps the native form
+  usable. Vistas previas is never dimmed. The editor now resolves the real file
+  input with `form.querySelector('input[type="file"][name="image"]')`; the
+  previous hardcoded id did not match the widget's `id_image`, so the whole
+  initialization returned before updating the options, the highlight or the
+  button.
+  **BUG-098/UIX-098 (2026-11-16) finishes the spacing and Cancel state:** the
+  commercial-name value gets `mt-2 mb-2.5`, the image label gets `mb-2`, and
+  "Cancelar" is a `type="button"` that starts disabled and follows the same
+  pending-change rule as "Guardar cambios" (a chosen file or a real shape
+  change). Clicking it discards the file, restores the stored shape/editor and
+  clears the feedback region and the shared invalid state without navigating;
+  it is disabled while a save is in flight. Without JavaScript a `<noscript>`
+  link keeps the back navigation and the primary button is hidden.
+  Validation/domain errors that
   render feedback answer `200` with the fragment; auth is `403`; success is
   `200 + HX-Redirect`; the no-JS fallback is `400` full page on validation and
   `302` on success. The identity block replaces visible `SnackSales` in the

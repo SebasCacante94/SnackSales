@@ -424,7 +424,8 @@ de rasterizar:
 
 La inspección del navegador es una defensa del navegador; **no se presenta como
 garantía de seguridad del servidor**. El servidor solo confía en el PNG que
-decodifica y recodifica.
+decodifica y recodifica. Esta limitación vive en la especificación y en el
+README; desde UIX-095 (2026-11-16) la pantalla no la repite como microcopy.
 
 **Implementado en el ticket 07 (2026-11-16):** el selector de archivo de
 `/empresa/` acepta `image/svg+xml` además de PNG, JPEG y WebP. Un SVG se lee
@@ -506,9 +507,11 @@ rasterizada. Si el SVG contiene un `<image>` con un PNG, JPEG o WebP embebido,
 se añade el aviso «Contiene imágenes rasterizadas; su nitidez depende de esos
 recursos». Un SVG rechazado por estructura, límites, lectura o rasterización
 muestra su mensaje en la misma región de calidad, limpia el archivo y no
-habilita el guardado. La página declara que la estimación es del navegador, que
-el servidor solo valida y recodifica el PNG recortado y que no verifica la
-resolución original ni la inspección del SVG.
+habilita el guardado. La estimación de calidad es del navegador; el servidor
+solo valida y recodifica el PNG recortado y no verifica la resolución original
+ni la inspección del SVG. Desde UIX-095 (2026-11-16) esa limitación no se
+repite como microcopy en la página: la pantalla conserva la estimación dinámica
+de calidad y solo muestra las reglas prácticas de formato y encuadre.
 
 ---
 
@@ -536,11 +539,15 @@ un lápiz.
 
 ### 8.2 Estados
 
-- **Sin logo**: nombre en solo lectura; vista previa de la inicial circular;
-  selector de archivo; selector de forma deshabilitado; sin «Quitar logo»;
-  guardar deshabilitado hasta elegir imagen.
-- **Con logo**: editor con el maestro actual; forma actual; selector de forma;
-  «Cambiar imagen»; «Quitar logo».
+- **Sin logo**: nombre como dato de solo lectura; vista previa de la inicial
+  circular; selector de archivo; opciones de forma bloqueadas
+  (`opacity-50 pointer-events-none select-none`), sin resaltado y
+  deshabilitadas hasta elegir un archivo; al elegir un archivo se habilitan y
+  el `circle` oculto deja de enviarse; sin «Quitar logo»; «Guardar cambios»
+  deshabilitado hasta que exista un archivo válido.
+- **Con logo**: editor con el maestro actual; forma actual; opciones de forma a
+  plena opacidad; «Guardar cambios» deshabilitado hasta cambiar la forma o
+  elegir un archivo; «Cambiar imagen»; «Quitar logo».
 - **Con archivo nuevo**: cropper cuadrado; zoom; paneo; restablecer; calidad;
   formas; vista previa de sidebar desplegada, sidebar contraída y comprobante.
 - **Guardando**: botón deshabilitado, texto «Guardando…», sin navegación.
@@ -554,13 +561,18 @@ un lápiz.
 - **Quitar logo**: diálogo compartido; confirmación; PRG; mensaje «Logo
   eliminado. Se muestra la inicial de la empresa.»
 - **Sin cambios**: sin versión, sin auditoría.
+- **Cancelar**: deshabilitado sin cambios; al pulsarlo descarta el archivo,
+  restaura la forma y el editor y limpia el feedback; sin JavaScript navega a
+  `back_url`.
 - **Cambios sin guardar**: `beforeunload`.
 
 **Implementado en el ticket 03 (2026-11-16), sin selector de forma:** la página
-muestra el nombre en un campo de solo lectura, el estado sin logo (la inicial y
-el selector de archivo) o el logo actual (variante display, versión y forma
-vigente) con el editor alimentado por el maestro. Al elegir un archivo aparece el
-cropper cuadrado con los controles de acercar, alejar y restablecer; el botón
+muestra el nombre como dato de solo lectura (UIX-095 sustituyó el campo por un
+bloque estático, sin `<input>` ni foco interactivo), el estado sin logo (la
+inicial y el selector de archivo) o el logo actual (variante display, versión y
+forma vigente) con el editor alimentado por el maestro. Al elegir un archivo
+aparece el cropper cuadrado con los controles de acercar, alejar y restablecer;
+el botón
 guardar permanece deshabilitado hasta que la calidad orientativa del navegador
 permite el recorte. Guardar deshabilita el botón y muestra «Guardando…». Un error
 de validación o de almacenamiento reemplaza solo la región de feedback: el
@@ -578,7 +590,8 @@ queda marcada. Con logo las opciones están
 habilitadas y el botón «Guardar cambios» se habilita al elegir una forma
 distinta o un archivo válido; sin logo quedan deshabilitadas, un campo oculto
 envía `circle` y la nota explica que la forma es circular hasta subir una
-imagen. Un bloque «Vistas previas» añade la fila «Soportes» con barra lateral,
+imagen (UIX-097 las habilita en cuanto se elige un archivo y desactiva el campo
+oculto). Un bloque «Vistas previas» añade la fila «Soportes» con barra lateral,
 barra contraída y comprobante; Alpine la actualiza al cambiar el selector. El
 archivo es opcional con logo: sin archivo se guarda solo la
 forma mediante `change_company_logo_shape` y el `expected_version` oculto; con
@@ -595,8 +608,9 @@ archivos. Una forma elegida sin guardar cuenta como cambio pendiente para el
 guard de `beforeunload`, igual que un archivo recortado.
 
 **Implementado en el ticket 07 (2026-11-16):** el selector de archivo muestra
-PNG, JPEG, WebP o SVG y la ayuda explica que un SVG se revisa y se convierte a
-PNG en el navegador y que el servidor solo recibe el PNG recortado. Al elegir
+PNG, JPEG, WebP o SVG; en su momento la ayuda explicaba que un SVG se revisa y
+se convierte a PNG en el navegador y que el servidor solo recibe el PNG
+recortado (UIX-095 redujo esa ayuda a los formatos admitidos). Al elegir
 un SVG, el editor lo inspecciona, lo rasteriza a 1024 × 1024 y usa ese PNG como
 origen del recorte; el archivo original nunca se envía. Mientras la
 inspección o la conversión están en curso el botón de guardar permanece
@@ -604,6 +618,77 @@ deshabilitado, y un fallo limpia el archivo rechazado, restaura el editor del
 logo vigente si existe y muestra el mensaje en español en la región de calidad.
 El bloque `<noscript>` advierte que los SVG necesitan JavaScript para
 convertirse a PNG.
+
+**Actualizado el 2026-11-16 (UIX-095):** el nombre comercial se presenta como
+dato estático de solo lectura, con la etiqueta «Nombre» y el valor en texto
+nítido (`dl`/`dt`/`dd`, como la tarjeta de solo lectura de «Mi perfil»), sin
+`<input>`, borde de campo, cursor de texto ni foco interactivo; se mantiene la
+nota «Se configura en el despliegue y no se edita desde aquí.». La ayuda del
+selector de archivo se reduce a «Formatos permitidos: PNG, JPEG, WebP o SVG
+(máx. 5 MB).», más «Si no eliges una imagen, se guarda solo la forma.» cuando ya
+hay logo. Bajo el área de recorte se lee «Ajusta el encuadre cuadrado antes de
+guardar.». La nota de las vistas previas deja de nombrar al servidor («La forma
+se aplica al guardar; estas vistas son orientativas.»). Las notas ya no repiten
+la validación interna del servidor ni la inspección del SVG: esas limitaciones
+siguen documentadas en §7.2, §7.5 y el README, no como microcopy de la pantalla.
+La nota `<noscript>` conserva las reglas prácticas del envío sin JavaScript.
+Cubierto en `apps/company/tests/test_identity_page.py`: el nombre se renderiza
+como dato estático sin `<input>` con ese id, y la ayuda contiene las dos frases
+prácticas y no las referencias internas retiradas.
+
+**Actualizado el 2026-11-16 (UIX-096):** la pantalla mantiene una sola columna
+centrada y amplía su ancho máximo en escritorio (`mx-auto w-full max-w-4xl` y
+`space-y-6`), sin dividir el flujo en dos columnas y conservando el ancho
+completo en móvil. La tarjeta «Nombre comercial» usa `p-6`, con título
+`text-base font-semibold`, valor `text-lg font-semibold` a `mt-2` y nota
+`text-xs` a `mt-2.5`; sustituye el `dl` anterior y suprime la sub-etiqueta
+«NOMBRE» repetida. Las tres opciones de «Forma del logo» se atenúan con
+`opacity-60` mientras no haya logo guardado ni archivo seleccionado; la nota
+explicativa permanece legible. El script del editor retira la atenuación al
+elegir una imagen y la restaura al limpiar o rechazar el archivo cuando no hay
+logo guardado. Las fichas individuales ya no aplican `opacity-60`, para no
+componer una doble opacidad. (UIX-097 refinó la atenuación a `opacity-50` y
+añadió `pointer-events-none`/`select-none`.) Cubierto en
+`apps/company/tests/test_identity_page.py`: el contenedor ampliado, la tarjeta
+sin sub-etiqueta con sus tres espacios, las opciones atenuadas sin logo y a
+plena opacidad con logo, y el contrato del script que sincroniza la atenuación
+con la selección de archivo.
+
+**Actualizado el 2026-11-16 (UIX-097):** la tarjeta «Nombre comercial» separa
+jerarquía: rótulo `text-xs font-medium uppercase tracking-wider text-gray-500`,
+valor `text-xl font-bold text-gray-900 mt-1` y nota `text-xs text-gray-500
+mt-2`. Las tres opciones de forma se bloquean con `opacity-50
+pointer-events-none select-none`, sin borde azul resaltado, mientras no haya
+logo guardado ni archivo seleccionado. Al elegir un archivo se habilitan los
+radios, se desactiva el `circle` oculto para que se envíe la forma elegida y se
+retira el bloqueo; al limpiar o rechazar el archivo se restaura el bloqueo y el
+`circle` oculto. «Guardar cambios» se renderiza `disabled` y solo se habilita
+con un archivo válido (`fileReady`) o una forma distinta de la guardada;
+`shapeChanged` no cuenta una forma obsoleta mientras no haya logo ni archivo.
+El respaldo `<noscript>` conserva un botón nativo habilitado y oculta el
+primario. Vistas previas no se atenúa. El editor resuelve el input real con
+`form.querySelector('input[type="file"][name="image"]')` en lugar de un id
+fijo, que no coincidía con `id_image` y hacía que la inicialización retornara
+antes de establecer el estado de las opciones y del botón. Cubierto en
+`apps/company/tests/test_identity_page.py`: la jerarquía tipográfica, el bloqueo
+inicial y el resaltado con logo, los radios y el `circle` oculto, el botón
+`disabled` y su respaldo sin JavaScript, y el selector real del archivo.
+
+**Actualizado el 2026-11-16 (BUG-098/UIX-098):** el valor «Snacho's» usa
+`mt-2 mb-2.5` para separarse del rótulo superior y de la nota de despliegue; la
+etiqueta «Imagen del logo» añade `mb-2` antes del selector de archivo, en
+armonía con el espacio de «Forma del logo». «Cancelar» es un botón
+`type="button"` que empieza `disabled` y sigue la misma regla de cambios
+pendientes que «Guardar cambios»: se habilita con un archivo elegido o una
+forma distinta de la guardada. Al pulsarlo descarta el archivo, restaura la
+forma almacenada y el editor, limpia la región de feedback y el estado inválido
+compartido de los controles, y vuelve al estado inicial sin navegar; se
+deshabilita mientras un guardado está en curso. Sin
+JavaScript, un enlace «Cancelar» dentro de `<noscript>` conserva la navegación
+de respaldo a `back_url` y el botón primario queda oculto. Cubierto en
+`apps/company/tests/test_identity_page.py`: el espaciado del nombre y de la
+etiqueta de imagen, el botón «Cancelar» deshabilitado al cargar, el contrato de
+reinicio y el enlace de respaldo sin JavaScript.
 
 ### 8.3 Cropper.js 2.3.1
 
@@ -1020,7 +1105,8 @@ almacenamiento que conserva la versión anterior y el camino sin JavaScript
 en el navegador) sigue siendo una prueba manual; no se introduce arnés
 JavaScript. **Implementado en el ticket 04 (2026-11-16):** la suite cubre el
 selector con las tres opciones (habilitadas con logo, deshabilitadas y con
-`circle` oculto sin logo), las tres miniaturas y las previsualizaciones de
+`circle` oculto sin logo; UIX-097 las habilita al elegir un archivo), las tres
+miniaturas y las previsualizaciones de
 soporte, el cambio solo de forma con versión nueva y auditoría `shape` sin
 fila `logo`, el no-op sin versión ni auditoría, el conflicto de
 `expected_version` léido tras el bloqueo (secuencial y con dos conexiones
@@ -1069,8 +1155,9 @@ en el ticket 08.
 
 **Implementado en el ticket 07 (2026-11-16):** `apps/company/tests/
 test_identity_page.py` fija el contrato del camino SVG sin introducir un arnés
-JavaScript: el `accept` con los cuatro formatos y la ayuda que declara la
-conversión en el navegador; `DOMParser` con `image/svg+xml`, `parsererror` y el
+JavaScript: el `accept` con los cuatro formatos y la ayuda práctica de formatos
+(UIX-095 retiró de la pantalla la explicación de la conversión en el navegador);
+`DOMParser` con `image/svg+xml`, `parsererror` y el
 rechazo de `<!DOCTYPE`/`<!ENTITY`; los quince elementos activos; los atributos
 `on*`; las reglas de `href`/`xlink:href` (`#id` en `<use>`, data PNG/JPEG/WebP
 en `<image>`, ningún `<a>` con href); el análisis CSSOM con `CSSStyleSheet`,

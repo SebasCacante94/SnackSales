@@ -70,7 +70,6 @@ from apps.company.forms import (
 )
 from apps.company.identity import shape_preview_class
 from apps.company.images import (
-    MASTER_SIZE,
     MAX_COMPANY_LOGO_BYTES,
     MAX_COMPANY_LOGO_SIDE,
     MIN_COMPANY_LOGO_SIDE,
@@ -258,7 +257,6 @@ def _identity_context(
         "back_url": reverse("accounts:dashboard"),
         "logo_max_mb": MAX_COMPANY_LOGO_BYTES // (1024 * 1024),
         "logo_max_bytes": MAX_COMPANY_LOGO_BYTES,
-        "logo_master_size": MASTER_SIZE,
         "logo_min_side": MIN_COMPANY_LOGO_SIDE,
         "logo_max_side": MAX_COMPANY_LOGO_SIDE,
     }
