@@ -127,8 +127,10 @@ window or status set):
 
 ### Daily trend ("Tendencia") - interactive (ADR 0020, approved 2026-11-18)
 
-**Implementation status:** approved, not yet built. Until it lands, the screen
-keeps the existing server-drawn SVG trend; the contract below is the target.
+**Implementation status:** approved. Ticket 01 (2026-11-18) shipped the daily
+registered-Sale count in the aggregation and in the accessible table's new
+column; the screen still keeps the existing server-drawn SVG trend, and the
+rest of the contract below is the target.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales

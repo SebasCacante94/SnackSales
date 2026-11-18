@@ -1,12 +1,13 @@
 """The dashboard's daily trend aggregation (seam S2).
 
-``trend_section`` answers the one question the trend chart draws: how much
-was registered on each business-local day of the selected window. It is a
-sales figure like the others - same window, same inclusion of every
-lifecycle status, and the same ``sales.view_all`` gate at the composition
-point - and it only exists where a trend can exist at all: ``hoy`` covers a
-single day, and a single point is not a trend, so the provider answers
-``None`` without issuing a query.
+``trend_section`` answers the one question the trend draws: how much was
+registered and how many Sales were registered on each business-local day of
+the selected window. Both figures come from the same grouped statement, so
+they always cover the same records. It is a sales figure like the others -
+same window, same inclusion of every lifecycle status, and the same
+``sales.view_all`` gate at the composition point - and it only exists where a
+trend can exist at all: ``hoy`` covers a single day, and a single point is not
+a trend, so the provider answers ``None`` without issuing a query.
 
 What the chart *says* on screen is asserted in the Dashboard's HTTP suite;
 what it *computes* is asserted here.
@@ -42,6 +43,11 @@ def _trend(period: str) -> TrendSection:
 def _totals_by_day(trend: TrendSection) -> dict[date, int]:
     """Return the buckets keyed by day, the shape most assertions read."""
     return {bucket.day: bucket.total for bucket in trend.buckets}
+
+
+def _counts_by_day(trend: TrendSection) -> dict[date, int]:
+    """Return the registered-Sale counts keyed by day, like the totals."""
+    return {bucket.day: bucket.count for bucket in trend.buckets}
 
 
 class TestTrendWindow:
@@ -165,6 +171,83 @@ class TestTrendAmounts:
         assert trend.has_sales is False
 
 
+class TestTrendCounts:
+    """The count is the same record set as the amount, one per day.
+
+    A modified Sale counts once at its current total and a cancelled Sale
+    counts once at the total it retained: the count answers "how many registered
+    Sales does this amount cover?", never "how many non-voided Sales".
+    """
+
+    def test_a_day_with_three_sales_should_count_them_once_each(self) -> None:
+        for _ in range(3):
+            SaleFactory(created_at=local_instant(TODAY, hour=12), total=1000)
+
+        trend = _trend("7dias")
+
+        assert _counts_by_day(trend)[TODAY] == 3
+        assert _totals_by_day(trend)[TODAY] == 3000
+
+    def test_sales_in_every_lifecycle_status_should_all_be_counted(self) -> None:
+        """The same status set as the amount: active, modified and cancelled."""
+        for status in (
+            Sale.Status.ACTIVE,
+            Sale.Status.MODIFIED,
+            Sale.Status.CANCELLED,
+        ):
+            SaleFactory(created_at=local_instant(TODAY), status=status, total=1000)
+
+        trend = _trend("7dias")
+
+        assert _counts_by_day(trend)[TODAY] == 3
+        assert _totals_by_day(trend)[TODAY] == 3000
+
+    def test_a_modified_sale_should_count_once_at_its_current_total(self) -> None:
+        SaleFactory(
+            created_at=local_instant(TODAY),
+            status=Sale.Status.MODIFIED,
+            total=4200,
+        )
+
+        trend = _trend("7dias")
+
+        assert _counts_by_day(trend)[TODAY] == 1
+        assert _totals_by_day(trend)[TODAY] == 4200
+
+    def test_a_cancelled_sale_should_count_once_and_keep_its_total(self) -> None:
+        SaleFactory(
+            created_at=local_instant(TODAY), status=Sale.Status.CANCELLED, total=1700
+        )
+
+        trend = _trend("7dias")
+
+        assert _counts_by_day(trend)[TODAY] == 1
+        assert _totals_by_day(trend)[TODAY] == 1700
+
+    def test_a_day_without_sales_should_count_zero(self) -> None:
+        """A zero count is explicit, like the zero amount beside it."""
+        SaleFactory(created_at=local_instant(TODAY), total=1250)
+
+        counts = _counts_by_day(_trend("7dias"))
+
+        assert counts[TODAY] == 1
+        assert counts[TODAY - timedelta(days=1)] == 0
+
+    def test_daily_counts_and_amounts_should_cover_the_same_sales(self) -> None:
+        """Every Sale adding money to a day adds exactly one to its count."""
+        SaleFactory(created_at=local_instant(TODAY), total=1250)
+        SaleFactory(
+            created_at=local_instant(TODAY),
+            status=Sale.Status.CANCELLED,
+            total=700,
+        )
+
+        trend = _trend("7dias")
+
+        assert _counts_by_day(trend)[TODAY] == 2
+        assert _totals_by_day(trend)[TODAY] == 1950
+
+
 class TestTrendQueryCost:
     """One grouped read per window, whatever the number of Sales."""
 
@@ -181,3 +264,4 @@ class TestTrendQueryCost:
 
         assert len(queries) == 1
         assert sum(bucket.total for bucket in trend.buckets) == 21 * 500
+        assert sum(bucket.count for bucket in trend.buckets) == 21

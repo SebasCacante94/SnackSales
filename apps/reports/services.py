@@ -36,11 +36,13 @@ beside the window's count and amount it returns each figure's change against
 the equivalent previous window and the window's average per registered sale.
 They are computed inside that same aggregation, never beside it, so a change
 of window or status set can never move one figure and leave the others behind.
-The trend of daily amounts is the exception that proves the rule: it is its
-own aggregation (``trend_section``) because it draws a different shape - one
-bucket per local day - yet it shares the sales window, the sales status set
-and the sales permission, so it joins the sales surface instead of opening a
-gate of its own.
+The trend of daily amounts and registered-sale counts is the exception that
+proves the rule: it is its own aggregation (``trend_section``) because it draws
+a different shape - one bucket per local day - yet it shares the sales window,
+the sales status set and the sales permission, so it joins the sales surface
+instead of opening a gate of its own. Both figures come from that one grouped
+statement, so the amount and the count can never describe different record
+sets.
 
 The two rankings are the same story once more: each is its own aggregation
 (``vendor_ranking_section``, ``product_ranking_section``) because each draws
@@ -222,10 +224,10 @@ class SalesSection:
 
 @dataclass(frozen=True)
 class DailyBucket:
-    """One local day's amount behind the trend chart.
+    """One local day's amount and registered-Sale count behind the trend.
 
     Attributes:
-        day: The business-time-zone day the amount belongs to - never the
+        day: The business-time-zone day the figures belong to - never the
             server's day, so a Sale registered at 00:30 local lands on the
             local date.
         total: The amount associated with the Sales registered that day, as
@@ -233,15 +235,21 @@ class DailyBucket:
             like every other figure of this screen. A day without Sales is
             an explicit ``0`` - never a missing bucket, which the chart
             would draw as a gap in the series.
+        count: How many Sales the day's amount covers. It comes from the
+            same grouped statement as ``total`` and therefore always counts
+            the same records: a modified Sale counts once at its current
+            total and a cancelled Sale counts once at the total it kept.
+            A day without Sales is an explicit ``0``, like the amount.
     """
 
     day: date
     total: int
+    count: int
 
 
 @dataclass(frozen=True)
 class TrendSection:
-    """The daily amounts the trend chart draws for one period window.
+    """The daily amounts and counts the trend draws for one period window.
 
     Attributes:
         buckets: One :class:`DailyBucket` per day the window has lived so
@@ -258,12 +266,17 @@ class TrendSection:
 
         It is ``0`` only when every bucket is zero, which is the state the
         screen renders as the section's empty state instead of a flat chart.
+        The count never decides the scale: bars are drawn by amount.
         """
         return max((bucket.total for bucket in self.buckets), default=0)
 
     @property
     def has_sales(self) -> bool:
-        """Whether the window holds any amount at all (``peak > 0``)."""
+        """Whether the window holds any amount at all (``peak > 0``).
+
+        Amount is the measure the chart draws, so it also decides whether
+        there is a trend to draw; the count never drives the empty state.
+        """
         return self.peak > 0
 
 
@@ -573,7 +586,7 @@ def sales_section(
     window, another status set or another permission. Both windows ride on a
     single aggregate over an indexed range, so the comparison costs no extra
     round trip and nothing grows with the row count (dashboard query budget,
-    <= 7 for the three section aggregations together).
+    <= 8 for the section aggregations together).
 
     Every sales-derived figure of the screen answers to the same window and the
     same ``SALES_SECTION_PERMISSION``. The trend of daily amounts joins that
@@ -630,7 +643,7 @@ def sales_section(
 def trend_section(
     period: str = DEFAULT_PERIOD, *, today: date | None = None
 ) -> TrendSection | None:
-    """Compute the daily amounts the dashboard's trend chart draws.
+    """Compute the daily amounts and counts the dashboard's trend draws.
 
     The trend is a sales figure like the others: the same window, the same
     inclusion of every lifecycle status and the same
@@ -643,10 +656,13 @@ def trend_section(
     Buckets cover the days the window has actually lived (``mes`` stops at
     today, never at the month's end), each resolved in the business time
     zone, and a day without Sales is a bucket of zero rather than a hole in
-    the series. The whole read is one grouped aggregate over an indexed
-    range: it costs a single query, and the rows it returns grow with the
-    days of the window, never with the number of Sales (dashboard query
-    budget, <= 7 for the section aggregations together).
+    the series. The amount and the count of registered Sales come from the
+    same grouped statement, so they always cover the same records: a
+    modified Sale counts once at its current total, a cancelled Sale counts
+    once at the total it retained. The whole read is one grouped aggregate
+    over an indexed range: it costs a single query, and the rows it returns
+    grow with the days of the window, never with the number of Sales
+    (dashboard query budget, <= 8 for the section aggregations together).
 
     Args:
         period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
@@ -657,7 +673,8 @@ def trend_section(
 
     Returns:
         One :class:`DailyBucket` per day of the window with its amount as
-        whole pesos, or ``None`` when the window spans a single day.
+        whole pesos and its registered-Sale count, or ``None`` when the
+        window spans a single day.
     """
     windows = period_windows(period, today=today)
     reference_day = today if today is not None else timezone.localdate()
@@ -672,18 +689,24 @@ def trend_section(
             created_at__lt=local_day_start(reference_day + timedelta(days=1)),
         )
         .values(day=TruncDate("created_at", tzinfo=timezone.get_current_timezone()))
-        .annotate(day_total=Sum("total", default=0))
+        .annotate(day_total=Sum("total", default=0), day_count=Count("id"))
         .order_by("day")
     )
-    totals_by_day = {row["day"]: int(row["day_total"]) for row in rows}
-    buckets = tuple(
-        DailyBucket(day=day, total=totals_by_day.get(day, 0))
-        for day in (
-            first_day + timedelta(days=offset)
-            for offset in range((reference_day - first_day).days + 1)
+    rows_by_day = {row["day"]: row for row in rows}
+    buckets: list[DailyBucket] = []
+    for day in (
+        first_day + timedelta(days=offset)
+        for offset in range((reference_day - first_day).days + 1)
+    ):
+        row = rows_by_day.get(day)
+        buckets.append(
+            DailyBucket(
+                day=day,
+                total=int(row["day_total"]) if row is not None else 0,
+                count=int(row["day_count"]) if row is not None else 0,
+            )
         )
-    )
-    return TrendSection(buckets=buckets)
+    return TrendSection(buckets=tuple(buckets))
 
 
 def clients_section() -> ClientsSection:

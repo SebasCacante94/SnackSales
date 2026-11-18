@@ -26,6 +26,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
+from apps.sales.models import Sale
 from apps.sales.tests.factories import SaleFactory
 from tests.dates import local_instant
 from tests.sessions import screen_markup, signed_in_as
@@ -46,6 +47,8 @@ TREND_EMPTY_STATE = (
     "No hay ventas registradas en este período, así que no hay tendencia que mostrar."
 )
 TABLE_SUMMARY = "Ver los valores por día"
+COUNT_COLUMN_HEADER = "Ventas registradas"
+CANCELLED_INCLUDED_NOTE = "El importe y la cantidad incluyen las ventas anuladas."
 VALUE_BAR_FILL = 'fill="#2563eb"'
 
 #: The pinned reference day of the "mes" test. The month view cannot be
@@ -90,6 +93,37 @@ def _has_cell(region: str, text: str) -> bool:
         )
         is not None
     )
+
+
+def _has_column_header(region: str, text: str) -> bool:
+    """Whether the region holds a ``scope="col"`` header for ``text``.
+
+    The column header must be announced as a column header, not merely be a
+    cell carrying the words - screen readers navigate tables by scope.
+    """
+    return (
+        re.search(
+            rf'<th scope="col"[^>]*>\s*{re.escape(text)}\s*</th>',
+            region,
+        )
+        is not None
+    )
+
+
+def _row_for_day(region: str, day: date) -> str:
+    """Return the table row of ``day`` from the trend's data table.
+
+    Rows are day-labelled by their own ``scope="row"`` header, which is what
+    keeps this helper from matching the table's header row.
+    """
+    match = re.search(
+        rf"<tr[^>]*>\s*<th scope=\"row\"[^>]*>\s*"
+        rf"{re.escape(f'{day:%d/%m/%Y}')}\s*</th>.*?</tr>",
+        region,
+        re.DOTALL,
+    )
+    assert match is not None, f"the trend table has no row for {day:%d/%m/%Y}"
+    return match.group(0)
 
 
 def _value_bar_heights(region: str) -> list[str]:
@@ -224,6 +258,111 @@ class TestTrendBarsTellTheTruth:
         assert TABLE_SUMMARY in region
         assert "<table" in region
         assert _has_cell(region, "Día")
+
+
+class TestTrendTableShowsTheRegisteredSaleCount:
+    """The count is visible beside the amount, covering the same Sales.
+
+    The table is the exact alternative to the chart (US 40-42): each row
+    carries the day, the amount and the number of registered Sales that amount
+    covers, all read from the same service bucket, plus the visible note that
+    cancelled Sales are included in both figures.
+    """
+
+    def test_the_table_should_carry_an_accessible_count_column_and_its_note(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert _has_column_header(region, COUNT_COLUMN_HEADER)
+        assert CANCELLED_INCLUDED_NOTE in region
+
+    def test_a_day_should_show_the_count_of_sales_its_amount_covers(self) -> None:
+        """Active, modified and cancelled Sales: three records, one amount."""
+        today = timezone.localdate()
+        for status in (
+            Sale.Status.ACTIVE,
+            Sale.Status.MODIFIED,
+            Sale.Status.CANCELLED,
+        ):
+            SaleFactory(created_at=local_instant(today), status=status, total=1000)
+
+        row = _row_for_day(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias"))), today
+        )
+
+        assert _has_cell(row, "$ 3.000")
+        assert _has_cell(row, "3")
+
+    def test_a_modified_sale_should_show_one_sale_at_its_current_total(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(
+            created_at=local_instant(today),
+            status=Sale.Status.MODIFIED,
+            total=4200,
+        )
+
+        row = _row_for_day(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias"))), today
+        )
+
+        assert _has_cell(row, "$ 4.200")
+        assert _has_cell(row, "1")
+
+    def test_a_cancelled_sale_should_show_one_sale_and_keep_its_total(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(
+            created_at=local_instant(today),
+            status=Sale.Status.CANCELLED,
+            total=1700,
+        )
+
+        row = _row_for_day(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias"))), today
+        )
+
+        assert _has_cell(row, "$ 1.700")
+        assert _has_cell(row, "1")
+
+    def test_a_day_without_sales_should_show_zero_amount_and_zero_count(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+        empty_day = today - timedelta(days=1)
+
+        row = _row_for_day(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias"))), empty_day
+        )
+
+        assert _has_cell(row, "$ 0")
+        assert _has_cell(row, "0")
+
+    def test_daily_counts_and_amounts_should_add_up_to_the_period_totals(
+        self,
+    ) -> None:
+        """The table and the cards read the same window and the same status set."""
+        today = timezone.localdate()
+        for offset in range(2):
+            day = today - timedelta(days=offset)
+            SaleFactory(created_at=local_instant(day), total=1000)
+            SaleFactory(
+                created_at=local_instant(day),
+                status=Sale.Status.CANCELLED,
+                total=700,
+            )
+
+        response = _dashboard("?periodo=7dias")
+
+        sections = response.context["sections"]
+        assert sections.trend is not None
+        assert sections.sales is not None
+        assert sum(bucket.count for bucket in sections.trend.buckets) == (
+            sections.sales.count
+        )
+        assert sum(bucket.total for bucket in sections.trend.buckets) == (
+            sections.sales.total
+        )
 
 
 class TestTrendEmptyState:

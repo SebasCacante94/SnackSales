@@ -16,7 +16,11 @@
   The equivalent table ships behind a native ``<details>``: the same numbers
   stay in the page for a screen reader and for anyone who wants the exact day
   amounts, without a script and without making a 31-row table the first thing
-  a phone shows.
+  a phone shows. It also carries the registered-Sale count beside the amount:
+  both come from the same bucket, so the table never shows a count the amount
+  does not cover (ADR 0020). The note below the chart states that cancelled
+  Sales are included in both figures, so the sentence does not disappear with
+  the collapsed table.
 {% endcomment %}
 <section id="trend-section" aria-labelledby="trend-heading" class="mt-6">
   <h2 id="trend-heading" class="text-sm font-semibold text-gray-900">Importe diario de ventas registradas (incluye anuladas)</h2>
@@ -29,18 +33,20 @@
       {% endfor %}
       <line x1="0" y1="139" x2="700" y2="139" stroke="#d1d5db" stroke-width="2"></line>
     </svg>
+    <p class="mt-2 text-xs text-gray-600">El importe y la cantidad incluyen las ventas anuladas.</p>
     <details class="mt-2">
       <summary class="cursor-pointer text-sm text-blue-700">Ver los valores por día</summary>
       <table class="mt-2 w-full text-left text-sm">
         <thead>
           <tr class="border-b border-gray-200">
             <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Día</th>
-            <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+            <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Importe de ventas registradas</th>
+            <th scope="col" class="py-1 font-semibold text-gray-900">Ventas registradas</th>
           </tr>
         </thead>
         <tbody>
           {% for bucket in trend.buckets %}
-          <tr class="border-b border-gray-100"><th scope="row" class="py-1 pr-4 font-normal text-gray-700">{{ bucket.day|date:"d/m/Y" }}</th><td class="py-1 text-gray-900">{{ bucket.total|money }}</td></tr>
+          <tr class="border-b border-gray-100"><th scope="row" class="py-1 pr-4 font-normal text-gray-700">{{ bucket.day|date:"d/m/Y" }}</th><td class="py-1 pr-4 text-gray-900">{{ bucket.total|money }}</td><td class="py-1 text-gray-900">{{ bucket.count }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
