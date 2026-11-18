@@ -131,9 +131,12 @@ window or status set):
 registered-Sale count in the aggregation and in the accessible table's new
 column. Ticket 02 (2026-11-18) shipped the vendored Chart.js 4.6.1 runtime,
 the synchronous shell helper, the server-built payload, the interactive bar
-chart with its server-formatted tooltip and the HTMX lifecycle; the
-selection/readout, permanent labels/summary and the browser acceptance pass
-(tickets 03-05) remain the target described below.
+chart with its server-formatted tooltip and the HTMX lifecycle. Ticket 03
+(2026-11-18) shipped the fixed bar selection, the `aria-live="polite"` readout
+with its date/amount/count and its day link copied from the matching table
+row, plus one accessible "Ver ventas del día" link per table row; the
+permanent labels/summary, the mobile refinement and the browser acceptance
+pass (tickets 04-05) remain the target described below.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales
@@ -387,10 +390,12 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   aggregations asserted not invoked when unauthorized, copy and money output,
   six module cards returning 200, deep-links and the unlinked inactive-vendor
   row, the trend's canvas accessibility attributes, its exact vendored asset
-  path, the payload/table parity, the Django-generated day links, the no-JS
-  fallback, the absence of any chart asset on Vendor screens, `aria-current`,
-  query budget and non-growth, and the inventory section's presence/absence by
-  `inventory.view` with its counters linking to filtered Existencias.
+  path, the payload/table parity, the Django-generated day links (one per row,
+  with its accessible name and its day filter), the fixed readout's
+  `aria-live` contract, the no-JS fallback, the absence of any chart asset on
+  Vendor screens, `aria-current`, query budget and non-growth, and the
+  inventory section's presence/absence by `inventory.view` with its counters
+  linking to filtered Existencias.
 - **S2 - service aggregations** (`apps/reports/tests/test_dashboard_*.py`):
   exact numeric contracts without rendering - window cuts (day 31 vs a 30-day
   previous month, day 1), local-day resolution, zero/`—` semantics, ranking
@@ -402,3 +407,10 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   360/390/412 px without horizontal scrolling, direct load, sidebar
   navigation, period change, Back/Forward, JavaScript disabled and Chart.js
   blocked. No Playwright or JavaScript harness is added.
+- **S4 - vendored runtime source seam**
+  (`tests/test_vendored_chart_runtime.py`): the artifact's hash, license and
+  provenance, the helper's memoized load and its one cleanup listener, the
+  bootstrap's instance/fallback lifecycle, and the selection/readout code
+  contract - the click callback, the highlight, the server-formatted readout
+  labels, the row-href copy and the hidden link when a row has no href. It
+  asserts the shipped sources, not a browser run; S3 still owns behaviour.

@@ -17,6 +17,7 @@ parity and the table - is asserted here.
 import json
 import re
 from datetime import date, timedelta
+from html import unescape
 from typing import Any, cast
 from unittest import mock
 
@@ -51,7 +52,11 @@ TREND_EMPTY_STATE = (
 )
 TABLE_SUMMARY = "Ver los valores por día"
 COUNT_COLUMN_HEADER = "Ventas registradas"
+ACTIONS_COLUMN_HEADER = "Acciones"
 CANCELLED_INCLUDED_NOTE = "El importe y la cantidad incluyen las ventas anuladas."
+READOUT_INVITATION = "Selecciona un día en la gráfica para ver su detalle."
+READOUT_DAY_LABEL = "Día seleccionado"
+DAY_LINK_LABEL = "Ver ventas del día"
 
 #: The one approved chart runtime, at its vendored path (ADR 0020). The shell
 #: helper is a different asset and deliberately not the library.
@@ -155,6 +160,29 @@ def _row_for_day(region: str, day: date) -> str:
         re.DOTALL,
     )
     assert match is not None, f"the trend table has no row for {day:%d/%m/%Y}"
+    return match.group(0)
+
+
+def _day_link_opening_tag(region: str, day: date) -> str:
+    """Return the opening tag of the day link inside ``day``'s table row."""
+    row = _row_for_day(region, day)
+    match = re.search(r"<a\b[^>]*\bdata-trend-day-link\b[^>]*>", row, re.DOTALL)
+    assert match is not None, f"the table row for {day:%d/%m/%Y} has no day link"
+    return match.group(0)
+
+
+def _day_link_href(region: str, day: date) -> str:
+    """Return the day link's browser-facing ``href``, entities unescaped."""
+    tag = _day_link_opening_tag(region, day)
+    match = re.search(r'\bhref="([^"]+)"', tag)
+    assert match is not None, "the day link carries no href"
+    return unescape(match.group(1))
+
+
+def _readout_opening_tag(region: str) -> str:
+    """Return the opening tag of the fixed readout below the chart."""
+    match = re.search(r"<div\b[^>]*\bdata-trend-readout\b[^>]*>", region, re.DOTALL)
+    assert match is not None, "the trend has no readout"
     return match.group(0)
 
 
@@ -498,6 +526,114 @@ class TestTrendTableShowsTheRegisteredSaleCount:
         assert sum(bucket.total for bucket in sections.trend.buckets) == (
             sections.sales.total
         )
+
+
+class TestTrendSelectionReadout:
+    """Selecting a day is a text state first and a colour second.
+
+    The chart is a visual enhancement; the readout below it is the fixed,
+    announced answer to "what day is this and where do I go?". It copies the
+    URL from the matching table row, so the payload stays URL-free and the
+    Django URL system remains the only author of the day link.
+    """
+
+    def test_the_readout_should_invite_a_selection_and_announce_changes(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        readout = _readout_opening_tag(region)
+
+        assert 'aria-live="polite"' in readout
+        assert 'aria-atomic="true"' in readout
+        assert READOUT_INVITATION in region
+        assert READOUT_DAY_LABEL in region
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-readout-link-wrapper\b[^>]*\bhidden\b[^>]*>",
+            region,
+        ), "the readout link must start hidden until a day is selected"
+
+    def test_each_table_row_should_offer_its_own_accessible_day_link(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        payload = _chart_payload(region)
+
+        assert _has_column_header(region, ACTIONS_COLUMN_HEADER)
+        assert len(re.findall(r"<a\b[^>]*\bdata-trend-day-link\b", region)) == len(
+            payload["days"]
+        )
+        for entry in payload["days"]:
+            day = date.fromisoformat(entry["day"])
+            row = _row_for_day(region, day)
+            tag = _day_link_opening_tag(region, day)
+            href = _day_link_href(region, day)
+
+            assert f'data-trend-day="{day.isoformat()}"' in row
+            assert href == (
+                f"{reverse('sales:admin_sales_list')}"
+                f"?date_from={day.isoformat()}&date_to={day.isoformat()}"
+            )
+            assert f'aria-label="{DAY_LINK_LABEL} {day:%d/%m/%Y}"' in tag
+            assert DAY_LINK_LABEL in row
+
+    def test_a_day_without_sales_should_supply_the_zero_readout_values(self) -> None:
+        """The readout copies these labels, so an empty day reads zero, not blank."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        payload = _chart_payload(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        )
+        empty = next(day for day in payload["days"] if day["amount"] == 0)
+
+        assert empty["amount_label"] == "$ 0"
+        assert empty["count_label"] == "Ventas registradas: 0 (incluye anuladas)"
+
+    def test_the_day_link_should_open_the_list_filtered_to_that_day(self) -> None:
+        today = timezone.localdate()
+        sale_today = SaleFactory(created_at=local_instant(today, hour=10), total=1250)
+        SaleFactory(
+            created_at=local_instant(today - timedelta(days=1), hour=10),
+            total=2000,
+        )
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        href = _day_link_href(region, today)
+        http = signed_in_as(cast(User, AdministratorFactory()))
+
+        response = http.get(href)
+
+        assert response.status_code == 200
+        assert [sale.pk for sale in response.context["sales"]] == [sale_today.pk]
+
+    def test_the_day_link_should_still_require_sales_view_all(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        href = _day_link_href(region, today)
+
+        response = signed_in_as(cast(User, VendorFactory())).get(href)
+
+        assert response.status_code == 403
+
+    def test_the_table_should_remain_independent_from_the_readout(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        start = region.find("<table")
+        assert start != -1, "the trend table is missing"
+        end = region.find("</table>", start)
+        assert end != -1, "the trend table is not closed"
+        table = region[start:end]
+
+        # A row is a data row with its own link: it carries no selected state
+        # and no handler that could turn the table into a chart controller.
+        assert "aria-selected" not in table
+        assert "data-trend-selected" not in table
+        assert "onclick=" not in table
 
 
 class TestTrendEmptyState:

@@ -144,6 +144,100 @@ class TestTrendBootstrap:
         assert "if (chart) chart.destroy();" in partial
 
 
+class TestTrendSelectionAndReadout:
+    """Selection is a text state, and the day link is copied from the table.
+
+    The canvas is not a keyboard surface, so this class pins only the code
+    seams the browser checklist exercises: the click callback that fixes the
+    selection, the bar highlight, the announced readout built from
+    server-formatted labels, and the row-link copy that keeps URLs out of the
+    payload.
+    """
+
+    def test_the_bootstrap_should_fix_the_selection_of_the_clicked_bar(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "onClick: function (event, elements, instance)" in partial
+        assert "selectDay(elements[0].index);" in partial
+        assert "function selectDay(index)" in partial
+
+    def test_a_click_outside_the_plot_should_not_select_the_last_hovered_bar(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "var area = instance.chartArea;" in partial
+        assert "event.x < area.left" in partial
+        assert "event.x > area.right" in partial
+        assert "event.y < area.top" in partial
+        assert "event.y > area.bottom" in partial
+
+    def test_the_selected_bar_should_be_highlighted_beyond_colour_alone(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "var BAR_COLOR = '#2563eb';" in partial
+        assert "var SELECTED_BAR_COLOR = '#1e40af';" in partial
+        assert "function barColors()" in partial
+        assert "backgroundColor: barColors()," in partial
+        assert "chart.data.datasets[0].backgroundColor = barColors();" in partial
+        assert "chart.update('none');" in partial
+        # The readout, not the paint, is what announces the selection.
+        assert "Día seleccionado" in partial
+        assert 'aria-live="polite"' in partial
+        assert 'aria-atomic="true"' in partial
+
+    def test_the_readout_should_start_with_an_invitation(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "Selecciona un día en la gráfica para ver su detalle." in partial
+        assert "data-trend-readout-empty" in partial
+        assert "data-trend-readout-detail" in partial
+        assert "readoutEmpty.hidden = true;" in partial
+        assert "readoutDetail.hidden = false;" in partial
+
+    def test_the_readout_should_show_server_formatted_date_amount_and_count(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "data-trend-readout-date" in partial
+        assert "data-trend-readout-amount" in partial
+        assert "data-trend-readout-count" in partial
+        assert "readoutDate.textContent = day.long_label;" in partial
+        assert "readoutAmount.textContent = day.amount_label;" in partial
+        assert "readoutCount.textContent = day.count_label;" in partial
+        assert "toLocaleString" not in partial
+
+    def test_the_readout_link_should_copy_the_matching_row_href(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "function rowLinkFor(day)" in partial
+        assert '[data-trend-day="' in partial
+        assert "row.querySelector('[data-trend-day-link]')" in partial
+        assert "rowLink.getAttribute('href')" in partial
+        assert "readoutLink.href = href;" in partial
+        assert "readoutLinkWrapper.hidden = false;" in partial
+
+    def test_the_readout_link_should_stay_hidden_when_the_row_has_no_link(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        # The anchor keeps its ``inline-flex`` utility, so the hidden state
+        # lives on its wrapper: an author display class would otherwise beat
+        # the user agent's ``[hidden]`` rule.
+        assert "data-trend-readout-link-wrapper" in partial
+        assert "readoutLinkWrapper.hidden = true;" in partial
+        assert "readoutLink.removeAttribute('href');" in partial
+
+    def test_the_table_rows_should_not_be_chart_controllers(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "row.addEventListener" not in partial
+        assert "data-trend-selected" not in partial
+        assert "aria-selected" not in partial
+
+
 class TestOldSvgIsRetired:
     """The server-drawn SVG and its geometry are gone with their tests."""
 

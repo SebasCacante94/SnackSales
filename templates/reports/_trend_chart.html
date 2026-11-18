@@ -10,6 +10,14 @@
   description, and deliberately no tab stop. The table below the chart is the
   keyboard path and the exact alternative, and it renders the same buckets.
 
+  Clicking or tapping a bar fixes a selection: the bar is highlighted and the
+  fixed readout below the chart states the day, its exact amount and its
+  registered-Sale count. The readout is an ``aria-live="polite"`` region, so
+  the text - not only the colour change - announces what was selected. Its
+  "Ver ventas del día" link copies the matching table row's href, keeping the
+  payload URL-free and the server-rendered anchor as the permission decision;
+  when the row has no link the readout link stays hidden.
+
   Chart.js is fetched only when the bootstrap runs, through the shell's
   chart-agnostic helper. The vendored URL travels in a data attribute, so the
   hashed static manifest remains the server's authority. If the helper is
@@ -24,6 +32,24 @@
           aria-describedby="trend-description"></canvas>
 </div>
 <p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla.</p>
+<div data-trend-readout
+     aria-live="polite"
+     aria-atomic="true"
+     class="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+  <p data-trend-readout-empty class="text-sm text-gray-600">Selecciona un día en la gráfica para ver su detalle.</p>
+  <div data-trend-readout-detail hidden>
+    <p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Día seleccionado</p>
+    <p data-trend-readout-date class="mt-1 text-sm font-semibold text-gray-900"></p>
+    <p class="mt-1 text-sm text-gray-900">
+      Importe de ventas registradas: <span data-trend-readout-amount class="font-semibold"></span>
+    </p>
+    <p data-trend-readout-count class="mt-1 text-sm text-gray-900"></p>
+    <div data-trend-readout-link-wrapper hidden>
+      <a data-trend-readout-link
+         class="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver ventas del día</a>
+    </div>
+  </div>
+</div>
 {{ chart_payload|json_script:"trend-chart-data" }}
 <script>
   (function () {
@@ -34,10 +60,21 @@
     var dataElement = section.querySelector('script[id="trend-chart-data"]');
     var region = section.querySelector('[data-trend-chart-region]');
     var fallback = section.querySelector('[data-trend-chart-fallback]');
+    var readout = section.querySelector('[data-trend-readout]');
+    var readoutEmpty = section.querySelector('[data-trend-readout-empty]');
+    var readoutDetail = section.querySelector('[data-trend-readout-detail]');
+    var readoutDate = section.querySelector('[data-trend-readout-date]');
+    var readoutAmount = section.querySelector('[data-trend-readout-amount]');
+    var readoutCount = section.querySelector('[data-trend-readout-count]');
+    var readoutLinkWrapper = section.querySelector(
+      '[data-trend-readout-link-wrapper]'
+    );
+    var readoutLink = section.querySelector('[data-trend-readout-link]');
 
     function showFallback() {
       if (region) region.hidden = true;
       if (fallback) fallback.hidden = false;
+      if (readout) readout.hidden = true;
     }
 
     if (!canvas || !dataElement) {
@@ -77,6 +114,58 @@
     // through Chart.getChart(canvas) for the HTMX cleanup, and the catch
     // below can release a half-built one.
     var chart = null;
+    var selectedIndex = -1;
+
+    // The chart's two bar colours, named once: the selected bar is the darker
+    // echo of a selection whose authority is the text readout below.
+    var BAR_COLOR = '#2563eb';
+    var SELECTED_BAR_COLOR = '#1e40af';
+
+    function barColors() {
+      return days.map(function (_, position) {
+        return position === selectedIndex ? SELECTED_BAR_COLOR : BAR_COLOR;
+      });
+    }
+
+    function rowLinkFor(day) {
+      // The table row is the URL's only author: the payload carries none.
+      var row = section.querySelector('[data-trend-day="' + day.day + '"]');
+      return row ? row.querySelector('[data-trend-day-link]') : null;
+    }
+
+    function selectDay(index) {
+      if (index < 0 || index >= days.length) return;
+      var day = days[index];
+      selectedIndex = index;
+      if (chart) {
+        chart.data.datasets[0].backgroundColor = barColors();
+        chart.update('none');
+      }
+      // The readout carries the selected day as text; the darker bar is only
+      // the visual echo, never the only signal.
+      if (readoutEmpty) readoutEmpty.hidden = true;
+      if (readoutDetail) readoutDetail.hidden = false;
+      if (readoutDate) readoutDate.textContent = day.long_label;
+      if (readoutAmount) readoutAmount.textContent = day.amount_label;
+      if (readoutCount) readoutCount.textContent = day.count_label;
+      if (readoutLinkWrapper && readoutLink) {
+        var rowLink = rowLinkFor(day);
+        var href = rowLink ? rowLink.getAttribute('href') : null;
+        if (href) {
+          readoutLink.href = href;
+          readoutLinkWrapper.hidden = false;
+          readoutLink.setAttribute(
+            'aria-label',
+            'Ver ventas del día ' + day.long_label
+          );
+        } else {
+          // No row link means no action to copy: never invent one.
+          readoutLinkWrapper.hidden = true;
+          readoutLink.removeAttribute('href');
+          readoutLink.removeAttribute('aria-label');
+        }
+      }
+    }
 
     helper.load(canvas.getAttribute('data-chart-src')).then(function () {
       try {
@@ -100,7 +189,7 @@
             datasets: [{
               label: 'Importe de ventas registradas',
               data: days.map(function (day) { return day.amount; }),
-              backgroundColor: '#2563eb',
+              backgroundColor: barColors(),
               borderRadius: 3,
               maxBarThickness: 28
             }]
@@ -110,6 +199,22 @@
             maintainAspectRatio: false,
             animation: false,
             interaction: { mode: 'index', intersect: false },
+            onClick: function (event, elements, instance) {
+              if (!elements || !elements.length) return;
+              // Chart.js falls back to the last hovered elements when the
+              // click lands outside the plot; only a click/tap inside the
+              // plot may fix a selection.
+              var area = instance.chartArea;
+              if (
+                event.x < area.left ||
+                event.x > area.right ||
+                event.y < area.top ||
+                event.y > area.bottom
+              ) {
+                return;
+              }
+              selectDay(elements[0].index);
+            },
             plugins: {
               legend: { display: false },
               tooltip: {

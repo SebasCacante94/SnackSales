@@ -30,7 +30,9 @@ The product decisions that bound this change are:
 
 Status: accepted 2026-11-18; implementation in progress (ticket 02 shipped
 2026-11-18: vendored Chart.js, shell helper, server-built payload and the
-interactive chart lifecycle; selection, labels and acceptance pending).
+interactive chart lifecycle; ticket 03 shipped 2026-11-18: fixed bar
+selection, announced readout and per-day links; permanent labels/summary,
+mobile refinement and browser acceptance pending).
 
 **Decision:**
 

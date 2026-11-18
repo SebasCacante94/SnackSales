@@ -17,8 +17,8 @@ section's exact-one-query budget untouched.
 Two boundaries are part of the contract:
 
 * No URL is carried. The day links are rendered by the Django URL system on
-  the table rows, and the chart's future readout copies a row's ``href``
-  (ticket 03), so no path literal can drift into JavaScript or into JSON.
+  the table rows, and the chart's readout copies the matching row's ``href``,
+  so no path literal can drift into JavaScript or into JSON.
 * The table and the payload read the same buckets, so they can never describe
   different days, amounts or counts.
 """
@@ -41,9 +41,9 @@ Y_AXIS_INTERVALS = 4
 _LONG_DATE_FORMAT = "%d/%m/%Y"
 _SHORT_DATE_FORMAT = "%d/%m"
 
-#: The one phrase both the tooltip and, later, the fixed readout show for the
-#: daily count. It names the registered Sales *and* states that cancelled ones
-#: are included, so the number is never read as revenue or as a net figure.
+#: The one phrase both the tooltip and the fixed readout show for the daily
+#: count. It names the registered Sales *and* states that cancelled ones are
+#: included, so the number is never read as revenue or as a net figure.
 _COUNT_LABEL_TEMPLATE = "Ventas registradas: {count} (incluye anuladas)"
 
 
