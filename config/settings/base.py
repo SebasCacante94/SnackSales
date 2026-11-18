@@ -82,12 +82,21 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 # Database
-DATABASES = {
-    "default": env.db(
-        "DATABASE_URL",
-        default=f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:{env.str('POSTGRES_PASSWORD')}@{env.str('POSTGRES_HOST', 'localhost')}:{env.str('POSTGRES_PORT', '5432')}/{env.str('POSTGRES_DB', 'snacksales')}",  # pyright: ignore[reportArgumentType]
-    ),
-}
+# A provider may hand over a single DATABASE_URL. In that case the individual
+# POSTGRES_* variables (and their required password) must not be evaluated.
+DATABASE_URL = env.str("DATABASE_URL", default="")
+if DATABASE_URL:
+    DATABASES = {"default": env.db_url_config(DATABASE_URL)}
+else:
+    DATABASES = {
+        "default": env.db_url_config(
+            f"postgres://{env.str('POSTGRES_USER', 'snacksales')}:"
+            f"{env.str('POSTGRES_PASSWORD')}@"
+            f"{env.str('POSTGRES_HOST', 'localhost')}:"
+            f"{env.str('POSTGRES_PORT', '5432')}/"
+            f"{env.str('POSTGRES_DB', 'snacksales')}"
+        ),
+    }
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
@@ -117,6 +126,11 @@ USE_I18N = True
 USE_TZ = True
 
 # Static files
+# Shared by prod.py and build.py so the manifest/gzip storage cannot drift
+# between what the image is built with and what the runtime expects.
+COMPRESSED_STATICFILES_STORAGE = (
+    "whitenoise.storage.CompressedManifestStaticFilesStorage"
+)
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"]
@@ -129,24 +143,27 @@ MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Email (Django 6.1 MAILERS)
-MAILERS = {
-    "default": {
-        "BACKEND": env.str(
-            "MAILERS_DEFAULT_BACKEND",
-            default="django.core.mail.backends.console.EmailBackend",
-        ),
-    },
-    "smtp": {
-        "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
-        "OPTIONS": {
-            "host": env.str("SMTP_HOST", default=""),
-            "port": env.int("SMTP_PORT", default=587),
-            "username": env.str("SMTP_USERNAME", default=""),
-            "password": env.str("SMTP_PASSWORD", default=""),
-            "use_tls": env.bool("SMTP_USE_TLS", default=True),
-        },
-    },
+# The DEFAULT mailer is the one `send_mail`, `EmailMultiAlternatives.send()`
+# and PasswordResetForm actually use. There is deliberately no parallel
+# "smtp" alias: an entry that nobody consumes only pretends to control mail.
+SMTP_OPTIONS: dict[str, object] = {
+    "host": env.str("SMTP_HOST", default=""),
+    "port": env.int("SMTP_PORT", default=587),
+    "username": env.str("SMTP_USERNAME", default=""),
+    "password": env.str("SMTP_PASSWORD", default=""),
+    "use_tls": env.bool("SMTP_USE_TLS", default=True),
 }
+MAILERS_DEFAULT_BACKEND = env.str(
+    "MAILERS_DEFAULT_BACKEND",
+    default="django.core.mail.backends.console.EmailBackend",
+)
+MAILERS: dict[str, dict[str, object]] = {
+    "default": {"BACKEND": MAILERS_DEFAULT_BACKEND},
+}
+# The console backend does not accept SMTP options; only attach them when the
+# configured backend is actually the SMTP one.
+if MAILERS_DEFAULT_BACKEND == "django.core.mail.backends.smtp.EmailBackend":
+    MAILERS["default"]["OPTIONS"] = SMTP_OPTIONS
 DEFAULT_FROM_EMAIL = env.str("DEFAULT_FROM_EMAIL", default="no-reply@snacksales.local")
 
 # Sessions

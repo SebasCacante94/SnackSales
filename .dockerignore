@@ -86,10 +86,12 @@ docker-compose*.yaml
 
 
 # =========================
-# Documentation
+# Documentation / local notes
 # =========================
 docs/
 AGENTS.md
+CONTEXT.md
+.scratch/
 
 
 # =========================

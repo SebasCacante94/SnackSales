@@ -1579,6 +1579,16 @@ treat these as non-negotiable coverage, not aspirational:
     touch, HTMX navigation, period changes, Back/Forward, disabled JavaScript
     and a blocked library. The old no-canvas/no-script assertion is replaced by
     this contract, never deleted without replacement.
+15. Production settings and static build (2026-11-18): `prod.py` in
+    `production` and `local-production-test` modes (forced `DEBUG=False`,
+    secret/host/email/HTTPS/HSTS validation, wildcard and local-host
+    rejection, `DATABASE_URL` without `POSTGRES_PASSWORD`, HTTPS direct and
+    proxy cases); `build.py` as collectstatic-only with a guard, dummy
+    database and no SMTP; WSGI/ASGI requiring an explicit settings module;
+    manifest+gzip static files generated in the Docker build and served by
+    WhiteNoise without a static volume; `check --deploy` local HTTP warnings
+    documented separately from production-HTTPS errors; development and test
+    settings unchanged.
 
 ---
 
@@ -2596,38 +2606,37 @@ capability by those two documents and its own dated note.)
   global number - adjust the global threshold once the initial test suite
   for those two apps is in place.
 
-**Production deployment configuration and static assets (pending infrastructure).**
-- *Problem:* the repository's production path is not complete or verified, and
-  the Chart.js work must not depend on resolving it. Known findings:
-  - `docker-compose.yml` selects a production settings module that does not
-    exist in `config/settings/` (only `base.py`, `dev.py` and `test.py`).
-  - The Dockerfile's `ENTRYPOINT`/`chmod` path does not match the committed
-    `docker/Entrypoint.sh` casing; on a case-sensitive filesystem the build or
-    runtime can fail.
-  - The entrypoint runs `collectstatic --clear` on every boot. With immutable
-    hashed names this can produce 404s for pages loaded before a deploy, and it
-    repeats compression on every restart.
-  - The Tailwind standalone CLI stage in the `runtime` Dockerfile does not
-    exist; the README records it as pending. The Play CDN is still used in
-    every environment.
-  - WhiteNoise is installed and serves `STATIC_ROOT`, but there is no verified
-    production configuration for the settings split, static compression or
-    caching.
-- *Constraint:* do not create `prod.py`, change Docker, the entrypoint or the
-  deployment process as part of the Chart.js work. The vendored Chart.js asset
-  is independent of these gaps.
-- *Action when the deployment provider is known:* add a real production
-  settings module following the existing `base.py`/`dev.py`/`test.py` split;
-  set `DEBUG`, `ALLOWED_HOSTS`, security settings and `STORAGES` there; verify
-  `collectstatic` and WhiteNoise (`Vary: Accept-Encoding`, `.gz`/`.br`
-  variants, immutable caching); decide whether `collectstatic` runs at build
-  time or at boot and whether `--clear` stays; replace the Tailwind CDN with
-  the standalone CLI build. Compression remains
-  `CompressedManifestStaticFilesStorage` with gzip, with Brotli optional via
-  `whitenoise[brotli]`.
-- *Reason to keep it separate:* these are pre-existing deployment gaps, not
-  chart requirements; bundling them would make a UI capability depend on an
-  unresolved hosting decision.
+**Production deployment configuration and static assets (prepared 2026-11-18; provider-dependent items remain).**
+- *Implemented now:* `config/settings/prod.py` with `production` and
+  `local-production-test` modes, strict host/secret/email/HTTPS/HSTS
+  validation and forced `DEBUG=False`; `config/settings/build.py` as the
+  build-only `collectstatic` settings module; manifest+gzip static generation
+  during the Docker build; no `prod_static_data` volume and no runtime
+  `collectstatic`; `POSTGRES_HOST=db` in the production compose; API and
+  PostgreSQL receive separate environments; WSGI/ASGI require an explicit
+  `DJANGO_SETTINGS_MODULE`; `MAILERS["default"]` is the single effective mail
+  configuration and production forces SMTP; `.env.production.local.example`
+  allows local verification without real secrets.
+- *Still provider-dependent:*
+  - media serving for product photos (the `prod_media_data` volume persists,
+    but nothing serves `/media/` in production);
+  - real TLS/domain/proxy and the `HTTPS_ENABLED` /
+    `TRUST_X_FORWARDED_PROTO` values, plus the HSTS `includeSubDomains` and
+    preload decisions;
+  - a real SMTP provider and delivery test (the local test uses a dummy);
+  - Tailwind CLI standalone and replacing the Play CDN;
+  - backups, observability/log rotation, secret rotation and scaling or a
+    separate migration job.
+- *Constraint:* do not add a media view, proxy, object storage, SMTP provider,
+  Tailwind build or backup system without a deployment decision. Do not present
+  the project as fully production-ready while these remain open.
+- *Build settings guard:* `config.settings.build` is available only with
+  `STATIC_BUILD=1` and a `collectstatic` command; it uses a dummy database and
+  never sends email. It is not a runtime environment.
+- *HSTS check expectations:* `check --deploy` in `local-production-test` keeps
+  the HTTP-related warnings (W004/W008/W012/W016) documented; in production
+  HTTPS it is error-free, with W005/W021 possible until the domain inventory
+  and preload decision exist.
 
 **Time-zone contract of the time-resolved screens and the receipt year (dashboard, audit, export).**
 - *Problem:* every period window, daily trend bucket, audit date filter,

@@ -254,7 +254,8 @@ SnackSales/
 │   ├── settings/
 │   │   ├── base.py         # Config compartida (django-environ)
 │   │   ├── dev.py          # Desarrollo
-│   │   ├── prod.py         # Producción (pendiente; ver AGENTS.md §21)
+│   │   ├── prod.py         # Producción: validaciones estrictas y modo local de prueba
+│   │   ├── build.py        # collectstatic exclusivo del build de la imagen
 │   │   └── test.py         # Tests (PostgreSQL real)
 │   ├── urls.py             # URLconf raíz
 │   ├── wsgi.py
@@ -270,7 +271,7 @@ SnackSales/
 │   ├── products/           # product_list.html
 │   ├── reports/            # dashboard.html
 │   └── components/         # Fragmentos reutilizables (sale_status_badge.html)
-├── static/                 # Assets estáticos (Cropper vendorizado; Chart.js y CSS de producción pendientes)
+├── static/                 # Cropper vendorizado; Chart.js/CSS compilado aún pendientes
 ├── media/                  # Subidas (fotos de productos, logo de la empresa)
 ├── docs/
 │   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
@@ -285,11 +286,12 @@ SnackSales/
 ├── pyproject.toml          # uv, deps, ruff, mypy, pytest, coverage
 ├── uv.lock
 ├── .python-version         # 3.13
-├── .env.example            # Variables de entorno plantilla
+├── .env.example            # Variables de entorno de desarrollo
+├── .env.production.local.example  # Plantilla local de producción (dummy)
 └── manage.py               # Entry point Django (comandos manage.py)
 ```
 
-> **Nota de despliegue:** el stack de producción del repositorio no está verificado todavía. `prod.py` no existe, el entrypoint tiene un desfase de mayúsculas con el Dockerfile, `collectstatic --clear` corre en cada arranque y la etapa de Tailwind CLI no está implementada. Los hallazgos están agrupados en `AGENTS.md` §21.
+> **Nota de despliegue:** la configuración de producción ya está preparada y es verificable en local, pero SnackSales **no está listo para un despliegue real** mientras falten el servicio de media, TLS/dominio, SMTP real y Tailwind compilado. Ver «Estado de producción» y `AGENTS.md` §21.
 
 ### Responsabilidad por app
 
@@ -314,7 +316,7 @@ SnackSales/
 - **PostgreSQL 16+** (requerido en todos los entornos)
 - **Docker** (opcional, para stack completo local)
 
-> No se requiere Node.js/npm: Tailwind se usa vía **Play CDN en desarrollo**; el build **standalone CLI** para producción está pendiente (ver `AGENTS.md` §21).
+> No se requiere Node.js/npm: Tailwind sigue en **Play CDN**, una solución temporal de desarrollo; el CSS compilado para producción está pendiente (ver `AGENTS.md` §21).
 
 ### Instalación
 
@@ -340,40 +342,67 @@ Variables clave (ver `.env.example` para lista completa):
 
 | Variable | Descripción | Requerida | Default |
 |----------|-------------|-----------|---------|
-| `SECRET_KEY` | Django secret key | Sí | — |
-| `DEBUG` | Debug mode | No | `False` |
-| `ALLOWED_HOSTS` | Hosts permitidos | No | `localhost,127.0.0.1` |
-| `DJANGO_SETTINGS_MODULE` | Settings module | No | `config.settings.dev` |
-| `COMPANY_NAME` | Nombre comercial visible; por defecto `Snacksales`; el negocio actual usa `Snacho's` | No | `Snacksales` |
-| `POSTGRES_HOST` | Host PostgreSQL | Sí (prod) | `db` (Docker) |
+| `SECRET_KEY` | Clave Django; producción exige un valor generado de al menos 50 caracteres | Sí | — |
+| `DEBUG` | Modo debug | Solo dev | `False`; `prod.py` siempre lo fuerza a `False` |
+| `ALLOWED_HOSTS` | Hosts permitidos; producción rechaza `*` y hosts solo locales | Sí en prod | `localhost,127.0.0.1` en dev |
+| `DJANGO_SETTINGS_MODULE` | Módulo de settings | En contenedores | `config.settings.dev` en `manage.py`; Compose lo fija explícitamente |
+| `DEPLOYMENT_ENV` | `production` o `local-production-test` | Sí con `prod.py` | — |
+| `COMPANY_NAME` | Identidad comercial visible; no el nombre técnico del repositorio | Sí en prod | `Snacksales` solo en dev |
+| `HTTPS_ENABLED` | Publicación mediante HTTPS | Sí en prod | `False` |
+| `TRUST_X_FORWARDED_PROTO` | Proxy confiable que envía `X-Forwarded-Proto` | No | `False` |
+| `SECURE_HSTS_SECONDS` | HSTS; producción exige > 0 | Sí en prod | `0` |
+| `CSRF_TRUSTED_ORIGINS` | Orígenes `https://` adicionales | Si aplica | — |
+| `DATABASE_URL` | URL completa de PostgreSQL; sustituye a `POSTGRES_*` | Alternativa | — |
+| `POSTGRES_HOST` | Host PostgreSQL | Sí en prod | `localhost` en dev; el Compose de producción fija `db` |
 | `POSTGRES_PORT` | Puerto PostgreSQL | No | `5432` |
-| `POSTGRES_DB` | Nombre BD | No | `snacksales` |
-| `POSTGRES_USER` | Usuario BD | No | `snacksales` |
-| `POSTGRES_PASSWORD` | Password BD | No | `snacksales-dev-password` |
-| `POSTGRES_DB_TEST` | BD para tests | No | `snacksales_test` |
-| `MAILERS_DEFAULT_BACKEND` | Email backend | No | `console.EmailBackend` |
-| `SMTP_HOST` | Host SMTP (prod) | Solo prod | — |
-| `SMTP_PORT` | Puerto SMTP | Solo prod | `587` |
-| `SMTP_USERNAME` | Usuario SMTP | Solo prod | — |
-| `SMTP_PASSWORD` | Password SMTP | Solo prod | — |
-| `SMTP_USE_TLS` | Usar TLS | Solo prod | `True` |
-| `DEFAULT_FROM_EMAIL` | Remitente emails | No | `no-reply@snacksales.com` |
-| `SESSION_COOKIE_AGE_SECONDS` | Duración sesión (seg) | No | `1209600` (14 días) |
-| `PGADMIN_DEFAULT_EMAIL` | pgAdmin email (dev) | No | `admin@snacksales.local` |
-| `PGADMIN_DEFAULT_PASSWORD` | pgAdmin password (dev) | No | `admin123` |
+| `POSTGRES_DB` | Nombre de la base | Sí en prod | `snacksales` en dev |
+| `POSTGRES_USER` | Usuario de la base | Sí en prod | `snacksales` en dev |
+| `POSTGRES_PASSWORD` | Password de la base; no se exige si hay `DATABASE_URL` | Sí sin URL | — |
+| `POSTGRES_DB_TEST` | Base para tests | No | `snacksales_test` |
+| `CONN_MAX_AGE` | Persistencia de conexiones | No | `60` |
+| `MAILERS_DEFAULT_BACKEND` | Backend de correo en dev; producción fuerza SMTP | Solo dev | `console.EmailBackend` |
+| `SMTP_HOST` | Host SMTP | Sí en prod; dummy en local | — |
+| `SMTP_PORT` | Puerto SMTP | No | `587`; `1025` en local |
+| `SMTP_USERNAME` | Usuario SMTP | No | — |
+| `SMTP_PASSWORD` | Password SMTP | No | — |
+| `SMTP_USE_TLS` | Usar TLS | No | `True`; `False` en local |
+| `DEFAULT_FROM_EMAIL` | Remitente de correo | Sí en prod | — |
+| `SESSION_COOKIE_AGE_SECONDS` | Duración de sesión (segundos) | No | `1209600` (14 días) |
+| `PGADMIN_DEFAULT_EMAIL` | pgAdmin email (solo dev) | No | `admin@snacksales.local` |
+| `PGADMIN_DEFAULT_PASSWORD` | pgAdmin password (solo dev) | No | `admin123` |
+
+`EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` y `EMAIL_USE_TLS` son la vía legacy de Django. Este proyecto define `MAILERS`, así que el correo real se configura en `MAILERS["default"]`; no se usan dos fuentes de verdad.
 
 > **Nunca** commitear valores secretos reales. `.env` está en `.gitignore`.
 
 ### Base de datos (con Docker)
 
+Desarrollo:
+
 ```bash
-# Desarrollo: levantar PostgreSQL + pgAdmin
 docker compose -f docker-compose.dev.yml up -d db pgadmin
+```
 
-# Producción: stack completo
-docker compose up -d
+Producción local de verificación (sin proveedor real):
 
-# Aplicar migraciones
+```powershell
+Copy-Item .env.production.local.example .env.production.local
+$env:ENV_FILE = ".env.production.local"
+docker compose --env-file .env.production.local up --build
+```
+
+```bash
+cp .env.production.local.example .env.production.local
+ENV_FILE=.env.production.local docker compose --env-file .env.production.local up --build
+```
+
+`ENV_FILE` selecciona el archivo completo de la API; `--env-file` permite que Compose interpole las tres variables `POSTGRES_*` que recibe PostgreSQL. El contenedor de base de datos nunca recibe el archivo completo.
+
+Las migraciones se ejecutan en el entrypoint del contenedor de la API. No lances `uv run python manage.py migrate` desde el host contra la base del contenedor.
+
+Para desarrollo local fuera de Docker:
+
+```bash
 uv run python manage.py migrate
 ```
 
@@ -391,17 +420,13 @@ Acceder a `http://localhost:8000/` → redirige a login → tras login a `/panel
 
 ### Archivos estáticos / Frontend
 
-- **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js.
-- **Producción**: **pendiente**. El objetivo es que el **Tailwind standalone CLI** genere CSS purgado/minificado en la etapa `runtime` del Dockerfile (servido por WhiteNoise), pero esa etapa todavía no existe en el Dockerfile; el Play CDN sigue activo en todos los entornos (ver `AGENTS.md` §21).
-- **Antes del primer deploy a producción**: reemplazar el `<script>` del CDN por el build del CLI y añadir la etapa correspondiente al Dockerfile (checklist pre-lanzamiento).
+- **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js. Es una solución **temporal**; el CSS compilado para producción sigue pendiente (ver `AGENTS.md` §21).
+- **Producción estática (implementado):** el Dockerfile ejecuta `collectstatic` durante el build con `config.settings.build`; se usa `CompressedManifestStaticFilesStorage` y WhiteNoise sirve los archivos hasheados con gzip. El entrypoint **no** ejecuta `collectstatic` y ya no existe el volumen `prod_static_data`: los estáticos viven en la imagen.
+- **Consecuencia:** cambiar un archivo de `static/` exige reconstruir la imagen. No se ejecuta `collectstatic` en tiempo de arranque ni se muta un volumen estático.
+- **Tailwind en producción**: pendiente. No se introduce Node/npm; la vía prevista es el binario standalone de Tailwind CLI en una etapa de build, con su alcance y justificación propios.
 - **Cropper.js 2.3.1** (identidad de la empresa): se distribuye localmente en `static/vendor/cropperjs/2.3.1/` con su licencia MIT y SHA-256; no se carga desde CDN ni requiere Node. Solo se carga en `/empresa/`.
-- **Chart.js 4.6.1** (tendencia del Dashboard, ADR 0020): se distribuirá localmente en `static/vendor/chart.js/4.6.1/` con licencia MIT, SHA-256 y nota de procedencia. No se carga desde CDN ni requiere Node. El helper `static/js/charts.js` (unos 2 KB) se carga en el shell y solo descarga Chart.js cuando la pantalla de la tendencia lo pide; las pantallas del Vendedor no descargan ningún byte de la biblioteca. **Pendiente de implementación:** los archivos aún no están en el repositorio.
-- **Compresión de estáticos (recomendada, no implementada):** `CompressedManifestStaticFilesStorage` de WhiteNoise generaría gzip durante `collectstatic` y Brotli si se instala `whitenoise[brotli]`; no requiere Node ni un paso adicional en runtime. No está habilitada. Los bloqueos de configuración de producción y despliegue están agrupados como pendientes de infraestructura en `AGENTS.md` §21.
-
-```bash
-# Collectstatic (en prod lo hace Entrypoint.sh)
-uv run python manage.py collectstatic --noinput
-```
+- **Chart.js 4.6.1** (tendencia del Dashboard, ADR 0020): se incorporará localmente en `static/vendor/chart.js/4.6.1/` con licencia MIT, SHA-256 y nota de procedencia. No se carga desde CDN ni requiere Node. El helper `static/js/charts.js` se cargará en el shell y solo descargará Chart.js cuando la pantalla de la tendencia lo pida. **Pendiente de implementación:** ni el activo ni el helper están todavía en el repositorio; cuando se añadan, el `collectstatic` de build los recogerá sin cambiar esta arquitectura.
+- **Media**: `prod_media_data` conserva las fotos de producto y el logo, pero **no hay servicio de media en producción**. Las fotos de producto no se sirven todavía; es un requisito pendiente antes de un despliegue real (ver `AGENTS.md` §21).
 
 ---
 
@@ -411,26 +436,74 @@ Variables de entorno reales usadas (ver `.env.example` y `config/settings/base.p
 
 ### Django
 - `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `DJANGO_SETTINGS_MODULE`
+- `DEPLOYMENT_ENV=production|local-production-test` (obligatorio con `prod.py`)
+- `HTTPS_ENABLED`, `TRUST_X_FORWARDED_PROTO`, `SECURE_HSTS_SECONDS`, `CSRF_TRUSTED_ORIGINS`
+- `DEBUG` se ignora en `prod.py`: siempre es `False`. `production` exige HTTPS y HSTS > 0.
 
 ### Identidad de la empresa
-- `COMPANY_NAME`: nombre comercial visible. Por defecto `Snacksales`; el despliegue real usa `Snacho's`. Se recorta, colapsa espacios internos y se valida al arrancar (no vacío, una línea, sin caracteres de control, máximo 60 caracteres); cambiarlo requiere reiniciar o recrear el contenedor.
+- `COMPANY_NAME`: identidad comercial visible; `prod.py` la exige explícita. No es el nombre técnico del repositorio y no se hardcodea en la configuración de producción. En desarrollo, `base.py` conserva `Snacksales` como default. Se recorta, colapsa espacios internos y se valida al arrancar (no vacío, una línea, sin caracteres de control, máximo 60 caracteres); cambiarla requiere reiniciar o recrear el contenedor.
 - El logo no se configura por entorno: se administra desde `/empresa/` con `company.manage_logo` y se guarda en el volumen de media.
 
 ### Base de datos
-- `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
+- `DATABASE_URL` (alternativa completa) o `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
+- `POSTGRES_PASSWORD` solo es obligatoria cuando no se usa `DATABASE_URL`
+- `CONN_MAX_AGE` (default 60)
 - `POSTGRES_DB_TEST` (para tests)
-- Se construye `DATABASE_URL` automáticamente en `base.py`
 
 ### Email (Django 6.1 MAILERS)
-- `MAILERS_DEFAULT_BACKEND` (default `console.EmailBackend` para dev)
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS` (producción)
-- `DEFAULT_FROM_EMAIL`
+- `MAILERS["default"]` es la única autoridad efectiva; `send_mail` y `PasswordResetForm` lo consumen.
+- Desarrollo: `MAILERS_DEFAULT_BACKEND=console.EmailBackend`, sin SMTP.
+- Producción: `prod.py` fuerza `django.core.mail.backends.smtp.EmailBackend` y toma `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS` como `OPTIONS`; `DEFAULT_FROM_EMAIL` es obligatorio. El backend console está prohibido.
+- `EMAIL_BACKEND` y `EMAIL_*` son la vía legacy y **no** gobiernan el envío mientras `MAILERS` esté configurado. No se mantienen dos fuentes de verdad.
+- La entrega real de correo queda pendiente hasta elegir proveedor y credenciales; el SMTP dummy local solo valida la configuración.
 
-### Sesiones
+### Sesiones y cookies
 - `SESSION_COOKIE_AGE_SECONDS` (default 14 días = 1209600)
+- `SESSION_COOKIE_SECURE` y `CSRF_COOKIE_SECURE` se activan con `HTTPS_ENABLED=True`; en HTTP local permanecen desactivadas.
 
 ### pgAdmin (opcional, solo dev)
 - `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD`
+
+### Entorno local de producción
+
+`prod.py` tiene dos modos explícitos y no confunde una prueba local con un despliegue real:
+
+- `production`: exige HTTPS, HSTS > 0, hosts no locales, secreto fuerte, SMTP y `COMPANY_NAME`.
+- `local-production-test`: permite HTTP local, hosts locales y SMTP dummy; sigue forzando `DEBUG=False`, un secreto de prueba largo y SMTP no-console.
+
+Para verificar el stack de producción en local:
+
+```powershell
+Copy-Item .env.production.local.example .env.production.local
+$env:ENV_FILE = ".env.production.local"
+docker compose --env-file .env.production.local up --build
+```
+
+```bash
+cp .env.production.local.example .env.production.local
+ENV_FILE=.env.production.local docker compose --env-file .env.production.local up --build
+```
+
+La API recibe el archivo completo; PostgreSQL recibe únicamente `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` mediante variables explícitas de Compose. `.env.production.local` está ignorado por Git.
+
+Comprobaciones:
+
+- `manage.py check`: sin errores en ambos modos.
+- `check --deploy` en `local-production-test`: sin `mail.E001` ni `W009`; las advertencias `W004`, `W008`, `W012` y `W016` son esperadas porque este modo usa HTTP y no se silencian.
+- `check --deploy` en `production` con HTTPS: sin errores; `W005` y `W021` pueden aparecer porque `SECURE_HSTS_INCLUDE_SUBDOMAINS` y `SECURE_HSTS_PRELOAD` dependen del inventario de dominio y de una decisión explícita de preload, que siguen fuera de alcance.
+
+### Estado real de producción
+
+La configuración ya está preparada y es verificable, pero **SnackSales no está completamente listo para producción**. Siguen pendientes:
+
+- Servicio de media para fotos de producto.
+- Proxy/dominio/TLS reales y la decisión de `HTTPS_ENABLED` / `TRUST_X_FORWARDED_PROTO`.
+- Proveedor SMTP y prueba de entrega real.
+- Tailwind CLI standalone y retirada del Play CDN.
+- Backups de PostgreSQL y media.
+- Observabilidad, rotación de logs, gestión de secretos, escalado y HSTS preload.
+
+No se presenta esta configuración como un despliegue productivo terminado mientras esos puntos sigan abiertos.
 
 ---
 
@@ -600,12 +673,16 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 **Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Tickets 01-08 implementados: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante; singleton `CompanyLogo` y sus versiones, permiso `company.manage_logo` (catálogo 32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención, auditoría `COMPANY_LOGO_UPDATED`, página Empresa (`/empresa/`) con nombre como dato estático de solo lectura (UIX-095), columna única ampliada (UIX-096), jerarquía tipográfica del nombre, selector de forma bloqueado sin imagen y «Guardar cambios»/«Cancelar» sincronizados con los cambios pendientes (UIX-097/098), estados sin logo/con logo y editor raster Cropper local, selector de las tres formas con previsualizaciones, cambio solo de forma desde el maestro con conflicto de `expected_version`, reemplazo de imagen de último guardado válido, eliminación con el diálogo compartido que conserva versiones y archivos, encabezado de identidad del comprobante (logo 64 px en pantalla y 24 mm impreso, número y fecha una sola vez, fila «Cliente:» y nombre solo sin logo) en las cuatro superficies, poda a los 395 días programada en `on_commit` tras guardado o eliminación, comando manual `cleanup_company_logo_orphans` con `--dry-run` y validaciones de seguridad, inspección estructural de SVG en el navegador con serialización del DOM validado, rasterización a 1024 × 1024, aviso honesto de imágenes rasterizadas embebidas y errores en español sin envío, y módulo «Empresa» en Auditoría con «Identidad de la empresa», enlace filtrado por `company.manage_logo`, cambios de logo sin tokens ni rutas y formas legibles.
 
-**Tendencia interactiva del Dashboard:** aprobada el 2026-11-18 (`docs/ui-specs/dashboard-admin.md` + ADR 0020), **pendiente de implementación**. Chart.js 4.6.1 vendorizado y con carga selectiva; conteo diario con la misma población que el importe; selección con lectura fija y enlace al listado filtrado; etiquetas de máximo, último y seleccionado, tooltip, resumen y tabla accesible; rankings sin cambios; sin comparación entre períodos ni métricas de utilidad o gasto. La compresión WhiteNoise queda como mejora de infraestructura separada.
+**Tendencia interactiva del Dashboard:** aprobada el 2026-11-18 (`docs/ui-specs/dashboard-admin.md` + ADR 0020), **pendiente de implementación**. Chart.js 4.6.1 vendorizado y con carga selectiva; conteo diario con la misma población que el importe; selección con lectura fija y enlace al listado filtrado; etiquetas de máximo, último y seleccionado, tooltip, resumen y tabla accesible; rankings sin cambios; sin comparación entre períodos ni métricas de utilidad o gasto. La infraestructura de estáticos (build-time, manifest, gzip y WhiteNoise) ya está preparada para recibir el activo y el helper cuando se implementen.
+
+**Configuración de producción:** implementada como preparación genérica y verificable en local. Incluye `prod.py` con modos `production`/`local-production-test`, `build.py` para `collectstatic` de imagen, estáticos manifest+gzip sin volumen, separación de variables entre API y PostgreSQL, WSGI/ASGI sin fallback a desarrollo y correo SMTP no-console. **No es un despliegue productivo terminado**: media, TLS/dominio, entrega SMTP real, Tailwind compilado, backups y observabilidad siguen pendientes.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
-- Proveedor de email saliente para producción (actualmente `console.EmailBackend`).
-- Switch Tailwind CDN → CLI standalone y completar la configuración de producción antes del primer deploy productivo (ver `AGENTS.md` §21).
-- Políticas de backup (recomendado en NFR-009, no implementado).
+- Servicio de media para fotos de producto.
+- Proveedor SMTP real y prueba de entrega (la configuración SMTP ya existe; `local-production-test` usa un dummy).
+- TLS, dominio, proxy y decisión de HSTS include-subdomains/preload.
+- Switch Tailwind CDN → CLI standalone.
+- Políticas de backup, observabilidad y escalado.
 - Revisión futura de un límite de tiempo para modificar/anular ventas (BR-008; hoy no existe límite).
 
 **Riesgo residual reconocido - zona horaria del negocio**: todo el cálculo de tiempo (ventanas y tendencia del dashboard, filtros de auditoría, exportación de ventas) resuelve en la **zona activa** de Django, que es `America/Bogota` porque se declara una sola vez en `TIME_ZONE` (`config/settings/base.py`) y no existe `LocaleMiddleware` ni ninguna llamada a `timezone.activate` que pueda cambiarla por petición. Introducir `LocaleMiddleware` o soporte multi-zona (p. ej. preferencia de zona por usuario) movería en silencio todas esas ventanas y cubetas: el contrato debe revisarse primero, junto con sus pruebas (ver `AGENTS.md` sección 21 y `docs/ui-specs/dashboard-admin.md`).

@@ -91,16 +91,26 @@ COPY --chown=appuser:appuser . .
 RUN mkdir -p /app/media /app/staticfiles && \
     chown -R appuser:appuser /app/media /app/staticfiles
 
-# Entrypoint script runs migrations and collects static files before
-# starting the actual process (gunicorn, by default). Must be executable
-# and readable before dropping privileges.
-RUN chmod +x /app/docker/entrypoint.sh
+# Generate the manifest/gzip static files during the build. The build settings
+# use a dummy database and never send email; SECRET_KEY is generated for this
+# single command only and is not persisted as an image ENV or a layer value.
+# Static files therefore live in the image, not in a runtime volume.
+RUN STATIC_BUILD=1 \
+    SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+    POSTGRES_PASSWORD="collectstatic-build-only" \
+    DJANGO_SETTINGS_MODULE=config.settings.build \
+    python manage.py collectstatic --noinput && \
+    chown -R appuser:appuser /app/staticfiles
+
+# Entrypoint script runs migrations before starting the process (gunicorn by
+# default). It must be executable and readable before dropping privileges.
+RUN chmod +x /app/docker/Entrypoint.sh
 
 USER appuser
 
 EXPOSE 8000
 
-ENTRYPOINT ["/app/docker/entrypoint.sh"]
+ENTRYPOINT ["/app/docker/Entrypoint.sh"]
 
 # Production WSGI server
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "config.wsgi:application"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "--access-logfile", "-", "config.wsgi:application"]

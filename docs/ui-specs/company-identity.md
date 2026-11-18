@@ -1663,8 +1663,10 @@ archivo ni bytes de imagen
 
 ## 15. Riesgos y prerrequisitos
 
-- `config.settings.prod` no existe; el stack de producción del repositorio no
-  arranca tal como está. Esta capacidad no lo arregla.
+- *(Nota datada 2026-11-18)* `config.settings.prod` ya existe y los estáticos
+  se generan durante el build de la imagen; el stack de producción es
+  verificable en local. Siguen abiertos el servicio de media, TLS/dominio, la
+  entrega SMTP real y Tailwind compilado.
 - El volumen `prod_media_data` es persistente, pero no hay política de respaldos
   implementada.
 - `MEDIA_URL` no se sirve en producción sin un proxy; el logo evita esa ruta con
