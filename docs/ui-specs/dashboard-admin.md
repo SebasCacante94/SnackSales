@@ -129,8 +129,11 @@ window or status set):
 
 **Implementation status:** approved. Ticket 01 (2026-11-18) shipped the daily
 registered-Sale count in the aggregation and in the accessible table's new
-column; the screen still keeps the existing server-drawn SVG trend, and the
-rest of the contract below is the target.
+column. Ticket 02 (2026-11-18) shipped the vendored Chart.js 4.6.1 runtime,
+the synchronous shell helper, the server-built payload, the interactive bar
+chart with its server-formatted tooltip and the HTMX lifecycle; the
+selection/readout, permanent labels/summary and the browser acceptance pass
+(tickets 03-05) remain the target described below.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales
@@ -149,7 +152,7 @@ rest of the contract below is the target.
 - **Chart.js 4.6.1, vendored and loaded per page.** The UMD bundle is
   `static/vendor/chart.js/4.6.1/chart.umd.min.js` (MIT, SHA-256 recorded); no
   CDN and no Node. The small chart-agnostic helper `static/js/charts.js`
-  (about 2 KB) is loaded **synchronously in the shell head** and defines
+  (about 4 KB raw, 1.6 KB gzipped) is loaded **synchronously in the shell head** and defines
   `SnacksalesCharts.load()` plus one `htmx:beforeCleanupElement` listener. It
   is synchronous on purpose: the trend bootstrap is an inline content script
   that runs during parsing and must find the helper already defined; a

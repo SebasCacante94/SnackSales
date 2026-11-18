@@ -1,0 +1,152 @@
+{% load static %}
+{% comment %}
+  The interactive daily trend (ADR 0020): one bar per business-local day, the
+  amount drawn from the service's buckets, and a tooltip whose date, amount
+  and registered-Sale count are all formatted by the server. Chart.js is the
+  only chart runtime and it is declared here - never in the shell - so a
+  screen without this partial downloads no library byte.
+
+  The canvas is the accessible image: ``role="img"`` plus a name and a
+  description, and deliberately no tab stop. The table below the chart is the
+  keyboard path and the exact alternative, and it renders the same buckets.
+
+  Chart.js is fetched only when the bootstrap runs, through the shell's
+  chart-agnostic helper. The vendored URL travels in a data attribute, so the
+  hashed static manifest remains the server's authority. If the helper is
+  missing, the payload cannot be read or the library fails, the chart region
+  gives way to a fallback message and the table stays untouched.
+{% endcomment %}
+<div data-trend-chart-region class="relative mt-2 h-56 w-full">
+  <canvas data-trend-chart
+          data-chart-src="{% static 'vendor/chart.js/4.6.1/chart.umd.min.js' %}"
+          role="img"
+          aria-label="Tendencia diaria del importe de ventas registradas (incluye anuladas)"
+          aria-describedby="trend-description"></canvas>
+</div>
+<p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla.</p>
+{{ chart_payload|json_script:"trend-chart-data" }}
+<script>
+  (function () {
+    'use strict';
+    var section = document.getElementById('trend-section');
+    if (!section) return;
+    var canvas = section.querySelector('canvas[data-trend-chart]');
+    var dataElement = section.querySelector('script[id="trend-chart-data"]');
+    var region = section.querySelector('[data-trend-chart-region]');
+    var fallback = section.querySelector('[data-trend-chart-fallback]');
+
+    function showFallback() {
+      if (region) region.hidden = true;
+      if (fallback) fallback.hidden = false;
+    }
+
+    if (!canvas || !dataElement) {
+      showFallback();
+      return;
+    }
+    var helper = window.SnacksalesCharts;
+    if (!helper || typeof helper.load !== 'function') {
+      showFallback();
+      return;
+    }
+
+    var payload;
+    try {
+      payload = JSON.parse(dataElement.textContent);
+    } catch (error) {
+      showFallback();
+      return;
+    }
+    var days = payload.days || [];
+    var ticks = payload.y_ticks || [];
+    if (!days.length || !ticks.length) {
+      showFallback();
+      return;
+    }
+
+    // The axis is positioned by numbers and printed with the server's own
+    // money labels: JavaScript never formats a peso.
+    var tickLabels = {};
+    for (var index = 0; index < ticks.length; index += 1) {
+      tickLabels[ticks[index].value] = ticks[index].label;
+    }
+    var axisMax = ticks[ticks.length - 1].value;
+    var axisStep = ticks.length > 1 ? ticks[1].value - ticks[0].value : axisMax;
+
+    // The chart's own instance, owned by this closure. It stays findable
+    // through Chart.getChart(canvas) for the HTMX cleanup, and the catch
+    // below can release a half-built one.
+    var chart = null;
+
+    helper.load(canvas.getAttribute('data-chart-src')).then(function () {
+      try {
+        // Navigating away before the runtime resolves must not leave a chart
+        // bound to a canvas the shell already removed (ADR 0020).
+        if (!canvas.isConnected) return;
+        var Chart = window.Chart;
+        if (!Chart) {
+          showFallback();
+          return;
+        }
+        // One instance per chart. A canvas that somehow still carries an
+        // instance is released before the new one is built.
+        var existing = Chart.getChart(canvas);
+        if (existing) existing.destroy();
+
+        chart = new Chart(canvas, {
+          type: 'bar',
+          data: {
+            labels: days.map(function (day) { return day.short_label; }),
+            datasets: [{
+              label: 'Importe de ventas registradas',
+              data: days.map(function (day) { return day.amount; }),
+              backgroundColor: '#2563eb',
+              borderRadius: 3,
+              maxBarThickness: 28
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  title: function (items) {
+                    var day = days[items[0].dataIndex];
+                    return day ? day.long_label : '';
+                  },
+                  label: function (item) {
+                    var day = days[item.dataIndex];
+                    return day ? [day.amount_label, day.count_label] : '';
+                  }
+                }
+              }
+            },
+            scales: {
+              x: {
+                grid: { display: false },
+                ticks: { autoSkip: true, maxRotation: 0, autoSkipPadding: 8, color: '#4b5563' }
+              },
+              y: {
+                beginAtZero: true,
+                max: axisMax,
+                grid: { color: '#e5e7eb' },
+                ticks: {
+                  stepSize: axisStep,
+                  color: '#4b5563',
+                  callback: function (value) { return tickLabels[value] || ''; }
+                }
+              }
+            }
+          }
+        });
+      } catch (error) {
+        if (chart) chart.destroy();
+        showFallback();
+      }
+    }, showFallback);
+  })();
+</script>

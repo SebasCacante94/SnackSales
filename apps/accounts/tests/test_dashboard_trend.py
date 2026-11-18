@@ -1,21 +1,23 @@
-"""The dashboard's daily trend chart over HTTP (seam S1).
+"""The dashboard's daily trend over HTTP (seam S1).
 
 The trend is the sales surface drawn rather than counted: for "Últimos 7
-días" and "Este mes" the Administrator gets an inline SVG the server
-generated - no charting library and no JavaScript of its own - plus the
-equivalent data table that makes the same numbers reachable by keyboard and
-screen reader. "Hoy" draws nothing (a single point is not a trend), a
-window that is entirely zero shows its empty state instead of a flat chart,
-and the section answers to the same ``sales.view_all`` gate as the cards.
+días" and "Este mes" the Administrator gets an interactive Chart.js bar chart
+- vendored, loaded only by this screen - plus the equivalent data table that
+makes the same numbers reachable by keyboard and screen reader. "Hoy" draws
+nothing (a single point is not a trend), a window that is entirely zero shows
+its empty state instead of a flat chart, and the section answers to the same
+``sales.view_all`` gate as the cards.
 
-What each figure *computes* is asserted in ``reports`` (seam S2); what the
-screen *shows* - the drawing, its accessible name and the table - is
-asserted here.
+What each figure *computes* is asserted in ``reports`` (seam S2) and the
+payload's formatting in ``apps/reports/tests/test_trend_chart.py``; what the
+screen *shows* - the canvas contract, the vendored runtime, the payload/table
+parity and the table - is asserted here.
 """
 
+import json
 import re
 from datetime import date, timedelta
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -29,6 +31,7 @@ from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.sales.models import Sale
 from apps.sales.tests.factories import SaleFactory
 from tests.dates import local_instant
+from tests.markup import page_head
 from tests.sessions import screen_markup, signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -49,7 +52,12 @@ TREND_EMPTY_STATE = (
 TABLE_SUMMARY = "Ver los valores por día"
 COUNT_COLUMN_HEADER = "Ventas registradas"
 CANCELLED_INCLUDED_NOTE = "El importe y la cantidad incluyen las ventas anuladas."
-VALUE_BAR_FILL = 'fill="#2563eb"'
+
+#: The one approved chart runtime, at its vendored path (ADR 0020). The shell
+#: helper is a different asset and deliberately not the library.
+CHART_SOURCE = "/static/vendor/chart.js/4.6.1/chart.umd.min.js"
+CHART_HELPER_SOURCE = "/static/js/charts.js"
+CHART_PAYLOAD_ID = "trend-chart-data"
 
 #: The pinned reference day of the "mes" test. The month view cannot be
 #: asserted on an arbitrary day of the month - on the 1st it is a single
@@ -77,6 +85,30 @@ def _trend_region(markup: str) -> str:
     end = markup.find("</section>", start)
     assert end != -1, "the trend section is not closed"
     return markup[start:end]
+
+
+def _chart_payload(region: str) -> dict[str, Any]:
+    """Return the chart's JSON payload exactly as the browser will read it.
+
+    ``json_script`` renders the structure into a ``type="application/json"``
+    script; parsing it back is what proves the screen ships the contract the
+    bootstrap consumes, not merely that the Python builder produced a dict.
+    """
+    match = re.search(
+        rf'<script id="{re.escape(CHART_PAYLOAD_ID)}" type="application/json">'
+        rf"(.*?)</script>",
+        region,
+        re.DOTALL,
+    )
+    assert match is not None, "the trend has no chart payload"
+    return cast(dict[str, Any], json.loads(match.group(1)))
+
+
+def _canvas_opening_tag(region: str) -> str:
+    """Return the trend canvas's opening tag, attributes included."""
+    match = re.search(r"<canvas\b[^>]*>", region, re.DOTALL)
+    assert match is not None, "the trend has no canvas"
+    return match.group(0)
 
 
 def _has_cell(region: str, text: str) -> bool:
@@ -126,16 +158,6 @@ def _row_for_day(region: str, day: date) -> str:
     return match.group(0)
 
 
-def _value_bar_heights(region: str) -> list[str]:
-    """Return the drawn bar heights, in day order, straight from the SVG.
-
-    The track rectangle of each column carries another fill, so matching on
-    the value bar's own colour keeps the assertion on the bars the amount
-    decides - never on the grey columns behind them.
-    """
-    return re.findall(rf'height="(\d+)" {re.escape(VALUE_BAR_FILL)}', region)
-
-
 class TestTrendChartIsDrawnForTheRightPeriods:
     """A trend needs more than one day, and only two periods have that."""
 
@@ -147,14 +169,17 @@ class TestTrendChartIsDrawnForTheRightPeriods:
 
         region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
 
-        assert 'role="img"' in region
-        assert f'aria-label="{TREND_ARIA_LABEL}"' in region
+        canvas = _canvas_opening_tag(region)
+        assert 'role="img"' in canvas
+        assert f'aria-label="{TREND_ARIA_LABEL}"' in canvas
         # The accessible description is a real element the chart points at,
         # not a longer label squeezed into one attribute.
         assert 'aria-describedby="trend-description"' in region
         assert 'id="trend-description"' in region
         assert TREND_DESCRIPTION in region
-        assert len(_value_bar_heights(region)) == 7
+        payload = _chart_payload(region)
+        assert len(payload["days"]) == 7
+        assert payload["days"][-1]["day"] == today.isoformat()
 
     def test_dashboard_when_period_is_hoy_should_render_no_chart(self) -> None:
         SaleFactory(total=1250)
@@ -167,6 +192,8 @@ class TestTrendChartIsDrawnForTheRightPeriods:
         body = screen_markup(response)
         assert "trend-section" not in body
         assert 'role="img"' not in body
+        assert "<canvas" not in body
+        assert CHART_SOURCE not in response.content.decode()
         assert TREND_HEADING not in body
         assert TABLE_SUMMARY not in body
 
@@ -182,7 +209,10 @@ class TestTrendChartIsDrawnForTheRightPeriods:
             response = _dashboard("?periodo=mes")
 
         region = _trend_region(screen_markup(response))
-        assert len(_value_bar_heights(region)) == PINNED_TODAY.day
+        payload = _chart_payload(region)
+        assert len(payload["days"]) == PINNED_TODAY.day
+        assert payload["days"][0]["day"] == PINNED_TODAY.replace(day=1).isoformat()
+        assert payload["days"][-1]["day"] == PINNED_TODAY.isoformat()
         assert _has_cell(region, f"{PINNED_TODAY:%d/%m/%Y}")
 
     def test_dashboard_for_a_vendor_should_render_no_chart(self) -> None:
@@ -194,38 +224,143 @@ class TestTrendChartIsDrawnForTheRightPeriods:
         body = screen_markup(response)
         assert "trend-section" not in body
         assert TREND_HEADING not in body
+        assert "data-trend-chart" not in body
+        assert CHART_PAYLOAD_ID not in body
+        # The shell ships the helper, never the library: a Vendor screen
+        # downloads zero chart bytes (ADR 0020).
+        assert CHART_SOURCE not in response.content.decode()
 
 
-class TestTrendBarsTellTheTruth:
+class TestTrendChartDataContract:
+    """The payload and the table describe the same days, amounts and counts."""
+
+    def test_the_canvas_should_be_a_named_and_described_image_not_a_tab_stop(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        canvas = _canvas_opening_tag(region)
+
+        assert 'role="img"' in canvas
+        assert f'aria-label="{TREND_ARIA_LABEL}"' in canvas
+        assert 'aria-describedby="trend-description"' in canvas
+        # 31 tab stops would make the page worse: the table is the keyboard
+        # path and carries the same values.
+        assert "tabindex" not in canvas
+
+    def test_the_canvas_should_point_at_the_one_vendored_runtime(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        response = _dashboard("?periodo=7dias")
+        region = _trend_region(screen_markup(response))
+
+        assert f'data-chart-src="{CHART_SOURCE}"' in _canvas_opening_tag(region)
+        assert response.content.decode().count(CHART_SOURCE) == 1
+
+    def test_the_payload_should_carry_server_formatted_day_amount_and_count(
+        self,
+    ) -> None:
+        today = timezone.localdate()
+        SaleFactory(
+            created_at=local_instant(today), total=1250, status=Sale.Status.ACTIVE
+        )
+        SaleFactory(
+            created_at=local_instant(today),
+            total=700,
+            status=Sale.Status.CANCELLED,
+        )
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        day = _chart_payload(region)["days"][-1]
+
+        assert day["day"] == today.isoformat()
+        assert day["long_label"] == f"{today:%d/%m/%Y}"
+        assert day["short_label"] == f"{today:%d/%m}"
+        assert day["amount"] == 1950
+        assert day["amount_label"] == "$ 1.950"
+        assert day["count"] == 2
+        assert day["count_label"] == "Ventas registradas: 2 (incluye anuladas)"
+
+    def test_the_payload_and_the_table_should_agree_cell_for_cell(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+        SaleFactory(
+            created_at=local_instant(today - timedelta(days=2)),
+            status=Sale.Status.MODIFIED,
+            total=4200,
+        )
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        for day in _chart_payload(region)["days"]:
+            row = _row_for_day(region, date.fromisoformat(day["day"]))
+            assert _has_cell(row, day["amount_label"])
+            assert _has_cell(row, str(day["count"]))
+
+    def test_the_y_axis_marks_should_be_formatted_by_the_server(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        ticks = _chart_payload(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        )["y_ticks"]
+
+        assert ticks[0] == {"value": 0, "label": "$ 0"}
+        assert ticks[-1]["value"] >= 1250
+        assert all(tick["label"].startswith("$ ") for tick in ticks)
+
+    def test_the_payload_should_carry_no_url(self) -> None:
+        """The table's Django-rendered links are the only navigation."""
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        payload = _chart_payload(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        )
+
+        serialized = json.dumps(payload).lower()
+        assert "http" not in serialized
+        assert "url" not in serialized
+        assert "/ventas" not in serialized
+
+
+class TestTrendChartMatchesTheTable:
     """The drawing never flatters a day or hides one."""
 
-    def test_a_day_without_sales_should_draw_a_zero_bar(self) -> None:
+    def test_a_day_without_sales_should_carry_a_zero_amount(self) -> None:
         today = timezone.localdate()
         SaleFactory(created_at=local_instant(today), total=1250)
 
-        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        payload = _chart_payload(
+            _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        )
+        amounts = {day["day"]: day["amount"] for day in payload["days"]}
 
-        # Six empty days and today at full height: today is the window's
-        # largest amount, and the scale is the largest amount by definition.
-        assert _value_bar_heights(region) == ["0", "0", "0", "0", "0", "0", "140"]
+        # Six empty days and today at its real amount: a day without Sales is
+        # an explicit zero, never a missing entry.
+        assert len(amounts) == 7
+        assert amounts[today.isoformat()] == 1250
+        assert all(
+            amount == 0 for day, amount in amounts.items() if day != today.isoformat()
+        )
 
-    def test_a_day_with_a_small_amount_should_never_draw_as_empty(self) -> None:
-        """A dollar next to the peak's mountain still leaves a visible mark.
+    def test_a_day_with_a_small_amount_should_stay_a_distinct_non_zero_day(
+        self,
+    ) -> None:
+        """A tiny day keeps its real value instead of fading into the peak.
 
-        Rounding a tiny amount down to nothing would make it look exactly
-        like a day without sales - the two must stay apart in the drawing,
-        as they already are in the table below it.
+        Rounding it away would make it indistinguishable from a day without
+        Sales - the two must stay apart in the payload, as they already are in
+        the table below the chart.
         """
         today = timezone.localdate()
         SaleFactory(created_at=local_instant(today), total=1_000_000)
         SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=10)
 
-        heights = _value_bar_heights(
+        payload = _chart_payload(
             _trend_region(screen_markup(_dashboard("?periodo=7dias")))
         )
 
-        assert heights[-2] != "0"
-        assert heights[-1] == "140"
+        assert payload["days"][-2]["amount"] == 10
+        assert payload["days"][-1]["amount"] == 1_000_000
 
     def test_the_table_should_carry_the_same_amounts_as_the_chart(self) -> None:
         today = timezone.localdate()
@@ -341,7 +476,7 @@ class TestTrendTableShowsTheRegisteredSaleCount:
     def test_daily_counts_and_amounts_should_add_up_to_the_period_totals(
         self,
     ) -> None:
-        """The table and the cards read the same window and the same status set."""
+        """The chart data and the cards read the same window and statuses."""
         today = timezone.localdate()
         for offset in range(2):
             day = today - timedelta(days=offset)
@@ -379,6 +514,8 @@ class TestTrendEmptyState:
         region = _trend_region(screen_markup(response))
         assert TREND_EMPTY_STATE in region
         assert 'role="img"' not in region
+        assert "<canvas" not in region
+        assert CHART_PAYLOAD_ID not in region
         assert "<table" not in region
 
     def test_dashboard_when_the_window_has_any_sale_should_render_the_chart(
@@ -391,6 +528,7 @@ class TestTrendEmptyState:
 
         assert TREND_EMPTY_STATE not in region
         assert 'role="img"' in region
+        assert "<canvas" in region
 
 
 class TestTrendCopyIsHonestAndSelfContained:
@@ -415,14 +553,57 @@ class TestTrendCopyIsHonestAndSelfContained:
         for word in ("ingreso", "neto", "recaudado", "cobrado", "vendido"):
             assert word not in region
 
-    def test_dashboard_should_draw_the_trend_without_any_chart_javascript(self) -> None:
-        """Server-drawn SVG only: no library, no canvas, no script (US 42)."""
-        body = screen_markup(_dashboard("?periodo=7dias")).lower()
 
-        assert "<canvas" not in body
-        assert "<script" not in body
-        assert "chart.js" not in body
-        assert "highcharts" not in body
+class TestChartRuntimeContract:
+    """One vendored runtime, on one screen, fetched through one helper.
+
+    The old contract asserted the *absence* of a chart engine; ADR 0020
+    replaced it with the boundaries of the approved one. No JavaScript
+    harness is added: the helper's and the bootstrap's lifecycle guarantees
+    are pinned at the source seam in ``tests/test_vendored_chart_runtime.py``
+    and accepted in the browser checklist.
+    """
+
+    def test_the_screen_should_declare_only_the_vendored_chart_runtime(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        body = _dashboard("?periodo=7dias").content.decode()
+
+        assert body.count(CHART_SOURCE) == 1
+        for other_engine in ("highcharts", "echarts", "apexcharts", "plotly"):
+            assert other_engine not in body.lower()
+
+    def test_the_runtime_should_never_come_from_a_cdn(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        body = _dashboard("?periodo=7dias").content.decode()
+        sources = re.findall(r'<script\b[^>]*\bsrc="([^"]+)"', body)
+
+        chart_sources = [src for src in sources if "chart" in src.lower()]
+        assert CHART_HELPER_SOURCE in chart_sources
+        # The library is never a declared <script> - it is injected by the
+        # helper from the vendored path in the canvas's data attribute - so a
+        # CDN URL has no way in.
+        assert all(src.startswith("/static/") for src in chart_sources)
+        assert CHART_SOURCE not in sources
+        assert f'data-chart-src="{CHART_SOURCE}"' in body
+
+    def test_the_shell_should_load_the_helper_synchronously_but_not_the_library(
+        self,
+    ) -> None:
+        head = page_head(_dashboard("?periodo=7dias").content.decode())
+
+        assert f'<script src="{CHART_HELPER_SOURCE}"></script>' in head
+        assert "vendor/chart.js" not in head
+
+    def test_a_vendor_screen_should_download_no_chart_library_byte(self) -> None:
+        http = signed_in_as(cast(User, VendorFactory()))
+
+        full_page = http.get(reverse("accounts:dashboard")).content.decode()
+
+        assert f'<script src="{CHART_HELPER_SOURCE}"></script>' in page_head(full_page)
+        assert "vendor/chart.js" not in full_page
+        assert "data-trend-chart" not in full_page
 
 
 class TestTrendAuthorization:
@@ -448,3 +629,4 @@ class TestTrendAuthorization:
         assert "trend-section" not in body
         assert TREND_HEADING not in body
         assert 'role="img"' not in body
+        assert CHART_SOURCE not in response.content.decode()

@@ -29,6 +29,13 @@
   {% include "components/form_validation_styles.html" %}
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {% include "components/alpine.html" with focus=True %}
+  {% load static %}
+  {# ADR 0020: the chart helper is loaded here, synchronously, so an inline    #}
+  {# chart bootstrap inside #main-content finds it defined while parsing. It  #}
+  {# is not the chart library: Chart.js is fetched only when a screen with a  #}
+  {# chart calls SnacksalesCharts.load(), so a Vendor screen loads no chart   #}
+  {# byte and the shell never declares the vendored bundle.                   #}
+  <script src="{% static 'js/charts.js' %}"></script>
   <style>
     /* Sidebar layout is CSS-driven from two root attributes (BUG-058):      */
     /* ``data-sidebar-collapsed`` is the desktop preference seeded from      */

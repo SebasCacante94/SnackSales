@@ -7,3 +7,8 @@
 Dockerfile text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+
+# Vendored browser assets must stay byte-identical to the published
+# distribution they were downloaded from: keep LF so the SHA-256 recorded in
+# each version directory stays valid on a Windows checkout.
+static/vendor/** text eol=lf

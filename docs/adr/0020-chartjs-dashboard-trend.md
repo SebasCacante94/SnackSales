@@ -28,7 +28,9 @@ The product decisions that bound this change are:
 - The comparison of the trend series with the previous period is deferred. The
   chosen integration must allow it later without rebuilding the chart.
 
-Status: accepted 2026-11-18; implementation pending.
+Status: accepted 2026-11-18; implementation in progress (ticket 02 shipped
+2026-11-18: vendored Chart.js, shell helper, server-built payload and the
+interactive chart lifecycle; selection, labels and acceptance pending).
 
 **Decision:**
 
@@ -45,7 +47,7 @@ Status: accepted 2026-11-18; implementation pending.
   and the library is adopted where it adds interaction, not as a symmetry
   requirement for every dashboard component.
 - **Two load levels, deliberately separated.** `static/js/charts.js` is a small
-  (about 2 KB) chart-agnostic helper loaded synchronously from `base.html` in
+  (about 4 KB raw, 1.6 KB gzipped) chart-agnostic helper loaded synchronously from `base.html` in
   the document head. It is not the chart library: it only exposes
   `SnacksalesCharts.load()` and installs one `htmx:beforeCleanupElement`
   listener. It is synchronous, not deferred, because inline scripts inside
