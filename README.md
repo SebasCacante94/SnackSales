@@ -37,11 +37,11 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | **Ventas** | Registro, modificación y anulación (vendedor solo sobre las suyas; administrador sobre todas), estados `active`/`modified`/`cancelled`, precios congelados en SaleItem |
 | **Comprobantes** | Generación atómica en la misma transacción que la venta, número secuencial inmutable `YYYY-NNNNN`, HTML optimizado para pantalla e impresión |
 | **Auditoría** | Registro inmutable de operaciones sensibles (quién, cuándo, qué cambió, valores anterior/nuevo), acciones semánticas (`SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, etc.) |
-| **Dashboard y reportes** | Dashboard del administrador con selector de período, comparación con el período anterior, tendencia diaria, rankings top 5 y sección de existencias; listado de ventas con filtros por fecha/cliente/vendedor |
+| **Dashboard y reportes** | Dashboard del administrador con selector de período, comparación con el período anterior, tendencia diaria interactiva (Chart.js vendorizado, ADR 0020; pendiente de implementación), rankings top 5 y sección de existencias; listado de ventas con filtros por fecha/cliente/vendedor |
 
 ### Dos experiencias, por diseño
 
-- **Administrador**: Dashboard con selector de período, métricas, tendencia, rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; la identidad de la empresa vive en la entrada «Empresa» de ADMINISTRACIÓN; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
+- **Administrador**: Dashboard con selector de período, métricas, tendencia interactiva aprobada (ADR 0020; pendiente de implementación), rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; la identidad de la empresa vive en la entrada «Empresa» de ADMINISTRACIÓN; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
 - **Usuario general (Vendedor)**: Inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy) y un resumen personal del día; Cartera de clientes y Productos siguen en la navegación persistente. Todas las acciones se filtran por permisos efectivos.
 
 ---
@@ -53,7 +53,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - **No** utiliza Django REST Framework en el MVP (todo es server-side rendered HTML).
 - **No** tiene modo offline ni sincronización posterior.
 - **No** es multi-tenant (un solo negocio, un solo despliegue).
-- **No** incluye dashboards con gráficos, envío automático de comprobantes por WhatsApp/email, ni integraciones con pasarelas de pago.
+- **No** incluye visualizaciones adicionales más allá de la tendencia interactiva aprobada para el Dashboard (ADR 0020), envío automático de comprobantes por WhatsApp/email, ni integraciones con pasarelas de pago.
 
 ---
 
@@ -131,7 +131,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 
 | Rol | Post-login (`/panel/`) | Acceso principal |
 |-----|------------------------|------------------|
-| **Administrador** (superuser o grupo `Administrador`) | Dashboard con selector de período, métricas, tendencia, rankings, sección de existencias y grid de módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios, usuarios y consulta de auditoría custom en el shell (ADR 0007, ADR 0008, ADR 0009, ADR 0012) + vistas custom de ventas |
+| **Administrador** (superuser o grupo `Administrador`) | Dashboard con selector de período, métricas, tendencia interactiva aprobada (ADR 0020; pendiente de implementación), rankings, sección de existencias y grid de módulos (filtrados por permisos efectivos) | Gestión de clientes, productos, listas de precios, usuarios y consulta de auditoría custom en el shell (ADR 0007, ADR 0008, ADR 0009, ADR 0012) + vistas custom de ventas |
 | **Usuario general / Vendedor** | Inicio del Vendedor con tres accesos principales y resumen personal del día, según permisos efectivos | Nueva venta, Mis ventas y Resumen de hoy; Cartera de clientes y Productos en la navegación persistente |
 
 > **Nota**: La navegación se resuelve en `apps/accounts/navigation.py` contra el catálogo de permisos (Ticket 12). Un vendedor con un permiso extra **nunca** ve el dashboard administrativo.
@@ -254,7 +254,7 @@ SnackSales/
 │   ├── settings/
 │   │   ├── base.py         # Config compartida (django-environ)
 │   │   ├── dev.py          # Desarrollo
-│   │   ├── prod.py         # Producción
+│   │   ├── prod.py         # Producción (pendiente; ver AGENTS.md §21)
 │   │   └── test.py         # Tests (PostgreSQL real)
 │   ├── urls.py             # URLconf raíz
 │   ├── wsgi.py
@@ -270,15 +270,15 @@ SnackSales/
 │   ├── products/           # product_list.html
 │   ├── reports/            # dashboard.html
 │   └── components/         # Fragmentos reutilizables (sale_status_badge.html)
-├── static/                 # Assets estáticos (CSS compilado en prod + Cropper vendorizado)
+├── static/                 # Assets estáticos (Cropper vendorizado; Chart.js y CSS de producción pendientes)
 ├── media/                  # Subidas (fotos de productos, logo de la empresa)
 ├── docs/
 │   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
-│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (congelado; no se edita para identidad de empresa)
-│   ├── ui-specs/           # Especificaciones de interfaz, incluida company-identity.md
-│   └── adr/                # Architecture Decision Records (incluye ADR 0019)
+│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (histórico; no se reescribe para identidad de empresa ni para la tendencia del Dashboard; admite notas datadas)
+│   ├── ui-specs/           # Especificaciones de interfaz, incluidas company-identity.md y dashboard-admin.md
+│   └── adr/                # Architecture Decision Records (ADR 0001-0020)
 ├── docker/
-│   └── entrypoint.sh       # Migrate + collectstatic + exec CMD
+│   └── Entrypoint.sh       # Migrate + collectstatic + exec CMD
 ├── docker-compose.yml      # Stack producción (api + db, target runtime)
 ├── docker-compose.dev.yml  # Stack desarrollo (api + db + pgadmin, target development)
 ├── Dockerfile              # Multi-stage: builder / development / runtime (en raíz)
@@ -288,6 +288,8 @@ SnackSales/
 ├── .env.example            # Variables de entorno plantilla
 └── manage.py               # Entry point Django (comandos manage.py)
 ```
+
+> **Nota de despliegue:** el stack de producción del repositorio no está verificado todavía. `prod.py` no existe, el entrypoint tiene un desfase de mayúsculas con el Dockerfile, `collectstatic --clear` corre en cada arranque y la etapa de Tailwind CLI no está implementada. Los hallazgos están agrupados en `AGENTS.md` §21.
 
 ### Responsabilidad por app
 
@@ -299,7 +301,7 @@ SnackSales/
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, vistas admin de ventas, resumen personal del día (`vendor_day_summary`) | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación |
-| `reports` | Métricas del dashboard del Administrador | Solo lectura cross-domain (sales + customers + products + inventory); el resumen personal del Vendedor vive en `sales` |
+| `reports` | Métricas del dashboard del Administrador | Solo lectura cross-domain (sales + customers + products + inventory), incluida la tendencia interactiva (Chart.js vendorizado, ADR 0020; aprobada, pendiente de implementación); el resumen personal del Vendedor vive en `sales` |
 | `audit` | `AuditLog` | Trail inmutable, campo a campo + acciones semánticas |
 
 ---
@@ -312,7 +314,7 @@ SnackSales/
 - **PostgreSQL 16+** (requerido en todos los entornos)
 - **Docker** (opcional, para stack completo local)
 
-> No se requiere Node.js/npm: Tailwind se usa vía **Play CDN en desarrollo** y **standalone CLI en producción** (ver sección Frontend).
+> No se requiere Node.js/npm: Tailwind se usa vía **Play CDN en desarrollo**; el build **standalone CLI** para producción está pendiente (ver `AGENTS.md` §21).
 
 ### Instalación
 
@@ -390,12 +392,14 @@ Acceder a `http://localhost:8000/` → redirige a login → tras login a `/panel
 ### Archivos estáticos / Frontend
 
 - **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js.
-- **Producción**: **Tailwind standalone CLI** genera CSS purgado/minificado en etapa `runtime` del Dockerfile (servido por WhiteNoise).
-- **Antes del primer deploy a producción**: reemplazar el `<script>` del CDN por el build del CLI (checklist pre-lanzamiento).
+- **Producción**: **pendiente**. El objetivo es que el **Tailwind standalone CLI** genere CSS purgado/minificado en la etapa `runtime` del Dockerfile (servido por WhiteNoise), pero esa etapa todavía no existe en el Dockerfile; el Play CDN sigue activo en todos los entornos (ver `AGENTS.md` §21).
+- **Antes del primer deploy a producción**: reemplazar el `<script>` del CDN por el build del CLI y añadir la etapa correspondiente al Dockerfile (checklist pre-lanzamiento).
 - **Cropper.js 2.3.1** (identidad de la empresa): se distribuye localmente en `static/vendor/cropperjs/2.3.1/` con su licencia MIT y SHA-256; no se carga desde CDN ni requiere Node. Solo se carga en `/empresa/`.
+- **Chart.js 4.6.1** (tendencia del Dashboard, ADR 0020): se distribuirá localmente en `static/vendor/chart.js/4.6.1/` con licencia MIT, SHA-256 y nota de procedencia. No se carga desde CDN ni requiere Node. El helper `static/js/charts.js` (unos 2 KB) se carga en el shell y solo descarga Chart.js cuando la pantalla de la tendencia lo pide; las pantallas del Vendedor no descargan ningún byte de la biblioteca. **Pendiente de implementación:** los archivos aún no están en el repositorio.
+- **Compresión de estáticos (recomendada, no implementada):** `CompressedManifestStaticFilesStorage` de WhiteNoise generaría gzip durante `collectstatic` y Brotli si se instala `whitenoise[brotli]`; no requiere Node ni un paso adicional en runtime. No está habilitada. Los bloqueos de configuración de producción y despliegue están agrupados como pendientes de infraestructura en `AGENTS.md` §21.
 
 ```bash
-# Collectstatic (en prod lo hace entrypoint.sh)
+# Collectstatic (en prod lo hace Entrypoint.sh)
 uv run python manage.py collectstatic --noinput
 ```
 
@@ -459,6 +463,7 @@ uv run pytest --cov=apps --cov=core --cov=config
 6. **Receipt number concurrency**: ventas concurrentes → números únicos y secuenciales (ejercita `SELECT ... FOR UPDATE`).
 7. **PriceList lifecycle**: default intocable, cliente asignado bloquea, deactivate/reactivate idempotente, cupo 5 activas con race condition real (ejercita `pg_advisory_xact_lock`).
 8. **Company identity** (autoridad `docs/ui-specs/company-identity.md` + ADR 0019): nombre por entorno, singleton/versionado del logo, fallos de almacenamiento y rollback con singleton intacto, retención/poda, caché acotada, permisos, auditoría, SVG estructural, Cropper local y superficies de la identidad.
+9. **Tendencia del dashboard** (autoridad `docs/ui-specs/dashboard-admin.md` + ADR 0020): conteo diario y paridad con el importe, payload/tabla, enlaces por día generados por Django, único runtime vendorizado y ausente en pantallas del Vendedor, accesibilidad del canvas y de la tabla, estados sin gráfica, presupuesto de consultas y checklist de navegador.
 
 ### Factories
 - Una `factories.py` por app en `apps/<app>/tests/factories.py` (modelos de **esa** app).
@@ -581,11 +586,11 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 | `AGENTS.md` | Guías de ingeniería, capas, convenciones, reglas de contribución | Cómo modificar código, arquitectura, principios |
 | `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
 | `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
-| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope (congelado; no se edita para identidad de empresa) | Cómo se implementa el MVP (técnico), salvo la autoridad específica de `docs/ui-specs/company-identity.md` + ADR 0019 |
-| `docs/adr/` | ADR 0001–0019 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario, carrito local y identidad de la empresa) | Decisiones arquitectónicas vinculantes |
-| `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, Inicio del Vendedor e identidad de la empresa | Comportamiento visual e interacción de esas pantallas; `company-identity.md` también es la autoridad técnica de esa capacidad |
+| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope (histórico; no se reescribe para identidad de empresa ni para la tendencia del Dashboard; admite notas datadas) | Cómo se implementa el MVP (técnico), salvo la autoridad específica de `docs/ui-specs/company-identity.md` + ADR 0019 y `docs/ui-specs/dashboard-admin.md` + ADR 0020 |
+| `docs/adr/` | ADR 0001–0020 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario, carrito local, identidad de la empresa y tendencia del dashboard con Chart.js) | Decisiones arquitectónicas vinculantes |
+| `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, Inicio del Vendedor e identidad de la empresa | Comportamiento visual e interacción de esas pantallas; `company-identity.md` y `dashboard-admin.md` también son la autoridad técnica de sus capacidades (ADR 0019 y ADR 0020) |
 
-> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR. **Excepción aprobada (2026-11-15):** para identidad de empresa, la autoridad es `docs/ui-specs/company-identity.md` + ADR 0019; `spec-mvp.md` está congelado y no se edita para esa capacidad.
+> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR. **Excepción aprobada (2026-11-15):** para identidad de empresa, la autoridad es `docs/ui-specs/company-identity.md` + ADR 0019; `spec-mvp.md` se conserva como historial y no se reescribe para esa capacidad. **Excepción aprobada (2026-11-18):** para la tendencia del Dashboard, la autoridad es `docs/ui-specs/dashboard-admin.md` + ADR 0020; `spec-mvp.md` se conserva como historial, no se reescribe y las decisiones posteriores se añaden como notas datadas.
 
 ---
 
@@ -595,9 +600,11 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 **Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Tickets 01-08 implementados: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante; singleton `CompanyLogo` y sus versiones, permiso `company.manage_logo` (catálogo 32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención, auditoría `COMPANY_LOGO_UPDATED`, página Empresa (`/empresa/`) con nombre como dato estático de solo lectura (UIX-095), columna única ampliada (UIX-096), jerarquía tipográfica del nombre, selector de forma bloqueado sin imagen y «Guardar cambios»/«Cancelar» sincronizados con los cambios pendientes (UIX-097/098), estados sin logo/con logo y editor raster Cropper local, selector de las tres formas con previsualizaciones, cambio solo de forma desde el maestro con conflicto de `expected_version`, reemplazo de imagen de último guardado válido, eliminación con el diálogo compartido que conserva versiones y archivos, encabezado de identidad del comprobante (logo 64 px en pantalla y 24 mm impreso, número y fecha una sola vez, fila «Cliente:» y nombre solo sin logo) en las cuatro superficies, poda a los 395 días programada en `on_commit` tras guardado o eliminación, comando manual `cleanup_company_logo_orphans` con `--dry-run` y validaciones de seguridad, inspección estructural de SVG en el navegador con serialización del DOM validado, rasterización a 1024 × 1024, aviso honesto de imágenes rasterizadas embebidas y errores en español sin envío, y módulo «Empresa» en Auditoría con «Identidad de la empresa», enlace filtrado por `company.manage_logo`, cambios de logo sin tokens ni rutas y formas legibles.
 
+**Tendencia interactiva del Dashboard:** aprobada el 2026-11-18 (`docs/ui-specs/dashboard-admin.md` + ADR 0020), **pendiente de implementación**. Chart.js 4.6.1 vendorizado y con carga selectiva; conteo diario con la misma población que el importe; selección con lectura fija y enlace al listado filtrado; etiquetas de máximo, último y seleccionado, tooltip, resumen y tabla accesible; rankings sin cambios; sin comparación entre períodos ni métricas de utilidad o gasto. La compresión WhiteNoise queda como mejora de infraestructura separada.
+
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
 - Proveedor de email saliente para producción (actualmente `console.EmailBackend`).
-- Switch Tailwind CDN → CLI standalone antes de primer deploy productivo.
+- Switch Tailwind CDN → CLI standalone y completar la configuración de producción antes del primer deploy productivo (ver `AGENTS.md` §21).
 - Políticas de backup (recomendado en NFR-009, no implementado).
 - Revisión futura de un límite de tiempo para modificar/anular ventas (BR-008; hoy no existe límite).
 

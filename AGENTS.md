@@ -15,8 +15,15 @@
 >
 > **Approved exception (2026-11-15):** for the company identity capability,
 > `docs/ui-specs/company-identity.md` and ADR 0019 are the authority.
-> `docs/spec-mvp.md` is frozen and predates that capability; it must not be
-> edited for it.
+> `docs/spec-mvp.md` is kept as the historical record; it is not rewritten for
+> that capability, and later decisions are appended as dated notes.
+>
+> **Approved exception (2026-11-18):** for the Administrator dashboard daily
+> trend, ADR 0020 and `docs/ui-specs/dashboard-admin.md` are the authority.
+> `docs/spec-mvp.md` is kept as the historical record; it is not rewritten for
+> that capability, and later decisions are appended as dated notes. The
+> library-free statements in the 2026-10 dashboard extension are historical and
+> do not govern this screen.
 
 ---
 
@@ -168,7 +175,10 @@ explains how to build the system correctly.
   dashboard, and the Administrator sale list/detail views** are the parts
   of the system with **custom Django Templates + HTMX**, because they need
   an interaction model (mobile-first, price resolution, running totals,
-  role-aware navigation) Django Admin cannot express. All these screens
+  role-aware navigation) Django Admin cannot express. The dashboard's daily
+  trend is approved to add the vendored Chart.js 4.6.1 runtime (ADR 0020;
+  implementation pending); the rest of the screen remains server-rendered.
+  All these screens
   share a persistent **Application Shell** (`templates/base.html`):
    sidebar + header + `#main-content`, defined in ADR 0006. Django Admin
    (the technical-superuser console and the read-only audit log)
@@ -366,7 +376,7 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only |
-| `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency |
+| `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency. The dashboard's daily trend is to be drawn with the vendored Chart.js 4.6.1 (ADR 0020; pending implementation); `reports` still owns its daily aggregation and the server still owns money/date formatting |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions; the module filter's sixth surface "Empresa" resolves the company identity's `company.companylogo` rows to "Identidad de la empresa" with a `company.manage_logo`-gated link and states the logo change safely |
 | `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews, local Cropper raster editor and browser-only SVG inspection/rasterization, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module (ADR 0019; tickets 01-08 shipped, the "Empresa" audit module included) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows; the browser inspects SVG structurally, serializes the validated DOM and rasterizes it to a 1024 square PNG with honest quality copy while the server only validates and re-encodes that PNG; the Auditoría module resolves the identity to "Identidad de la empresa" and states logo changes without internal tokens or file names |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment / no-restock-on-cancellation (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the eight-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
@@ -1341,6 +1351,10 @@ treat these as non-negotiable coverage, not aspirational:
     reads the `CompanyLogo` singleton once per full page, the pinned full GET
     ceiling is **14**, and the vendor-home baselines each gained that same one
     read (9 with no cart, 10 with an active cart) without growing with rows.
+    **Documentation drift:** the historical `docs/spec-mvp.md` still records the
+    pre-identity figure of 13; the operative full GET ceiling is **14**, pinned
+    by `test_dashboard_query_budget.py` and explained in
+    `docs/ui-specs/dashboard-admin.md`.
 12. Sale hardening extension (ADR 0017, approved 2026-11): the Q5/Q8
     modification matrix and frozen-price-on-increase behavior; Q3
     new-line reconfirmation; Q2 modified-receipt indication (latest
@@ -1551,6 +1565,20 @@ treat these as non-negotiable coverage, not aspirational:
     and the template/title inventory (43 shell blocks, base composition, six
     independent pages, two email templates, sidebar, receipt, technical
     identifiers preserved).
+14. Administrator dashboard daily trend (ADR 0020, approved 2026-11-18;
+    authority `docs/ui-specs/dashboard-admin.md`; **not yet implemented**).
+    The guarantees to protect when it lands: the daily count and amount come
+    from the same grouped row and cover `active`/`modified`/`cancelled`; the
+    payload and the accessible table agree cell for cell; the Django-generated
+    day link is copied from the table row into the readout and the payload
+    carries no URL; the vendored Chart.js path is the only chart runtime and
+    appears on no Vendor screen; the canvas has its accessible name and
+    description while the table remains the keyboard path; `hoy`, the first day
+    of `mes` and the empty window render no chart; the query budget stays 14/8
+    with exactly one trend query; and the browser checklist covers hover,
+    touch, HTMX navigation, period changes, Back/Forward, disabled JavaScript
+    and a blocked library. The old no-canvas/no-script assertion is replaced by
+    this contract, never deleted without replacement.
 
 ---
 
@@ -1713,6 +1741,39 @@ floor, and nothing more.
 3. *Ongoing maintenance cost.* Zero runtime cost - it is a stubs-only
    distribution with no code, installed under the `dev` group and never in the
    `runtime` image. Track cost sits with whoever tracks `openpyxl`.
+
+**`Chart.js` 4.6.1 (vendored by ADR 0020, approved 2026-11-18; pending
+implementation).** Not a Python dependency: the browser bundle is to be
+committed under `static/vendor/chart.js/4.6.1/` with its MIT license, SHA-256
+and provenance note. It never enters `pyproject.toml` and requires no Node
+toolchain.
+
+1. *Concrete problem it solves.* The Administrator dashboard trend must offer
+   hover/tap tooltips, exact values, scales, responsive behavior and a reusable
+   base for future charts without hand-writing those behaviors once per
+   visualization, which is the maintenance cost the approved direction exists
+   to remove.
+2. *What was considered instead.* Evolving the hand-drawn SVG with Alpine
+   (rejected as the primary direction: every new chart would reimplement the
+   interaction layer); uPlot (rejected: no tooltips or axis-label collision
+   handling, and its large-series advantage is irrelevant for 31 daily points);
+   ECharts/ApexCharts (rejected: about 60 MB/30 MB unpacked and, for
+   ApexCharts, a license needing legal review); a server-rendered image
+   (rejected: no interaction); loading it globally from a CDN (rejected: every
+   Vendor phone would pay for a screen it cannot see).
+3. *Ongoing maintenance cost.* MIT, actively released (4.6.1, October 2026),
+   one bundled runtime dependency (`@kurkle/color`), 210,082 bytes raw /
+   71,316 bytes with WhiteNoise's gzip / 61,412 bytes with quality-11 Brotli.
+   It is loaded only by the dashboard trend, not by the shell; the upgrade
+   procedure belongs in `static/vendor/chart.js/4.6.1/README.md`, and
+   `Chart.getChart` is the only API the cleanup helper relies on.
+
+**`Brotli` (evaluated for static compression, not adopted).** The WhiteNoise
+`CompressedManifestStaticFilesStorage` backend writes Brotli variants only when
+the Python `Brotli` package is installed (`whitenoise[brotli]`). It is not a
+runtime dependency of the application and is not in `pyproject.toml`; enabling
+it later is an installation change with no code change. It belongs to the
+separate static-compression task, not to the chart capability.
 
 ---
 
@@ -2142,10 +2203,28 @@ floor, and nothing more.
   full JIT engine to the browser and does not purge unused CSS - Tailwind
   itself documents it as unsuitable for production. Production must use
   the **Tailwind standalone CLI** to produce a purged, minified stylesheet
-  built into the `runtime` Docker stage (no Node.js dependency needed
-  either way - the standalone CLI is a self-contained binary). Track
-  switching this before the first real deploy as a checklist item, not
-  something that resolves itself - see Section 21.
+  wired into the `runtime` Docker stage, which does not exist yet; this is
+  pending infrastructure. No Node.js dependency is needed either way - the
+  standalone CLI is a self-contained binary. Track switching this before the
+  first real deploy as a checklist item, not something that resolves itself -
+  see Section 21.
+- **Administrator dashboard chart (ADR 0020, approved 2026-11-18; not yet
+  implemented).** Chart.js 4.6.1 is to be vendored under
+  `static/vendor/chart.js/4.6.1/` and used **only** by the daily trend; the
+  rankings stay tables. `static/js/charts.js` is a small chart-agnostic helper
+  loaded synchronously from `base.html` so an inline content bootstrap can find
+  it; it is not the library. Chart.js itself is fetched only by
+  `SnacksalesCharts.load()` when the trend bootstrap calls it, never in
+  `base.html` and never on a Vendor screen. Each chart owns its instance (no
+  global chart variable); `Chart.getChart(canvas)` prevents duplicates and
+  `htmx:beforeCleanupElement` destroys the instances inside the swapped target.
+  Alpine initializes swapped content but has no public `x-data` teardown, so it
+  is not the lifecycle owner. Money and dates are formatted by the server; the
+  payload carries no URL and the readout copies the `href` from the
+  Django-rendered table row. The table is an independent accessible
+  representation (row clicks do not update the readout); the canvas is
+  `role="img"` and not a tab stop. The exact screen contract lives in
+  `docs/ui-specs/dashboard-admin.md`.
 - **Mobile-first for Vendor-facing screens** (sale registration, workspace/
   Inicio, cartera de clientes, product catalog): large touch targets, minimal
   steps, usable one-handed where reasonable (`docs/PRD.md` Section 12; Vendor
@@ -2486,11 +2565,16 @@ incrementally, ticket by ticket**; stock by location/vehicle/vendor,
 reservations and demand forecasting remain out of scope. Self-service profile
 editing left this list: ADR 0013 reversed its exclusion and it is now in the
 MVP. Chart-based dashboards also left this list in part: the dated 2026-10
-dashboard scope extension brought a server-generated SVG trend, period
-comparison and top-5 rankings into the dashboard MVP; charting libraries,
-client-side chart JavaScript, custom date ranges, auto-refresh and advanced
-analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
-`docs/spec-mvp.md`.)
+dashboard scope extension brought a trend, period comparison and top-5 rankings
+into the dashboard MVP; the 2026-11-18 decision (ADR 0020) adopts a vendored
+Chart.js trend in place of the server-drawn SVG (implementation pending).
+Charting libraries are therefore no longer blanket out of scope: each new
+chart is a new decision with
+its own justification, and the comparison series, custom date ranges,
+auto-refresh and advanced analytics remain out of scope - see
+`docs/ui-specs/dashboard-admin.md` and ADR 0020. The historical
+`docs/spec-mvp.md` retains the 2026-10 boundary and is superseded for this
+capability by those two documents and its own dated note.)
 
 **Outbound email provider (password recovery, and later notifications).**
 - *Problem:* FR-002 requires password recovery by email; no provider is
@@ -2512,14 +2596,38 @@ analytics remain out of scope - see `docs/ui-specs/dashboard-admin.md` and
   global number - adjust the global threshold once the initial test suite
   for those two apps is in place.
 
-**Tailwind CDN -> CLI switch before production.**
-- *Problem:* development intentionally uses the Tailwind Play CDN (Section 18)
-  for speed of iteration pre-launch; this is not production-safe.
-- *Action required before the first production deploy:* replace the CDN
-  `<script>` tag with the Tailwind standalone CLI build wired into the
-  `runtime` Docker stage (purged, minified CSS as a static asset served by
-  WhiteNoise). This is not optional and not automatic - it must be an
-  explicit task on the pre-launch checklist.
+**Production deployment configuration and static assets (pending infrastructure).**
+- *Problem:* the repository's production path is not complete or verified, and
+  the Chart.js work must not depend on resolving it. Known findings:
+  - `docker-compose.yml` selects a production settings module that does not
+    exist in `config/settings/` (only `base.py`, `dev.py` and `test.py`).
+  - The Dockerfile's `ENTRYPOINT`/`chmod` path does not match the committed
+    `docker/Entrypoint.sh` casing; on a case-sensitive filesystem the build or
+    runtime can fail.
+  - The entrypoint runs `collectstatic --clear` on every boot. With immutable
+    hashed names this can produce 404s for pages loaded before a deploy, and it
+    repeats compression on every restart.
+  - The Tailwind standalone CLI stage in the `runtime` Dockerfile does not
+    exist; the README records it as pending. The Play CDN is still used in
+    every environment.
+  - WhiteNoise is installed and serves `STATIC_ROOT`, but there is no verified
+    production configuration for the settings split, static compression or
+    caching.
+- *Constraint:* do not create `prod.py`, change Docker, the entrypoint or the
+  deployment process as part of the Chart.js work. The vendored Chart.js asset
+  is independent of these gaps.
+- *Action when the deployment provider is known:* add a real production
+  settings module following the existing `base.py`/`dev.py`/`test.py` split;
+  set `DEBUG`, `ALLOWED_HOSTS`, security settings and `STORAGES` there; verify
+  `collectstatic` and WhiteNoise (`Vary: Accept-Encoding`, `.gz`/`.br`
+  variants, immutable caching); decide whether `collectstatic` runs at build
+  time or at boot and whether `--clear` stays; replace the Tailwind CDN with
+  the standalone CLI build. Compression remains
+  `CompressedManifestStaticFilesStorage` with gzip, with Brotli optional via
+  `whitenoise[brotli]`.
+- *Reason to keep it separate:* these are pre-existing deployment gaps, not
+  chart requirements; bundling them would make a UI capability depend on an
+  unresolved hosting decision.
 
 **Time-zone contract of the time-resolved screens and the receipt year (dashboard, audit, export).**
 - *Problem:* every period window, daily trend bucket, audit date filter,

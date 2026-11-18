@@ -14,7 +14,7 @@ tras guardar, espaciado del error y eliminación junto al resumen) y UIX-104
 (miniaturas de Forma del logo sincronizadas con el recorte en vivo)
 implementados.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
-permanece congelado y no es la fuente de implementación.
+se conserva como historial y no es la fuente de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
 exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
 (componente compartido de confirmación), `docs/PRD.md` (FR-045 / BR-035).
@@ -1651,13 +1651,13 @@ archivo ni bytes de imagen
 | `docs/ui-specs/company-identity.md` | Este documento; autoridad de la capacidad. |
 | `docs/adr/0019-company-identity.md` | Identidad emisora vigente, no Frozen Data; no modifica ADR 0010. |
 | `docs/PRD.md` | §1 nombre comercial; §4 alcance MVP; §6 UC-010; §7 FR-045; §8 BR-035; §10 entidad e invariantes; §12 UX; §14 seguridad de carga; §15 auditoría; §20 criterios. |
-| `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y congelación de `spec-mvp.md`. |
+| `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y conservación histórica de `spec-mvp.md`. |
 | `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
 | `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-08). |
 | `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
-| `docs/spec-mvp.md` | **No modificar.** Congelado. |
+| `docs/spec-mvp.md` | Historial; no se reescribe para esta capacidad. Las decisiones posteriores se añaden como notas datadas. |
 
 ---
 

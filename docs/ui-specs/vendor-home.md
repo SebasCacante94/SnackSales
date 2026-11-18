@@ -867,7 +867,8 @@ Lógica sugerida en la plantilla:
 - **`docs/spec-mvp.md` Application Shell -> "Vendor workspace"** decía "No new
   metrics or features added in this phase." Esa nota histórica queda superada
   para esta pantalla por esta especificación, aprobada el 2026-11-06.
-  `docs/spec-mvp.md` sigue congelado y no se edita.
+  `docs/spec-mvp.md` se conserva como historial; no se reescribió para esta
+  pantalla y las decisiones posteriores se añaden como notas datadas.
 - **`.scratch/vendor-sales-surface/spec.md`** decía "No total del período" para
   la pantalla Mis ventas. Eso sigue siendo cierto: Mis ventas no tiene total de
   período. El nuevo resumen es una tarjeta de Inicio, no un total de Mis ventas.

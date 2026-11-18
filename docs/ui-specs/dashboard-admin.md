@@ -1,16 +1,20 @@
 # UI Spec: Dashboard de Administrador (`/panel/`)
 
-Status: implemented and verified against code and tests (2026-10). This is the
-UI specification of the Administrator dashboard **as actually built**, under the
-dated scope extension approved by the product owner in 2026-10 (see
-`docs/spec-mvp.md` -> "Dashboard del administrador" -> "Dashboard scope
-extension", and `docs/PRD.md` -> "Alcance" for the dated amendment). It does
-not rewrite the original MVP dashboard (four month-scoped metrics, no charts -
-stories 63-64 of `docs/spec-mvp.md`), which remains the historical baseline.
+Status: implemented and verified against code and tests (2026-10). The daily
+trend evolution was approved on 2026-11-18 (ADR 0020) and is **not yet
+implemented**; this specification is its authority. The rest of the screen is
+the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
+"Dashboard del administrador" -> "Dashboard scope extension", and
+`docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
+original MVP dashboard (four month-scoped metrics, no charts - stories 63-64 of
+`docs/spec-mvp.md`), which remains the historical baseline.
 
-No ADR governs this screen: the extension was approved as easy-to-reverse and
-not surprising out of context, so it is recorded as a dated scope extension
-rather than an architectural decision.
+The 2026-10 extension has no ADR: it was approved as easy-to-reverse and not
+surprising out of context. The 2026-11-18 trend evolution does have one, because
+it introduces a vendored browser dependency, a page-specific loading contract
+and a replacement of the no-chart test contract; ADR 0020 governs it.
+`docs/spec-mvp.md` is kept as the historical record; it is not rewritten for
+this capability, and its 2026-11-18 dated note preserves the 2026-10 text.
 
 ## Route, view and rendering
 
@@ -82,7 +86,9 @@ rather than an architectural decision.
 
 - Every sales figure - count, amount, average, trend and both rankings -
   includes **all lifecycle statuses** (`active`, `modified`, `cancelled`),
-  matching the Administrator sale list default (US 24, 51).
+  matching the Administrator sale list default (US 24, 51). The trend's daily
+  count and daily amount are the **same population**: both come from the same
+  grouped row, so they cannot diverge into different sets of Sales.
 - No label may suggest net income or money actually collected: the cards say
   "registradas (incluye anuladas)" everywhere. A net-of-cancellations metric,
   if ever wanted, is a new metric with its own name and permission.
@@ -119,31 +125,89 @@ window or status set):
   equivalente" (US 37).
 - Variations are text, never colour or icons alone (US 61).
 
-### Daily trend ("Tendencia")
+### Daily trend ("Tendencia") - interactive (ADR 0020, approved 2026-11-18)
 
-- Own aggregation `trend_section` (daily `SUM(Sale.total)` buckets); shares
-  the sales window, status set and permission (`sales.view_all`) with the
-  cards (US 38, 51).
+**Implementation status:** approved, not yet built. Until it lands, the screen
+keeps the existing server-drawn SVG trend; the contract below is the target.
+
+- Own aggregation `trend_section`: one grouped query returns, per local day,
+  the amount (`SUM(Sale.total)`) and the count of registered Sales
+  (`COUNT(Sale.id)`). It shares the sales window, the status set and
+  `sales.view_all` with the cards (US 38, 51).
 - Rendered only for multi-day windows: `7dias` (7 buckets) and `mes` (day
   1..today). **No chart for `hoy`**, and none on the first day of a month when
   `mes` still holds a single day - a single point is not a trend (US 39).
 - Buckets resolve per **local day** (a Sale at 00:30 local lands on the local
-  date); a day without Sales is an explicit zero bucket, never a gap (US 40).
+  date); a day without Sales is an explicit bucket with amount `0` and count
+  `0`, never a gap (US 40). A modified Sale counts once at its current total; a
+  cancelled Sale counts once at the total it retained.
 - An all-zero window renders the empty state instead of a flat chart:
   "No hay ventas registradas en este período, así que no hay tendencia que
   mostrar." (US 41).
-- **Server-drawn inline SVG**, no charting library and no client-side JS (US
-  42). Geometry in `apps/reports/templatetags/trend.py::trend_bars`: viewBox
-  `0 0 700 140`, one column per day, bar width = 70 % of the column, bar
-  height proportional to the window's peak day with a 1-unit minimum for any
-  nonzero day, a full-height grey track per column and a baseline line.
-- Accessibility (US 43): `role="img"`, `aria-label="Tendencia diaria del
-  importe de ventas registradas (incluye anuladas)"`, `aria-describedby`
-  pointing at a visible sentence, and the equivalent data table ("Día" /
-  "Importe de ventas registradas") in the DOM behind a native `<details>`
-  ("Ver los valores por día").
+- **Chart.js 4.6.1, vendored and loaded per page.** The UMD bundle is
+  `static/vendor/chart.js/4.6.1/chart.umd.min.js` (MIT, SHA-256 recorded); no
+  CDN and no Node. The small chart-agnostic helper `static/js/charts.js`
+  (about 2 KB) is loaded **synchronously in the shell head** and defines
+  `SnacksalesCharts.load()` plus one `htmx:beforeCleanupElement` listener. It
+  is synchronous on purpose: the trend bootstrap is an inline content script
+  that runs during parsing and must find the helper already defined; a
+  deferred helper would run after it. The helper is not the chart library:
+  Chart.js is fetched only by `load()`, only when the trend bootstrap calls
+  it. The library is never declared in `base.html`; a Vendor screen contains
+  neither the chart element nor the bootstrap, so it downloads zero chart
+  bytes. After a boosted navigation the shell document and the helper persist;
+  after a full reload the head script is re-executed before any content
+  script.
+- **One instance per chart, no global chart variable.** The trend bootstrap
+  keeps its instance in its own closure and destroys any instance returned by
+  `Chart.getChart(canvas)` before creating one. On removal,
+  `htmx:beforeCleanupElement` destroys the instances bound to the canvases
+  inside the swapped target. Alpine is not the lifecycle owner: it initializes
+  swapped content but exposes no public `destroy()` hook on `x-data`. The
+  shell's existing reload on a persisted `pageshow` and on
+  `htmx:historyRestore` rebuilds the chart after Back/Forward.
+- **Data and formatting.** The payload comes from the same `TrendSection` as
+  the table: ISO day, long and short labels, integer amount, amount label
+  (`money`), integer count, count label and the Y-axis ticks. Amounts and dates
+  are formatted by the server; JavaScript never formats COP or reconstructs a
+  local day. The payload contains **no sales URL**.
+- **Interaction and exact readout.** Clicking or tapping a bar selects that day.
+  The fixed readout below the chart shows the date, the exact amount, "Ventas
+  registradas: N (incluye anuladas)" and "Ver ventas del día". On selection the
+  bootstrap copies the `href` from the matching table row into the readout, so
+  the link is generated by the Django URL system
+  (`{% url 'sales:admin_sales_list' %}` with `date_from` and `date_to` equal to
+  the day) and no path literal exists in JavaScript or in the payload. If the
+  row has no link, the readout link stays hidden.
+  Without a selection the readout invites the user to select a day. A day with
+  no Sales shows `$ 0` and `0 ventas registradas`, never a blank.
+- **Precision.** Permanent labels mark the maximum, the last and the selected
+  day, with collision priority selected > maximum > last. Below 480 px only the
+  selected label is drawn; a server-rendered summary line below the chart always
+  states the maximum and the last value with their dates. The tooltip (date,
+  amount, count) serves any other point. Hiding a label never hides the value:
+  it moves to the summary, the readout or the table.
+- **The table is independent, not a chart controller.** The equivalent data
+  table stays in the DOM behind a native `<details>` ("Ver los valores por
+  día"), with one row per day: "Día", "Importe de ventas registradas", "Ventas
+  registradas" and a "Ver ventas del día" link. Clicking a row does **not**
+  update the readout and rows have no selected state; the table is the
+  complete, keyboard-operable alternative, and each row carries its own link.
+  The canvas is `role="img"` with an accessible name and description, and is
+  not a tab stop: 31 tab stops would be worse than the table.
+- **Mobile.** Dedicated relatively-positioned container with a fixed height and
+  `maintainAspectRatio: false`; `interaction.mode: "index"` with
+  `intersect: false` selects the nearest day column, so a tap does not require
+  hitting an 11 px bar at 360 px. X labels are auto-skipped. No horizontal
+  scroll; the readout stacks below with a 44 px link target. Verified at 360,
+  390 and 412 px.
+- **No JavaScript and failures.** `<noscript>` points at the table, which keeps
+  its values and links. If the helper is missing or Chart.js fails to load, the
+  bootstrap shows the same kind of message and leaves the table usable. The
+  information never depends on the library.
 - Heading: "Importe diario de ventas registradas (incluye anuladas)" - the
-  same honesty standard as the cards (US 44).
+  same honesty standard as the cards (US 44). A visible note states that the
+  amount and the count include cancelled Sales.
 
 ### Vendor ranking (top 5)
 
@@ -280,7 +344,14 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
   once per render, so the measured **full GET ceiling is now 14** (13 + the one
   identity read) and `test_dashboard_query_budget.py` pins it. The section
   ceiling stays **8** because the company read is not a dashboard section
-  aggregation.
+  aggregation. **ADR 0020 (2026-11-18):** the trend's daily count rides the same
+  grouped statement, so the trend still costs exactly one query and both
+  ceilings are unchanged. **Historical documentation drift (2026-11-18):** the
+  historical `docs/spec-mvp.md` still records a full GET target of 13 and
+  measurements of 12/13/13. That text predates company-identity ticket 02, whose
+  single `CompanyLogo` read raised the measured and pinned ceiling to 14. The
+  operative figure is 14; the document is not rewritten, and its dated note
+  records the drift.
   `SECTION_TABLES` includes `inventory_stocklevel`, and the suite pins both
   the one-inventory-statement cost for a holder and the absence of any
   inventory statement for a viewer without `inventory.view`.
@@ -290,15 +361,19 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
 - Responsive layout with comfortable touch targets on both mobile and desktop
   (US 60); the sidebar complements this screen, it does not replace it.
 
-## Out of scope (unchanged by the extension)
+## Out of scope (as of ADR 0020)
 
-Custom date ranges, charting libraries, client-side chart JavaScript,
-WebSockets/SSE/polling, auto-refresh, a refresh button, caching of any kind,
-precomputed summaries, new endpoints, new models or migrations, and new
-catalog permissions. The dated 2026-11 inventory section adds no exception:
-one grouped counter query, no inventory top-5 and no chart. See
-`docs/spec-mvp.md` -> "Out of Scope" for the dated amendment that governs this
-boundary.
+Custom date ranges, a previous-period comparison series in the trend (the cards
+keep their existing numeric comparison), units sold, distinct
+clients attended, profit/expense/margin metrics, drill-down into products or
+clients inside the dashboard, charts for the rankings, WebSockets/SSE/polling,
+auto-refresh, a refresh button, caching of any kind, precomputed summaries, new
+endpoints, new models or migrations, and new catalog permissions. Chart.js is
+approved **only** for the daily trend; a second chart is a new decision with its
+own justification. Static compression is a separate infrastructure task and is
+not implemented by this specification; its pending deployment configuration is
+recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
+`docs/spec-mvp.md` -> "Out of Scope".
 
 ## Test seams
 
@@ -306,11 +381,19 @@ boundary.
   period fallback and codes, section presence/absence by effective permission,
   aggregations asserted not invoked when unauthorized, copy and money output,
   six module cards returning 200, deep-links and the unlinked inactive-vendor
-  row, SVG accessibility markup, `aria-current`, query budget and
-  non-growth, and the inventory section's presence/absence by `inventory.view`
-  with its counters linking to filtered Existencias.
+  row, the trend's canvas accessibility attributes, its exact vendored asset
+  path, the payload/table parity, the Django-generated day links, the no-JS
+  fallback, the absence of any chart asset on Vendor screens, `aria-current`,
+  query budget and non-growth, and the inventory section's presence/absence by
+  `inventory.view` with its counters linking to filtered Existencias.
 - **S2 - service aggregations** (`apps/reports/tests/test_dashboard_*.py`):
   exact numeric contracts without rendering - window cuts (day 31 vs a 30-day
   previous month, day 1), local-day resolution, zero/`—` semantics, ranking
-  order/ties/limit, trend buckets, and `inventory_section`'s counter scope
-  (control active, catalog-active only, uncontrolled never agotado).
+  order/ties/limit, trend buckets including the daily count and its parity with
+  the daily amount, and `inventory_section`'s counter scope (control active,
+  catalog-active only, uncontrolled never agotado).
+- **S3 - browser acceptance checklist** (manual, evidence attached to the PR):
+  hover, touch, selection, readout, day link, first/middle/last bar, 31 days at
+  360/390/412 px without horizontal scrolling, direct load, sidebar
+  navigation, period change, Back/Forward, JavaScript disabled and Chart.js
+  blocked. No Playwright or JavaScript harness is added.
