@@ -49,6 +49,11 @@ ALLOWED_COMPANY_LOGO_FORMATS: frozenset[str] = frozenset({"PNG", "JPEG", "WEBP"}
 MIN_COMPANY_LOGO_SIDE = 512
 MAX_COMPANY_LOGO_SIDE = 1024
 
+#: The smallest side the browser accepts from a raster source *before* the
+#: crop (UIX-101). It is an earlier, browser-only gate: the square the editor
+#: exports is still validated against ``MIN_COMPANY_LOGO_SIDE`` by the server.
+MIN_COMPANY_LOGO_SOURCE_SIDE = 256
+
 #: The stored resolutions (ADR 0019): master without shape, display/small with.
 MASTER_SIZE = 1024
 DISPLAY_SIZE = 512

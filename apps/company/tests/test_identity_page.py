@@ -424,11 +424,36 @@ class TestTemplateContract:
         tag = selection.group(0)
         assert 'initial-coverage="1"' in tag
         assert 'aspect-ratio="1"' in tag
+        # UIX-101: the selection stays fixed; dragging moves the image through
+        # the transparent move handle inside it, never the selection itself.
         assert "movable" not in tag
         assert "resizable" not in tag
         assert "keyboard" not in tag
         assert 'theme-color="#2563eb"' in tag
-        assert "cropper-image translatable scalable" in template
+        assert '<cropper-handle action="move" plain></cropper-handle>' in template
+        assert (
+            '<cropper-image translatable scalable initial-center-size="contain">'
+            in template
+        )
+        assert 'initial-center-size="contain"' in template
+
+    def test_when_the_pointer_drags_should_move_the_image_with_grab_cursors(
+        self, template: str
+    ) -> None:
+        assert (
+            '.company-cropper cropper-handle[action="move"] {\n'
+            "      cursor: grab;\n"
+            "    }"
+        ) in template
+        assert (
+            '.company-cropper cropper-handle[action="move"]:active {\n'
+            "      cursor: grabbing;\n"
+            "    }"
+        ) in template
+        assert "event.target.action" not in template
+        selection = re.search(r"<cropper-selection\b[^>]*>", template)
+        assert selection is not None
+        assert "movable" not in selection.group(0)
 
     def test_when_exporting_should_use_the_selection_canvas_not_the_canvas(
         self, template: str
@@ -455,14 +480,25 @@ class TestTemplateContract:
         assert "URL.revokeObjectURL" in template
         assert "input.value = ''" in template
 
-    def test_when_rendered_should_have_the_raster_quality_copy(
+    def test_when_rendered_should_have_the_early_source_validation_copy(
         self, template: str
     ) -> None:
-        assert "MIN_ALLOWED_SIDE = 128" in template
-        assert "MIN_RECOMMENDED_SIDE = 256" in template
-        assert "La imagen es demasiado pequeña" in template
-        assert "La imagen se verá borrosa al imprimir" in template
-        assert "Resolución adecuada para imprimir" in template
+        """UIX-101: the picker rejects before the cropper opens."""
+        assert "DEFAULT_MIN_SOURCE_SIDE = 256" in template
+        assert (
+            "MIN_RESOLUTION_MESSAGE = 'La imagen debe tener al menos 256 \u00d7 256 "
+            "píxeles.'"
+        ) in template
+        assert (
+            "FILE_TOO_LARGE_MESSAGE = 'El archivo supera el tamaño máximo de 5 MB.'"
+            in template
+        )
+        assert (
+            "FILE_FORMAT_MESSAGE = 'Formato no soportado. Usa PNG, JPEG, WebP o "
+            "SVG sin comprimir.'"
+        ) in template
+        assert "naturalWidth < minSourceSide" in template
+        assert "naturalHeight < minSourceSide" in template
         assert "Ajusta el encuadre cuadrado antes de guardar." in template
         assert "no verifica la resolución original" not in template
 
@@ -514,9 +550,453 @@ class TestTemplateContract:
         body = _body(response)
         assert 'accept="image/png,image/jpeg,image/webp,image/svg+xml"' in body
         assert 'data-max-bytes="5242880"' in body
-        assert "Formatos permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." in body
+        assert 'data-min-side="256"' in body
+        assert (
+            "Formatos permitidos: PNG, JPEG, WebP o SVG "
+            "(mín. 256 \u00d7 256 px, máx. 5 MB)." in body
+        )
         assert "Un SVG se revisa y se convierte a PNG en el navegador" not in body
         assert "el servidor solo recibe el PNG recortado" not in body
+
+
+class TestEarlyFileValidation:
+    """UIX-101: format, weight and resolution are rejected before the cropper."""
+
+    def test_when_rendered_should_expose_the_inline_file_error_region(self) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        match = re.search(
+            r'<p\b[^>]*\bid="company-logo-file-error"[^>]*>', body, re.DOTALL
+        )
+        assert match is not None
+        tag = match.group(0)
+        assert 'role="alert"' in tag
+        assert "hidden" in tag
+        assert "text-red-600" in tag
+
+    def test_when_choosing_a_file_should_validate_format_weight_then_source(
+        self, template: str
+    ) -> None:
+        start = template.index("function handleFileChange()")
+        end = template.index("function exportAndSubmit()")
+        handler = template[start:end]
+
+        assert handler.index("isSvgzFile(file)") < handler.index(
+            "file.size > maxFileBytes"
+        )
+        assert handler.index("file.size > maxFileBytes") < handler.index(
+            "handleRasterFile(file)"
+        )
+        assert "rejectFile(FILE_FORMAT_MESSAGE)" in handler
+        assert "rejectFile(FILE_TOO_LARGE_MESSAGE)" in handler
+
+    def test_when_a_svgz_is_chosen_should_reject_it_before_parsing(
+        self, template: str
+    ) -> None:
+        assert "function isSvgzFile(file)" in template
+        assert "/\\.svgz$/i.test(file.name || '')" in template
+        assert "svg\\+xml-compressed" in template
+        assert (
+            "if (isSvgzFile(file)) {\n            rejectFile(FILE_FORMAT_MESSAGE);"
+        ) in template
+        assert (
+            "Formato no soportado. Usa PNG, JPEG, WebP o SVG sin comprimir." in template
+        )
+
+    def test_when_a_raster_is_too_small_should_not_open_the_cropper(
+        self, template: str
+    ) -> None:
+        start = template.index("function handleRasterFile(file)")
+        end = template.index("function rejectFile(message)")
+        handler = template[start:end]
+
+        assert "probe.naturalWidth < minSourceSide" in handler
+        assert "probe.naturalHeight < minSourceSide" in handler
+        assert handler.index("rejectFile(MIN_RESOLUTION_MESSAGE)") < handler.index(
+            "initCropper();"
+        )
+        assert (
+            "MIN_RESOLUTION_MESSAGE = 'La imagen debe tener al menos 256 \u00d7 256 "
+            "píxeles.'"
+        ) in template
+
+    def test_when_a_file_is_rejected_should_reset_the_input_and_show_the_error(
+        self, template: str
+    ) -> None:
+        start = template.index("function rejectFile(message)")
+        end = template.index("function handleFileChange()")
+        reject = template[start:end]
+
+        assert "resetEditor();" in reject
+        assert "showFileError(message);" in reject
+        assert "input.classList.remove('border-gray-300', 'bg-white');" in template
+        assert "'border-red-500'," in template
+        assert "'bg-red-50/30'," in template
+        assert "'ring-red-500'" in template
+        assert "input.setAttribute('aria-invalid', 'true');" in template
+
+    def test_when_the_picker_is_clicked_again_should_clear_the_rejection(
+        self, template: str
+    ) -> None:
+        """UIX-102: a new pick starts from a clean field state."""
+        assert "input.addEventListener('click', clearFileError);" in template
+        assert "input.classList.add('border-gray-300', 'bg-white');" in template
+
+    def test_when_an_svg_fails_should_use_the_same_inline_file_slot(
+        self, template: str
+    ) -> None:
+        """UIX-102: SVG errors stop using the quality box below the editor."""
+        start = template.index("function handleSvgFile(file)")
+        end = template.index("function handleRasterFile(file)")
+        handler = template[start:end]
+
+        assert "rejectFile(result.error);" in handler
+        assert "rejectFile(SVG_RASTER_ERROR_MESSAGE);" in handler
+        assert "setQuality('error', result.error);" not in template
+        assert "setQuality('error', SVG_RASTER_ERROR_MESSAGE);" not in template
+        assert "showFileError(message);" in template
+
+    def test_when_a_file_is_rejected_should_hide_the_previous_preview(
+        self, template: str
+    ) -> None:
+        start = template.index("function restorePreviews()")
+        end = template.index("function setPreviewSource(url)")
+        restore = template[start:end]
+
+        assert "image.removeAttribute('src');" in restore
+        assert "image.classList.add('hidden');" in restore
+        assert (
+            "fallback.classList.toggle('hidden', Boolean(currentMasterUrl));" in restore
+        )
+
+    def test_when_a_stored_logo_is_reset_should_return_to_the_empty_rest_state(
+        self, template: str
+    ) -> None:
+        """UIX-103: reset never reopens the saved master in the cropper."""
+        start = template.index("function resetEditor()")
+        end = template.index("function resetToInitialState()")
+        reset = template[start:end]
+
+        assert "restoreMasterSource();" in reset
+        assert "editor.classList.add('hidden');" in reset
+        assert "empty.classList.remove('hidden');" in reset
+        assert "controls.classList.add('hidden');" in reset
+        assert "initCropper();" not in reset
+        assert "restorePreviews();" in template
+
+
+class TestLivePreviewsAndShape:
+    """UIX-101: the crop and the shape drive the previews in near real time."""
+
+    def test_when_the_page_renders_should_share_the_shape_classes(self) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert 'id="company-logo-shape-classes"' in body
+        assert '"square": "rounded-none"' in body
+        assert '"rounded": "rounded-[22%]"' in body
+        assert '"circle": "rounded-full"' in body
+
+    def test_when_the_selection_changes_should_apply_the_shape_mask(
+        self, template: str
+    ) -> None:
+        assert "function applyShapeToSelection()" in template
+        assert "selection.classList.remove(name);" in template
+        assert "selection.classList.add(name);" in template
+        assert "shapeClasses[currentShape()]" in template
+        assert "applyShapeToSelection();" in template
+
+    def test_when_the_shape_changes_should_reapply_the_mask_live(
+        self, template: str
+    ) -> None:
+        start = template.index("form.querySelectorAll('input[name=\"shape\"]')")
+        end = template.index("document.querySelectorAll('[data-cropper-action]')")
+        listeners = template[start:end]
+
+        assert "applyShapeToSelection();" in listeners
+        assert "syncShapeOptions();" in listeners
+        assert "updateSubmitState();" in listeners
+
+    def test_when_the_crop_moves_should_debounce_a_light_preview(
+        self, template: str
+    ) -> None:
+        assert "PREVIEW_DEBOUNCE_MS = 150" in template
+        assert "PREVIEW_SIZE = 128" in template
+        assert "window.setTimeout(updatePreviews, PREVIEW_DEBOUNCE_MS);" in template
+        assert (
+            "selection.$toCanvas({ width: PREVIEW_SIZE, height: PREVIEW_SIZE })"
+            in template
+        )
+        assert "setPreviewSource(canvas.toDataURL('image/png'));" in template
+        assert "editor.addEventListener('transform', schedulePreview);" in template
+        assert "editor.addEventListener('change', schedulePreview);" in template
+
+    def test_when_saving_should_still_export_the_final_1024_square(
+        self, template: str
+    ) -> None:
+        assert "selection.$toCanvas({ width: 1024, height: 1024 })" in template
+
+    def test_when_the_page_has_no_logo_should_keep_a_hidden_preview_image(
+        self,
+    ) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert len(re.findall(r"\bdata-logo-preview(?=[\s>])", body)) == 3
+        assert len(re.findall(r"\bdata-logo-preview-fallback(?=[\s>])", body)) == 3
+        assert "/empresa/logo/maestro/" not in body
+
+    def test_when_a_logo_exists_should_preview_the_stored_master(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+        body = _body(signed_in_as(admin).get(_url()))
+
+        assert len(re.findall(r"\bdata-logo-preview(?=[\s>])", body)) == 3
+        assert not re.findall(r"\bdata-logo-preview-fallback(?=[\s>])", body)
+        assert body.count(reverse("company:logo_master")) >= 3
+
+    def test_when_a_preview_receives_a_thumbnail_should_show_the_fallback_away(
+        self, template: str
+    ) -> None:
+        start = template.index("function setPreviewSource(url)")
+        end = template.index("function cancelScheduledPreview()")
+        setter = template[start:end]
+
+        assert "image.setAttribute('src', url);" in setter
+        assert "image.classList.remove('hidden');" in setter
+        assert "fallback.classList.add('hidden');" in setter
+
+
+class TestUix102Polish:
+    """UIX-102: one file-error slot, no load flash and a standard success banner."""
+
+    def test_when_a_new_file_is_validated_should_keep_the_current_state_visible(
+        self, template: str
+    ) -> None:
+        """The old cropper or placeholder survives the validation probe."""
+        start = template.index("function handleRasterFile(file)")
+        end = template.index("function rejectFile(message)")
+        handler = template[start:end]
+
+        assert "pendingObjectURL = window.URL.createObjectURL(file);" in handler
+        assert handler.index(
+            "pendingObjectURL = window.URL.createObjectURL(file);"
+        ) < handler.index("teardownCropper();")
+        assert handler.index("probe.naturalWidth < minSourceSide") < handler.index(
+            "teardownCropper();"
+        )
+        assert "function handleSvgFile(file)" in template
+        svg_start = template.index("function handleSvgFile(file)")
+        svg_end = template.index("function handleRasterFile(file)")
+        svg_handler = template[svg_start:svg_end]
+        assert "teardownCropper();" not in svg_handler
+        assert "releaseObjectURL();" not in svg_handler
+        assert "showRasterFile(" in svg_handler
+
+    def test_when_the_svg_raster_is_ready_should_install_it_after_decoding(
+        self, template: str
+    ) -> None:
+        start = template.index("function showRasterFile(")
+        end = template.index("function handleSvgFile(file)")
+        handler = template[start:end]
+
+        assert "pendingObjectURL = window.URL.createObjectURL(raster);" in handler
+        assert handler.index("ready.onload = function ()") < handler.index(
+            "teardownCropper();"
+        )
+        assert "processingSvg = false;" in handler
+        assert "initCropper();" in handler
+
+    def test_when_the_cropper_is_created_should_reveal_after_the_image_is_ready(
+        self, template: str
+    ) -> None:
+        start = template.index("function createCropper()")
+        end = template.index("function initCropper()")
+        create = template[start:end]
+
+        assert "editor.classList.remove('hidden');" in create
+        assert "empty.classList.add('hidden');" in create
+        assert "canvas.classList.add('invisible');" in create
+        assert "cropperImage.$ready()" in create
+        assert "currentCanvas.classList.remove('invisible');" in create
+        assert "source.decode()" in template
+        assert "source.complete && source.naturalWidth > 0" in template
+
+    def test_when_saving_should_clear_the_unload_guard_before_sending(
+        self, template: str
+    ) -> None:
+        start = template.index("form.addEventListener('submit'")
+        end = template.index("form.addEventListener('htmx:beforeRequest'")
+        handler = template[start:end]
+
+        assert handler.index("setDirty(false);") < handler.index(
+            "if (pendingSubmit || !selectedFile)"
+        )
+        assert "refreshDirty();" in handler
+        dispose_start = template.index("function dispose()")
+        dispose_end = template.index("function resetEditor()")
+        assert "setDirty(false);" in template[dispose_start:dispose_end]
+        reset_start = template.index("function resetEditor()")
+        reset_end = template.index("function resetToInitialState()")
+        assert "refreshDirty();" in template[reset_start:reset_end]
+        after_start = template.index("form.addEventListener('htmx:afterRequest'")
+        after_end = template.index("input.addEventListener('change'")
+        assert "refreshDirty();" in template[after_start:after_end]
+
+    def test_when_the_identity_is_saved_should_use_the_standard_banner(self) -> None:
+        admin = administrator()
+        http = signed_in_as(admin)
+
+        response = http.post(
+            _url(), {"image": logo_upload(size=1024)}, HTTP_HX_REQUEST="true"
+        )
+        page = http.get(response["HX-Redirect"])
+        html = _html(page)
+
+        assert page.status_code == 200
+        assert "Logo actualizado." in html
+        assert "data-messages" in html
+        assert 'data-auto-dismiss="4000"' in html
+        assert "data-message" in html
+        assert 'aria-label="Cerrar aviso"' in html
+        assert 'x-init="start()"' in html
+
+
+class TestUix103RestState:
+    """UIX-103: clean rest state, spacing and removal beside the summary."""
+
+    def test_when_logo_exists_should_start_with_the_editor_in_rest_state(
+        self, template: str
+    ) -> None:
+        stored_logo()
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        empty = re.search(r'<p\b[^>]*\bid="company-logo-empty"[^>]*>', body, re.DOTALL)
+        editor = re.search(
+            r'<div\b[^>]*\bid="company-logo-editor"[^>]*>', body, re.DOTALL
+        )
+        controls = re.search(
+            r'<div\b[^>]*\bid="company-logo-controls"[^>]*>', body, re.DOTALL
+        )
+        assert empty is not None
+        assert editor is not None
+        assert controls is not None
+        assert "hidden" not in empty.group(0)
+        assert "hidden" in editor.group(0)
+        assert "hidden" in controls.group(0)
+        assert "Logo actual" in body
+        assert "Versión 1" in body
+        assert "Selecciona una imagen para comenzar el recorte." in body
+        assert "if (currentMasterUrl) {\n          initCropper();" not in template
+
+    def test_when_file_feedback_renders_should_use_clean_vertical_spacing(
+        self,
+    ) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        error = re.search(
+            r'<p\b[^>]*\bid="company-logo-file-error"[^>]*>', body, re.DOTALL
+        )
+        help_text = re.search(
+            r'<p\b[^>]*\bid="company-logo-image-help"[^>]*>', body, re.DOTALL
+        )
+        assert error is not None
+        assert help_text is not None
+        assert "mt-1.5" in error.group(0)
+        assert "mt-2" not in error.group(0)
+        assert "mt-1" in help_text.group(0)
+
+    def test_when_logo_exists_should_place_removal_beside_the_summary(self) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024), shape="circle")
+        html = _html(signed_in_as(admin).get(_url()))
+        body = page_body(html)
+
+        summary = body[: body.index('id="company-logo-form"')]
+        trigger = control_opening_tag(body, "Quitar logo")
+        assert "Logo actual" in summary
+        assert "Quitar logo" in summary
+        assert "data-confirm-open" in trigger
+        assert body.index(trigger) < body.index('id="company-logo-form"')
+
+    def test_when_saved_should_return_to_the_empty_rest_state(self) -> None:
+        admin = administrator()
+        http = signed_in_as(admin)
+
+        response = http.post(
+            _url(), {"image": logo_upload(size=1024)}, HTTP_HX_REQUEST="true"
+        )
+        page = http.get(response["HX-Redirect"])
+        body = _body(page)
+
+        empty = re.search(r'<p\b[^>]*\bid="company-logo-empty"[^>]*>', body, re.DOTALL)
+        editor = re.search(
+            r'<div\b[^>]*\bid="company-logo-editor"[^>]*>', body, re.DOTALL
+        )
+        controls = re.search(
+            r'<div\b[^>]*\bid="company-logo-controls"[^>]*>', body, re.DOTALL
+        )
+        assert empty is not None
+        assert editor is not None
+        assert controls is not None
+        assert "hidden" not in empty.group(0)
+        assert "hidden" in editor.group(0)
+        assert "hidden" in controls.group(0)
+        assert "Logo actual" in body
+        assert "Versión 1" in body
+        assert "Selecciona una imagen para comenzar el recorte." in body
+
+
+class TestUix104ShapeThumbnails:
+    """UIX-104: the shape cards follow the live crop and restore on reset."""
+
+    def test_when_logo_exists_should_render_the_master_in_each_shape_card(
+        self,
+    ) -> None:
+        admin = administrator()
+        set_company_logo(actor=admin, image=logo_upload(size=1024))
+        body = _body(signed_in_as(admin).get(_url()))
+
+        assert len(re.findall(r"\bdata-shape-preview-img(?=[\s>])", body)) == 3
+        assert not re.findall(r"\bdata-shape-preview-placeholder(?=[\s>])", body)
+        assert body.count(reverse("company:logo_master")) >= 6
+
+    def test_when_no_logo_should_keep_hidden_images_and_gray_placeholders(
+        self,
+    ) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+
+        assert len(re.findall(r"\bdata-shape-preview-img(?=[\s>])", body)) == 3
+        assert len(re.findall(r"\bdata-shape-preview-placeholder(?=[\s>])", body)) == 3
+        shape_images = re.findall(
+            r"<img\b[^>]*\bdata-shape-preview-img\b[^>]*>", body, re.DOTALL
+        )
+        assert len(shape_images) == 3
+        assert all("hidden" in image for image in shape_images)
+        assert "/empresa/logo/maestro/" not in body
+
+    def test_when_the_crop_preview_arrives_should_update_the_shape_cards(
+        self, template: str
+    ) -> None:
+        start = template.index("function setPreviewSource(url)")
+        end = template.index("function cancelScheduledPreview()")
+        setter = template[start:end]
+
+        assert "shapePreviewImages().forEach" in setter
+        assert "image.setAttribute('src', url);" in setter
+        assert "shapePreviewPlaceholders().forEach" in setter
+        assert "placeholder.classList.add('hidden');" in setter
+
+    def test_when_canceling_should_restore_the_shape_cards(self, template: str) -> None:
+        start = template.index("function restorePreviews()")
+        end = template.index("function setPreviewSource(url)")
+        restore = template[start:end]
+
+        assert "shapePreviewImages().forEach" in restore
+        assert "image.setAttribute('src', currentMasterUrl);" in restore
+        assert "shapePreviewPlaceholders().forEach" in restore
+        assert (
+            "placeholder.classList.toggle('hidden', Boolean(currentMasterUrl));"
+            in restore
+        )
 
 
 class TestSvgInput:
@@ -525,8 +1005,9 @@ class TestSvgInput:
     There is no JavaScript test harness in this project (spec section 12), so
     the executable contract is pinned as script markup: the parser and its
     structural checks, the serialization that is rasterized instead of the
-    original bytes, the 1024 square canvas, the honest quality copy and the
-    Spanish error path. The interaction itself remains a manual browser seam.
+    original bytes, the proportional 1024 px raster, the honest quality copy
+    and the Spanish error path. The interaction itself remains a manual browser
+    seam.
     """
 
     def test_when_the_file_is_svg_should_parse_it_as_an_xml_image(
@@ -614,15 +1095,35 @@ class TestSvgInput:
         # The final submission replaces the chosen file with a PNG crop.
         assert "new File([blob], 'logo.png', { type: 'image/png' })" in template
 
-    def test_when_rasterizing_should_produce_a_1024_square_png(
+    def test_when_rasterizing_should_keep_the_svg_aspect_ratio(
         self, template: str
     ) -> None:
+        """UIX-101: a 4:3 SVG becomes 1365 x 1024, never a stretched square."""
         assert "SVG_RASTER_SIZE = 1024" in template
-        assert "canvas.width = SVG_RASTER_SIZE" in template
-        assert "canvas.height = SVG_RASTER_SIZE" in template
-        assert "context.drawImage" in template
+        assert "SVG_RASTER_MAX_SIDE = 8192" in template
+        assert (
+            "var scale = SVG_RASTER_SIZE / Math.min(sourceWidth, sourceHeight);"
+            in template
+        )
+        assert "targetWidth = Math.max(1, Math.round(sourceWidth * scale));" in template
+        assert (
+            "targetHeight = Math.max(1, Math.round(sourceHeight * scale));" in template
+        )
+        assert "canvas.width = targetWidth" in template
+        assert "canvas.height = targetHeight" in template
+        assert "context.drawImage(image, 0, 0, targetWidth, targetHeight)" in template
         assert "canvas.toBlob" in template
         assert "'image/png'" in template
+        assert "svgIntrinsicSize(svgDocument)" in template
+
+    def test_when_the_svg_is_an_embedded_or_square_source_should_not_stretch_it(
+        self, template: str
+    ) -> None:
+        assert "root.getAttribute('viewBox')" in template
+        assert "parts[2]" in template
+        assert "parts[3]" in template
+        assert "text.charAt(text.length - 1) === '%'" in template
+        assert "(SVG_RASTER_SIZE - drawWidth) / 2" not in template
 
     def test_when_svg_is_rasterized_should_show_the_honest_quality_copy(
         self, template: str
@@ -652,7 +1153,12 @@ class TestSvgInput:
             "Este navegador no puede revisar el SVG. Prueba con otro navegador "
             "o sube un PNG." in template
         )
-        assert "El logo no puede superar los 5 MB." in template
+        assert "El archivo supera el tamaño máximo de 5 MB." in template
+        assert (
+            "Formato no soportado. Usa PNG, JPEG, WebP o SVG sin comprimir." in template
+        )
+        assert "isSvgzFile" in template
+        assert "/\\.svgz$/i.test(file.name || '')" in template
 
     def test_when_the_page_renders_should_keep_the_help_free_of_server_internals(
         self,
@@ -660,7 +1166,10 @@ class TestSvgInput:
         """UIX-095: the screen teaches the task, not the validation pipeline."""
         body = _body(signed_in_as(administrator()).get(_url()))
 
-        assert "Formatos permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." in body
+        assert (
+            "Formatos permitidos: PNG, JPEG, WebP o SVG "
+            "(mín. 256 \u00d7 256 px, máx. 5 MB)." in body
+        )
         assert "Ajusta el encuadre cuadrado antes de guardar." in body
         assert "no verifica la resolución original ni la inspección del SVG" not in body
         assert "la inspección del SVG ocurre en el navegador" not in body

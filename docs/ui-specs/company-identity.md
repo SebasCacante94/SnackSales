@@ -5,7 +5,13 @@ visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
 maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
 04 (forma, conflicto de versión y eliminación), 05 (encabezado de identidad
 del comprobante), 06 (retención, poda y limpieza de huérfanos), 07 (inspección
-estructural de SVG y calidad honesta) y 08 (módulo «Empresa» en Auditoría)
+estructural de SVG y calidad honesta), 08 (módulo «Empresa» en Auditoría) y las
+correcciones BUG-101 / UIX-101 (arrastre en el recortador, validación temprana de
+5 MB / 256 × 256 px / `.svgz`, SVG rasterizado sin deformación y vistas
+previas en vivo) y UIX-102 (slot único de errores de archivo, transición sin
+parpadeo, guard de cambios y banner estándar de éxito) y UIX-103 (reposo limpio
+tras guardar, espaciado del error y eliminación junto al resumen) y UIX-104
+(miniaturas de Forma del logo sincronizadas con el recorte en vivo)
 implementados.
 **Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
 permanece congelado y no es la fuente de implementación.
@@ -388,10 +394,35 @@ no.
 
 ### 7.1 Navegador
 
-- Formatos seleccionables: PNG, JPEG, WebP y SVG.
-- Límite: 5 MB, el mismo contrato de la foto de Producto.
-- El archivo se selecciona con clic; no hay arrastrar y soltar en la v1.
+- Formatos seleccionables: PNG, JPEG, WebP y SVG. `.svgz` y cualquier otro
+  formato se rechazan de inmediato con un mensaje que pide SVG sin comprimir.
+- Orden de validación en `change`, antes de abrir el recortador o leer el
+  archivo: formato/MIME, peso y resolución de la fuente.
+- Límite: 5 MB, el mismo contrato de la foto de Producto. Un archivo mayor se
+  rechaza sin leerlo.
+- Resolución mínima de una fuente raster: 256 × 256 px. Una imagen menor no
+  abre el recortador ni muestra vista previa; se describe como una fuente
+  inválida, no como un recorte pobre. El SVG es vectorial y no pasa por esta
+  comprobación.
+- Un archivo rechazado deja el `<input type="file">` vacío, pinta su borde de
+  rojo y muestra el motivo inline bajo el selector (`role="alert"`). Sin logo,
+  el editor vuelve al estado vacío y Forma del logo, Guardar cambios y Cancelar
+  quedan deshabilitados; con un logo almacenado, el editor vuelve al maestro
+  vigente y el selector de forma sigue disponible para un guardado de solo
+  forma.
+- El archivo se selecciona con clic; no hay arrastrar y soltar para elegir el
+  archivo en la v1. Arrastrar dentro del recortador sí está soportado (§8.3).
 - Se muestra una vista previa y los errores de validación en español.
+
+**Implementado en la corrección BUG-101 / UIX-101 (2026-11-17):** el
+formulario recibe `data-max-bytes` y `data-min-side` del servidor, de modo que
+el límite de 5 MB y el mínimo de 256 px no pueden divergir de su contrato. El
+`change` comprueba primero `.svgz`/formato, después el peso y solo entonces
+decodifica la fuente raster para medir `naturalWidth`/`naturalHeight`. Un
+rechazo limpia el input, mantiene el editor en el maestro vigente o vacío,
+deshabilita Guardar/Cancelar, pinta el borde del selector y publica el mensaje
+en `#company-logo-file-error` (`role="alert"`). La ayuda visible pasó a
+«Formatos permitidos: PNG, JPEG, WebP o SVG (mín. 256 × 256 px, máx. 5 MB).».
 
 ### 7.2 SVG: inspección estructural
 
@@ -418,8 +449,11 @@ de rasterizar:
      `mask`, `marker-*` y `cursor`.
 6. Serializar el DOM validado con `XMLSerializer` y cargar **ese** blob como
    `<img>`. Nunca se inserta SVG inline ni se usan los bytes originales.
-7. Rasterizar a 1024. Si el canvas queda contaminado o la imagen no carga,
-   mostrar error y no enviar nada.
+7. Rasterizar conservando la relación de aspecto: el lado menor llega a 1024
+   px y el otro crece proporcionalmente (un SVG 400 × 300 produce 1365 × 1024);
+   no se estira a un cuadrado. Un tope de 8192 px en el lado mayor protege al
+   canvas de `viewBox` extremos. Si el canvas queda contaminado o la imagen no
+   carga, mostrar error y no enviar nada.
 8. El servidor recibe exclusivamente el PNG y lo valida con Pillow.
 
 La inspección del navegador es una defensa del navegador; **no se presenta como
@@ -449,12 +483,21 @@ con un mensaje propio en lugar de acusar una estructura no permitida. El
 documento validado se serializa con `XMLSerializer` y **ese** resultado se
 carga como `<img>` desde un blob URL, nunca los bytes originales y nunca
 insertado inline; el SVG resultante solo se carga en modo imagen estático, que
-no ejecuta scripts. La imagen se dibuja en un canvas transparente de
-1024 × 1024 con ajuste `contain` (sin deformar), se exporta a PNG y solo ese
-PNG entra al editor y al formulario. Un canvas contaminado, una imagen que no
-carga o una exportación vacía muestran un error en español y no envían nada.
+no ejecuta scripts. La imagen se dibuja en un canvas transparente cuyo lado menor
+mide 1024 px y cuyo lado mayor crece proporcionalmente (con tope de 8192 px),
+se exporta a PNG y solo ese PNG entra al editor y al formulario. Un canvas
+contaminado, una imagen que no carga o una exportación vacía muestran un error
+en español y no envían nada.
 El servidor sigue recibiendo solo el PNG y conserva la validación Pillow; no
 verifica la resolución original ni la inspección del SVG.
+
+**Actualizado en la corrección BUG-101 / UIX-101 (2026-11-17):** el canvas
+dejó de ser un cuadrado de 1024 × 1024 con `contain`. La rasterización calcula
+la escala desde el lado menor (`SVG_RASTER_SIZE / Math.min(sourceWidth,
+sourceHeight)`), usa las dimensiones del `width`/`height` o del `viewBox` del
+SVG cuando el `<img>` no las reporta y dibuja a `targetWidth` × `targetHeight`,
+de modo que un SVG 400 × 300 llega al recortador como 1365 × 1024 y nunca se
+deforma.
 
 ### 7.3 Servidor
 
@@ -479,6 +522,8 @@ verifica la resolución original ni la inspección del SVG.
 - La misma constante alimenta el CSS de la vista previa y la máscara del
   servidor.
 - La forma se aplica en el servidor; el cliente no exporta con `borderRadius`.
+  La máscara redondeada del recortador es solo visual y el PNG exportado sigue
+  siendo cuadrado.
 
 **Implementado en el ticket 04 (2026-11-16):** `change_company_logo_shape`
 regenera display y small desde el maestro almacenado y vuelve a escribir el
@@ -491,13 +536,15 @@ forma y CSS. La forma servida sigue aplicándose en el servidor.
 ### 7.5 Calidad
 
 - Solo en el cliente.
-- PNG/JPEG/WebP: se calcula el tamaño en píxeles de la región de origen.
+- PNG/JPEG/WebP: se leen las dimensiones naturales antes de abrir el editor.
+- Umbral raster: `naturalWidth < 256` o `naturalHeight < 256` bloquea la
+  fuente con «La imagen debe tener al menos 256 × 256 píxeles.». No hay banda
+  de advertencia: una imagen de 256 px o más se considera apta para el recorte
+  y para la exportación final.
 - SVG: se muestra «SVG rasterizado a 1024 px». No se compara su dimensión
   intrínseca con una fotografía rasterizada.
 - Si el SVG contiene `<image>` con mapas de bits embebidos, se añade: «Contiene
   imágenes rasterizadas; su nitidez depende de esos recursos».
-- Umbrales raster: `<128` bloquea; `128–255` advierte «Se verá borroso al
-  imprimir»; `≥256` bueno.
 - El servidor solo valida el PNG recibido y no afirma haber verificado la
   resolución original.
 
@@ -545,26 +592,31 @@ un lápiz.
   deshabilitadas hasta elegir un archivo; al elegir un archivo se habilitan y
   el `circle` oculto deja de enviarse; sin «Quitar logo»; «Guardar cambios»
   deshabilitado hasta que exista un archivo válido.
-- **Con logo**: editor con el maestro actual; forma actual; opciones de forma a
-  plena opacidad; «Guardar cambios» deshabilitado hasta cambiar la forma o
-  elegir un archivo; «Cambiar imagen»; «Quitar logo».
+- **Con logo**: resumen con el logo actual y la acción «Quitar logo»; editor
+  en reposo vacío («Selecciona una imagen para comenzar el recorte.»); forma
+  actual; opciones de forma a plena opacidad; «Guardar cambios» deshabilitado
+  hasta cambiar la forma o elegir un archivo; «Cambiar imagen».
 - **Con archivo nuevo**: cropper cuadrado; zoom; paneo; restablecer; calidad;
   formas; vista previa de sidebar desplegada, sidebar contraída y comprobante.
 - **Guardando**: botón deshabilitado, texto «Guardando…», sin navegación.
-- **Error de validación o almacenamiento**: región de feedback; el cropper y el
-  archivo permanecen.
+- **Error de validación de archivo (cliente)**: siempre en el mismo slot inline
+  bajo el selector, con el borde y el fondo rojos del campo; el mensaje de
+  calidad y el recortador vigente no se mezclan con él.
+- **Error de validación o almacenamiento (servidor)**: región de feedback; el
+  cropper y el archivo permanecen.
 - **Conflicto de versión**: mensaje «El logo cambió en otra sesión»; acción para
   recargar la identidad vigente; sin sobrescribir.
 - **Permiso revocado**: 403; sin escritura.
-- **Éxito**: `HX-Redirect` a la página; mensaje «Logo actualizado.»; sidebar
-  reconstruida.
-- **Quitar logo**: diálogo compartido; confirmación; PRG; mensaje «Logo
-  eliminado. Se muestra la inicial de la empresa.»
+- **Éxito**: `HX-Redirect` a la página; banner estándar descartable con
+  autocierre y mensaje «Logo actualizado.»; sidebar reconstruida.
+- **Quitar logo**: diálogo compartido; confirmación; PRG; el mismo banner
+  estándar con «Logo eliminado. Se muestra la inicial de la empresa.»
 - **Sin cambios**: sin versión, sin auditoría.
 - **Cancelar**: deshabilitado sin cambios; al pulsarlo descarta el archivo,
   restaura la forma y el editor y limpia el feedback; sin JavaScript navega a
   `back_url`.
-- **Cambios sin guardar**: `beforeunload`.
+- **Cambios sin guardar**: `beforeunload`, desarmado antes de un envío real y
+  restaurado si el servidor rechaza la operación.
 
 **Implementado en el ticket 03 (2026-11-16), sin selector de forma:** la página
 muestra el nombre como dato de solo lectura (UIX-095 sustituyó el campo por un
@@ -615,9 +667,57 @@ un SVG, el editor lo inspecciona, lo rasteriza a 1024 × 1024 y usa ese PNG como
 origen del recorte; el archivo original nunca se envía. Mientras la
 inspección o la conversión están en curso el botón de guardar permanece
 deshabilitado, y un fallo limpia el archivo rechazado, restaura el editor del
-logo vigente si existe y muestra el mensaje en español en la región de calidad.
+logo vigente si existe y muestra el mensaje en español en el slot inline bajo
+el selector (UIX-102; antes vivía en la región de calidad).
 El bloque `<noscript>` advierte que los SVG necesitan JavaScript para
 convertirse a PNG.
+
+**Implementado en la corrección UIX-102 (2026-11-17):** todos los rechazos de
+archivo del cliente, incluido el SVG estructural/parseo/rasterización, usan un
+único slot `#company-logo-file-error` inmediatamente bajo el selector, antes de
+la ayuda. El campo recibe `border-red-500` y `bg-red-50/30` (la píldora
+`file:` conserva su azul suave) y muestra el texto `text-sm text-red-600` con
+`role="alert"`; el slot de calidad deja de recibir los errores de archivo y
+conserva solo el progreso, el éxito y el fallo de preparación del recorte. Un
+clic en el selector limpia el estado
+rojo antes de que llegue el nuevo archivo. La carga deja de destruir el recorte
+vigente antes de validar: el objeto URL nuevo se mantiene en
+`pendingObjectURL`, la imagen se decodifica y solo entonces se sustituye el
+cropper; el canvas generado nace `invisible` y se muestra tras
+`cropper-image.$ready()`, con el placeholder cambiado en el mismo ciclo. Antes
+de enviar, `setDirty(false)` desarma `beforeunload`; un rechazo posterior o un
+fallo de exportación lo restauran con `refreshDirty()`. El éxito usa el
+componente global de mensajes con `messages_auto_dismiss_ms=4000`: icono de
+cierre, autocierre del éxito y errores/advertencias que permanecen.
+
+**Implementado en la corrección UIX-103 (2026-11-17):** la página arranca
+siempre con el recortador en reposo, incluso con un logo guardado: el
+placeholder «Selecciona una imagen para comenzar el recorte.» está visible, el
+editor y sus controles están ocultos y no se crea ningún Cropper al cargar. El
+logo actual se ve en el resumen y en las vistas previas, las opciones de forma
+siguen habilitadas con la forma guardada y Guardar/Cancelar esperan una nueva
+modificación. Tras un guardado exitoso (o un Cancelar/rechazo) el mismo estado
+se reconstruye, sin recargar el maestro en el recortador; el input queda vacío.
+«Quitar logo» se movió junto al resumen del logo actual, como acción secundaria
+discreta con el diálogo compartido, y dejó de repetirse al final de la tarjeta.
+El error de archivo usa `mt-1.5` y la ayuda de formatos mantiene `mt-1`, en el
+orden caja → error → ayuda. Cubierto en
+`apps/company/tests/test_identity_page.py`: el estado de reposo con logo, la
+ausencia de `initCropper` al arrancar y en `resetEditor`, el espaciado y la
+posición del disparador de eliminación junto al resumen.
+
+**Implementado en la corrección UIX-104 (2026-11-17):** las tres miniaturas de
+las tarjetas «Forma del logo» (`data-shape-preview-img`) reutilizan el mismo
+dataURL de 128 px que actualiza las Vistas previas con el debounce existente de
+150 ms, conservando la clase de redondeo de cada opción. El resumen superior
+«Logo actual» no cambia: sigue mostrando la identidad persistida. Al cancelar,
+un rechazo o un reset, `restorePreviews()` devuelve las tarjetas al maestro
+guardado; sin logo previo vuelve a mostrar los marcadores grises
+(`data-shape-preview-placeholder`) y oculta las imágenes. El marcado de la
+tarjeta sin logo mantiene una imagen oculta lista para el primer recorte.
+Cubierto en `apps/company/tests/test_identity_page.py`: las tres imágenes y
+marcadores, la actualización desde `setPreviewSource` y la restauración desde
+`restorePreviews`.
 
 **Actualizado el 2026-11-16 (UIX-095):** el nombre comercial se presenta como
 dato estático de solo lectura, con la etiqueta «Nombre» y el valor en texto
@@ -698,17 +798,38 @@ la versión 2.3.1:
 - La selección es cuadrada, fija y cubre el marco completo:
   - `initial-coverage="1"`
   - `aspect-ratio="1"`
-  - sin `movable`, sin `resizable`, sin handles.
+  - sin `movable`, sin `resizable`, sin handles de redimensión.
+  - contiene un único `<cropper-handle action="move" plain>` transparente que
+    ocupa toda la selección. Es el asa que permite arrastrar la imagen.
+- La imagen se declara con `translatable scalable` e
+  `initial-center-size="contain"`.
+- **No se declara `movable` en la selección.** Con una selección fija que cubre
+  todo el marco, `movable` movería la selección (y el clamp la dejaría quieta) y,
+  peor aún, `cropper-image` dejaría de mover la imagen cuando el puntero empieza
+  dentro de la selección. El arrastre se resuelve con el asa `action="move"`
+  sobre una selección no movable: el `actionstart` apunta al asa y Cropper mueve
+  la imagen. El cursor del asa es `grab` / `grabbing`.
 - El movimiento y el zoom se aplican a **`cropper-image`**:
   - `image.$move(...)`
   - `image.$zoom(...)`
   - `image.$resetTransform()`
   - `image.$center("contain")`
   - `image.$ready()` antes de exportar.
-- La exportación se hace con:
+- La exportación final se hace con:
   - `selection.$toCanvas({ width: 1024, height: 1024 })`
 - **No se usa `cropper-canvas.$toCanvas()` para el recorte.** El canvas genera
   el contenido del canvas de Cropper; la selección genera el área seleccionada.
+- **Las vistas previas en vivo usan un canvas ligero de 128 × 128.** La imagen
+  emite `transform` en cada `$move`/`$zoom` y la selección emite `change`; el
+  editor escucha ambos eventos y aplica un debounce de 150 ms antes de
+  `selection.$toCanvas({ width: 128, height: 128 })` y de asignar el data URL a
+  las tres miniaturas. La exportación de 1024 × 1024 queda reservada al guardado.
+- **La forma es visual en el recortador.** El selector aplica a
+  `<cropper-selection>` la misma clase de redondeo que usan las miniaturas
+  (`rounded-none`, `rounded-[22%]`, `rounded-full`), derivada de
+  `ROUNDED_LOGO_RADIUS_RATIO`. No se asigna `selection.borderRadius`: eso
+  recortaría el PNG exportado y el maestro perdería las esquinas que una forma
+  posterior necesita.
 - No se mueve ni redimensiona la selección; el teclado mueve y amplía la
   imagen.
 - No se usa el atributo `keyboard` de `cropper-selection` para el teclado del
@@ -746,6 +867,26 @@ El desmontaje explícito elimina el `<cropper-canvas>` generado, restaura el
 `<img>` original, retira el listener de teclado, revoca todos los object URLs y
 limpia el input de archivo y el estado del editor; también se ejecuta antes de
 una navegación parcial y en `pagehide`. `destroy()` no se usa como contrato.
+
+**Actualizado en la corrección BUG-101 / UIX-101 (2026-11-17):** el puntero ya
+arrastra la imagen dentro del marco mediante
+`<cropper-handle action="move" plain>`; sin esa asa el `pointerdown` caía en la
+selección fija, cuya acción es `none`, y el arrastre no hacía nada. El
+`cropper-image` declara `initial-center-size="contain"` y el wrapper pinta el
+cursor `grab`/`grabbing` con CSS del documento (gana al estilo por defecto del
+shadow root). El editor aplica la forma seleccionada a la máscara del recortador
+con las clases del `json_script` `company-logo-shape-classes` y refresca las
+tres miniaturas con un debounce de 150 ms y un canvas de 128 × 128 en cada
+`transform`/`change`. La exportación final sigue siendo
+`selection.$toCanvas({ width: 1024, height: 1024 })`. El bloque «Vistas previas»
+gana una imagen oculta también sin logo, de modo que una fuente elegida
+reemplaza a la inicial antes de guardar; al cancelar o rechazar un archivo, la
+fuente visible vuelve al maestro o a la inicial. Cubierto en
+`apps/company/tests/test_identity_page.py`: la selección fija sin `movable`, el
+asa de movimiento y sus cursores, el `initial-center-size`, las clases
+compartidas por el `json_script`, la reaplicación de la forma, el debounce de
+150 ms, la miniatura de 128 px, la exportación de 1024 px y las miniaturas
+ocultas/restauradas.
 
 ### 8.4 HTMX y códigos HTTP
 
@@ -1096,8 +1237,9 @@ permiso revocado y superusuario), el estado sin logo y con logo, el nombre en
 solo lectura, el enlace de vuelta, la entrada de sidebar y su navegación
 completa, la carga local de Cropper (y su ausencia en otras pantallas), el
 contrato del template (selección fija, `selection.$toCanvas`, imagen movida y
-ampliada, teardown, umbrales 128/256 y aviso honesto), la persistencia y la
-auditoría del guardado, el feedback HTMX `200`, la autorización `403`, el éxito
+ampliada, teardown, validación temprana 5 MB/256 px y aviso honesto), la
+persistencia y la auditoría del guardado, el feedback HTMX `200`, la autorización
+`403`, el éxito
 `HX-Redirect` con el mensaje y el nuevo logo en la sidebar, el fallo de
 almacenamiento que conserva la versión anterior y el camino sin JavaScript
 `400`/`302` sin repoblación del archivo. La interacción real de Cropper
@@ -1166,8 +1308,9 @@ en `<image>`, ningún `<a>` con href); el análisis CSSOM con `CSSStyleSheet`,
 `clip-path`, `mask`, `marker-*` y `cursor`; los límites de 5 MB recibidos del
 servidor como `data-max-bytes`, 1.000.000 de caracteres, 5.000 nodos y
 20.000 px también en `svg` anidados; la serialización con `XMLSerializer` y el
-blob del DOM validado; el canvas de 1024 × 1024 con `drawImage`, `contain` y
-`toBlob`; el mensaje exacto «SVG rasterizado a 1024 px.» y el aviso de mapas de
+blob del DOM validado; el canvas proporcional con lado menor de 1024 px,
+`drawImage` y `toBlob`; el mensaje exacto «SVG rasterizado a 1024 px.» y el
+aviso de mapas de
 bits embebidos; y los mensajes en español de lectura, parseo, estructura,
 límites, navegador sin CSSOM y rasterización. En el borde HTTP se comprueba que
 un SVG enviado directamente al servidor se rechaza sin escribir versión,
@@ -1194,6 +1337,51 @@ ven el autor, las frases seguras y las formas, no aparecen `vN` ni `.png`, y
 un cambio de forma igual a la almacenada no añade fila. La suite existente de
 filtros siembra la fila de empresa con el UUID fijo y conserva las aserciones
 de UUID para las demás superficies. La clasificación de Inventario no cambia.
+
+**Implementado en la corrección BUG-101 / UIX-101 (2026-11-17):**
+`apps/company/tests/test_identity_page.py` añade el contrato de validación
+temprana y de las vistas previas sin arnés JavaScript: `data-max-bytes` y
+`data-min-side` en el formulario; la ayuda con «mín. 256 × 256 px, máx. 5 MB»;
+la región `#company-logo-file-error` con `role="alert"`; el orden `.svgz`/
+formato → peso → sonda de resolución; el rechazo de `.svgz` y del archivo de
+5 MB antes de decodificar; la lectura de `naturalWidth`/`naturalHeight` antes de
+`initCropper`; el reset del input, el borde rojo y los mensajes exactos de
+tamaño, formato y resolución; el `<cropper-handle action="move" plain>` con
+cursores `grab`/`grabbing` y la selección sin `movable`; el
+`initial-center-size="contain"`; el `json_script` con las tres clases de forma y
+su aplicación a `selection.classList`; el debounce de 150 ms, la miniatura de
+128 px y la exportación de 1024 px reservada al guardado; y la imagen de
+previsualización oculta sin logo, que una fuente elegida reemplaza y que un
+rechazo restaura. La rasterización SVG se fija como proporcional
+(`SVG_RASTER_SIZE / Math.min(...)`, `targetWidth`/`targetHeight`, tope 8192) en
+lugar de un cuadrado con `contain`.
+
+**Implementado en la corrección UIX-102 (2026-11-17):** la suite fija el slot
+único de errores (`#company-logo-file-error` antes de la ayuda), el estado
+`border-red-500`/`bg-red-50/30`/`bg-white` y su limpieza al hacer clic en el
+selector; que los fallos de SVG usan `rejectFile` y no `setQuality`; que el
+recorte y el placeholder vigentes sobreviven a la sonda de un archivo nuevo;
+que el raster SVG se instala solo después de `pendingObjectURL`/`onload`; que el
+canvas nace `invisible` y aparece tras `cropper-image.$ready()` con el
+`source.decode()` previo; que `setDirty(false)` precede al envío, `dispose` lo
+desarma y los rechazos lo restauran; y que el guardado exitoso renderiza el
+banner global con `data-auto-dismiss="4000"`, cierre `aria-label="Cerrar aviso"`
+y `x-init="start()"`.
+
+**Implementado en la corrección UIX-103 (2026-11-17):** la suite fija el estado
+de reposo inicial con logo (placeholder visible, editor y controles ocultos,
+`initCropper` ausente del arranque y de `resetEditor`), la vuelta al reposo tras
+un guardado exitoso, el espaciado `mt-1.5`/`mt-1` del error y la ayuda, y la
+acción «Quitar logo» dentro del resumen, antes del formulario, con el diálogo
+compartido y sin repetirse al final de la tarjeta.
+
+**Implementado en la corrección UIX-104 (2026-11-17):** la suite fija las tres
+imágenes `data-shape-preview-img` de las tarjetas (maestro con logo, ocultas y
+con marcador gris sin logo), la actualización de `setPreviewSource` y la
+restauración de `restorePreviews` con el maestro o los marcadores. El
+comportamiento en navegador se verificó con una imagen nueva: las tres tarjetas
+y las Vistas previas pasan al dataURL, el resumen «Logo actual» permanece, y
+Cancelar devuelve las tarjetas al maestro.
 
 ---
 
@@ -1345,6 +1533,84 @@ Then responde 200 con HX-Redirect
 Given una selección cuadrada fija
 When el usuario usa flechas o + / -
 Then se mueve y se amplía la imagen, nunca la selección
+
+Given una imagen cargada en el recortador
+When el usuario la arrastra con el puntero dentro del marco
+Then la imagen se desplaza y el cursor muestra grab/grabbing,
+sin mover ni redimensionar la selección
+
+Given un SVG 400 × 300 seleccionado
+When el navegador lo rasteriza y lo entrega al recortador
+Then el PNG mide 1365 × 1024 (lado menor de 1024 px), conserva la proporción
+y no se estira a un cuadrado
+
+Given un archivo .svgz, un archivo de más de 5 MB, una imagen de 1 × 1 o una de 174 × 174
+When el Administrador los elige
+Then se rechazan antes de abrir el recortador,
+el input queda vacío y con borde rojo, el mensaje se muestra inline,
+Guardar cambios y Cancelar quedan deshabilitados
+y sin logo el editor permanece vacío
+
+Given un SVG con estructura no permitida, un SVG ilegible o una rasterización fallida
+When el Administrador lo elige
+Then el error aparece en el mismo slot inline bajo el selector,
+con el campo en rojo y sin usar la región de calidad del recortador
+
+Given un rechazo de archivo visible
+When el Administrador vuelve a hacer clic en el selector
+Then el estado rojo y el mensaje se limpian antes de elegir otro archivo
+
+Given un recorte visible y un archivo nuevo válido
+When el Administrador lo elige
+Then el recorte anterior sigue visible mientras se valida y decodifica el nuevo,
+el placeholder y el editor se intercambian en el mismo ciclo
+y el canvas aparece solo cuando la imagen está lista
+
+Given un archivo elegido y cambios pendientes
+When el Administrador pulsa Guardar cambios
+Then el guard de beforeunload se desarma antes del envío,
+no aparece una advertencia de pérdida de cambios
+y un rechazo posterior lo restaura
+
+Given un guardado exitoso
+When la página vuelve con el mensaje
+Then el banner global muestra el cierre × y el autocierre de 4000 ms
+
+Given un logo ya guardado
+When se abre /empresa/
+Then el resumen muestra el logo actual y la acción Quitar logo,
+el editor está en reposo con «Selecciona una imagen para comenzar el recorte.»,
+las opciones de forma siguen habilitadas y Guardar/Cancelar están deshabilitados
+sin crear un Cropper al cargar
+
+Given un guardado de logo exitoso
+When la página se recarga con la nueva versión
+Then el resumen muestra el logo nuevo, el input queda vacío,
+el editor vuelve al placeholder y Guardar/Cancelar esperan una nueva modificación
+
+Given un error de archivo y la nota de ayuda
+When se renderiza el bloque
+Then el orden es caja → error → ayuda, con mt-1.5 en el error y mt-1 en la ayuda
+
+Given un logo guardado y una imagen nueva en el recortador
+When se actualiza la vista previa con el debounce de 150 ms
+Then las tres tarjetas de Forma del logo muestran el mismo recorte que las Vistas previas
+mientras el resumen Logo actual conserva la identidad persistida
+
+Given una imagen nueva en edición
+When el Administrador pulsa Cancelar
+Then las tarjetas de Forma del logo vuelven al maestro guardado
+o a los marcadores grises si no había logo previo
+
+Given una imagen válida en el recortador
+When el usuario mueve o amplía el encuadre
+Then las tres vistas previas se actualizan con un debounce de 150 ms y una miniatura de 128 × 128
+y la exportación de 1024 × 1024 sigue reservada al guardado
+
+Given una imagen en el recortador
+When el usuario cambia la forma del logo
+Then la máscara del recortador y las tres miniaturas adoptan la misma clase de redondeo
+sin alterar el PNG cuadrado que se exporta al guardar
 
 Given una imagen de prueba con un marcador fuera de la selección
 When se exporta el recorte

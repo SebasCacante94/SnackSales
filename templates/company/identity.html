@@ -18,6 +18,15 @@
       height: 100%;
       width: 100%;
     }
+    /* UIX-101: the transparent move handle covers the fixed selection and     */
+    /* drags the image, not the selection. The grab cursors make that gesture  */
+    /* discoverable; the document styles win over the shadow root defaults.    */
+    .company-cropper cropper-handle[action="move"] {
+      cursor: grab;
+    }
+    .company-cropper cropper-handle[action="move"]:active {
+      cursor: grabbing;
+    }
   </style>
   <noscript>
     {# UIX-097/098: the JS-managed primary controls start disabled. The native #}
@@ -67,6 +76,23 @@
               Versión {{ company.version }} · Forma {{ company.shape_label }}
             </p>
           </div>
+          {# UIX-103: the removal action lives with the current logo summary, #}
+          {# not at the bottom of the card, and only exists while one is     #}
+          {# stored. The shared confirmation dialog still owns the write.   #}
+          <button type="button"
+                  data-confirm-open
+                  data-confirm-title="Quitar logo"
+                  data-confirm-entity="{{ company.name }}"
+                  data-confirm-body="Se ocultará el logo y volverá a mostrarse la inicial de la empresa. Las versiones anteriores se conservan hasta que venza su retención."
+                  data-confirm-label="Quitar logo"
+                  data-confirm-tone="danger"
+                  data-confirm-icon="danger"
+                  data-confirm-mode="form"
+                  data-confirm-method="POST"
+                  data-confirm-url="{% url 'company:remove_logo' %}"
+                  class="ml-auto min-h-11 rounded border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">
+            Quitar logo
+          </button>
         {% else %}
           <span class="flex h-16 w-16 items-center justify-center bg-blue-600 text-xl font-bold text-white {{ company.fallback_shape_class }}">
             {{ company.initial }}
@@ -85,6 +111,7 @@
             action="{% url 'company:identity' %}"
             enctype="multipart/form-data"
             data-max-bytes="{{ logo_max_bytes }}"
+            data-min-side="{{ logo_min_source_side }}"
             hx-post="{% url 'company:identity' %}"
             hx-encoding="multipart/form-data"
             hx-target="#company-logo-feedback"
@@ -105,10 +132,18 @@
           {# UIX-100: the group wrapper is exactly the visible box, so hovering  #}
           {# any point of the input lights both its blue border and the pill.    #}
           <div class="group">{{ form.image }}</div>
-          {# UIX-095: the help states the practical rules, not the internal  #}
-          {# server validation pipeline.                                   #}
+          {# UIX-102: all client-side file rejections (weight, resolution,  #}
+          {# format, .svgz, SVG structure/parse/rasterization) use this one   #}
+          {# fixed slot immediately below the picker, before the help copy.   #}
+          <p id="company-logo-file-error"
+             role="alert"
+             hidden
+             class="mt-1.5 text-sm text-red-600"></p>
+          {# UIX-095/UIX-101: the help states the practical rules, including  #}
+          {# the minimum source resolution the browser enforces before it     #}
+          {# opens the cropper.                                               #}
           <p id="company-logo-image-help" class="mt-1 text-xs text-gray-500">
-            Formatos permitidos: PNG, JPEG, WebP o SVG (máx. {{ logo_max_mb }} MB).
+            Formatos permitidos: PNG, JPEG, WebP o SVG (mín. {{ logo_min_source_side }} × {{ logo_min_source_side }} px, máx. {{ logo_max_mb }} MB).
             {% if company.has_logo %}Si no eliges una imagen, se guarda solo la forma.{% endif %}
           </p>
           <noscript>
@@ -148,11 +183,19 @@
                 {% if company.has_logo %}
                   <img src="{% url 'company:logo_master' %}"
                        alt=""
+                       data-shape-preview-img
                        width="64"
                        height="64"
                        class="h-16 w-16 shrink-0 object-cover {{ option.css_class }}">
                 {% else %}
-                  <span aria-hidden="true" class="h-16 w-16 shrink-0 bg-gray-300 {{ option.css_class }}"></span>
+                  <span aria-hidden="true"
+                        data-shape-preview-placeholder
+                        class="h-16 w-16 shrink-0 bg-gray-300 {{ option.css_class }}"></span>
+                  <img alt=""
+                       data-shape-preview-img
+                       width="64"
+                       height="64"
+                       class="hidden h-16 w-16 shrink-0 object-cover {{ option.css_class }}">
                 {% endif %}
                 <span class="text-sm font-medium text-gray-700">{{ option.label }}</span>
               </label>
@@ -180,14 +223,17 @@
 
         <div class="space-y-2">
           <p id="company-logo-empty"
-             class="rounded border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-500{% if company.has_logo %} hidden{% endif %}">
+             class="rounded border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-500">
             Selecciona una imagen para comenzar el recorte.
           </p>
 
           {# The generated cropper canvas travels next to this hidden source    #}
           {# image. Cropper restores the <img> when the editor is torn down.   #}
+          {# UIX-103: the editor always starts in the empty rest state, even   #}
+          {# with a stored logo; the saved logo is shown in the summary and    #}
+          {# the previews, and the cropper only opens for a new file.          #}
           <div id="company-logo-editor"
-               class="company-cropper relative mx-auto aspect-square w-full max-w-md overflow-hidden rounded-lg border border-gray-200{% if not company.has_logo %} hidden{% endif %}"
+               class="company-cropper relative mx-auto hidden aspect-square w-full max-w-md overflow-hidden rounded-lg border border-gray-200"
                tabindex="0"
                role="group"
                aria-label="Editor del logo">
@@ -198,7 +244,7 @@
           </div>
 
           <div id="company-logo-controls"
-               class="flex flex-wrap items-center justify-center gap-2{% if not company.has_logo %} hidden{% endif %}">
+               class="flex hidden flex-wrap items-center justify-center gap-2">
             <button type="button"
                     data-cropper-action="zoom-in"
                     aria-controls="company-logo-editor"
@@ -320,28 +366,14 @@
           La forma se aplica al guardar; estas vistas son orientativas.
         </p>
       </div>
-
-      {# ── Removal ─────────────────────────────────────────────────────── #}
-      {% if company.has_logo %}
-        <div class="border-t border-gray-100 pt-4">
-          <button type="button"
-                  data-confirm-open
-                  data-confirm-title="Quitar logo"
-                  data-confirm-entity="{{ company.name }}"
-                  data-confirm-body="Se ocultará el logo y volverá a mostrarse la inicial de la empresa. Las versiones anteriores se conservan hasta que venza su retención."
-                  data-confirm-label="Quitar logo"
-                  data-confirm-tone="danger"
-                  data-confirm-icon="danger"
-                  data-confirm-mode="form"
-                  data-confirm-method="POST"
-                  data-confirm-url="{% url 'company:remove_logo' %}"
-                  class="min-h-11 rounded border border-red-200 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50">
-            Quitar logo
-          </button>
-        </div>
-      {% endif %}
     </section>
   </div>
+
+  {# UIX-101: one server-owned source for the three rounding classes. The   #}
+  {# editor applies the selected shape to the cropper mask and the previews  #}
+  {# consume the same values, so no second vocabulary can drift from the     #}
+  {# server mask's ROUNDED_LOGO_RADIUS_RATIO.                                #}
+  {{ logo_shape_classes|json_script:"company-logo-shape-classes" }}
 
   {# ── Raster editor (Cropper.js 2.3.1, local) ─────────────────────────── #}
   <script>
@@ -350,13 +382,15 @@
 
       var MOVE_STEP = 12;
       var ZOOM_STEP = 0.1;
-      var MIN_ALLOWED_SIDE = 128;
-      var MIN_RECOMMENDED_SIDE = 256;
+      var DEFAULT_MIN_SOURCE_SIDE = 256;
+      var PREVIEW_DEBOUNCE_MS = 150;
+      var PREVIEW_SIZE = 128;
       var SVG_MIME = 'image/svg+xml';
       var SVG_MAX_TEXT_LENGTH = 1000000;
       var SVG_MAX_NODES = 5000;
       var SVG_MAX_SIDE = 20000;
       var SVG_RASTER_SIZE = 1024;
+      var SVG_RASTER_MAX_SIDE = 8192;
 
       // PNG, JPEG and WebP are cropped as-is. SVG is accepted by the picker
       // but goes through the structural inspection below: it is parsed as XML,
@@ -374,8 +408,10 @@
         'marker-mid', 'marker-end', 'cursor'
       ];
 
-      var FILE_TOO_LARGE_MESSAGE = 'El logo no puede superar los 5 MB.';
-      var FILE_FORMAT_MESSAGE = 'El logo debe estar en formato PNG, JPEG, WebP o SVG.';
+      var FILE_TOO_LARGE_MESSAGE = 'El archivo supera el tamaño máximo de 5 MB.';
+      var FILE_FORMAT_MESSAGE = 'Formato no soportado. Usa PNG, JPEG, WebP o SVG sin comprimir.';
+      var MIN_RESOLUTION_MESSAGE = 'La imagen debe tener al menos 256 × 256 píxeles.';
+      var FILE_READ_ERROR_MESSAGE = 'No se pudo leer la imagen. Prueba con otro archivo.';
       var SVG_READ_ERROR_MESSAGE = 'No se pudo leer el SVG. Prueba con otro archivo.';
       var SVG_PARSE_ERROR_MESSAGE = 'El SVG no es válido o no se pudo interpretar.';
       var SVG_TOO_COMPLEX_MESSAGE = 'El SVG es demasiado grande o complejo para procesarlo.';
@@ -388,12 +424,18 @@
 
       // The fixed editor template: the selection is square and covers the
       // frame; only the image is moved and zoomed. The selection is never
-      // movable, resizable and has no handles or keyboard behavior of its
-      // own (ADR 0019, section 8.3).
+      // movable, resizable and has no keyboard behavior of its own (ADR 0019,
+      // section 8.3). UIX-101 adds one transparent move handle inside the
+      // selection: without it the pointer lands on the fixed selection, whose
+      // action is "none", so dragging does nothing. The handle's action is
+      // "move", and because the selection itself is not movable Cropper moves
+      // the image instead (ADR 0019, section 8.3).
       var TEMPLATE = '<cropper-canvas background>'
-        + '<cropper-image translatable scalable></cropper-image>'
+        + '<cropper-image translatable scalable initial-center-size="contain"></cropper-image>'
         + '<cropper-shade hidden></cropper-shade>'
-        + '<cropper-selection initial-coverage="1" aspect-ratio="1" outlined theme-color="#2563eb"></cropper-selection>'
+        + '<cropper-selection initial-coverage="1" aspect-ratio="1" outlined theme-color="#2563eb">'
+        + '<cropper-handle action="move" plain></cropper-handle>'
+        + '</cropper-selection>'
         + '</cropper-canvas>';
 
       var QUALITY_CLASSES = {
@@ -408,11 +450,16 @@
         if (!form) {
           return;
         }
-        // The server owns the 5 MB ceiling (MAX_COMPANY_LOGO_BYTES); the page
-        // receives it as data so the browser guard cannot drift from it.
+        // The server owns the 5 MB ceiling (MAX_COMPANY_LOGO_BYTES) and the
+        // minimum source side; the page receives both as data so the browser
+        // guards cannot drift from the server contract (UIX-101).
         var maxFileBytes = parseInt(form.getAttribute('data-max-bytes'), 10);
         if (!Number.isFinite(maxFileBytes) || maxFileBytes <= 0) {
           maxFileBytes = 5 * 1024 * 1024;
+        }
+        var minSourceSide = parseInt(form.getAttribute('data-min-side'), 10);
+        if (!Number.isFinite(minSourceSide) || minSourceSide <= 0) {
+          minSourceSide = DEFAULT_MIN_SOURCE_SIDE;
         }
 
         var editor = document.getElementById('company-logo-editor');
@@ -426,6 +473,7 @@
         var feedback = document.getElementById('company-logo-feedback');
         var quality = document.getElementById('company-logo-quality');
         var fileName = document.getElementById('company-logo-file-name');
+        var fileError = document.getElementById('company-logo-file-error');
         var empty = document.getElementById('company-logo-empty');
         var controls = document.getElementById('company-logo-controls');
         var shapeOptions = document.getElementById('company-logo-shape-options');
@@ -434,14 +482,27 @@
           return;
         }
 
+        var shapeClasses = {};
+        var shapeClassesElement = document.getElementById('company-logo-shape-classes');
+        if (shapeClassesElement) {
+          try {
+            shapeClasses = JSON.parse(shapeClassesElement.textContent);
+          } catch (error) {
+            shapeClasses = {};
+          }
+        }
+
         var cropper = null;
         var objectURL = null;
+        var pendingObjectURL = null;
         var selectedFile = null;
         var fileReady = false;
         var processingSvg = false;
         var dirty = false;
         var pendingSubmit = false;
         var pageListenersAttached = false;
+        var previewTimer = null;
+        var previewRequest = null;
         var initialSubmitLabel = submit.textContent;
         var currentMasterUrl = source.getAttribute('src') || '';
         var hasStoredLogo = currentMasterUrl !== '';
@@ -458,6 +519,43 @@
         function checkedShape() {
           var checked = form.querySelector('input[name="shape"]:checked');
           return checked ? checked.value : null;
+        }
+
+        function currentShape() {
+          return checkedShape() || initialShape || 'circle';
+        }
+
+        function forEachShapeClass(callback) {
+          Object.keys(shapeClasses).forEach(function (key) {
+            String(shapeClasses[key] || '').split(/\s+/).forEach(function (name) {
+              if (name) {
+                callback(name);
+              }
+            });
+          });
+        }
+
+        // UIX-101: the cropper selection carries the same CSS rounding the
+        // server mask and the previews use. It is visual only: the exported
+        // crop stays a square, so the stored master keeps every corner and a
+        // later shape change can recover them.
+        function applyShapeToSelection() {
+          var selection = selectionElement();
+          if (!selection) {
+            return;
+          }
+          forEachShapeClass(function (name) {
+            selection.classList.remove(name);
+          });
+          var selected = shapeClasses[currentShape()];
+          if (!selected) {
+            return;
+          }
+          selected.split(/\s+/).forEach(function (name) {
+            if (name) {
+              selection.classList.add(name);
+            }
+          });
         }
 
         function shapeChanged() {
@@ -545,6 +643,157 @@
           quality.textContent = '';
         }
 
+        // UIX-101/UIX-102: rejected files answer with one red inline message
+        // under the picker and the shared red field state. Every client-side
+        // file rejection uses this slot, including an invalid SVG, so the
+        // screen never mixes this position with the quality region's box.
+        function showFileError(message) {
+          if (!fileError) {
+            return;
+          }
+          fileError.textContent = message;
+          fileError.removeAttribute('hidden');
+          input.classList.remove('border-gray-300', 'bg-white');
+          input.classList.add(
+            'border-red-500',
+            'bg-red-50/30',
+            'ring-1',
+            'ring-red-500'
+          );
+          input.setAttribute('aria-invalid', 'true');
+        }
+
+        function clearFileError() {
+          if (fileError) {
+            fileError.textContent = '';
+            fileError.setAttribute('hidden', '');
+          }
+          input.classList.remove(
+            'border-red-500',
+            'bg-red-50/30',
+            'ring-1',
+            'ring-red-500'
+          );
+          input.classList.add('border-gray-300', 'bg-white');
+          input.removeAttribute('aria-invalid');
+        }
+
+        function previewImages() {
+          return Array.prototype.slice.call(
+            document.querySelectorAll('[data-logo-preview]')
+          );
+        }
+
+        function previewFallbacks() {
+          return Array.prototype.slice.call(
+            document.querySelectorAll('[data-logo-preview-fallback]')
+          );
+        }
+
+        function shapePreviewImages() {
+          return Array.prototype.slice.call(
+            document.querySelectorAll('[data-shape-preview-img]')
+          );
+        }
+
+        function shapePreviewPlaceholders() {
+          return Array.prototype.slice.call(
+            document.querySelectorAll('[data-shape-preview-placeholder]')
+          );
+        }
+
+        function restorePreviews() {
+          previewImages().forEach(function (image) {
+            if (currentMasterUrl) {
+              image.setAttribute('src', currentMasterUrl);
+              image.classList.remove('hidden');
+            } else {
+              image.removeAttribute('src');
+              image.classList.add('hidden');
+            }
+          });
+          previewFallbacks().forEach(function (fallback) {
+            fallback.classList.toggle('hidden', Boolean(currentMasterUrl));
+          });
+          shapePreviewImages().forEach(function (image) {
+            if (currentMasterUrl) {
+              image.setAttribute('src', currentMasterUrl);
+              image.classList.remove('hidden');
+            } else {
+              image.removeAttribute('src');
+              image.classList.add('hidden');
+            }
+          });
+          shapePreviewPlaceholders().forEach(function (placeholder) {
+            placeholder.classList.toggle('hidden', Boolean(currentMasterUrl));
+          });
+        }
+
+        function setPreviewSource(url) {
+          previewImages().forEach(function (image) {
+            image.setAttribute('src', url);
+            image.classList.remove('hidden');
+          });
+          previewFallbacks().forEach(function (fallback) {
+            fallback.classList.add('hidden');
+          });
+          // UIX-104: the three shape cards reuse the same 128 px crop while a
+          // new image is being edited. The top "Logo actual" summary never
+          // changes; it keeps describing the persisted identity.
+          shapePreviewImages().forEach(function (image) {
+            image.setAttribute('src', url);
+            image.classList.remove('hidden');
+          });
+          shapePreviewPlaceholders().forEach(function (placeholder) {
+            placeholder.classList.add('hidden');
+          });
+        }
+
+        function cancelScheduledPreview() {
+          if (previewTimer) {
+            window.clearTimeout(previewTimer);
+            previewTimer = null;
+          }
+          previewRequest = null;
+        }
+
+        function schedulePreview() {
+          if (!cropper || !fileReady) {
+            return;
+          }
+          // A newer movement invalidates any thumbnail still being drawn from
+          // the previous crop, so a stale frame never lands after the gesture.
+          previewRequest = null;
+          if (previewTimer) {
+            window.clearTimeout(previewTimer);
+          }
+          previewTimer = window.setTimeout(updatePreviews, PREVIEW_DEBOUNCE_MS);
+        }
+
+        // UIX-101: the live previews render a light 128 px crop. The final
+        // 1024 px export happens only when the Administrator saves, so moving
+        // the image never pays the full-resolution cost.
+        function updatePreviews() {
+          previewTimer = null;
+          var selection = selectionElement();
+          if (!selection || !fileReady) {
+            return;
+          }
+          var request = {};
+          previewRequest = request;
+          selection.$toCanvas({ width: PREVIEW_SIZE, height: PREVIEW_SIZE })
+            .then(function (canvas) {
+              if (previewRequest !== request || !fileReady) {
+                return;
+              }
+              setPreviewSource(canvas.toDataURL('image/png'));
+            })
+            .catch(function () {
+              // A failed thumbnail never blocks the editor or the save; the
+              // previews simply keep their previous source.
+            });
+        }
+
         function setDirty(value) {
           dirty = value;
           if (dirty) {
@@ -566,6 +815,13 @@
           if (objectURL) {
             window.URL.revokeObjectURL(objectURL);
             objectURL = null;
+          }
+        }
+
+        function releasePendingObjectURL() {
+          if (pendingObjectURL) {
+            window.URL.revokeObjectURL(pendingObjectURL);
+            pendingObjectURL = null;
           }
         }
 
@@ -615,6 +871,9 @@
             cropper = null;
           }
           editor.removeEventListener('keydown', handleEditorKeyDown);
+          editor.removeEventListener('transform', schedulePreview);
+          editor.removeEventListener('change', schedulePreview);
+          cancelScheduledPreview();
           detachPageListeners();
           // Cropper hides the original <img> and inserts its canvas after it.
           // Restoring means removing that inline display flag; the element
@@ -625,6 +884,7 @@
         function dispose() {
           teardownCropper();
           releaseObjectURL();
+          releasePendingObjectURL();
           fileReady = false;
           processingSvg = false;
           selectedFile = null;
@@ -634,26 +894,36 @@
             fileName.textContent = '';
           }
           clearQuality();
+          restorePreviews();
           syncShapeOptions();
-          refreshDirty();
+          // UIX-102: tearing the editor down must never leave the browser's
+          // unload guard armed. Successful saves, page navigation and a
+          // rejected file all pass through here; the submit path clears the
+          // flag before sending and a rejected save restores it below.
+          setDirty(false);
           updateSubmitState();
         }
 
+        // UIX-103: every reset returns to the empty rest state, even with a
+        // stored logo. The saved logo remains in the summary and the previews;
+        // the cropper only opens when a new file is chosen.
         function resetEditor() {
           dispose();
           if (currentMasterUrl) {
             restoreMasterSource();
-            initCropper();
           } else {
             source.removeAttribute('src');
-            editor.classList.add('hidden');
-            if (empty) {
-              empty.classList.remove('hidden');
-            }
-            if (controls) {
-              controls.classList.add('hidden');
-            }
           }
+          editor.classList.add('hidden');
+          if (empty) {
+            empty.classList.remove('hidden');
+          }
+          if (controls) {
+            controls.classList.add('hidden');
+          }
+          // Recompute after the reset: a stored logo with a pending shape
+          // change is still unsaved work, while an empty editor is not.
+          refreshDirty();
         }
 
         // UIX-098: Cancel discards the chosen file and the pending shape,
@@ -669,6 +939,7 @@
             initialRadio.dispatchEvent(new Event('change', { bubbles: true }));
           }
           resetEditor();
+          clearFileError();
           feedback.innerHTML = '';
           // Let the shared UIX-088 controller clear any stale red state on
           // the file input or the shape radios (UIX-098).
@@ -683,10 +954,14 @@
           updateSubmitState();
         }
 
-        function initCropper() {
+        function createCropper() {
           if (cropper || !source.getAttribute('src')) {
             return;
           }
+          // UIX-102: the editor and the placeholder swap in this one
+          // synchronous step. The generated canvas starts invisible and only
+          // appears once Cropper has decoded its image, so the checkerboard
+          // never flashes over the frame.
           editor.classList.remove('hidden');
           if (empty) {
             empty.classList.add('hidden');
@@ -695,11 +970,78 @@
             container: editor,
             template: TEMPLATE
           });
+          var canvas = cropper.getCropperCanvas();
+          if (canvas) {
+            canvas.classList.add('invisible');
+          }
+          applyShapeToSelection();
+          var cropperImage = imageElement();
+          var imageReady = cropperImage && typeof cropperImage.$ready === 'function'
+            ? cropperImage.$ready()
+            : Promise.resolve();
+          imageReady.then(function () {
+            if (!cropper) {
+              return;
+            }
+            var currentCanvas = cropper.getCropperCanvas();
+            if (currentCanvas) {
+              currentCanvas.classList.remove('invisible');
+            }
+            applyShapeToSelection();
+          }).catch(function () {
+            if (!cropper) {
+              return;
+            }
+            var currentCanvas = cropper.getCropperCanvas();
+            if (currentCanvas) {
+              currentCanvas.classList.remove('invisible');
+            }
+            setQuality('error', FILE_READ_ERROR_MESSAGE);
+          });
           editor.addEventListener('keydown', handleEditorKeyDown);
+          editor.addEventListener('transform', schedulePreview);
+          editor.addEventListener('change', schedulePreview);
           attachPageListeners();
           if (controls) {
             controls.classList.remove('hidden');
           }
+        }
+
+        // UIX-102: never reveal a cropper before its source image is decoded.
+        // Raster files arrive from the dimension probe already decoded, and
+        // the SVG path pre-decodes its PNG before arriving here; this gate
+        // covers the stored master on first load and any browser cache miss.
+        function initCropper() {
+          if (cropper || !source.getAttribute('src')) {
+            return;
+          }
+          var src = source.getAttribute('src');
+          var start = function () {
+            if (cropper || source.getAttribute('src') !== src) {
+              return;
+            }
+            createCropper();
+          };
+          if (source.complete && source.naturalWidth > 0) {
+            start();
+            return;
+          }
+          if (typeof source.decode === 'function') {
+            source.decode().then(start).catch(function () {
+              if (source.getAttribute('src') !== src) {
+                return;
+              }
+              setQuality('error', FILE_READ_ERROR_MESSAGE);
+            });
+            return;
+          }
+          source.addEventListener('load', start, { once: true });
+          source.addEventListener('error', function () {
+            if (source.getAttribute('src') !== src) {
+              return;
+            }
+            setQuality('error', FILE_READ_ERROR_MESSAGE);
+          }, { once: true });
         }
 
         function imageElement() {
@@ -757,12 +1099,20 @@
           }
         }
 
+        function isSvgzFile(file) {
+          return /\.svgz$/i.test(file.name || '')
+            || /svg\+xml-compressed/i.test(file.type || '');
+        }
+
         function isSvgFile(file) {
-          return file.type === SVG_MIME || /\.svg$/i.test(file.name);
+          return file.type === SVG_MIME || /\.svg$/i.test(file.name || '');
         }
 
         function isRasterFile(file) {
-          return RASTER_TYPES.indexOf(file.type) !== -1;
+          if (RASTER_TYPES.indexOf(file.type) !== -1) {
+            return true;
+          }
+          return /\.(png|jpe?g|webp)$/i.test(file.name || '');
         }
 
         function isEmbeddedRasterData(value) {
@@ -990,27 +1340,73 @@
           });
         }
 
-        function drawSvgToPng(image) {
+        function positiveNumber(value) {
+          var text = String(value === null || value === undefined ? '' : value).trim();
+          // A percentage width or height says nothing about the intrinsic
+          // aspect ratio, so it is left to the viewBox or the loaded image.
+          if (!text || text.charAt(text.length - 1) === '%') {
+            return 0;
+          }
+          var number = parseFloat(text);
+          return Number.isFinite(number) && number > 0 ? number : 0;
+        }
+
+        // UIX-101: the browser rasterizes the validated SVG at its own aspect
+        // ratio. The smaller side grows to SVG_RASTER_SIZE; the other side
+        // follows proportionally, so a 400 x 300 file becomes 1365 x 1024 and
+        // never stretches to a square. The cap protects the canvas against an
+        // extreme viewBox (for example a 20000 x 100 banner).
+        function svgIntrinsicSize(svgDocument) {
+          var root = svgDocument ? svgDocument.documentElement : null;
+          if (!root) {
+            return { width: 0, height: 0 };
+          }
+          var width = positiveNumber(root.getAttribute('width'));
+          var height = positiveNumber(root.getAttribute('height'));
+          if (width && height) {
+            return { width: width, height: height };
+          }
+          var viewBox = root.getAttribute('viewBox');
+          if (viewBox) {
+            var parts = viewBox.trim().split(/[\s,]+/);
+            if (parts.length === 4) {
+              var viewWidth = positiveNumber(parts[2]);
+              var viewHeight = positiveNumber(parts[3]);
+              if (viewWidth && viewHeight) {
+                return { width: viewWidth, height: viewHeight };
+              }
+            }
+          }
+          if (width) {
+            return { width: width, height: width };
+          }
+          if (height) {
+            return { width: height, height: height };
+          }
+          return { width: 0, height: 0 };
+        }
+
+        function drawSvgToPng(image, svgSize) {
+          var sourceWidth = image.naturalWidth || (svgSize && svgSize.width) || SVG_RASTER_SIZE;
+          var sourceHeight = image.naturalHeight || (svgSize && svgSize.height) || sourceWidth;
+          var scale = SVG_RASTER_SIZE / Math.min(sourceWidth, sourceHeight);
+          var targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+          var targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+          var longestSide = Math.max(targetWidth, targetHeight);
+          if (longestSide > SVG_RASTER_MAX_SIDE) {
+            var cap = SVG_RASTER_MAX_SIDE / longestSide;
+            targetWidth = Math.max(1, Math.round(targetWidth * cap));
+            targetHeight = Math.max(1, Math.round(targetHeight * cap));
+          }
           var canvas = window.document.createElement('canvas');
-          canvas.width = SVG_RASTER_SIZE;
-          canvas.height = SVG_RASTER_SIZE;
+          canvas.width = targetWidth;
+          canvas.height = targetHeight;
           var context = canvas.getContext('2d');
           if (!context) {
             throw new Error('canvas unavailable');
           }
-          var width = image.naturalWidth || image.width || SVG_RASTER_SIZE;
-          var height = image.naturalHeight || image.height || SVG_RASTER_SIZE;
-          var scale = Math.min(SVG_RASTER_SIZE / width, SVG_RASTER_SIZE / height);
-          var drawWidth = width * scale;
-          var drawHeight = height * scale;
-          context.clearRect(0, 0, SVG_RASTER_SIZE, SVG_RASTER_SIZE);
-          context.drawImage(
-            image,
-            (SVG_RASTER_SIZE - drawWidth) / 2,
-            (SVG_RASTER_SIZE - drawHeight) / 2,
-            drawWidth,
-            drawHeight
-          );
+          context.clearRect(0, 0, targetWidth, targetHeight);
+          context.drawImage(image, 0, 0, targetWidth, targetHeight);
           return new Promise(function (resolve, reject) {
             // A tainted canvas and a failed encode both reject here, so the
             // editor reports the failure and nothing is submitted.
@@ -1025,6 +1421,7 @@
         }
 
         function rasterizeSvg(svgDocument) {
+          var svgSize = svgIntrinsicSize(svgDocument);
           return new Promise(function (resolve, reject) {
             var serialized = new XMLSerializer().serializeToString(svgDocument);
             var safeUrl = window.URL.createObjectURL(
@@ -1034,7 +1431,7 @@
             image.onload = function () {
               window.URL.revokeObjectURL(safeUrl);
               try {
-                resolve(drawSvgToPng(image));
+                resolve(drawSvgToPng(image, svgSize));
               } catch (error) {
                 reject(error);
               }
@@ -1047,27 +1444,56 @@
           });
         }
 
-        function showRasterFile(raster, displayName, qualityKind, qualityMessage) {
-          teardownCropper();
-          releaseObjectURL();
-          objectURL = window.URL.createObjectURL(raster);
-          source.setAttribute('src', objectURL);
-          if (fileName) {
-            fileName.textContent = displayName;
-          }
-          initCropper();
-          fileReady = true;
-          setQuality(qualityKind, qualityMessage);
-          updateSubmitState();
+        // UIX-102: the decoded raster is installed only after the PNG itself
+        // has loaded, so the old cropper (or the empty placeholder) stays on
+        // screen until the replacement is ready. The pending URL is separate
+        // from the accepted one, which keeps the visible image alive while a
+        // new file is being validated.
+        function showRasterFile(
+          raster,
+          displayName,
+          qualityKind,
+          qualityMessage,
+          owner
+        ) {
+          releasePendingObjectURL();
+          pendingObjectURL = window.URL.createObjectURL(raster);
+          var ready = new Image();
+          ready.onload = function () {
+            if (selectedFile !== owner || pendingObjectURL === null) {
+              return;
+            }
+            var url = pendingObjectURL;
+            pendingObjectURL = null;
+            teardownCropper();
+            releaseObjectURL();
+            objectURL = url;
+            source.setAttribute('src', url);
+            if (fileName) {
+              fileName.textContent = displayName;
+            }
+            processingSvg = false;
+            fileReady = true;
+            initCropper();
+            setQuality(qualityKind, qualityMessage);
+            updateSubmitState();
+            schedulePreview();
+          };
+          ready.onerror = function () {
+            if (selectedFile !== owner) {
+              return;
+            }
+            rejectFile(SVG_RASTER_ERROR_MESSAGE);
+          };
+          ready.src = pendingObjectURL;
         }
 
         function handleSvgFile(file) {
+          releasePendingObjectURL();
           selectedFile = file;
           fileReady = false;
           processingSvg = true;
           syncShapeOptions();
-          teardownCropper();
-          releaseObjectURL();
           if (fileName) {
             fileName.textContent = file.name;
           }
@@ -1079,8 +1505,7 @@
               return null;
             }
             if (result.error) {
-              resetEditor();
-              setQuality('error', result.error);
+              rejectFile(result.error);
               return null;
             }
             return rasterizeSvg(result.document).then(function (blob) {
@@ -1090,99 +1515,110 @@
               var raster = new File([blob], 'logo-svg.png', {
                 type: 'image/png'
               });
-              processingSvg = false;
               showRasterFile(
                 raster,
                 file.name,
                 result.hasEmbeddedBitmap ? 'warning' : 'good',
                 SVG_RASTERIZED_MESSAGE
-                  + (result.hasEmbeddedBitmap ? SVG_EMBEDDED_RASTER_MESSAGE : '')
+                  + (result.hasEmbeddedBitmap ? SVG_EMBEDDED_RASTER_MESSAGE : ''),
+                file
               );
             });
           }).catch(function () {
             if (selectedFile !== file) {
               return;
             }
-            processingSvg = false;
-            resetEditor();
-            setQuality('error', SVG_RASTER_ERROR_MESSAGE);
+            rejectFile(SVG_RASTER_ERROR_MESSAGE);
           });
         }
 
-        function measureQuality(file, url) {
+        // UIX-101: the source is measured before it reaches the cropper. A
+        // raster smaller than the minimum on either side is rejected here, so
+        // the editor never opens an unusable 1 x 1 or 174 x 174 image.
+        // UIX-102: the current cropper is not torn down until the new source
+        // passes its probe, which removes the blank frame between files.
+        function handleRasterFile(file) {
+          releasePendingObjectURL();
+          selectedFile = file;
+          fileReady = false;
+          processingSvg = false;
+          syncShapeOptions();
+          refreshDirty();
+          updateSubmitState();
+          pendingObjectURL = window.URL.createObjectURL(file);
           var probe = new Image();
           probe.onload = function () {
-            if (selectedFile !== file) {
+            if (selectedFile !== file || pendingObjectURL === null) {
               return;
             }
-            var side = Math.min(probe.naturalWidth, probe.naturalHeight);
-            if (side < MIN_ALLOWED_SIDE) {
-              setQuality(
-                'error',
-                'La imagen es demasiado pequeña: el lado menor debe tener al menos '
-                  + MIN_ALLOWED_SIDE + ' píxeles.'
-              );
-              fileReady = false;
-            } else if (side < MIN_RECOMMENDED_SIDE) {
-              setQuality(
-                'warning',
-                'La imagen se verá borrosa al imprimir. Usa una imagen de al menos '
-                  + MIN_RECOMMENDED_SIDE + ' píxeles por lado.'
-              );
-              fileReady = true;
-            } else {
-              setQuality('good', 'Resolución adecuada para imprimir.');
-              fileReady = true;
+            if (
+              probe.naturalWidth < minSourceSide
+              || probe.naturalHeight < minSourceSide
+            ) {
+              rejectFile(MIN_RESOLUTION_MESSAGE);
+              return;
             }
+            var url = pendingObjectURL;
+            pendingObjectURL = null;
+            teardownCropper();
+            releaseObjectURL();
+            objectURL = url;
+            source.setAttribute('src', url);
+            if (fileName) {
+              fileName.textContent = file.name;
+            }
+            initCropper();
+            fileReady = true;
+            setQuality('good', 'Resolución adecuada para imprimir.');
             updateSubmitState();
+            schedulePreview();
           };
           probe.onerror = function () {
             if (selectedFile !== file) {
               return;
             }
-            setQuality('error', 'No se pudo leer la imagen. Prueba con otro archivo.');
-            fileReady = false;
-            updateSubmitState();
+            rejectFile(FILE_READ_ERROR_MESSAGE);
           };
-          probe.src = url;
+          probe.src = pendingObjectURL;
+        }
+
+        // UIX-101: every early rejection follows the same contract: restore
+        // the editor (the stored master, or the empty state without a logo),
+        // clear the input, lock the actions that need a valid file, paint the
+        // picker red and state the reason inline below it.
+        function rejectFile(message) {
+          resetEditor();
+          showFileError(message);
         }
 
         function handleFileChange() {
+          clearFileError();
           var file = input.files && input.files[0];
           if (!file) {
             resetEditor();
             return;
           }
-          if (isSvgFile(file)) {
-            if (file.size > maxFileBytes) {
-              resetEditor();
-              setQuality('error', FILE_TOO_LARGE_MESSAGE);
-              return;
-            }
+          // Order is deliberate: format (including .svgz), then weight, then
+          // the resolution probe. A compressed SVG never reaches the parser
+          // and a 16 MB file is never read.
+          if (isSvgzFile(file)) {
+            rejectFile(FILE_FORMAT_MESSAGE);
+            return;
+          }
+          var svgFile = isSvgFile(file);
+          if (!svgFile && !isRasterFile(file)) {
+            rejectFile(FILE_FORMAT_MESSAGE);
+            return;
+          }
+          if (file.size > maxFileBytes) {
+            rejectFile(FILE_TOO_LARGE_MESSAGE);
+            return;
+          }
+          if (svgFile) {
             handleSvgFile(file);
             return;
           }
-          if (!isRasterFile(file)) {
-            resetEditor();
-            setQuality('error', FILE_FORMAT_MESSAGE);
-            return;
-          }
-
-          teardownCropper();
-          releaseObjectURL();
-          selectedFile = file;
-          fileReady = false;
-          processingSvg = false;
-          syncShapeOptions();
-          objectURL = window.URL.createObjectURL(file);
-          source.setAttribute('src', objectURL);
-          if (fileName) {
-            fileName.textContent = file.name;
-          }
-          initCropper();
-          refreshDirty();
-          updateSubmitState();
-          measureQuality(file, objectURL);
+          handleRasterFile(file);
         }
 
         function exportAndSubmit() {
@@ -1190,6 +1626,7 @@
           var selection = selectionElement();
           if (!image || !selection) {
             setQuality('error', 'Selecciona una imagen para comenzar el recorte.');
+            refreshDirty();
             return;
           }
 
@@ -1220,6 +1657,7 @@
             submit.removeAttribute('aria-busy');
             pendingSubmit = false;
             setQuality('error', 'No se pudo preparar el recorte. Inténtalo de nuevo.');
+            refreshDirty();
             updateSubmitState();
           });
         }
@@ -1229,7 +1667,11 @@
         // the cropped PNG and the second requestSubmit passes through
         // (pendingSubmit). Without a file the submission is the shape-only
         // save, and the server is the authority on whether it changes anything.
+        // UIX-102: the unload guard is cleared before the request leaves, so a
+        // legitimate save never triggers the browser's unsaved-changes prompt.
+        // If the submission is aborted locally, the guard is restored.
         form.addEventListener('submit', function (event) {
+          setDirty(false);
           if (pendingSubmit || !selectedFile) {
             return;
           }
@@ -1237,10 +1679,12 @@
           event.stopImmediatePropagation();
           if (processingSvg) {
             setQuality('progress', SVG_CONVERTING_MESSAGE);
+            refreshDirty();
             return;
           }
           if (!cropper || !fileReady || submit.disabled) {
             setQuality('error', 'Selecciona una imagen con resolución suficiente.');
+            refreshDirty();
             return;
           }
           exportAndSubmit();
@@ -1274,10 +1718,16 @@
           pendingSubmit = false;
           submit.removeAttribute('aria-busy');
           submit.textContent = initialSubmitLabel;
+          // A rejected or failed request keeps the chosen file and the crop,
+          // so the unsaved-work guard returns until the next submit succeeds.
+          refreshDirty();
           updateSubmitState();
         });
 
         input.addEventListener('change', handleFileChange);
+        // UIX-102: starting a new pick clears the previous rejection at once,
+        // before the dialog even returns a file.
+        input.addEventListener('click', clearFileError);
 
         if (cancel) {
           cancel.addEventListener('click', resetToInitialState);
@@ -1285,11 +1735,13 @@
 
         // A shape change is unsaved work and can also enable the save button
         // on its own. Alpine owns the previews through x-model; this listener
-        // keeps the highlight, the button and the beforeunload guard honest.
+        // keeps the cropper mask, the highlight, the button and the
+        // beforeunload guard honest (UIX-101).
         Array.prototype.forEach.call(
           form.querySelectorAll('input[name="shape"]'),
           function (radio) {
             radio.addEventListener('change', function () {
+              applyShapeToSelection();
               syncShapeOptions();
               refreshDirty();
               updateSubmitState();
@@ -1317,13 +1769,12 @@
           }
         );
 
-        // `initCropper` attaches the page-level cleanup listeners and
+        // `createCropper` attaches the page-level cleanup listeners and
         // `teardownCropper` removes them, so a boosted navigation or a page
         // unload disposes of the canvas, the object URL, the file input and the
         // editor state without leaving window listeners behind.
-        if (currentMasterUrl) {
-          initCropper();
-        }
+        // UIX-103: no cropper is built on arrival, even when a logo is stored.
+        // The editor stays in the empty rest state until a new file is chosen.
         // Nothing is dirty on arrival: with a logo the shape starts equal to
         // the stored one and without a logo a file is required. The shape
         // options start locked only when no logo is stored (UIX-096/097).

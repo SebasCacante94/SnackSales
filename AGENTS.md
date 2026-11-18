@@ -1488,6 +1488,39 @@ treat these as non-negotiable coverage, not aspirational:
     one adds no row. The existing module-filter suite seeds the company row
     with the fixed singleton id and keeps the stored-UUID assertions for every
     other surface. No inventory classification changes.
+    **Shipped BUG-101/UIX-101 coverage (2026-11-17):**
+    `apps/company/tests/test_identity_page.py` pins the early rejection path
+    (`data-max-bytes`/`data-min-side`, help with the 256 px minimum, visible
+    `#company-logo-file-error` alert, `.svgz`/format before weight, size before
+    decoding, `naturalWidth`/`naturalHeight` before `initCropper`, exact
+    messages, red picker border, cleared input and re-locked actions); the drag
+    fix (transparent `cropper-handle action="move"`, non-movable fixed
+    selection, `initial-center-size="contain"`, `grab`/`grabbing` CSS); the
+    proportional SVG raster and its 8192 px cap; the server-owned shape-class
+    JSON applied to the selection mask; the 150 ms debounce and 128 x 128
+    preview thumbnails while the 1024 x 1024 export stays save-only; and the
+    hidden/restored preview image without a logo. The old 128/256 quality bands
+    are gone: under 256 is now rejected before the cropper.
+    **Shipped UIX-102 coverage (2026-11-17):** the same suite pins the single
+    client error slot (including SVG errors routed through `rejectFile`), the
+    red field background and its clear-on-click, the pending-URL/decoded-source
+    swap that keeps the current cropper or placeholder visible, the invisible
+    canvas revealed after `cropper-image.$ready()`, the `setDirty(false)` before
+    submit with `refreshDirty()` on rejection, and the shared success banner
+    (`data-auto-dismiss="4000"`, close control and `x-init="start()"`).
+    **Shipped UIX-103 coverage (2026-11-17):** the same suite pins the empty
+    rest state with a stored logo (placeholder visible, editor/controls hidden,
+    no startup `initCropper` and none in `resetEditor`), the same rest state
+    after a successful save, the `mt-1.5` error / `mt-1` help spacing, and the
+    "Quitar logo" trigger rendered in the summary before the form with one
+    shared-dialog trigger.
+    **Shipped UIX-104 coverage (2026-11-17):** the same suite pins the three
+    `data-shape-preview-img` card images (master with a logo, hidden plus gray
+    `data-shape-preview-placeholder` without one), the shared
+    `setPreviewSource` update paths for the shape cards, and the
+    `restorePreviews` master/placeholder restoration; the browser check
+    confirmed the three cards and lower previews update to the same dataURL
+    while the "Logo actual" summary stays unchanged, and Cancel restores them.
     Required coverage across the whole capability:
     the name contract
     (default `Snacksales`, production `Snacho's`, normalization, invalid value
@@ -2191,10 +2224,10 @@ floor, and nothing more.
   removes the keyboard listener and revokes object URLs, then clears the file
   input and editor state; `destroy()` is not the contract. The client-side
   raster-quality guidance is honest about being browser-only: the smaller
-  original side blocks below 128 px, warns between 128 and 255 px, and is good
-  from 256 px; the server validates and re-encodes only the received PNG and
-  never claims to verify the original resolution. A rejected save keeps the
-  cropper and the chosen file because only the feedback fragment is swapped.
+  source side below 256 px is rejected before the cropper, and the server
+  validates and re-encodes only the received PNG and never claims to verify the
+  original resolution. A rejected save keeps the cropper and the chosen file
+  because only the feedback fragment is swapped.
   **Ticket 04 (2026-11-16) ships the shape and removal controls:** the
   selector offers Cuadrada/Redondeada/Circular side by side, each with a 64 px
   miniature of the current master in that shape (the explicit three-shape
@@ -2209,7 +2242,7 @@ floor, and nothing more.
   identidad" instead of re-applying the old shape. A page that omits the field
   is a stale-form validation error, not a false session conflict. An image
   replacement keeps last-saved-wins and applies the selected shape.
-  "Quitar logo" opens the
+  "Quitar logo" sits beside the current logo summary (UIX-103) and opens the
   shared confirmation dialog in native form mode against `company:remove_logo`
   and ends in a full POST/redirect/GET, so the shell and sidebar rebuild
   around the initial; removal never deletes retained versions or files.
@@ -2237,11 +2270,14 @@ floor, and nothing more.
   `CSSStyleSheet`/`CSSRule` gets a specific Spanish message instead of a false
   "unsafe structure". The validated DOM is
   serialized with `XMLSerializer` and that blob is loaded as an `<img>`; the
-  original bytes are never inserted inline or parsed as HTML. It is drawn into
-  a transparent 1024 x 1024 canvas with `contain` and exported to PNG, so the
-  cropper and the form only ever handle that PNG and the server only ever
-  receives it. A tainted canvas, a failed image load or an empty export shows a
-  Spanish error, clears the file and enables nothing. Quality says exactly "SVG
+  original bytes are never inserted inline or parsed as HTML. Since UIX-101 it
+  is drawn into a transparent canvas whose shorter side reaches 1024 px and
+  whose longer side grows proportionally (capped at 8192 px), then exported to
+  PNG, so a 400 x 300 SVG becomes 1365 x 1024 instead of a stretched square,
+  and the cropper and the form only ever handle that PNG and the server only
+  ever receives it. A tainted canvas, a failed image load or an empty export
+  shows a Spanish error, clears the file and enables nothing. Quality says
+  exactly "SVG
   rasterizado a 1024 px." without comparing intrinsic dimensions to a photo or
   promising print sharpness, and adds the embedded bitmap warning when an
   `<image>` carries a data raster. The docs state that this inspection is a
@@ -2249,9 +2285,10 @@ floor, and nothing more.
   technical disclosure from the page's help copy.
   **UIX-095 (2026-11-16) simplifies the page's user-facing copy:** the commercial
   name is static read-only data in a `dl` block (no `<input>`, field border,
-  text cursor or interactive focus); the file help says only "Formatos
-  permitidos: PNG, JPEG, WebP o SVG (máx. 5 MB)." (plus "Si no eliges una
-  imagen, se guarda solo la forma." with a logo); and the crop box says "Ajusta
+  text cursor or interactive focus); the file help says "Formatos
+  permitidos: PNG, JPEG, WebP o SVG (mín. 256 x 256 px, máx. 5 MB)." (plus "Si
+  no eliges una imagen, se guarda solo la forma." with a logo); and the crop box
+  says "Ajusta
   el encuadre cuadrado antes de guardar.". The removed internal validation
   detail stays in this document and in `docs/ui-specs/company-identity.md`.
   **UIX-096 (2026-11-16) finishes the layout polish:** the page keeps one
@@ -2299,7 +2336,46 @@ floor, and nothing more.
   left, the name / number / date in one right-hand block (the previous
   separate number-date row is gone), the `Cliente:` client row, `alt=""`, the
   self-hiding failed image and no initial on paper; without a logo the
-  document shows only the name. Full
+  document shows only the name. **BUG-101/UIX-101 (2026-11-17)** fixes the
+  editor interaction: a transparent `<cropper-handle action="move" plain>`
+  inside the fixed selection makes the pointer drag the image (the selection
+  stays non-movable, since `movable` would move the fixed selection and stop
+  `cropper-image` from panning); the document CSS paints `grab`/`grabbing`;
+  `cropper-image` declares `initial-center-size="contain"`; the file `change`
+  validates `.svgz`/format, then `file.size <= 5 MB`, then the raster
+  `naturalWidth`/`naturalHeight >= 256`, rejecting inline with a red picker
+  border, a cleared input, a restored/empty editor and a disabled save/cancel;
+  the help states the minimum; the SVG raster keeps its aspect ratio (shorter
+  side 1024, longer side capped at 8192) instead of stretching to a square; the
+  selected shape is applied to the selection mask and the three previews with
+  the server-owned `rounded-none`/`rounded-[22%]`/`rounded-full` classes; and
+  each `transform`/`change` refreshes the previews through a 150 ms debounce and
+  a light 128 x 128 canvas, while the 1024 x 1024 export remains save-only.
+  **UIX-102 (2026-11-17)** finishes the polish: every client-side file rejection,
+  including SVG structure/parse/rasterization, uses the one
+  `#company-logo-file-error` slot directly below the picker before the help copy,
+  with `border-red-500`, `bg-red-50/30` and `text-sm text-red-600` while the
+  `file:` pill stays soft blue; a click on the selector clears the state before
+  the dialog returns. The current cropper or placeholder stays visible while a
+  new file is validated (`pendingObjectURL`), the source is decoded before the
+  swap, and the generated canvas starts `invisible` until
+  `cropper-image.$ready()`, so the checkerboard and the empty frame never flash.
+  The submit path clears `beforeunload` (`setDirty(false)`) before sending and
+  restores it on rejection/export failure, and a successful save renders the
+  shared `components/messages.html` banner with the close control and the
+  standard 4000 ms auto-dismiss (`messages_auto_dismiss_ms`). **UIX-103
+  (2026-11-17)** restores the editor to its empty rest state after every save
+  and reset, even when a logo is stored: the placeholder is visible, the editor
+  and controls are hidden, no Cropper is built on arrival, the saved logo stays
+  in the summary and previews, and the shape options remain enabled with
+  Save/Cancel disabled until a new change. The file error gets `mt-1.5` and the
+  help keeps `mt-1` in the box -> error -> help order, and "Quitar logo" moves
+  next to the current logo summary as a discreet secondary action. **UIX-104
+  (2026-11-17)** reuses the same 128 px debounced crop dataURL in the three
+  "Forma del logo" card thumbnails (`data-shape-preview-img`), while the top
+  "Logo actual" summary keeps the persisted identity; Cancel, a rejection or a
+  reset restores the cards to the stored master, or to the gray placeholders
+  (`data-shape-preview-placeholder`) when no logo existed. Full
   specification: `docs/ui-specs/company-identity.md`.
 - Reusable fragments live in `templates/components/`; HTMX targets a named
   fragment for intra-page interactions (add to cart, search, etc.), never

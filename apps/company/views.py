@@ -73,6 +73,7 @@ from apps.company.images import (
     MAX_COMPANY_LOGO_BYTES,
     MAX_COMPANY_LOGO_SIDE,
     MIN_COMPANY_LOGO_SIDE,
+    MIN_COMPANY_LOGO_SOURCE_SIDE,
 )
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
 from apps.company.retention import public_logo_max_age
@@ -201,6 +202,11 @@ COMPANY_LOGO_UNCHANGED_MESSAGE = "No hubo cambios en el logo."
 COMPANY_LOGO_REMOVED_MESSAGE = "Logo eliminado. Se muestra la inicial de la empresa."
 COMPANY_LOGO_NOTHING_TO_REMOVE_MESSAGE = "La empresa no tiene logo."
 
+#: The shell's standard transient message lifetime, shared with the other
+#: screens that acknowledge an action (UIX-102). Success fades after it; the
+#: component always offers the close control and errors/warnings stay.
+IDENTITY_MESSAGE_AUTO_DISMISS_MS = 4000
+
 #: The feedback fragment the HTMX form swaps in. It is the only region a
 #: validation answer replaces, which is what keeps the cropper and the chosen
 #: file alive on screen.
@@ -258,7 +264,9 @@ def _identity_context(
         "logo_max_mb": MAX_COMPANY_LOGO_BYTES // (1024 * 1024),
         "logo_max_bytes": MAX_COMPANY_LOGO_BYTES,
         "logo_min_side": MIN_COMPANY_LOGO_SIDE,
+        "logo_min_source_side": MIN_COMPANY_LOGO_SOURCE_SIDE,
         "logo_max_side": MAX_COMPANY_LOGO_SIDE,
+        "messages_auto_dismiss_ms": IDENTITY_MESSAGE_AUTO_DISMISS_MS,
     }
 
 
