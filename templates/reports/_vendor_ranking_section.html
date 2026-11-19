@@ -19,9 +19,14 @@
   accepts active users, so such a link would open the list unfiltered, and
   a link that looks like a filter and is not one is worse than no link. The
   row stays, though - that sale happened, and the ranking reports history.
+
+  UIX-107 reads the table as numbers: the amount header and every amount cell
+  are right-aligned with tabular figures (so the digits line up down the
+  column), and the rows are separated by the same soft dividers in both
+  rankings instead of their own per-row borders.
 {% endcomment %}
 <section id="vendor-ranking-section" aria-labelledby="vendor-ranking-heading"
-         class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+         class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
   <h2 id="vendor-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de vendedores por importe de ventas registradas</h2>
   {% if section.rows %}
     <p class="mt-1 text-sm text-gray-600">Importe de las ventas registradas por cada vendedor en el período.</p>
@@ -30,12 +35,12 @@
       <thead>
         <tr class="border-b border-gray-200">
           <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Vendedor</th>
-          <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas registradas</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody class="divide-y divide-gray-100">
         {% for row in section.rows %}
-        <tr class="border-b border-gray-100">
+        <tr>
           <th scope="row" class="py-1 pr-4 font-normal text-gray-700">
             {% if row.is_filterable %}
               <a href="{% url 'sales:admin_sales_list' %}?vendor={{ row.vendor.pk }}&amp;date_from={{ section.date_from|date:"Y-m-d" }}&amp;date_to={{ section.date_to|date:"Y-m-d" }}" class="text-blue-700 hover:underline">{{ row.vendor.get_full_name }}</a>
@@ -43,7 +48,7 @@
               {{ row.vendor.get_full_name }} <span class="text-xs text-gray-500">(Inactivo)</span>
             {% endif %}
           </th>
-          <td class="py-1 text-gray-900">{{ row.total|money }}</td>
+          <td class="py-1 text-right tabular-nums text-gray-900">{{ row.total|money }}</td>
         </tr>
         {% endfor %}
       </tbody>

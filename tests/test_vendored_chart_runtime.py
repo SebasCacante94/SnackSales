@@ -307,7 +307,7 @@ class TestTrendPermanentLabels:
         """The JS anchor and ``TrendSection.peak_bucket`` must not diverge."""
         partial = _read(CHART_PARTIAL)
 
-        assert "var peakIndex = payload.peak_index;" in partial
+        assert "peakIndex = nextPayload.peak_index;" in partial
         assert "days[peakIndex].amount_label" in partial
         assert "function maxDayIndex()" not in partial
 

@@ -86,7 +86,14 @@ and accessible table - is unchanged.
   Alpine cleanups and effects). The Application Shell already reloads the page
   on `pageshow` after a persisted history entry and on `htmx:historyRestore`,
   so Back/Forward rebuilds the chart from the server instead of restoring a
-  blank canvas.
+  blank canvas. *(UIX-107, 2026-11-19: the dashboard additionally opts out of
+  the htmx history snapshot with `hx-history="false"`, so its Back/Forward is
+  a history cache miss whose fresh response re-runs the bootstrap; the shell
+  still reloads a persisted `pageshow` and any cached-snapshot restore, and
+  now caches only `#main-content` via `hx-history-elt`. UIX-109, 2026-11-19:
+  the dashboard purges its own legacy history entries, and a cache-miss
+  restore adopts the response main's page/nav attributes before `syncUI`, so
+  the header and sidebar never keep the previous page.)*
 - **The aggregation stays in `reports` and keeps its single query.** `DailyBucket`
   gains a `count`; one grouped statement over the same half-open local-day
   window returns `SUM(Sale.total)` and `COUNT(Sale.id)` per day. A modified Sale

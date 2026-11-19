@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% load money trend units %}
+{% load money trend units indicators %}
 
 {% block title %}Panel de administración{% endblock %}
 
 {% block content %}
-  <div class="max-w-6xl mx-auto">
+  <div class="max-w-6xl mx-auto" hx-history="false">
     {% comment %}
       The whole data area is gated by section: absent (no permission) means the
       markup is never rendered, while authorized-with-no-data renders its zeroes
@@ -12,6 +12,22 @@
       carries the period selector, because the window exists to move those
       figures and nothing else on the screen - chips that change no number are
       dead markup, so the selector disappears with the section it serves.
+
+      UIX-107 keeps the screen's Back/Forward promise. The dashboard opts out
+      of htmx's history snapshot (``hx-history="false"`` on the page root):
+      restoring a cached copy would bring back a canvas no script re-created,
+      so the chart, the selection and the containers would disagree until a
+      manual reload. With the snapshot disabled, htmx fetches this URL fresh on
+      history navigation, the server re-renders the period named by the address
+      bar, and the chart bootstrap runs again. The shell revalidates bfcache
+      restores, so both ways back land on a server-rendered screen.
+
+      UIX-109 closes the migration gap: a snapshot saved *before* the marker
+      existed would still win on Back, restore its markup under the previous
+      page's shell and trigger the reload the marker was meant to avoid. The
+      script at the end of this template purges this path's legacy entries, so
+      the next history navigation is a cache miss and the shell syncs from the
+      fresh response without repainting the whole screen.
 
       UIX-105 homologates the surfaces: every period renders the same white
       cards (KPI grid, daily chart and both rankings), and the cancelled-Sales
@@ -74,35 +90,54 @@
             renders $ 0 and 0, never a blank card.
 
             Each figure also carries its movement against the equivalent
-            previous window (dashboard extension US 32-37): the absolute delta
-            always, then the signed percentage, which becomes "Sin comparación
-            previa" when the previous window holds no figure to divide by -
-            never an invented percentage and never a lone dash. Both halves
-            are text, so no colour or icon is asked to carry the meaning
-            (US 61); the plus sign is written out here because nothing else
-            prints one, while the minus already comes from the figure (and,
-            for the amount, from the money filter). The average is a figure of
-            its own: rounded for display, and a dash rather than a zero when
-            the window has no Sales at all.
+            previous window (dashboard extension US 32-37; UIX-107 for the
+            average and the no-base state): when a comparison exists, the
+            absolute delta, then the signed percentage. Colour is a second
+            reading, never the only one: a rise is emerald, a fall is red, and
+            a real zero movement is neutral gray. When the previous window
+            holds no figure at all, there is no movement to state, so the card
+            prints only "Sin datos del período anterior" in gray - never a
+            "+$ 0 · …" paired with it.
+            The plus sign is written out here because nothing else prints one,
+            while the minus already comes from the figure (and, for the amount,
+            from the money filter). The average is a figure of its own: rounded
+            for display, and a dash rather than a zero when the window has no
+            Sales; its comparison uses the same previous-window average, so the
+            third card keeps the same height as the other two in every period.
           {% endcomment %}
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 lg:col-span-full">
-            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
               <p class="text-sm text-gray-500">Importe de ventas</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
-              <p class="mt-1 text-sm text-gray-600">
-                {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent_label }}
+              <p class="mt-1 text-sm {{ sections.sales.total_change|change_tone }}">
+                {% if sections.sales.total_change.has_comparison %}
+                  {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent_label }}
+                {% else %}
+                  {{ sections.sales.total_change.percent_label }}
+                {% endif %}
               </p>
             </div>
-            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
               <p class="text-sm text-gray-500">Ventas registradas</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
-              <p class="mt-1 text-sm text-gray-600">
-                {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
+              <p class="mt-1 text-sm {{ sections.sales.count_change|change_tone }}">
+                {% if sections.sales.count_change.has_comparison %}
+                  {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
+                {% else %}
+                  {{ sections.sales.count_change.percent_label }}
+                {% endif %}
               </p>
             </div>
-            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
               <p class="text-sm text-gray-500">Valor promedio por venta</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
+              <p class="mt-1 text-sm {{ sections.sales.average_change|change_tone }}">
+                {% if sections.sales.average_change.has_comparison %}
+                  {% if sections.sales.average_change.delta > 0 %}+{% endif %}{{ sections.sales.average_change.delta|money }} · {{ sections.sales.average_change.percent_label }}
+                {% else %}
+                  {{ sections.sales.average_change.percent_label }}
+                {% endif %}
+              </p>
             </div>
           </div>
 
@@ -152,7 +187,7 @@
             chip of its own.
           {% endcomment %}
           <section id="dashboard-inventory" aria-labelledby="dashboard-inventory-title"
-                   class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm{% if not sections.clients and not sections.products %} lg:col-span-full{% endif %}">
+                   class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm{% if not sections.clients and not sections.products %} lg:col-span-full{% endif %}">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <h2 id="dashboard-inventory-title" class="text-lg font-bold text-gray-900">Existencias</h2>
               {% if sections.inventory.alert_count %}
@@ -194,7 +229,7 @@
             the two permissions is held.
           {% endcomment %}
           <section id="dashboard-catalog" aria-labelledby="dashboard-catalog-title"
-                   class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm{% if not sections.inventory %} lg:col-span-full{% endif %}">
+                   class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm{% if not sections.inventory %} lg:col-span-full{% endif %}">
             <h2 id="dashboard-catalog-title" class="text-lg font-bold text-gray-900">Catálogo y clientes</h2>
             <div class="mt-4 grid gap-4 {% if sections.clients and sections.products %}grid-cols-2{% else %}grid-cols-1{% endif %}">
               {% if sections.clients %}
@@ -227,11 +262,49 @@
       <h2 id="dashboard-admin-title" class="text-lg font-bold text-gray-900 mb-3">Administración</h2>
       <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
         {% for item in admin_nav %}
-        <a href="{% url item.url_name %}" class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
+        <a href="{% url item.url_name %}" class="block bg-white border border-gray-300 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
           <span class="font-semibold text-gray-900">{{ item.label }}</span>
         </a>
         {% endfor %}
       </div>
     </section>
   </div>
+
+  {% comment %}
+    UIX-109: htmx skips saving a page marked hx-history="false", but it does not
+    delete an entry saved before that marker existed. Such an entry still wins
+    on Back: it restores this content under the previous page's shell (stale
+    header and sidebar) and the shell then reloads to repair it, which is the
+    flash the marker was meant to prevent. Purge this path's entries - every
+    ?periodo= variant - so Back is always a history cache miss: the fresh
+    server response carries main's title/nav attributes and the shell syncs
+    them without a reload. Only this path is touched; the rest of htmx's cache
+    keeps working. Local storage may be unavailable; htmx then falls back to
+    its server fetch on its own.
+  {% endcomment %}
+  <script>
+    (function () {
+      'use strict';
+      try {
+        var key = 'htmx-history-cache';
+        var raw = window.localStorage.getItem(key);
+        if (!raw) return;
+        var entries = JSON.parse(raw);
+        if (!Array.isArray(entries)) return;
+        var path = window.location.pathname;
+        var kept = entries.filter(function (entry) {
+          return (
+            !entry ||
+            typeof entry.url !== 'string' ||
+            entry.url.split('?')[0] !== path
+          );
+        });
+        if (kept.length !== entries.length) {
+          window.localStorage.setItem(key, JSON.stringify(kept));
+        }
+      } catch (error) {
+        // Unavailable storage or malformed cache: nothing to purge here.
+      }
+    })();
+  </script>
 {% endblock %}

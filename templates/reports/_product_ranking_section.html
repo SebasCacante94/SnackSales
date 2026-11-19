@@ -16,9 +16,13 @@
   filtered. The only way out of a row is the catalog, and only for a viewer
   holding ``products.view`` - the service decides that, and a row without
   the permission renders as plain text.
+
+  UIX-107 aligns both numeric columns (units and amount) to the right with
+  tabular figures, matching their headers, and separates the rows with the
+  same soft dividers the vendor ranking uses.
 {% endcomment %}
 <section id="product-ranking-section" aria-labelledby="product-ranking-heading"
-         class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+         class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
   <h2 id="product-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de productos por unidades en ventas registradas</h2>
   {% if section.rows %}
     <p class="mt-1 text-sm text-gray-600">Unidades e importe de las ventas registradas de cada producto en el período.</p>
@@ -27,13 +31,13 @@
       <thead>
         <tr class="border-b border-gray-200">
           <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Producto</th>
-          <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Unidades</th>
-          <th scope="col" class="py-1 font-semibold text-gray-900">Importe de ventas registradas</th>
+          <th scope="col" class="py-1 pr-4 text-right font-semibold tabular-nums text-gray-900">Unidades</th>
+          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas registradas</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody class="divide-y divide-gray-100">
         {% for row in section.rows %}
-        <tr class="border-b border-gray-100">
+        <tr>
           <th scope="row" class="py-1 pr-4 font-normal text-gray-700">
             {% if section.can_view_catalog %}
               <a href="{% url 'products:admin_list' %}" class="text-blue-700 hover:underline">{{ row.product.name }}</a>
@@ -41,8 +45,8 @@
               {{ row.product.name }}
             {% endif %}
           </th>
-          <td class="py-1 text-gray-900">{{ row.units }}</td>
-          <td class="py-1 text-gray-900">{{ row.total|money }}</td>
+          <td class="py-1 pr-4 text-right tabular-nums text-gray-900">{{ row.units }}</td>
+          <td class="py-1 text-right tabular-nums text-gray-900">{{ row.total|money }}</td>
         </tr>
         {% endfor %}
       </tbody>

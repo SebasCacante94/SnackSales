@@ -33,9 +33,11 @@ not a template trick.
 
 The sales surface is the one section that answers with more than one number:
 beside the window's count and amount it returns each figure's change against
-the equivalent previous window and the window's average per registered sale.
-They are computed inside that same aggregation, never beside it, so a change
-of window or status set can never move one figure and leave the others behind.
+the equivalent previous window - the average per registered sale included,
+since its card carries a variation line too (UIX-107) - and the window's
+average. They are computed inside that same aggregation, never beside it, so a
+change of window or status set can never move one figure and leave the others
+behind.
 The trend of daily amounts and registered-sale counts is the exception that
 proves the rule: it is its own aggregation (``trend_section``) because it draws
 a different shape - one bucket per local day - yet it shares the sales window,
@@ -158,12 +160,11 @@ INVENTORY_SECTION_PERMISSION = "inventory.view"
 #: inventing one is an option. Presentation only, never a stored value.
 NO_PERCENT = "—"
 
-#: What the sales cards print in place of a bare dash when no percentage can be
-#: derived (UIX-105). The delta is still shown beside it: the movement is a
-#: fact even when its relative size is not computable, and a lonely dash left
-#: the reader guessing whether the figure was missing or the comparison
-#: impossible.
-NO_COMPARISON_LABEL = "Sin comparación previa"
+#: What a sales card prints, alone, when the equivalent previous window holds
+#: no figure at all (UIX-107). There is no movement to state and no percentage
+#: to derive, so the card says why instead of showing an invented
+#: ``+$ 0 · —``: the previous window has no data to compare against.
+NO_COMPARISON_LABEL = "Sin datos del período anterior"
 
 #: One decimal place, the Spanish decimal comma, and an explicit sign on every
 #: result (dashboard extension, US 35).
@@ -207,6 +208,16 @@ class SalesChange:
         """
         return NO_COMPARISON_LABEL if self.percent == NO_PERCENT else self.percent
 
+    @property
+    def has_comparison(self) -> bool:
+        """Whether the previous window holds a figure to compare against.
+
+        ``False`` is the card's single "no base" state: the screen prints
+        only :data:`NO_COMPARISON_LABEL`, with no signed delta in front of it
+        (UIX-107). A real movement - including a zero one - answers ``True``.
+        """
+        return self.percent != NO_PERCENT
+
 
 @dataclass(frozen=True)
 class SalesSection:
@@ -231,6 +242,13 @@ class SalesSection:
             holds no Sales - the screen renders that as a dash rather than a
             fabricated ``0``. Cancelled Sales are included, like every other
             figure of this section.
+        average_change: The average's movement against the same previous
+            window, computed from that window's total and count (UIX-107).
+            It keeps the third card's secondary line aligned with the other
+            two and disappears into the shared "no data" state exactly when
+            the previous window holds no Sales. ``None`` on both sides
+            compares as zero with no comparison available, never as a delta
+            of an invented figure.
     """
 
     count: int
@@ -238,6 +256,7 @@ class SalesSection:
     count_change: SalesChange
     total_change: SalesChange
     average: int | None
+    average_change: SalesChange
 
 
 @dataclass(frozen=True)
@@ -647,8 +666,8 @@ def sales_section(
 
     Returns:
         The count and amount for that window with money as whole pesos, plus
-        each figure's change against the previous window and the window's
-        average per registered sale.
+        each figure's change against the previous window - the average
+        included - and the window's average per registered sale.
     """
     windows = period_windows(period, today=today)
     in_current = Q(
@@ -674,12 +693,18 @@ def sales_section(
     total: int = aggregation["current_total"]
     previous_count: int = aggregation["previous_count"]
     previous_total: int = aggregation["previous_total"]
+    average = _average_per_sale(total, count)
+    previous_average = _average_per_sale(previous_total, previous_count)
     return SalesSection(
         count=count,
         total=total,
         count_change=_sales_change(count, previous_count),
         total_change=_sales_change(total, previous_total),
-        average=_average_per_sale(total, count),
+        average=average,
+        # A missing average on either side is a zero for the movement, and a
+        # previous window with no Sales produces NO_PERCENT, so the card lands
+        # in the single "no data" state instead of inventing a percentage.
+        average_change=_sales_change(average or 0, previous_average or 0),
     )
 
 

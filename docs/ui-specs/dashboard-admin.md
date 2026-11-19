@@ -6,11 +6,19 @@ ticket: tickets 01-05 shipped on 2026-11-18, and the browser acceptance pass
 (ticket 05) was executed the same day, with its checklist and evidence recorded
 below. UIX-105 (2026-11-18) homogenized the screen's card surfaces, reduced the
 repeated cancelled-Sales caveat to one legend beside the period chips, replaced
-the lone variation dash with "Sin comparación previa", removed the duplicate
+the lone variation dash with a sentence, removed the duplicate
 maximum/last line under the chart and strengthened the chart's hover/click
 affordance. UIX-106 (2026-11-19) widened the desktop container to
 `max-w-6xl`, paired the rankings and the operational summaries in a
-two-column grid from `lg`, and moved the module grid to mobile only. This
+two-column grid from `lg`, and moved the module grid to mobile only.
+BUG-107/UIX-107 (2026-11-19) gave the variation line its semantic colours,
+collapsed the no-previous-data state to one sentence with no signed delta,
+added the third KPI's own comparison line, aligned the rankings' numeric
+columns and made Back/Forward re-render the dashboard instead of restoring a
+stale chart snapshot. BUG-109/UIX-109 (2026-11-19) closed the history migration
+gap and synchronized the shell on a cache miss; UIX-110 (2026-11-19) keeps the
+chart mounted across a period change, updates it in place, and raises the card
+border to `gray-300`. This
 specification is its authority. The rest of the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
@@ -39,9 +47,35 @@ this capability, and its 2026-11-18 dated note preserves the 2026-10 text.
   **effective permissions** (see "Section authorization"). The sidebar
   "Dashboard" entry is role-gated (`NavItem.codename = None`) and survives any
   permission revoke (dashboard extension US 13).
-- Rendering is **one synchronous GET**: no HTMX of its own (the period chips
-  are plain links), no auto-refresh, no per-widget requests, no refresh
-  button, no cache.
+- Rendering is **one synchronous GET**: no HTMX fragment endpoint of its own
+  (the period chips are plain GET links), no auto-refresh, no per-widget
+  requests, no refresh button, no cache. The shell's boosted navigation swaps
+  the screen when a chip is clicked; since UIX-110 the chart region and
+  readout are preserved (`hx-preserve`) and updated in place with
+  `chart.update()`, while the cards, rankings, summary and table come from the
+  fresh server render.
+- **Back/Forward re-renders, never revives markup** (BUG-107/UIX-107,
+  BUG-109/UIX-109). The dashboard root carries `hx-history="false"`, so htmx
+  does not store a history snapshot of this page: a snapshot would restore the
+  KPI markup and a blank chart canvas whose inline script does not run again,
+  leaving the chart, its selection panel and the containers visibly out of step
+  until a manual reload. On history navigation htmx therefore misses its cache
+  and fetches the URL fresh, which re-renders the period named by the address
+  bar and re-runs the chart bootstrap. The Application Shell declares
+  `hx-history-elt` on `#main-content`, so a restore swaps only that region: the
+  shell, its one-time scripts and the sidebar are never re-inserted from cached
+  HTML and listeners cannot duplicate. Because htmx copies only the children of
+  the response main, the shell adopts its `data-page-title`, `data-active-nav`
+  and cart flags before syncing the header and sidebar, so the page the reader
+  lands on never wears the previous section's title or highlight. A browser
+  bfcache restore is still revalidated by the shell's persisted-`pageshow`
+  reload; a history cache miss is already a fresh server response, so it is not
+  reloaded a second time. The dashboard also purges its own legacy cache
+  entries (every `?periodo=` variant) on render: htmx does not delete an entry
+  saved before `hx-history="false"` existed, and such an entry would still win
+  on Back with the stale shell and its repair reload. The page keeps no
+  client-side period state at all: the query string is the only authority, so
+  a restored URL and the highlighted chip cannot disagree.
 
 ## Desktop composition (UIX-106, 2026-11-19)
 
@@ -140,10 +174,10 @@ The layout contract is pinned by
   (`apps/sales/templatetags/money.py`): `$ 1.250`; a negative delta renders
   `-$ 750`. Integers end to end - no `floatformat` on this screen (US 30).
 - An empty window renders `0` / `$ 0`, never blank (US 25); "no value" renders
-  `—`, never a fabricated zero (US 27). The one exception is the split
-  comparison: when the previous window holds no figure, the card says "Sin
-  comparación previa" instead of a lone dash, beside the absolute delta that
-  still exists (UIX-105).
+  `—`, never a fabricated zero (US 27). The one exception is the comparison
+  line: when the previous window holds no figure at all, the card prints only
+  "Sin datos del período anterior" in neutral gray - no signed delta, no
+  "percentage" beside it (BUG-107/UIX-107).
 
 ## Sections
 
@@ -151,10 +185,11 @@ The layout contract is pinned by
 
 Three cards in one grid (2 columns on mobile, 3 on desktop), each with a
 visible label defining it (US 31). UIX-105 gave every card the same white
-surface in every period (`bg-white border border-gray-200 rounded-xl p-5
-shadow-sm` on this project's Tailwind 3 Play CDN, the equivalent of the newer
-`shadow-xs` scale) and shortened the labels so the single legend, not three
-parentheticals, carries the status rule:
+surface in every period (`bg-white border rounded-xl p-5 shadow-sm` on this
+project's Tailwind 3 Play CDN, the equivalent of the newer `shadow-xs`
+scale), UIX-110 raised the border from `border-gray-200` to `border-gray-300`
+for a clear edge against the shell's `bg-gray-100`, and shortened the labels
+so the single legend, not three parentheticals, carries the status rule:
 
 1. **Importe de ventas** - `SUM(Sale.total)` over the window, via `money`
    filter.
@@ -163,6 +198,10 @@ parentheticals, carries the status rule:
    whole pesos for display only (never persisted); `—` when the window holds
    no Sales (US 26-27). The domain term remains "Valor promedio por venta
    registrada" (`CONTEXT.md`); "ticket promedio" is deliberately not used.
+   Since UIX-107 the card carries the same secondary line as the other two:
+   its own average compared against the previous window's average. When that
+   window has no Sales the line reads "Sin datos del período anterior", so the
+   three cards keep the same height in every period.
 
 One legend sits beside the period chips and is the only place that states the
 status rule: "Incluye ventas anuladas · Variación vs. período anterior
@@ -173,13 +212,23 @@ Each sales figure carries its movement against the equivalent previous window
 (computed inside the same aggregation, so it can never drift onto another
 window or status set):
 
-- **Absolute delta always**: `+$ 1.250 · +33,3 %` for amounts (money filter,
-  explicit `+` when positive), `+3 · +33,3 %` for counts.
+- **Absolute delta and percentage when the movement exists**: `+$ 1.250 ·
+  +33,3 %` for amounts (money filter, explicit `+` when positive), `+3 ·
+  +33,3 %` for counts. A real zero movement is a movement too: it reads `$ 0 ·
+  +0,0 %`, never the "no data" sentence.
 - **Percentage with explicit sign, one decimal, comma separator**; when the
-  previous window is zero the card reads `Sin comparación previa` beside the
-  delta, never a lone `—`, never infinity, never a division by zero
-  (US 35-36, UIX-105).
-- Variations are text, never colour or icons alone (US 61).
+  previous window is zero the card reads only "Sin datos del período anterior",
+  with no delta in front of it, never a lone `—`, never infinity, never a
+  division by zero (US 35-36; BUG-107/UIX-107).
+- **Semantic colour, never the only signal**: a rise is `text-emerald-600
+  font-medium`, a fall is `text-red-600 font-medium`, and both a real zero and
+  the no-previous-data state are `text-gray-400`. The text states the movement
+  on its own (US 61); colour only makes it readable at a glance.
+- The third card's comparison uses the previous window's own average:
+  `current_total/current_count` against `previous_total/previous_count`, each
+  rounded for display. A window with no Sales has no average and compares as
+  zero, so "Sales today but none yesterday" reads as a -100,0 % fall rather
+  than as missing data.
 
 ### Daily trend ("Tendencia") - interactive (ADR 0020, approved 2026-11-18)
 
@@ -241,8 +290,25 @@ affordance; the current contract is described in the bullets below.
   `htmx:beforeCleanupElement` destroys the instances bound to the canvases
   inside the swapped target. Alpine is not the lifecycle owner: it initializes
   swapped content but exposes no public `destroy()` hook on `x-data`. The
-  shell's existing reload on a persisted `pageshow` and on
-  `htmx:historyRestore` rebuilds the chart after Back/Forward.
+  shell's reload on a persisted `pageshow` and on a cached-snapshot
+  `htmx:historyRestore` rebuilds the chart after Back/Forward. The dashboard
+  itself opts out of the snapshot (BUG-107/UIX-107, `hx-history="false"`), so
+  its history navigation is a cache miss: the fresh response re-runs this
+  bootstrap and the shell does not reload a second time.
+- **A period change updates the mounted chart (UIX-110).** The chart region
+  and the readout live in `#trend-live` with `hx-preserve`, so the boosted
+  period navigation replaces the cards, the ranking rows, the summary and the
+  table while htmx moves the chart region into the new section. The bootstrap
+  runs again with the new payload and, finding the same living canvas, calls
+  `SnacksalesTrend.update(...)` instead of constructing a second Chart. The
+  update replaces labels, values, y-axis marks and the peak anchor, resets the
+  readout/selection, and calls `chart.update()`; the bars animate from the old
+  window to the new one and the canvas never leaves the document. The table
+  and summary are outside the preserved region and are re-rendered by the
+  server for the new period. The bootstrap defers its check by one task on a
+  swap because htmx restores the preserved region after the new content is
+  inserted; without that, it would find the response's own (discarded) canvas
+  and destroy the living chart.
 - **Data and formatting.** The payload comes from the same `TrendSection` as
   the table: ISO day, long and short labels, integer amount, amount label
   (`money`), integer count, count label, the index of the maximum day and the
@@ -355,7 +421,9 @@ affordance; the current contract is described in the bullets below.
   vendedores en el ranking." (US 52).
 - Heading: "Top 5 de vendedores por importe de ventas registradas". The
   ranking renders in its own white card (UIX-105) and does not repeat the
-  cancelled-Sales caveat.
+  cancelled-Sales caveat. The amount header and every amount cell are
+  right-aligned with `text-right tabular-nums`, and rows are separated by one
+  `divide-y divide-gray-100` rule (UIX-107).
 
 ### Product ranking (top 5)
 
@@ -373,7 +441,10 @@ affordance; the current contract is described in the bullets below.
   productos en el ranking." (US 52).
 - Heading: "Top 5 de productos por unidades en ventas registradas". The
   ranking renders in its own white card (UIX-105) and does not repeat the
-  cancelled-Sales caveat.
+  cancelled-Sales caveat. Both numeric columns (units and amount) are
+  right-aligned with `text-right tabular-nums` under their right-aligned
+  headers, and rows share the same `divide-y divide-gray-100` rule as the
+  vendor ranking (UIX-107).
 
 ### Catalog counts
 
@@ -526,7 +597,13 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   aggregations asserted not invoked when unauthorized, copy and money output,
   the single cancelled-Sales legend and the absence of repeated parentheticals,
   the white card on every KPI, the chart and both rankings in all three periods,
-  the "Sin comparación previa" comparison state, six module cards returning
+  the variation lines' text and semantic colour in the four states (rise, fall,
+  real zero, no previous data), the third card's own comparison in every
+  period, the rankings' right-aligned tabular numeric columns and shared row
+  dividers, the dashboard's `hx-history="false"` opt-out and its legacy-entry
+  purge, the shell's `hx-history-elt` restore region and its adoption of the
+  fresh response's page/nav attributes on a history cache miss, the
+  `#trend-live` preserved chart region and the in-place controller update, six module cards returning
   200, deep-links and the unlinked inactive-vendor row, the trend's canvas
   accessibility attributes, its exact vendored asset path, the payload/table
   parity, the Django-generated day links (one per row, with its accessible name
@@ -540,7 +617,8 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   existencias" exit.
 - **S2 - service aggregations** (`apps/reports/tests/test_dashboard_*.py`):
   exact numeric contracts without rendering - window cuts (day 31 vs a 30-day
-  previous month, day 1), local-day resolution, zero/`—` semantics, ranking
+  previous month, day 1), local-day resolution, zero/`—` semantics, the
+  average's own movement against the previous window's average, ranking
   order/ties/limit, trend buckets including the daily count and its parity with
   the daily amount, and `inventory_section`'s counter scope (control active,
   catalog-active only, uncontrolled never agotado).
@@ -603,6 +681,12 @@ the PR.
 | Chart.js blocked | Pass: fallback message shown, region and readout hidden, 31 table rows and 31 day links still present |
 | Stalled Chart.js request | Pass: the helper's 10-second timeout rejected, the fallback replaced the chart surfaces, and the 31-row table stayed available |
 
+Historical note (UIX-110, 2026-11-19): the period-change rows above describe
+the pre-UIX-110 behavior, when the boosted swap rebuilt the chart with the new
+bucket count. Since UIX-110 the chart and readout are preserved and updated in
+place; Back/Forward still land on a fresh server render and rebuild the chart
+when no preserved region exists.
+
 Known presentation caveat: in development the page's styling comes from the
 Tailwind Play CDN, which is a script (see `AGENTS.md` §21), so a
 JavaScript-disabled capture is unstyled even though the `<noscript>` message,
@@ -627,7 +711,7 @@ load the Tailwind CDN and the vendored Chart.js). Captures live in
 | `hoy`, `7dias`, `mes` KPI grid | Pass: three white cards in every period, the same border, radius, padding and shadow |
 | Daily chart and both rankings | Pass: each in its own white card in the two multi-day periods; the chart card contains heading, description, plot, panel and disclosure |
 | Single legend | Pass: "Incluye ventas anuladas · Variación vs. período anterior equivalente" appears once, beside the chips; no "(incluye anuladas)" remains in a card, heading or note |
-| Variation without a previous figure | Pass: `+$ 952.900 · Sin comparación previa` and `+22 · Sin comparación previa`, no lone dash |
+| Variation without a previous figure | Pass (historical: BUG-107/UIX-107 later removed the signed delta from this state and renamed the sentence to "Sin datos del período anterior") |
 | Floating labels and lower panel | Pass: `Máx.` above the peak and `Últ.` at the last day; no visible duplicate summary line; the panel shows the invitation before a selection |
 | Selected day | Pass (synthetic click over 12/11): `Sel. $ 617.900`, dark bar, tooltip `12/11/2026 / $ 617.900 / Ventas registradas: 17`, panel with date, amount, count and "Ver ventas del día" |
 | Disclosure | Pass: "Ver los valores por día" sits inside the chart card behind a divider |
@@ -664,3 +748,117 @@ Limitation: Windows Chrome headless clamps its layout viewport to 500 px, so
 the narrow capture is 500 px rather than 360/390/412; no device-metrics run is
 claimed. The responsive breakpoints are the deterministic Tailwind classes
 pinned by `apps/accounts/tests/test_dashboard_layout.py`.
+
+### BUG-107 / UIX-107 (2026-11-19)
+
+The report arrived with captures of an older render (no white cards, the
+pre-UIX-105 wording) plus four current complaints: Back/Forward artifacts,
+variation semantics, the third card's missing line and the rankings' numeric
+alignment. The card surfaces were already in place from UIX-105/UIX-106 and
+were re-verified rather than rebuilt. This pass shipped:
+
+- `templates/reports/dashboard.html`: `hx-history="false"` on the page root;
+  the three KPI variation lines now share `change_tone`, print the signed
+  delta only when `SalesChange.has_comparison` is true, and print
+  "Sin datos del período anterior" alone otherwise. The average card gained
+  its secondary line.
+- `apps/reports/services.py`: `SalesChange.has_comparison`,
+  `NO_COMPARISON_LABEL = "Sin datos del período anterior"`, and
+  `SalesSection.average_change` computed from the same single aggregate.
+- `apps/reports/templatetags/indicators.py`: the one positive/negative/neutral
+  class mapping (`text-emerald-600`, `text-red-600`, `text-gray-400`).
+- `templates/reports/_vendor_ranking_section.html` and
+  `_product_ranking_section.html`: right-aligned `tabular-nums` numeric headers
+  and cells, `divide-y divide-gray-100` rows.
+- `templates/base.html`: `hx-history-elt` on `#main-content`, `syncUI()` on
+  history restore, no reload after a history cache miss, and the reload flag
+  reset on a normal load.
+
+Verification: `apps/reports/tests/test_dashboard_metrics.py`,
+`apps/accounts/tests/test_dashboard_period.py`,
+`apps/accounts/tests/test_dashboard_rankings.py`,
+`apps/accounts/tests/test_dashboard_layout.py` and
+`apps/accounts/tests/test_vendor_home_active_cart.py` pin the four variation
+states, the average comparison, the ranking classes, the history opt-out and
+the cache-miss branch. No browser automation harness exists in this
+repository; the Back/Forward path is covered by the htmx contract the shell
+declares rather than by a captured navigation. A manual browser pass remains
+advisable when the deployment next exercises the dashboard, and should check:
+Back from a ranking link, Back from the sales list after a period change, and
+a period change followed by Forward.
+
+### BUG-109 / UIX-109 (2026-11-19)
+
+The follow-up report described a flash on Back: the dashboard content appeared
+under the previous page's header and sidebar, followed by a full reload. The
+white cards were also reported as flat. The card styles were measured in the
+browser (`body` `rgb(243,244,246)`, card `rgb(255,255,255)`, border
+`rgb(229,231,235)`, shadow `rgba(0,0,0,0.05)`; the exact surface class string
+appears 14 times in the `mes` render - 3 KPI cards, the chart, 2 rankings,
+2 operational cards and 6 mobile module cards); the attached
+file is a 487-frame screen recording whose first frame is captured before the
+page paints, which explains the flat-looking evidence. This pass shipped:
+
+- `templates/reports/dashboard.html`: a small script purges this path's legacy
+  htmx history entries (all `?periodo=` variants) on render. htmx does not
+  delete an entry saved before `hx-history="false"`, and such an entry still
+  wins on Back, restoring markup under the previous shell and triggering the
+  repair reload.
+- `templates/base.html`: on a history **cache miss**, the shell now parses the
+  response's `#main-content` and adopts its `data-page-title`,
+  `data-active-nav` and cart flags before `syncUI()`. htmx swaps only the
+  children of the live main, so without this the header and sidebar kept the
+  page being left. There is no second reload on a cache miss.
+- Tests: `test_dashboard_layout.py` pins the purge script and the existing
+  history opt-out; `test_vendor_home_active_cart.py` pins the attribute
+  adoption.
+- The page background stays the shell's `bg-gray-100` (not the report's
+  `bg-gray-50`, which would move the card and the page closer together). The
+  card class is `bg-white border border-gray-300 rounded-xl p-5 shadow-sm`;
+  UIX-110 raised the border from `gray-200` to `gray-300` for a clearly
+  defined edge, and `shadow-sm` is this project's Tailwind 3 equivalent of the
+  newer `shadow-xs`. The classes are generated by the Play CDN and present in
+  the compiled Tailwind output; the measured contrast is documented above.
+
+Verification (one-off Edge over CDP, no repository harness): with a fabricated
+legacy cache entry for `/panel/?periodo=mes`, the dashboard purged it on
+reload, Back was a `cacheMiss: true` restore, the title stayed "Panel de
+administración", the active nav stayed `accounts:dashboard`, and the document
+was not reloaded (`window.__sameDocument === true`). The card computed styles
+above were captured in the same run.
+
+### UIX-110 (2026-11-19)
+
+The report asked for two things: no flicker when switching between "Últimos 7
+días" and "Este mes", and a slightly stronger card border. This pass shipped:
+
+- `templates/reports/_trend_chart.html`: the chart region and readout now live
+  in `#trend-live` with `hx-preserve="true"`. The payload, the summary and the
+  table stay outside that region, so the server refreshes them on every
+  period navigation. The bootstrap became a reusable controller
+  (`window.SnacksalesTrend`): on a period swap the same canvas is found and
+  `update(payload, section)` replaces labels, dataset, y-axis marks and the
+  peak anchor, resets the selection/readout and calls `chart.update()`. The
+  bootstrap defers its check by one task because htmx restores the preserved
+  region after inserting the new content.
+- `templates/reports/dashboard.html`, `_trend_section.html`,
+  `_vendor_ranking_section.html`, `_product_ranking_section.html`: the card
+  border moved from `border-gray-200` to `border-gray-300` (the inner
+  `gray-100`/`gray-50` tiles and table rules are unchanged).
+- `apps/accounts/tests/test_dashboard_period.py`: `CARD_CLASSES` pins
+  `border-gray-300`.
+- `apps/accounts/tests/test_dashboard_trend.py`: `TestInPlacePeriodUpdate`
+  pins the preserved region, the controller/update seams, the
+  readout reset and the deferred boot.
+- `tests/test_vendored_chart_runtime.py`: the peak-anchor assertion follows
+  the controller's `applyPayload` seam.
+
+Verification (one-off Edge over CDP, no repository harness): the initial
+`7dias` render reported 7 labels and 7 table rows with the chart visible;
+clicking "Este mes" produced the same canvas element and the **same Chart.js
+instance** (`sameCanvas`, `sameChart` and `sameChartId` all true), 19 labels
+and 19 rows, the "Este mes" chip active, the region still visible and the
+readout reset. Selecting the peak bar then produced `12/11/2026` and the
+`/ventas/?date_from=2026-11-12&date_to=2026-11-12` link from the refreshed
+table. Returning to `7dias` kept the same instance and 7 labels, again with no
+reload. The card border computed as `rgb(209, 213, 219)` (gray-300).

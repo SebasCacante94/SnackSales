@@ -270,10 +270,49 @@
       });
       window.addEventListener('pageshow', (event) => {
         this.closeShellOverlays(false);
-        if (event.persisted) revalidateHistory();
+        if (event.persisted) {
+          revalidateHistory();
+        } else {
+          // A normal load starts a fresh document; clearing the flag keeps a
+          // later bfcache restore able to reload even if a previous reload was
+          // aborted by a faster navigation.
+          historyReloading = false;
+        }
       });
-      document.addEventListener('htmx:historyRestore', () => {
+      // UIX-109: a history cache miss swaps only the children of
+      // #main-content, so the response main's data attributes never replace
+      // the live element's. Adopt the four attributes syncUI reads before it
+      // runs, otherwise the header title and the sidebar highlight keep the
+      // page being left.
+      const adoptRestoredMainAttributes = (serverResponse) => {
+        if (!serverResponse || typeof window.DOMParser !== 'function') return;
+        const main = document.querySelector('#main-content');
+        if (!main) return;
+        const restored = new window.DOMParser()
+          .parseFromString(serverResponse, 'text/html')
+          .querySelector('#main-content');
+        if (!restored) return;
+        [
+          'data-page-title',
+          'data-active-nav',
+          'data-sale-cart',
+          'data-sale-cart-has-items',
+        ].forEach((name) => {
+          const value = restored.getAttribute(name);
+          if (value !== null) main.setAttribute(name, value);
+        });
+      };
+      // UIX-107: a history cache miss already swapped a fresh server response,
+      // so only a cached snapshot (whose attributes belong to the page being
+      // left) needs the reload. The cache miss syncs from the fresh response
+      // and keeps its render; reloading would throw it away and flash.
+      document.addEventListener('htmx:historyRestore', (event) => {
         this.closeShellOverlays(true);
+        if (event.detail && event.detail.cacheMiss) {
+          adoptRestoredMainAttributes(event.detail.serverResponse);
+          syncUI();
+          return;
+        }
         revalidateHistory();
       });
     }
@@ -331,7 +370,11 @@
     {# boosted navigation scrolls this swap target into view with            #}
     {# ``block: 'start'``; without the scroll margin that puts its top - and #}
     {# the first card's top padding - underneath the header (UIX-031).       #}
-    <main id="main-content" data-page-title="{{ page_title|default:company.name }}" data-active-nav="{{ active_nav|default:'' }}" data-sale-cart="{{ active_sale_cart|yesno:'true,false' }}" data-sale-cart-has-items="{{ active_sale_cart_has_items|yesno:'true,false' }}" class="scroll-mt-16 p-4 lg:p-6">
+    {# ``hx-history-elt`` makes this the only region htmx caches and restores #}
+    {# on Back/Forward (UIX-107): the persistent shell, its one-time scripts  #}
+    {# and the sidebar are never re-inserted from a snapshot, so a restore    #}
+    {# cannot duplicate listeners or leave the shell half-rendered.           #}
+    <main id="main-content" hx-history-elt data-page-title="{{ page_title|default:company.name }}" data-active-nav="{{ active_nav|default:'' }}" data-sale-cart="{{ active_sale_cart|yesno:'true,false' }}" data-sale-cart-has-items="{{ active_sale_cart_has_items|yesno:'true,false' }}" class="scroll-mt-16 p-4 lg:p-6">
       {% if messages and not messages_below_greeting %}
         {% include "components/messages.html" with auto_dismiss_ms=messages_auto_dismiss_ms %}
       {% endif %}

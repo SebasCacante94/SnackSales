@@ -104,7 +104,7 @@ Fuera de alcance:
 | Q34 | Avisos en otras pantallas | El orden histórico del bloque de mensajes de las demás pantallas se conserva; el auto-ocultamiento y el cierre explícito son exclusivos de la rama Vendedor de Inicio. |
 | Q35 | Confirmación del servidor | Los endpoints de reemplazo (`sales:discard_cart`, `sales:new_sale` y `sales:change_client`) son POST-only y, si el Sale Cart tiene líneas, exigen el campo oculto `confirm=1` que añade el diálogo. Un POST directo o con la guarda obsoleta responde 400 y conserva el carrito; un carrito sin líneas mantiene su camino directo. |
 | Q36 | Sincronización OOB | Las respuestas parciales de carrito incluyen el badge de la sidebar (`#sidebar-draft-badge`) y el control Cambiar (`#change-client-control`) con `hx-swap-oob="true"` y el estado actual. El shell actualiza el `data-confirm-open` y el nombre accesible desde los atributos del badge; no hace falta recargar para ver el punto ni la guarda. |
-| Q37 | Volver con el navegador | El shell revalida con el servidor cuando `pageshow` llega con `event.persisted` o cuando htmx dispara `htmx:historyRestore`: recarga la URL en lugar de confiar en la instantánea cacheada. Así Inicio vuelve con la tarjeta «Venta en curso» si el borrador existe. |
+| Q37 | Volver con el navegador | El shell revalida con el servidor cuando `pageshow` llega con `event.persisted` o cuando htmx dispara `htmx:historyRestore` con una instantánea cacheada: recarga la URL en lugar de confiar en esa instantánea. Si htmx no encuentra instantánea (cache miss), la respuesta ya es un render fresco del servidor y no se recarga otra vez. Así Inicio vuelve con la tarjeta «Venta en curso» si el borrador existe. |
 | Q38 | Cierre antes de navegar | «Continuar venta actual» cierra el diálogo y el drawer móvil de forma síncrona antes de asignar `window.location.href`. El modal raíz y el backdrop se ocultan con `display:none` y el drawer recibe su ancho cerrado sin transición, para que la instantánea del historial no los capture abiertos. |
 | Q39 | Limpieza defensiva del historial | El shell fuerza el estado cerrado de `[data-confirm-modal]` y del drawer en `pagehide`, `htmx:beforeHistorySave`, `pageshow` y `htmx:historyRestore`. Es una limpieza exclusivamente visual: no toca endpoints, sesión, carrito ni badge. |
 
@@ -278,7 +278,7 @@ con la primaria. No se introduce un sistema de diseño nuevo.
 | Nueva venta con líneas | La guarda y el POST de `sales:new_sale` exigen `confirm=1`; sin él el servidor responde 400 y el carrito sigue intacto. |
 | Nueva venta sin líneas | El enlace navega directamente a `sales:create`; el POST de cierre no exige confirmación. |
 | Badge tras una mutación HTMX | La respuesta parcial reemplaza `#sidebar-draft-badge` por OOB; el punto y la guarda del enlace se actualizan sin recargar. |
-| Volver con Atrás | `pageshow` persistido o `htmx:historyRestore` recarga la URL y renderiza el estado actual del Sale Cart. |
+| Volver con Atrás | `pageshow` persistido o una instantánea cacheada en `htmx:historyRestore` recargan la URL y renderizan el estado actual del Sale Cart; un cache miss ya trae ese render del servidor. |
 | Borrador descartado | El Sale Cart completo y la copia local se marcan como gastados. La pantalla de selección de Client no renderiza el panel de restauración. |
 | Aviso «Venta en curso descartada.» | Debajo del saludo, con icono de éxito, cierre manual y auto-ocultamiento a los 4 segundos; no deja espacio muerto al desaparecer. |
 | Error o advertencia en Inicio | Debajo del saludo, con cierre manual y sin auto-ocultamiento. |
@@ -400,8 +400,14 @@ con la primaria. No se introduce un sistema de diseño nuevo.
   recalcula con `summary.item_count`: aparece al agregar la primera línea y
   vuelve al POST directo al quitar la última (UIX-067).
 - El shell escucha `pageshow` con `event.persisted` y `htmx:historyRestore`;
-  en ambos casos recarga la URL para que la vista restaurada no sea una
-  instantánea anterior al carrito actual. Los fragments de carrito no
+  recarga la URL cuando restaura una instantánea cacheada, para que la vista no
+  sea anterior al carrito actual. Un cache miss de htmx ya es una respuesta
+  fresca del servidor y no se recarga una segunda vez; en ese caso el shell
+  adopta de la respuesta los atributos de `#main-content` (título, navegación
+  activa y banderas del carrito), porque htmx solo intercambia sus hijos
+  (UIX-107/UIX-109). Además, la
+  instantánea de htmx cubre solo `#main-content` (`hx-history-elt`), no el shell
+  persistente. Los fragments de carrito no
   reemplazan `#main-content`, por lo que una pantalla de venta abierta puede
   quedar desfasada hasta la siguiente navegación; el badge OOB es la excepción
   que sí se mantiene al día.
@@ -785,8 +791,9 @@ Lógica sugerida en la plantilla:
     líneas, sin recargar.
 44. La guarda de Cambiar aparece y desaparece con el item count actualizado por
     OOB; un POST directo sin confirmación no destruye el carrito.
-45. `pageshow` persistido y `htmx:historyRestore` recargan la URL; volver a
-    Inicio muestra la tarjeta «Venta en curso» cuando corresponde.
+45. `pageshow` persistido y una instantánea cacheada en `htmx:historyRestore`
+    recargan la URL; un cache miss ya trae el render fresco y no se recarga otra
+    vez. Volver a Inicio muestra la tarjeta «Venta en curso» cuando corresponde.
 46. La sincronización OOB no añade consultas, no duplica elementos y conserva
     el foco del campo que el Vendedor está editando.
 47. «Continuar venta actual» oculta el diálogo y el drawer antes de navegar;
@@ -847,7 +854,10 @@ Lógica sugerida en la plantilla:
   la sesión; con `confirm=1` limpia y redirige; sin líneas se mantiene el
   camino directo.
 - **Historial:** la página completa contiene los listeners de `pageshow`
-  (`event.persisted`) y `htmx:historyRestore` con `window.location.reload()`.
+  (`event.persisted`) y `htmx:historyRestore` con `window.location.reload()`
+  para una instantánea cacheada, y la rama que no recarga cuando
+  `event.detail.cacheMiss` ya trajo una respuesta fresca; `#main-content`
+  declara `hx-history-elt`.
 - **Sin destello de overlays:** el modal declara `data-confirm-modal` y su acción
   segura llama `leave(cancelUrl)`, que cierra el diálogo y dispara
   `shell:before-navigation` antes de `window.location.href`. La base escucha

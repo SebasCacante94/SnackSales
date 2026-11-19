@@ -992,6 +992,67 @@ class TestChartRuntimeContract:
         assert "data-trend-chart" not in full_page
 
 
+class TestInPlacePeriodUpdate:
+    """UIX-110: a period change updates the mounted chart, never rebuilds it.
+
+    The section wrapper, its table and its summary are replaced by the normal
+    boosted swap; the chart region and the readout live inside
+    ``#trend-live`` with ``hx-preserve``, so htmx moves them into the new
+    section. The bootstrap runs again, finds the same living canvas and calls
+    the controller's ``update``; no second Chart is created and the canvas
+    never leaves the document.
+    """
+
+    def test_the_mounted_region_should_be_preserved(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert '<div id="trend-live" hx-preserve="true">' in region
+        live = region.index('<div id="trend-live" hx-preserve="true">')
+        chat_region = region.index("data-trend-chart-region")
+        readout = region.index("data-trend-readout")
+        summary = region.index("data-trend-summary")
+        payload = region.index('id="trend-chart-data"')
+        bootstrap = region.index("window.SnacksalesTrend")
+        assert live < chat_region < readout < summary < payload < bootstrap, (
+            "the chart region and readout must be preserved, while the summary "
+            "and payload refresh with the server section"
+        )
+
+    def test_the_bootstrap_should_reuse_the_mounted_chart(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert (
+            "window.SnacksalesTrend = createController(section, canvas, payload)"
+            in region
+        )
+        assert "current.update(payload, section)" in region
+        assert "chart.data.labels = days.map" in region
+        assert "chart.data.datasets[0].data = days.map" in region
+        assert "chart.options.scales.y.max = axisMax" in region
+        assert "chart.options.scales.y.ticks.stepSize = axisStep" in region
+        assert "resetReadout();" in region
+        assert "chart.update();" in region
+
+    def test_a_period_change_should_not_remount_the_canvas(self) -> None:
+        """The preserved canvas is the one the chart is bound to.
+
+        The bootstrap takes the canvas from the new section after htmx has
+        moved the preserved region into it. The response's own canvas is
+        discarded, so the element found here is the living one.
+        """
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert "current.canvas === canvas && canvas.isConnected" in region
+        assert "if (current) current.destroy();" in region
+        assert "var existing = Chart.getChart(canvas);" in region
+
+
 class TestTrendAuthorization:
     """The chart is a sales figure: ``sales.view_all`` decides whether it
     exists, and the decision lands before the aggregation runs."""

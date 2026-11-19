@@ -38,7 +38,7 @@ class TestDashboardDesktopGrid:
     def test_when_rendered_should_use_the_widened_container(self) -> None:
         body = _dashboard_body(AdministratorFactory())
 
-        assert '<div class="max-w-6xl mx-auto">' in body
+        assert re.search(r'<div class="max-w-6xl mx-auto"[^>]*>', body)
         assert "max-w-4xl" not in body
 
     def test_when_rendered_should_build_one_grid_that_pairs_from_lg(self) -> None:
@@ -62,6 +62,45 @@ class TestDashboardDesktopGrid:
             r'<div class="lg:col-span-full">\s*<section id="trend-section"',
             body,
         )
+
+
+class TestHistoryNavigation:
+    """UIX-107: Back/Forward re-renders the dashboard instead of reviving it.
+
+    htmx's history snapshot stores markup, not a running chart: restoring it
+    would bring back a blank canvas and leave the selection panel and the
+    containers out of step until a manual reload. The dashboard therefore
+    opts out of the snapshot, and the shell caches only ``#main-content`` so
+    a fresh history request never re-inserts the shell or its one-time
+    scripts.
+    """
+
+    def test_dashboard_should_opt_out_of_the_htmx_history_snapshot(self) -> None:
+        response = dashboard_response(AdministratorFactory())
+        body = screen_markup(response)
+
+        assert 'hx-history="false"' in body
+
+    def test_shell_should_restore_only_the_main_region(self) -> None:
+        response = dashboard_response(AdministratorFactory())
+        page = response.content.decode()
+
+        main_tag = re.search(r'<main id="main-content"[^>]*>', page)
+        assert main_tag is not None
+        assert "hx-history-elt" in main_tag.group(0)
+
+    def test_dashboard_should_purge_its_own_legacy_history_entries(self) -> None:
+        """UIX-109: an entry saved before ``hx-history="false"`` must not win.
+
+        htmx does not delete entries when a page opts out, so the dashboard
+        removes its own path (all period variants) from the cache on render.
+        Without it, Back restores the snapshot under the previous page's shell
+        and the reload repairs the header, which is exactly the flash.
+        """
+        body = screen_markup(dashboard_response(AdministratorFactory()))
+
+        assert "htmx-history-cache" in body
+        assert "entry.url.split('?')[0] !== path" in body
 
 
 class TestDashboardPairedRows:

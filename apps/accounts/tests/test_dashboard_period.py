@@ -100,11 +100,27 @@ def _card_for(body: str, label: str) -> str:
     return body[start:end]
 
 
+def _card_change(body: str, label: str) -> str:
+    """Return the variation line a metric card prints under its value.
+
+    Scoped to the card on purpose: three cards carry similar sentences, and a
+    page-wide substring could not tell the amount's line from the average's.
+    The whole ``<p>`` is returned so a test can assert both its text and its
+    semantic colour classes.
+    """
+    card = _card_for(body, label)
+    paragraphs = re.findall(r"<p(?P<attrs>[^>]*)>(?P<text>.*?)</p>", card, re.DOTALL)
+    assert len(paragraphs) >= 3, f"the card {label!r} has no variation line"
+    attrs, text = paragraphs[-1]
+    return f"<p{attrs}>{text}</p>"
+
+
 #: Written out rather than imported from the service: a renamed or reworded
 #: label must fail here, not pass because both sides moved together.
 AVERAGE_LABEL = "Valor promedio por venta"
 COMPARISON_NOTE = "Incluye ventas anuladas · Variación vs. período anterior equivalente"
-CARD_CLASSES = ("bg-white", "border-gray-200", "rounded-xl", "p-5", "shadow-sm")
+NO_DATA_LABEL = "Sin datos del período anterior"
+CARD_CLASSES = ("bg-white", "border-gray-300", "rounded-xl", "p-5", "shadow-sm")
 
 
 class TestPeriodFallback:
@@ -371,25 +387,89 @@ class TestComparisonWithThePreviousPeriod:
     def test_dashboard_when_the_previous_period_is_empty_should_explain_it(
         self,
     ) -> None:
-        """No previous figure means no percentage - and the delta still shows.
-
-        UIX-105 replaced the lone dash with a sentence: a reader no longer has
-        to guess whether the percentage was omitted or the comparison was
-        impossible.
-        """
+        """No previous figure means no data to compare with - and no delta."""
         today = timezone.localdate()
         SaleFactory(created_at=local_instant(today), total=1250)
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        assert "+1 · Sin comparación previa" in body
-        assert "+$ 1.250 · Sin comparación previa" in body
+        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+            change = _card_change(body, label)
+            assert NO_DATA_LABEL in change
+            assert "text-gray-400" in change
+            # UIX-107: the "no data" state carries no signed figure at all.
+            assert "·" not in change
+            assert "$" not in change
+            assert "+" not in change
         assert "· —" not in body
 
     def test_dashboard_should_name_what_the_comparison_compares(self) -> None:
         body = screen_markup(_dashboard("?periodo=mes"))
 
         assert COMPARISON_NOTE in body
+
+
+class TestVariationSemantics:
+    """UIX-107: the variation line pairs its text with a semantic colour.
+
+    Colour is never the only signal - every assertion also pins the signed
+    text that states the same movement - but a fall must not look like a rise
+    at a glance, and the card with no comparable base must not look like a
+    real zero.
+    """
+
+    def test_a_rise_should_be_emerald_in_all_three_cards(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=500)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+            change = _card_change(body, label)
+            assert "text-emerald-600" in change
+            assert "font-medium" in change
+            assert "text-red-600" not in change
+            assert "text-gray-400" not in change
+        assert "+$ 1.500 · +300,0 %" in _card_change(body, "Importe de ventas")
+        assert "+1 · +100,0 %" in _card_change(body, "Ventas registradas")
+        assert "+$ 500 · +100,0 %" in _card_change(body, AVERAGE_LABEL)
+
+    def test_a_fall_should_be_red_in_all_three_cards(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=250)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+            change = _card_change(body, label)
+            assert "text-red-600" in change
+            assert "font-medium" in change
+            assert "text-emerald-600" not in change
+        assert "-$ 1.750 · -87,5 %" in _card_change(body, "Importe de ventas")
+        assert "-1 · -50,0 %" in _card_change(body, "Ventas registradas")
+        assert "-$ 750 · -75,0 %" in _card_change(body, AVERAGE_LABEL)
+
+    def test_a_real_zero_movement_should_be_neutral_gray(self) -> None:
+        """A comparable zero is not the same fact as "no previous data"."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        body = screen_markup(_dashboard("?periodo=hoy"))
+
+        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+            change = _card_change(body, label)
+            assert "text-gray-400" in change
+            assert "+0,0 %" in change
+            assert NO_DATA_LABEL not in change
+            assert "text-emerald-600" not in change
+            assert "text-red-600" not in change
+        assert "$ 0 · +0,0 %" in _card_change(body, "Importe de ventas")
+        assert "0 · +0,0 %" in _card_change(body, "Ventas registradas")
 
 
 class TestAverageFigure:
@@ -422,6 +502,31 @@ class TestAverageFigure:
         body = screen_markup(_dashboard("?periodo=hoy"))
 
         assert _card_value(body, AVERAGE_LABEL) == "$ 1.000"
+
+    @pytest.mark.parametrize("period", ["7dias", "mes"])
+    def test_average_card_should_keep_its_secondary_line_in_every_period(
+        self, period: str
+    ) -> None:
+        """UIX-107: the third card no longer collapses on the windowed periods."""
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        body = screen_markup(_dashboard(f"?periodo={period}"))
+
+        change = _card_change(body, AVERAGE_LABEL)
+        assert NO_DATA_LABEL in change
+        assert "text-gray-400" in change
+
+    def test_average_card_should_compare_its_own_value(self) -> None:
+        """The average is compared as an average, not borrowed from the total."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+        SaleFactory(created_at=local_instant(today - timedelta(days=7)), total=500)
+
+        body = screen_markup(_dashboard("?periodo=7dias"))
+
+        change = _card_change(body, AVERAGE_LABEL)
+        assert "+$ 750 · +150,0 %" in change
+        assert "text-emerald-600" in change
 
 
 class TestPeriodDoesNotBreachTheRoleGate:

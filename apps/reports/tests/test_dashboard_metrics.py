@@ -77,10 +77,16 @@ def test_sections_when_no_data_should_all_be_zero() -> None:
     assert sales.average is None
     assert sales.count_change.delta == 0
     assert sales.count_change.percent == "—"
-    assert sales.count_change.percent_label == "Sin comparación previa"
+    assert sales.count_change.percent_label == "Sin datos del período anterior"
+    assert sales.count_change.has_comparison is False
     assert sales.total_change.delta == 0
     assert sales.total_change.percent == "—"
-    assert sales.total_change.percent_label == "Sin comparación previa"
+    assert sales.total_change.percent_label == "Sin datos del período anterior"
+    assert sales.total_change.has_comparison is False
+    assert sales.average is None
+    assert sales.average_change.delta == 0
+    assert sales.average_change.percent == "—"
+    assert sales.average_change.percent_label == "Sin datos del período anterior"
     assert clients.count == 0
     assert products.count == 0
 
@@ -351,7 +357,7 @@ class TestComparisonWithTheEquivalentPreviousPeriod:
     def test_when_the_previous_period_is_empty_should_render_a_dash_percent(
         self,
     ) -> None:
-        """No previous figure means no percentage - but the delta still shows."""
+        """No previous figure means no data to compare with - never a +/-."""
         today = date(2026, 10, 20)
         SaleFactory(created_at=local_instant(today), total=1250)
 
@@ -359,10 +365,12 @@ class TestComparisonWithTheEquivalentPreviousPeriod:
 
         assert sales.count_change.delta == 1
         assert sales.count_change.percent == "—"
-        assert sales.count_change.percent_label == "Sin comparación previa"
+        assert sales.count_change.percent_label == "Sin datos del período anterior"
+        assert sales.count_change.has_comparison is False
         assert sales.total_change.delta == 1250
         assert sales.total_change.percent == "—"
-        assert sales.total_change.percent_label == "Sin comparación previa"
+        assert sales.total_change.percent_label == "Sin datos del período anterior"
+        assert sales.total_change.has_comparison is False
 
     @pytest.mark.parametrize(
         ("today_total", "previous_total", "percent"),
@@ -494,3 +502,65 @@ class TestAveragePerRegisteredSale:
 
         assert sales.average == 335
         assert isinstance(sales.average, int)
+
+    def test_average_change_should_compare_both_window_averages(self) -> None:
+        """UIX-107: the third card carries its own variation.
+
+        Current window: 1000 + 1500 over two Sales = 1250. Previous window:
+        one Sale of 500 = 500. The movement is 750 pesos, +150,0 % - the same
+        comparison vocabulary the other two cards use.
+        """
+        today = date(2026, 10, 20)
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today), total=1500)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=500)
+
+        sales = sales_section("hoy", today=today)
+
+        assert sales.average_change.delta == 750
+        assert sales.average_change.percent == "+150,0 %"
+        assert sales.average_change.has_comparison is True
+
+    def test_average_change_when_both_averages_match_should_be_a_real_zero(
+        self,
+    ) -> None:
+        """A zero movement is comparable: it keeps the delta and the 0,0 %."""
+        today = date(2026, 10, 20)
+        SaleFactory(created_at=local_instant(today), total=1000)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        sales = sales_section("hoy", today=today)
+
+        assert sales.average_change.delta == 0
+        assert sales.average_change.percent == "+0,0 %"
+        assert sales.average_change.has_comparison is True
+
+    def test_average_change_when_the_previous_window_is_empty_should_have_no_base(
+        self,
+    ) -> None:
+        """No previous Sales means no previous average to divide by."""
+        today = date(2026, 10, 20)
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        sales = sales_section("hoy", today=today)
+
+        assert sales.average_change.percent_label == "Sin datos del período anterior"
+        assert sales.average_change.has_comparison is False
+
+    def test_average_change_when_the_current_window_is_empty_should_read_the_drop(
+        self,
+    ) -> None:
+        """Today's missing average compares as zero, not as "no comparison".
+
+        The previous window did exist, so the movement is real and complete:
+        the card shows the dash as its value and a -100,0 % fall beneath it.
+        """
+        today = date(2026, 10, 20)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        sales = sales_section("hoy", today=today)
+
+        assert sales.average is None
+        assert sales.average_change.delta == -1000
+        assert sales.average_change.percent == "-100,0 %"
+        assert sales.average_change.has_comparison is True

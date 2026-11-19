@@ -251,6 +251,26 @@ class TestSidebarDraftIndicator:
         assert "htmx:historyRestore" in html
         assert "window.location.reload()" in html
 
+    def test_shell_should_not_reload_a_fresh_history_cache_miss(self) -> None:
+        """UIX-107/UIX-109: a cache miss syncs from its fresh response.
+
+        htmx swaps only the children of ``#main-content`` on a cache miss, so
+        the response main's ``data-page-title``/``data-active-nav`` must be
+        adopted before ``syncUI`` runs; otherwise the header and sidebar keep
+        the page being left. Reloading is reserved for a cached snapshot.
+        """
+        setup = arm_sale_cart()
+
+        html = _home_html(setup)
+
+        assert "event.detail" in html
+        assert "cacheMiss" in html
+        assert "if (event.detail && event.detail.cacheMiss) {" in html
+        assert "adoptRestoredMainAttributes" in html
+        assert "serverResponse" in html
+        assert "data-page-title" in html
+        assert "syncUI();" in html
+
     def test_shell_should_close_overlays_before_saving_or_restoring_history(
         self,
     ) -> None:

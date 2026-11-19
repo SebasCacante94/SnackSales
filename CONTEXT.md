@@ -227,7 +227,7 @@ Ventana temporal que selecciona el Administrator en el Dashboard: `hoy`, `últim
 _Avoid_: filtro de fecha, rango de fechas, ventana libre
 
 **Valor promedio por venta registrada**:
-Importe total del período dividido por la cantidad de ventas registradas en ese mismo período, con la misma inclusión de estados (incluye `cancelled`). Se muestra «—» cuando no hay ventas; el redondeo es solo de presentación. Nunca significa ingreso promedio neto ni dinero recaudado.
+Importe total del período dividido por la cantidad de ventas registradas en ese mismo período, con la misma inclusión de estados (incluye `cancelled`). Se muestra «—» cuando no hay ventas; el redondeo es solo de presentación. La tarjeta muestra además su propia variación contra el promedio del período anterior equivalente cuando esa base existe; sin ventas en el período anterior, la línea dice «Sin datos del período anterior» y no inventa una cifra (UIX-107). Nunca significa ingreso promedio neto ni dinero recaudado.
 _Avoid_: ticket promedio, ticket medio, average ticket
 
 **Tendencia**:

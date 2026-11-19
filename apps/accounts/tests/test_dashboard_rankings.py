@@ -293,6 +293,70 @@ class TestEmptyStates:
         assert PRODUCT_EMPTY_STATE in _section(body, "product-ranking-section")
 
 
+class TestRankingNumericAlignment:
+    """UIX-107: numeric columns read as numbers, rows share soft dividers.
+
+    The amount header used to sit left while its printed values ended
+    somewhere else, and each row carried its own border. Both rankings now
+    right-align every numeric header and cell with tabular figures, so the
+    digits line up down the column, and separate rows with one shared
+    ``divide-y`` rule.
+    """
+
+    def test_vendor_amount_header_and_cell_should_be_right_aligned(
+        self, administrador: User
+    ) -> None:
+        vendor = VendorFactory(first_name="Ana", last_name="Ruiz")
+        SaleFactory(
+            vendor=vendor, total=1500, created_at=local_instant(timezone.localdate())
+        )
+
+        ranking = _section(
+            screen_markup(dashboard_response(administrador)),
+            "vendor-ranking-section",
+        )
+
+        header = re.search(
+            r"<th[^>]*>\s*Importe de ventas registradas\s*</th>", ranking
+        )
+        cell = re.search(r"<td[^>]*>\s*\$ 1\.500\s*</td>", ranking)
+        assert header is not None
+        assert cell is not None
+        for element in (header.group(0), cell.group(0)):
+            assert "text-right" in element
+            assert "tabular-nums" in element
+        assert '<tbody class="divide-y divide-gray-100">' in ranking
+        assert '<tr class="border-b border-gray-100">' not in ranking
+
+    def test_product_units_and_amount_should_align_with_their_headers(
+        self, administrador: User
+    ) -> None:
+        product = ProductFactory(name="Gaseosa")
+        vendor = VendorFactory()
+        sale = SaleFactory(
+            vendor=vendor, total=3000, created_at=local_instant(timezone.localdate())
+        )
+        SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
+
+        ranking = _section(
+            screen_markup(dashboard_response(administrador)),
+            "product-ranking-section",
+        )
+
+        for label in ("Unidades", "Importe de ventas registradas"):
+            header = re.search(rf"<th[^>]*>\s*{label}\s*</th>", ranking)
+            assert header is not None, f"no {label!r} header"
+            assert "text-right" in header.group(0)
+            assert "tabular-nums" in header.group(0)
+        for value in ("3", r"\$ 3\.000"):
+            cell = re.search(rf"<td[^>]*>\s*{value}\s*</td>", ranking)
+            assert cell is not None, f"no cell printing {value!r}"
+            assert "text-right" in cell.group(0)
+            assert "tabular-nums" in cell.group(0)
+        assert '<tbody class="divide-y divide-gray-100">' in ranking
+        assert '<tr class="border-b border-gray-100">' not in ranking
+
+
 class TestAuthorization:
     """Without ``sales.view_all`` the rankings are never computed nor shown."""
 
