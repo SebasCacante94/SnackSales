@@ -27,10 +27,10 @@ pytestmark = pytest.mark.django_db
 
 #: The copy each section owns, written out rather than imported: a renamed or
 #: reworded label must fail here, not pass because both sides moved together.
-SALES_COUNT_LABEL = "Ventas registradas (incluye anuladas)"
-SALES_AMOUNT_LABEL = "Importe de ventas registradas (incluye anuladas)"
-AVERAGE_LABEL = "Valor promedio por venta registrada (incluye anuladas)"
-COMPARISON_NOTE = "Variación vs. período anterior equivalente"
+SALES_COUNT_LABEL = "Ventas registradas"
+SALES_AMOUNT_LABEL = "Importe de ventas"
+AVERAGE_LABEL = "Valor promedio por venta"
+COMPARISON_NOTE = "Incluye ventas anuladas · Variación vs. período anterior equivalente"
 CLIENTS_LABEL = "Clientes activos"
 PRODUCTS_LABEL = "Productos activos"
 

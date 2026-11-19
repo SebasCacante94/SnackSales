@@ -40,6 +40,15 @@ ticket 05 shipped the no-JavaScript explanation, the hidden-until-ready chart
 region and readout, the failed-load fallback and the executed browser
 acceptance checklist recorded in `docs/ui-specs/dashboard-admin.md`).
 
+**Amendment 2026-11-18 (UIX-105, presentation only).** The below-480 px
+selected-only rule and the visible maximum/last summary line are retired: all
+three permanent labels are candidates at every width and the collision rule
+drops the one that does not fit, while the summary remains as `sr-only` text
+for assistive technology. The chart also gains whole-column pointer/hover
+feedback and the selected-day panel replaces the duplicate line under the axis.
+The decision itself - vendored Chart.js, selection, permanent labels, readout
+and accessible table - is unchanged.
+
 **Decision:**
 
 - **Chart.js 4.6.1, vendored, is the chart runtime for the Administrator daily

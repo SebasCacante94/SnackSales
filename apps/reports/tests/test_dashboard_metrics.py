@@ -77,8 +77,10 @@ def test_sections_when_no_data_should_all_be_zero() -> None:
     assert sales.average is None
     assert sales.count_change.delta == 0
     assert sales.count_change.percent == "—"
+    assert sales.count_change.percent_label == "Sin comparación previa"
     assert sales.total_change.delta == 0
     assert sales.total_change.percent == "—"
+    assert sales.total_change.percent_label == "Sin comparación previa"
     assert clients.count == 0
     assert products.count == 0
 
@@ -357,8 +359,10 @@ class TestComparisonWithTheEquivalentPreviousPeriod:
 
         assert sales.count_change.delta == 1
         assert sales.count_change.percent == "—"
+        assert sales.count_change.percent_label == "Sin comparación previa"
         assert sales.total_change.delta == 1250
         assert sales.total_change.percent == "—"
+        assert sales.total_change.percent_label == "Sin comparación previa"
 
     @pytest.mark.parametrize(
         ("today_total", "previous_total", "percent"),

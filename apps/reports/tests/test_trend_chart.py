@@ -54,7 +54,7 @@ class TestTrendChartDays:
                 "amount": 0,
                 "amount_label": "$ 0",
                 "count": 0,
-                "count_label": "Ventas registradas: 0 (incluye anuladas)",
+                "count_label": "Ventas registradas: 0",
             }
         ]
 
@@ -68,14 +68,11 @@ class TestTrendChartDays:
         assert isinstance(day["amount"], int)
         assert day["amount_label"] == "$ 1.234.567"
 
-    def test_should_state_the_count_with_the_cancelled_sales_caveat(self) -> None:
+    def test_should_state_the_count_without_repeating_the_page_legend(self) -> None:
         payload = trend_chart_payload(_trend(DailyBucket(day=DAY, total=1000, count=3)))
 
         assert payload["days"][0]["count"] == 3
-        assert (
-            payload["days"][0]["count_label"]
-            == "Ventas registradas: 3 (incluye anuladas)"
-        )
+        assert payload["days"][0]["count_label"] == "Ventas registradas: 3"
 
     def test_a_day_without_sales_should_state_zero_and_zero(self) -> None:
         payload = trend_chart_payload(
@@ -87,7 +84,7 @@ class TestTrendChartDays:
 
         empty = payload["days"][0]
         assert empty["amount_label"] == "$ 0"
-        assert empty["count_label"] == "Ventas registradas: 0 (incluye anuladas)"
+        assert empty["count_label"] == "Ventas registradas: 0"
 
 
 class TestTrendChartAxis:

@@ -158,6 +158,13 @@ INVENTORY_SECTION_PERMISSION = "inventory.view"
 #: inventing one is an option. Presentation only, never a stored value.
 NO_PERCENT = "—"
 
+#: What the sales cards print in place of a bare dash when no percentage can be
+#: derived (UIX-105). The delta is still shown beside it: the movement is a
+#: fact even when its relative size is not computable, and a lonely dash left
+#: the reader guessing whether the figure was missing or the comparison
+#: impossible.
+NO_COMPARISON_LABEL = "Sin comparación previa"
+
 #: One decimal place, the Spanish decimal comma, and an explicit sign on every
 #: result (dashboard extension, US 35).
 _PERCENT_QUANTUM = Decimal("0.1")
@@ -188,6 +195,17 @@ class SalesChange:
 
     delta: int
     percent: str
+
+    @property
+    def percent_label(self) -> str:
+        """Return the text the screen prints where the percentage belongs.
+
+        The cards read one label, never a dash: a percentage that cannot be
+        derived is a comparison that does not exist yet, and saying so is
+        more informative than punctuation. ``percent`` keeps its literal
+        contract for callers that need to know whether a percentage exists.
+        """
+        return NO_COMPARISON_LABEL if self.percent == NO_PERCENT else self.percent
 
 
 @dataclass(frozen=True)

@@ -42,9 +42,10 @@ _LONG_DATE_FORMAT = "%d/%m/%Y"
 _SHORT_DATE_FORMAT = "%d/%m"
 
 #: The one phrase both the tooltip and the fixed readout show for the daily
-#: count. It names the registered Sales *and* states that cancelled ones are
-#: included, so the number is never read as revenue or as a net figure.
-_COUNT_LABEL_TEMPLATE = "Ventas registradas: {count} (incluye anuladas)"
+#: count. It names the registered Sales without repeating the page's single
+#: cancelled-Sales legend (UIX-105), so the chart never becomes a third place
+#: to say the same caveat.
+_COUNT_LABEL_TEMPLATE = "Ventas registradas: {count}"
 
 
 class TrendChartDay(TypedDict):
@@ -60,7 +61,9 @@ class TrendChartDay(TypedDict):
         amount_label: The same amount through the application's single money
             format (``$ 1.250``).
         count: How many registered Sales the amount covers.
-        count_label: The count read out loud, cancelled Sales included.
+        count_label: The count read out loud. The page's legend states once
+            that cancelled Sales are included; repeating it per day would
+            turn one caveat into 31.
     """
 
     day: str

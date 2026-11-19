@@ -39,13 +39,10 @@ pytestmark = pytest.mark.django_db
 
 #: The copy the trend owns, written out rather than imported: a renamed or
 #: reworded label must fail here, not pass because both sides moved together.
-TREND_HEADING = "Importe diario de ventas registradas (incluye anuladas)"
-TREND_ARIA_LABEL = (
-    "Tendencia diaria del importe de ventas registradas (incluye anuladas)"
-)
+TREND_HEADING = "Importe diario de ventas registradas"
+TREND_ARIA_LABEL = "Tendencia diaria del importe de ventas registradas"
 TREND_DESCRIPTION = (
-    "Cada barra es el importe de las ventas registradas en un día del "
-    "período, con las anuladas incluidas."
+    "Cada barra es el importe de las ventas registradas en un día del período."
 )
 TREND_EMPTY_STATE = (
     "No hay ventas registradas en este período, así que no hay tendencia que mostrar."
@@ -53,7 +50,6 @@ TREND_EMPTY_STATE = (
 TABLE_SUMMARY = "Ver los valores por día"
 COUNT_COLUMN_HEADER = "Ventas registradas"
 ACTIONS_COLUMN_HEADER = "Acciones"
-CANCELLED_INCLUDED_NOTE = "El importe y la cantidad incluyen las ventas anuladas."
 READOUT_INVITATION = "Selecciona un día en la gráfica para ver su detalle."
 READOUT_DAY_LABEL = "Día seleccionado"
 DAY_LINK_LABEL = "Ver ventas del día"
@@ -364,7 +360,7 @@ class TestTrendChartDataContract:
         assert day["amount"] == 1950
         assert day["amount_label"] == "$ 1.950"
         assert day["count"] == 2
-        assert day["count_label"] == "Ventas registradas: 2 (incluye anuladas)"
+        assert day["count_label"] == "Ventas registradas: 2"
 
     def test_the_payload_and_the_table_should_agree_cell_for_cell(self) -> None:
         today = timezone.localdate()
@@ -488,15 +484,21 @@ class TestTrendTableShowsTheRegisteredSaleCount:
     cancelled Sales are included in both figures.
     """
 
-    def test_the_table_should_carry_an_accessible_count_column_and_its_note(
-        self,
-    ) -> None:
+    def test_the_table_count_column_should_not_repeat_the_caveat(self) -> None:
+        """The count column stays; the cancelled-Sales caveat lives once above.
+
+        UIX-105 moved the inclusion note to the page's single legend beside the
+        period chips, so the trend must not state it again in its heading,
+        description or footer.
+        """
         SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
 
         region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
 
         assert _has_column_header(region, COUNT_COLUMN_HEADER)
-        assert CANCELLED_INCLUDED_NOTE in region
+        assert "(incluye anuladas)" not in region
+        assert "anuladas incluidas" not in region.lower()
+        assert "incluyen las ventas anuladas" not in region.lower()
 
     def test_a_day_should_show_the_count_of_sales_its_amount_covers(self) -> None:
         """Active, modified and cancelled Sales: three records, one amount."""
@@ -658,6 +660,24 @@ class TestTrendSummaryLine:
         assert "data-trend-summary" in region
         assert region.find("data-trend-summary") < region.find("<script")
 
+    def test_the_summary_should_be_visually_hidden_not_repeated_under_the_axis(
+        self,
+    ) -> None:
+        """UIX-105: the floating Máx./Últ. labels are the visible statement.
+
+        The server line remains for assistive technology, because canvas
+        labels are not text, but it no longer paints a second copy of the same
+        two figures under the chart.
+        """
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        match = re.search(r"<p\b[^>]*\bdata-trend-summary\b[^>]*>", region, re.DOTALL)
+
+        assert match is not None, "the trend has no summary line"
+        assert "sr-only" in match.group(0)
+        assert "mt-2" not in match.group(0)
+
 
 class TestTrendSelectionReadout:
     """Selecting a day is a text state first and a colour second.
@@ -717,7 +737,7 @@ class TestTrendSelectionReadout:
         empty = next(day for day in payload["days"] if day["amount"] == 0)
 
         assert empty["amount_label"] == "$ 0"
-        assert empty["count_label"] == "Ventas registradas: 0 (incluye anuladas)"
+        assert empty["count_label"] == "Ventas registradas: 0"
 
     def test_the_day_link_should_open_the_list_filtered_to_that_day(self) -> None:
         today = timezone.localdate()

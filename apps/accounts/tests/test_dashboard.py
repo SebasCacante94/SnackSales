@@ -42,8 +42,9 @@ class TestAdminDashboard:
         assert response.status_code == 200
         content = response.content.decode()
         assert "Panel de administraci" in content
-        assert "Importe de ventas registradas (incluye anuladas)" in content
-        assert "Ventas registradas (incluye anuladas)" in content
+        assert "Importe de ventas" in content
+        assert "Ventas registradas" in content
+        assert "Valor promedio por venta" in content
         assert "Clientes activos" in content
         assert "Productos activos" in content
 
@@ -99,7 +100,7 @@ class TestAdminDashboard:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "Importe de ventas registradas (incluye anuladas)" in content
+        assert "Importe de ventas" in content
         assert "$ 0" in content
 
 

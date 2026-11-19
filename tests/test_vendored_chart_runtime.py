@@ -140,7 +140,7 @@ class TestTrendBootstrap:
     def test_the_chart_should_select_the_nearest_column_on_touch(self) -> None:
         partial = _read(CHART_PARTIAL)
 
-        assert "interaction: { mode: 'index', intersect: false }" in partial
+        assert "interaction: { mode: 'index', intersect: false, axis: 'x' }" in partial
         assert "maintainAspectRatio: false" in partial
 
     def test_the_bootstrap_should_render_a_fallback_when_it_cannot_start(self) -> None:
@@ -213,6 +213,24 @@ class TestTrendSelectionAndReadout:
         assert "Día seleccionado" in partial
         assert 'aria-live="polite"' in partial
         assert 'aria-atomic="true"' in partial
+
+    def test_each_day_column_should_afford_hover_and_click(self) -> None:
+        """UIX-105: a hand cursor and a lighter bar over the whole column.
+
+        The chart says it is interactive, so the pointer must say it too: the
+        hover callback covers the plot area (not only the painted bar), the
+        dataset lightens the hovered column, and leaving the canvas restores
+        the normal cursor. The darker selected bar remains the selection echo.
+        """
+        partial = _read(CHART_PARTIAL)
+
+        assert "var HOVER_BAR_COLOR = '#1d4ed8';" in partial
+        assert "hoverBackgroundColor: HOVER_BAR_COLOR," in partial
+        assert "onHover: function (event, elements, instance)" in partial
+        assert "canvas.style.cursor =" in partial
+        assert "? 'pointer' : 'default';" in partial
+        assert "canvas.addEventListener('mouseleave'" in partial
+        assert "canvas.style.cursor = 'default';" in partial
 
     def test_the_readout_should_start_with_an_invitation(self) -> None:
         partial = _read(CHART_PARTIAL)
@@ -303,11 +321,21 @@ class TestTrendPermanentLabels:
         last = partial.index("'Últ. '")
         assert selected < maximum < last
 
-    def test_below_480_px_only_the_selected_label_should_be_drawn(self) -> None:
+    def test_the_maximum_and_last_labels_should_stay_at_every_width(self) -> None:
+        """UIX-105 retired the width rule that hid two of the three labels.
+
+        The floating labels are the visible statement now that the duplicate
+        summary line under the axis is gone; a narrow chart still gets all
+        three candidates, and the collision rule below yields the lower
+        priority one where there is no room. The table keeps every value.
+        """
         partial = _read(CHART_PARTIAL)
 
-        assert "var COMPACT_CHART_WIDTH = 480;" in partial
-        assert "if (compact && candidate.index !== selectedIndex) continue;" in partial
+        assert "COMPACT_CHART_WIDTH" not in partial
+        assert (
+            "if (compact && candidate.index !== selectedIndex) continue;" not in partial
+        )
+        assert "if (used.indexOf(candidate.index) !== -1) continue;" in partial
 
     def test_a_label_that_would_collide_should_be_skipped_not_overprinted(
         self,
@@ -341,6 +369,9 @@ class TestTrendPermanentLabels:
         partial = _read(CHART_PARTIAL)
 
         assert "data-trend-summary" in partial
+        # Visually hidden since UIX-105 (the floating labels are the visible
+        # statement), but still text for assistive technology.
+        assert 'data-trend-summary class="sr-only"' in partial
         assert "trend.peak_bucket.total|money" in partial
         assert "trend.peak_bucket.day|date" in partial
         assert "trend.last_bucket.total|money" in partial

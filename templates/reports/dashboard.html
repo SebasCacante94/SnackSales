@@ -9,12 +9,17 @@
       The whole data area is gated by section: absent (no permission) means the
       markup is never rendered, while authorized-with-no-data renders its zeroes
       inside the cards below (dashboard extension US 58). The sales surface also
-      carries the period selector, because the window exists to move those two
+      carries the period selector, because the window exists to move those
       figures and nothing else on the screen - chips that change no number are
       dead markup, so the selector disappears with the section it serves.
+
+      UIX-105 homologates the surfaces: every period renders the same white
+      cards (KPI grid, daily chart and both rankings), and the cancelled-Sales
+      caveat plus the comparison note live once, beside the period chips,
+      instead of being repeated in every heading and card.
     {% endcomment %}
     {% if sections.sales or sections.clients or sections.products or sections.inventory %}
-      <div class="space-y-4 mb-8">
+      <div class="space-y-6 mb-8">
         {% if sections.sales %}
           {% comment %}
             Period selector (dashboard extension US 16-19). Plain GET links with
@@ -24,63 +29,73 @@
             rather than a link - there is nowhere left to go - and it carries
             aria-current so the reader never has to guess which window they are
             looking at.
+
+            The one legend beside the chips (UIX-105) states both readings that
+            used to be repeated on every card: every sales figure includes
+            cancelled Sales, and each KPI's movement compares against the
+            equivalent previous window. One sentence for the whole surface is
+            enough - repeating it in each heading was the noise, not the fact.
           {% endcomment %}
-          <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
-            {% for choice in period_choices %}
-              {% if choice.slug == period %}
-                <span aria-current="true"
-                      class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
-                  {{ choice.label }}
-                </span>
-              {% else %}
-                <a href="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
-                   class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                  {{ choice.label }}
-                </a>
-              {% endif %}
-            {% endfor %}
-          </nav>
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
+              {% for choice in period_choices %}
+                {% if choice.slug == period %}
+                  <span aria-current="true"
+                        class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+                    {{ choice.label }}
+                  </span>
+                {% else %}
+                  <a href="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
+                     class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                    {{ choice.label }}
+                  </a>
+                {% endif %}
+              {% endfor %}
+            </nav>
+            <p class="text-xs leading-relaxed text-gray-500">
+              Incluye ventas anuladas · Variación vs. período anterior equivalente
+            </p>
+          </div>
 
           {% comment %}
             The sales figures answer to the selected window and include every
-            lifecycle status, cancelled Sales included - so both labels say that
-            out loud and neither may be read as revenue actually collected. The
-            money filter is the application's single amount format ($ 1.250); an
-            empty window renders $ 0 and 0, never a blank card.
+            lifecycle status, cancelled Sales included. That caveat now lives
+            once in the legend above, so the cards keep short labels; none may
+            still be read as revenue actually collected. The money filter is
+            the application's single amount format ($ 1.250); an empty window
+            renders $ 0 and 0, never a blank card.
 
             Each figure also carries its movement against the equivalent
             previous window (dashboard extension US 32-37): the absolute delta
-            always, then the signed percentage, which becomes the same dash
-            when the previous window holds no figure to divide by - never an
-            invented percentage. Both halves are text, so no colour or icon is
-            asked to carry the meaning (US 61); the plus sign is written out
-            here because nothing else prints one, while the minus already comes
-            from the figure (and, for the amount, from the money filter). The
-            average is a figure of its own: rounded for display, and a dash
-            rather than a zero when the window has no Sales at all.
+            always, then the signed percentage, which becomes "Sin comparación
+            previa" when the previous window holds no figure to divide by -
+            never an invented percentage and never a lone dash. Both halves
+            are text, so no colour or icon is asked to carry the meaning
+            (US 61); the plus sign is written out here because nothing else
+            prints one, while the minus already comes from the figure (and,
+            for the amount, from the money filter). The average is a figure of
+            its own: rounded for display, and a dash rather than a zero when
+            the window has no Sales at all.
           {% endcomment %}
-          <div>
-            <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-                <p class="text-sm text-gray-500">Importe de ventas registradas (incluye anuladas)</p>
-                <p class="text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
-                <p class="text-sm text-gray-600">
-                  {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent }}
-                </p>
-              </div>
-              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-                <p class="text-sm text-gray-500">Ventas registradas (incluye anuladas)</p>
-                <p class="text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
-                <p class="text-sm text-gray-600">
-                  {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent }}
-                </p>
-              </div>
-              <div class="col-span-2 md:col-span-1 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-                <p class="text-sm text-gray-500">Valor promedio por venta registrada (incluye anuladas)</p>
-                <p class="text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
-              </div>
+          <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+              <p class="text-sm text-gray-500">Importe de ventas</p>
+              <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
+              <p class="mt-1 text-sm text-gray-600">
+                {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent_label }}
+              </p>
             </div>
-            <p class="text-xs text-gray-500 mt-2">Variación vs. período anterior equivalente</p>
+            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+              <p class="text-sm text-gray-500">Ventas registradas</p>
+              <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
+              <p class="mt-1 text-sm text-gray-600">
+                {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
+              </p>
+            </div>
+            <div class="col-span-2 md:col-span-1 bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+              <p class="text-sm text-gray-500">Valor promedio por venta</p>
+              <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
+            </div>
           </div>
 
           {% comment %}
@@ -88,8 +103,9 @@
             windowed periods, never for "hoy" - the service returns None there,
             so the whole section disappears instead of drawing a single day. It
             sits under the sales cards because it shares their permission gate
-            and their window: same section, same periodo, same "incluye
-            anuladas" reading of the figures.
+            and their window: same section, same periodo, same cancelled-Sales
+            inclusion stated once in the legend above. The section renders its
+            own white card (UIX-105).
           {% endcomment %}
           {% if sections.trend %}
             {% trend_section sections.trend %}
@@ -98,10 +114,11 @@
           {% comment %}
             The two rankings (dashboard extension US 45-50) are sales figures
             wearing an order, so they sit under the cards with the same gate,
-            the same window and the same "incluye anuladas" reading. Each one
-            is a fragment of its own, included with its section: the service
-            decides whether the section exists at all, so a viewer without
-            ``sales.view_all`` never sees a heading either.
+            the same window and the same cancelled-Sales inclusion stated once
+            above. Each one is a fragment of its own, included with its section:
+            the service decides whether the section exists at all, so a viewer
+            without ``sales.view_all`` never sees a heading either. Each
+            fragment renders its own white card (UIX-105).
           {% endcomment %}
           {% if sections.vendor_ranking %}
             {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}
@@ -119,15 +136,15 @@
           {% endcomment %}
           <div class="grid grid-cols-2 gap-4">
             {% if sections.clients %}
-              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
                 <p class="text-sm text-gray-500">Clientes activos</p>
-                <p class="text-2xl font-bold text-gray-900">{{ sections.clients.count }}</p>
+                <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.clients.count }}</p>
               </div>
             {% endif %}
             {% if sections.products %}
-              <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
                 <p class="text-sm text-gray-500">Productos activos</p>
-                <p class="text-2xl font-bold text-gray-900">{{ sections.products.count }}</p>
+                <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.products.count }}</p>
               </div>
             {% endif %}
           </div>
@@ -146,16 +163,16 @@
             <h2 id="dashboard-inventory-title" class="text-lg font-bold text-gray-900 mb-3">Existencias</h2>
             <div class="grid grid-cols-2 gap-4">
               <a href="{% url 'inventory:stocks' %}?state=out_of_stock"
-                 class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
+                 class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
                 <p class="text-sm text-gray-500">Agotados</p>
                 <p data-inventory-figure="out_of_stock"
-                   class="text-2xl font-bold text-gray-900">{{ sections.inventory.out_of_stock|units }}</p>
+                   class="mt-1 text-2xl font-bold text-gray-900">{{ sections.inventory.out_of_stock|units }}</p>
               </a>
               <a href="{% url 'inventory:stocks' %}?state=low"
-                 class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
+                 class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
                 <p class="text-sm text-gray-500">Existencia baja</p>
                 <p data-inventory-figure="low"
-                   class="text-2xl font-bold text-gray-900">{{ sections.inventory.low|units }}</p>
+                   class="mt-1 text-2xl font-bold text-gray-900">{{ sections.inventory.low|units }}</p>
               </a>
             </div>
             <p class="text-sm text-gray-600 mt-2">
@@ -171,7 +188,7 @@
     <h2 class="text-lg font-bold text-gray-900 mb-3">Administración</h2>
     <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
       {% for item in admin_nav %}
-      <a href="{% url item.url_name %}" class="block bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow">
+      <a href="{% url item.url_name %}" class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
         <span class="font-semibold text-gray-900">{{ item.label }}</span>
       </a>
       {% endfor %}

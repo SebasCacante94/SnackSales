@@ -4,7 +4,11 @@ Status: implemented and verified against code and tests (2026-10). The daily
 trend evolution was approved on 2026-11-18 (ADR 0020) and implemented ticket by
 ticket: tickets 01-05 shipped on 2026-11-18, and the browser acceptance pass
 (ticket 05) was executed the same day, with its checklist and evidence recorded
-below. This specification is its authority. The rest of the screen is
+below. UIX-105 (2026-11-18) homogenized the screen's card surfaces, reduced the
+repeated cancelled-Sales caveat to one legend beside the period chips, replaced
+the lone variation dash with "Sin comparación previa", removed the duplicate
+maximum/last line under the chart and strengthened the chart's hover/click
+affordance. This specification is its authority. The rest of the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
 `docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
@@ -91,28 +95,45 @@ this capability, and its 2026-11-18 dated note preserves the 2026-10 text.
   matching the Administrator sale list default (US 24, 51). The trend's daily
   count and daily amount are the **same population**: both come from the same
   grouped row, so they cannot diverge into different sets of Sales.
-- No label may suggest net income or money actually collected: the cards say
-  "registradas (incluye anuladas)" everywhere. A net-of-cancellations metric,
-  if ever wanted, is a new metric with its own name and permission.
+- No label may suggest net income or money actually collected. Since UIX-105
+  the inclusion is stated **once**, in one discreet legend beside the period
+  chips: "Incluye ventas anuladas · Variación vs. período anterior
+  equivalente". Cards, chart headings, chart notes, the tooltip/readout count
+  and the rankings do not repeat it; "ventas registradas" plus that one legend
+  is the whole honesty contract. A net-of-cancellations metric, if ever wanted,
+  is a new metric with its own name and permission.
 - Every amount uses the application's `money` filter
   (`apps/sales/templatetags/money.py`): `$ 1.250`; a negative delta renders
   `-$ 750`. Integers end to end - no `floatformat` on this screen (US 30).
 - An empty window renders `0` / `$ 0`, never blank (US 25); "no value" renders
-  `—`, never a fabricated zero (US 27).
+  `—`, never a fabricated zero (US 27). The one exception is the split
+  comparison: when the previous window holds no figure, the card says "Sin
+  comparación previa" instead of a lone dash, beside the absolute delta that
+  still exists (UIX-105).
 
 ## Sections
 
 ### Sales cards
 
 Three cards in one grid (2 columns on mobile, 3 on desktop), each with a
-visible label defining it (US 31):
+visible label defining it (US 31). UIX-105 gave every card the same white
+surface in every period (`bg-white border border-gray-200 rounded-xl p-5
+shadow-sm` on this project's Tailwind 3 Play CDN, the equivalent of the newer
+`shadow-xs` scale) and shortened the labels so the single legend, not three
+parentheticals, carries the status rule:
 
-1. **Importe de ventas registradas (incluye anuladas)** - `SUM(Sale.total)`
-   over the window, via `money` filter.
-2. **Ventas registradas (incluye anuladas)** - `COUNT(Sale)` over the window.
-3. **Valor promedio por venta registrada (incluye anuladas)** - amount divided
-   by count, rounded half-up to whole pesos for display only (never
-   persisted); `—` when the window holds no Sales (US 26-27).
+1. **Importe de ventas** - `SUM(Sale.total)` over the window, via `money`
+   filter.
+2. **Ventas registradas** - `COUNT(Sale)` over the window.
+3. **Valor promedio por venta** - amount divided by count, rounded half-up to
+   whole pesos for display only (never persisted); `—` when the window holds
+   no Sales (US 26-27). The domain term remains "Valor promedio por venta
+   registrada" (`CONTEXT.md`); "ticket promedio" is deliberately not used.
+
+One legend sits beside the period chips and is the only place that states the
+status rule: "Incluye ventas anuladas · Variación vs. período anterior
+equivalente". It renders with the selector, so it disappears with the sales
+section like the chips do.
 
 Each sales figure carries its movement against the equivalent previous window
 (computed inside the same aggregation, so it can never drift onto another
@@ -120,11 +141,10 @@ window or status set):
 
 - **Absolute delta always**: `+$ 1.250 · +33,3 %` for amounts (money filter,
   explicit `+` when positive), `+3 · +33,3 %` for counts.
-- **Percentage with explicit sign, one decimal, comma separator**; renders
-  `—` when the previous window is zero - never infinity, never a division by
-  zero (US 35-36).
-- One visible note under the grid: "Variación vs. período anterior
-  equivalente" (US 37).
+- **Percentage with explicit sign, one decimal, comma separator**; when the
+  previous window is zero the card reads `Sin comparación previa` beside the
+  delta, never a lone `—`, never infinity, never a division by zero
+  (US 35-36, UIX-105).
 - Variations are text, never colour or icons alone (US 61).
 
 ### Daily trend ("Tendencia") - interactive (ADR 0020, approved 2026-11-18)
@@ -148,7 +168,10 @@ chart region and the readout appear only with a working runtime, the
 `<noscript>` message explains the JavaScript-disabled state and points at the
 data disclosure, a failed load shows the fallback message instead of an empty
 canvas, and the browser acceptance checklist was executed with evidence (see
-"Browser acceptance checklist (ticket 05)" below).
+"Browser acceptance checklist (ticket 05)" below). UIX-105 (2026-11-18) later
+retired the selected-only rule below 480 px, made the maximum/last summary
+visually hidden instead of a duplicate line, and added the hover/cursor
+affordance; the current contract is described in the bullets below.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales
@@ -190,38 +213,50 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   the table: ISO day, long and short labels, integer amount, amount label
   (`money`), integer count, count label, the index of the maximum day and the
   Y-axis ticks. Amounts and dates are formatted by the server; JavaScript never
-  formats COP or reconstructs a local day. The payload contains **no sales
-  URL**.
-- **Interaction and exact readout.** Clicking or tapping a bar selects that day.
-  The fixed readout below the chart shows the date, the exact amount, "Ventas
-  registradas: N (incluye anuladas)" and "Ver ventas del día". On selection the
-  bootstrap copies the `href` from the matching table row into the readout, so
-  the link is generated by the Django URL system
-  (`{% url 'sales:admin_sales_list' %}` with `date_from` and `date_to` equal to
-  the day) and no path literal exists in JavaScript or in the payload. If the
-  row has no link, the readout link stays hidden.
-  Without a selection the readout invites the user to select a day. A day with
+  formats COP or reconstructs a local day. The count label reads
+  "Ventas registradas: N" and does not repeat the cancelled-Sales caveat: the
+  page legend owns it once (UIX-105). The payload contains **no sales URL**.
+- **Interaction and exact readout.** Clicking or tapping anywhere in a day's
+  column selects that day. The whole column is the hit area
+  (`interaction.mode: "index"`, `intersect: false`, `axis: "x"`), so a tap
+  between two short bars still lands on its day. Over the plot the pointer
+  becomes a hand and the hovered bar lightens (UIX-105 affordance); the
+  selected bar darkens. The lower panel then shows the date, the exact amount
+  and "Ventas registradas: N" (the page legend already states that cancelled
+  Sales are included) plus "Ver ventas del día". It is an
+  `aria-live="polite"` region, so the text - not only the colour change -
+  announces the selection. On selection the bootstrap copies the `href` from
+  the matching table row into the panel, so the link is generated by the
+  Django URL system (`{% url 'sales:admin_sales_list' %}` with `date_from` and
+  `date_to` equal to the day) and no path literal exists in JavaScript or in
+  the payload. If the row has no link, the panel link stays hidden.
+  Without a selection the panel invites the user to select a day. A day with
   no Sales shows `$ 0` and `0 ventas registradas`, never a blank.
 - **Precision.** Permanent labels mark the maximum, the last and the selected
-  day, with collision priority selected > maximum > last. Below 480 px only the
-  selected label is drawn; a server-rendered summary line below the chart always
-  states the maximum and the last value with their dates. The tooltip (date,
-  amount, count) serves any other point. Hiding a label never hides the value:
-  it moves to the summary, the readout or the table.
-- **Precision implementation (ticket 04, 2026-11-18).** The permanent labels
-  are drawn by a small Chart.js plugin in the trend bootstrap, not by CSS or
-  extra DOM. Each label carries the server's `amount_label`, prefixed `Máx.`,
-  `Últ.` or `Sel.`, is placed above its bar and is kept inside the chart area
-  on both axes. Candidates are checked in priority order, so a day that is
-  both maximum and last receives one label and a colliding lower-priority
-  label is skipped without overprinting. The maximum anchor comes from the
-  payload's `peak_index`, which `apps/reports/chart.py` computes from
-  `TrendSection.peak_bucket`; JavaScript never re-derives the earliest-on-tie
-  rule. The compact rule compares the **canvas** width with 480 px, because
-  that is the width the labels share. The summary line is server-rendered
-  from the same `peak_bucket` (the earliest day on a tie) and
+  day above their bars at **every width**, with collision priority selected >
+  maximum > last; a label that would collide is skipped, never overprinted
+  (UIX-105 retired the old below-480 px rule that hid two of the three). The
+  tooltip (date, amount, count) serves any other point, and the chart's lower
+  panel is the selected-day detail rather than a second maximum/last line.
+  A server-rendered maximum/last summary remains in the DOM as `sr-only`
+  text - canvas labels are not text - so assistive technology still receives
+  both anchors even when a floating label is skipped. Hiding a label never
+  hides the value: it stays in the readout, the accessible summary or the
+  table.
+- **Precision implementation (ticket 04, 2026-11-18; UIX-105, 2026-11-18).**
+  The permanent labels are drawn by a small Chart.js plugin in the trend
+  bootstrap, not by CSS or extra DOM. Each label carries the server's
+  `amount_label`, prefixed `Máx.`, `Últ.` or `Sel.`, is placed above its bar
+  and is kept inside the chart area on both axes. Candidates are checked in
+  priority order, so a day that is both maximum and last receives one label
+  and a colliding lower-priority label is skipped without overprinting. The
+  maximum anchor comes from the payload's `peak_index`, which
+  `apps/reports/chart.py` computes from `TrendSection.peak_bucket`; JavaScript
+  never re-derives the earliest-on-tie rule. The server-rendered summary uses
+  the same `peak_bucket` (the earliest day on a tie) and
   `TrendSection.last_bucket`: the same anchors the labels use and the same
-  buckets the table lists. The readout link carries `min-h-11` (44 px).
+  buckets the table lists. It is visually hidden (UIX-105). The readout link
+  carries `min-h-11` (44 px).
   The arrival animation is 180 ms and is disabled entirely under
   `prefers-reduced-motion: reduce`; a selection repaints with
   `chart.update('none')` at every preference. The tooltip is an **external
@@ -242,11 +277,17 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   not a tab stop: 31 tab stops would be worse than the table.
 - **Mobile.** Dedicated relatively-positioned container with a fixed height and
   `maintainAspectRatio: false`; `interaction.mode: "index"` with
-  `intersect: false` selects the nearest day column, so a tap does not require
-  hitting an 11 px bar at 360 px. X labels are auto-skipped. No horizontal
-  scroll; the readout stacks below with a 44 px link target. Verified at
-  360, 390 and 412 px in the S3 checklist (ticket 05): no horizontal scroll and
-  non-overlapping X labels at all three widths.
+  `intersect: false` and `axis: "x"` selects the nearest day column, so a tap
+  does not require hitting an 11 px bar at 360 px. X labels are auto-skipped.
+  No horizontal scroll; the panel stacks below with a 44 px link target.
+  Verified at 360, 390 and 412 px in the S3 checklist (ticket 05): no
+  horizontal scroll and non-overlapping X labels at all three widths. UIX-105
+  keeps the three permanent labels as candidates at those widths too; the
+  collision rule drops one only when it would otherwise overprint another.
+- **Surface.** UIX-105 places the heading, description, chart, panel and
+  disclosure inside one white card, the same surface as the KPI and ranking
+  cards. The disclosure sits below the panel behind a divider, so it reads as
+  part of the chart rather than as an unrelated line.
 - **No JavaScript and failures.** The chart region and the readout ship `hidden`
   and are revealed only once the bootstrap has a runtime to draw with, so no
   script-less page shows an empty canvas or an invitation nobody can answer.
@@ -257,9 +298,9 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   bootstrap hides both surfaces again and shows the fallback message in their
   place, leaving the table usable. The information never depends on the
   library.
-- Heading: "Importe diario de ventas registradas (incluye anuladas)" - the
-  same honesty standard as the cards (US 44). A visible note states that the
-  amount and the count include cancelled Sales.
+- Heading: "Importe diario de ventas registradas" (US 44). The cancelled-Sales
+  inclusion is stated once in the legend beside the period chips, not in the
+  heading, the description or a second note under the chart (UIX-105).
 
 ### Vendor ranking (top 5)
 
@@ -278,8 +319,9 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   and is not one is worse than no link (US 47).
 - Empty state: "No hay ventas registradas en este período, así que no hay
   vendedores en el ranking." (US 52).
-- Heading: "Top 5 de vendedores por importe de ventas registradas (incluye
-  anuladas)".
+- Heading: "Top 5 de vendedores por importe de ventas registradas". The
+  ranking renders in its own white card (UIX-105) and does not repeat the
+  cancelled-Sales caveat.
 
 ### Product ranking (top 5)
 
@@ -295,8 +337,9 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   (US 50).
 - Empty state: "No hay ventas registradas en este período, así que no hay
   productos en el ranking." (US 52).
-- Heading: "Top 5 de productos por unidades en ventas registradas (incluye
-  anuladas)".
+- Heading: "Top 5 de productos por unidades en ventas registradas". The
+  ranking renders in its own white card (UIX-105) and does not repeat the
+  cancelled-Sales caveat.
 
 ### Catalog counts
 
@@ -432,13 +475,15 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
 - **S1 - HTTP over the Dashboard view** (`apps/accounts/tests/test_dashboard*.py`):
   period fallback and codes, section presence/absence by effective permission,
   aggregations asserted not invoked when unauthorized, copy and money output,
-  six module cards returning 200, deep-links and the unlinked inactive-vendor
-  row, the trend's canvas accessibility attributes, its exact vendored asset
-  path, the payload/table parity, the Django-generated day links (one per row,
-  with its accessible name and its day filter), the fixed readout's
-  `aria-live` contract and its 44 px link target, the server-rendered
-  maximum/last summary line and its parity with the table, the no-JS fallback,
-  the absence of any chart asset on
+  the single cancelled-Sales legend and the absence of repeated parentheticals,
+  the white card on every KPI, the chart and both rankings in all three periods,
+  the "Sin comparación previa" comparison state, six module cards returning
+  200, deep-links and the unlinked inactive-vendor row, the trend's canvas
+  accessibility attributes, its exact vendored asset path, the payload/table
+  parity, the Django-generated day links (one per row, with its accessible name
+  and its day filter), the fixed readout's `aria-live` contract and its 44 px
+  link target, the visually hidden maximum/last summary and its parity with the
+  table, the no-JS fallback, the absence of any chart asset on
   Vendor screens, `aria-current`, query budget and non-growth, and the
   inventory section's presence/absence by `inventory.view` with its counters
   linking to filtered Existencias.
@@ -465,9 +510,11 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   contract - the click callback, the highlight, the server-formatted readout
   labels, the row-href copy and the hidden link when a row has no href - plus
   the permanent-label contract: the three anchors and their priority order,
-  the server-carried `peak_index`, the 480 px compact threshold, the collision
-  skip, the summary anchors, the reduced-motion branch, the external tooltip
-  clamp and the X-axis auto-skip.
+  the server-carried `peak_index`, the collision skip at every width (UIX-105
+  retired the compact rule), the anchors, the reduced-motion branch, the
+  external tooltip clamp and the X-axis auto-skip; and the UIX-105 affordance:
+  the hand cursor across the plot, the `hoverBackgroundColor` lightening, the
+  `axis: "x"` interaction and the cursor reset on mouseleave.
   It asserts the shipped sources, not a browser run; S3 still owns behaviour.
 
 ## Browser acceptance checklist (ticket 05, 2026-11-18)
@@ -491,7 +538,7 @@ the PR.
 | Canvas contract | Pass: `role="img"`, accessible name, `aria-describedby="trend-description"`, `tabIndex` -1 |
 | Table parity | Pass: 31 rows and 31 day links for 31 payload days |
 | Hover first / middle / last bar | Pass: external tooltip shown for 01/12, 16/12 and 31/12, fully inside the chart region |
-| Selection and readout | Pass: 30/12/2026, `$ 500.000`, "Ventas registradas: 1 (incluye anuladas)" |
+| Selection and readout | Pass: 30/12/2026, `$ 500.000`, "Ventas registradas: 1" (the ticket-05 run predates UIX-105, when the count still carried "(incluye anuladas)"; the current panel states the count once, with the page legend owning the caveat) |
 | Readout day link | Pass: `/ventas/?date_from=2026-12-30&date_to=2026-12-30`, copied from the matching table row |
 | Selected = maximum | Pass: a single `Sel. $ 500.000` label, no overprinted `Máx.` label |
 | Touch selection at 390 px | Pass: after a reload with no selection, `Input.dispatchTouchEvent` filled the readout with 30/12/2026, `$ 500.000` and "1" |
@@ -514,3 +561,31 @@ infrastructure (the standalone CLI stage does not exist yet); until it replaces
 the Play CDN, a JavaScript-disabled screen is expected to be unstyled in every
 environment. That is a styling/build gap, not a regression in the screen's
 markup or in its data availability.
+
+### UIX-105 browser pass (2026-11-18)
+
+The card, microcopy and affordance changes were checked in the same
+development environment on 2026-11-18, against the real development data (2
+active Clients, 3 active Products, Sales across the month) and through the
+real page (a signed-in render served as a static snapshot so Chrome could
+load the Tailwind CDN and the vendored Chart.js). Captures live in
+`.scratch/dashboard-admin-ui-polish/evidence/` (git-ignored):
+
+| Check | Result |
+|---|---|
+| `hoy`, `7dias`, `mes` KPI grid | Pass: three white cards in every period, the same border, radius, padding and shadow |
+| Daily chart and both rankings | Pass: each in its own white card in the two multi-day periods; the chart card contains heading, description, plot, panel and disclosure |
+| Single legend | Pass: "Incluye ventas anuladas · Variación vs. período anterior equivalente" appears once, beside the chips; no "(incluye anuladas)" remains in a card, heading or note |
+| Variation without a previous figure | Pass: `+$ 952.900 · Sin comparación previa` and `+22 · Sin comparación previa`, no lone dash |
+| Floating labels and lower panel | Pass: `Máx.` above the peak and `Últ.` at the last day; no visible duplicate summary line; the panel shows the invitation before a selection |
+| Selected day | Pass (synthetic click over 12/11): `Sel. $ 617.900`, dark bar, tooltip `12/11/2026 / $ 617.900 / Ventas registradas: 17`, panel with date, amount, count and "Ver ventas del día" |
+| Disclosure | Pass: "Ver los valores por día" sits inside the chart card behind a divider |
+
+Limitation, stated honestly: the desktop captures used Chrome headless at
+1440 px; Windows Chrome headless clamps its layout viewport to 500 px, so the
+390 px capture was clipped and is not used as evidence. The chart's responsive
+container and X-axis auto-skip are unchanged from the ticket-05 mobile pass;
+UIX-105 only narrows the canvas by the card padding and keeps all three
+floating labels as candidates, with the collision rule and the `sr-only`
+summary preserving the values. A future CDP device-metrics run should repeat
+the 360/390/412 px checks if the card padding changes again.

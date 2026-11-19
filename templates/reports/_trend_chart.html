@@ -10,13 +10,15 @@
   description, and deliberately no tab stop. The table below the chart is the
   keyboard path and the exact alternative, and it renders the same buckets.
 
-  The server-rendered summary line under the chart always states the maximum
-  and the last value with their dates. It exists because the permanent chart
-  labels are best-effort: three labels can collide on a narrow chart, and
-  below 480 px only the selected one is drawn. Hiding a label therefore moves
-  its value here (or to the readout and the table), never out of reach. The
-  line and the labels read the same anchors - the payload's ``peak_index``
-  comes from ``peak_bucket`` - so they cannot name different days.
+  The permanent chart labels mark the maximum, last and selected day above
+  their bars at every width. They are best-effort: three labels can collide
+  on a narrow chart, and the collision rule skips the lower-priority one
+  instead of overprinting it. The server-rendered summary line therefore
+  keeps the same two anchors in text - visually hidden since UIX-105 removed
+  the duplicate line under the axis, but still available to assistive
+  technology - and the table below always holds every day's exact value. The
+  labels read the payload's ``peak_index`` (which comes from ``peak_bucket``),
+  so they cannot name a different day than the summary.
 
   The tooltip is an external HTML box, not a canvas drawing: Chart.js clamps
   a canvas tooltip to the canvas, but a long count line could still be cut at
@@ -24,13 +26,17 @@
   chart region on both axes, while its title, amount and count still come
   from the server-formatted callbacks.
 
-  Clicking or tapping a bar fixes a selection: the bar is highlighted and the
-  fixed readout below the chart states the day, its exact amount and its
-  registered-Sale count. The readout is an ``aria-live="polite"`` region, so
-  the text - not only the colour change - announces what was selected. Its
-  "Ver ventas del día" link copies the matching table row's href, keeping the
-  payload URL-free and the server-rendered anchor as the permission decision;
-  when the row has no link the readout link stays hidden.
+  Clicking or tapping anywhere in a day's column fixes a selection: the
+  pointer becomes a hand over the plot, the bar under it lightens on hover,
+  the selected bar darkens, and the panel below the chart states the day, its
+  exact amount and its registered-Sale count. That panel is the line under
+  the chart (UIX-105): the old maximum/last text that duplicated the floating
+  labels is gone, and the space now answers the invitation. It is an
+  ``aria-live="polite"`` region, so the text - not only the colour change -
+  announces what was selected. Its "Ver ventas del día" link copies the
+  matching table row's href, keeping the payload URL-free and the
+  server-rendered anchor as the permission decision; when the row has no
+  link the readout link stays hidden.
 
   Chart.js is fetched only when the bootstrap runs, through the shell's
   chart-agnostic helper. The vendored URL travels in a data attribute, so the
@@ -54,7 +60,7 @@
   <canvas data-trend-chart
           data-chart-src="{% static 'vendor/chart.js/4.6.1/chart.umd.min.js' %}"
           role="img"
-          aria-label="Tendencia diaria del importe de ventas registradas (incluye anuladas)"
+          aria-label="Tendencia diaria del importe de ventas registradas"
           aria-describedby="trend-description"></canvas>
   <div data-trend-tooltip
        hidden
@@ -65,12 +71,12 @@
     <p data-trend-tooltip-count class="mt-1 text-gray-700"></p>
   </div>
 </div>
-<p data-trend-summary class="mt-2 text-xs leading-relaxed text-gray-600">
+<p data-trend-summary class="sr-only">
   <span class="whitespace-nowrap">Máximo: <span class="font-semibold text-gray-900">{{ trend.peak_bucket.total|money }}</span> el {{ trend.peak_bucket.day|date:"d/m/Y" }}</span>
   <span aria-hidden="true">·</span>
   <span class="whitespace-nowrap">Último: <span class="font-semibold text-gray-900">{{ trend.last_bucket.total|money }}</span> el {{ trend.last_bucket.day|date:"d/m/Y" }}</span>
 </p>
-<p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla «Ver los valores por día».</p>
+<p data-trend-chart-fallback hidden class="mt-2 text-sm text-gray-600">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla «Ver los valores por día».</p>
 <div data-trend-readout
      hidden
      aria-live="polite"
@@ -78,15 +84,19 @@
      class="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
   <p data-trend-readout-empty class="text-sm text-gray-600">Selecciona un día en la gráfica para ver su detalle.</p>
   <div data-trend-readout-detail hidden>
-    <p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Día seleccionado</p>
-    <p data-trend-readout-date class="mt-1 text-sm font-semibold text-gray-900"></p>
-    <p class="mt-1 text-sm text-gray-900">
-      Importe de ventas registradas: <span data-trend-readout-amount class="font-semibold"></span>
-    </p>
-    <p data-trend-readout-count class="mt-1 text-sm text-gray-900"></p>
-    <div data-trend-readout-link-wrapper hidden>
-      <a data-trend-readout-link
-         class="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver ventas del día</a>
+    <div class="flex flex-col gap-1">
+      <p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Día seleccionado</p>
+      <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <p data-trend-readout-date class="text-sm font-semibold text-gray-900"></p>
+        <p class="text-sm text-gray-900">
+          Importe: <span data-trend-readout-amount class="font-semibold"></span>
+        </p>
+        <p data-trend-readout-count class="text-sm text-gray-900"></p>
+      </div>
+      <div data-trend-readout-link-wrapper hidden>
+        <a data-trend-readout-link
+           class="inline-flex min-h-11 items-center text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver ventas del día</a>
+      </div>
     </div>
   </div>
 </div>
@@ -165,9 +175,11 @@
     // in JavaScript.
     var peakIndex = payload.peak_index;
 
-    // The chart's two bar colours, named once: the selected bar is the darker
-    // echo of a selection whose authority is the text readout below.
+    // The chart's three bar colours, named once: a hovered bar lightens, and
+    // the selected bar is the darker echo of a selection whose authority is
+    // the text readout below.
     var BAR_COLOR = '#2563eb';
+    var HOVER_BAR_COLOR = '#1d4ed8';
     var SELECTED_BAR_COLOR = '#1e40af';
 
     // A preference, not a decoration: the bars still draw and the selection
@@ -176,10 +188,6 @@
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    // Below this width three permanent labels would crowd the plot: only the
-    // selected one is drawn, and the server-rendered summary keeps the
-    // maximum and last values on the page.
-    var COMPACT_CHART_WIDTH = 480;
     var LABEL_FONT =
       '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
     var LABEL_HEIGHT = 18;
@@ -280,13 +288,15 @@
     }
 
     // Permanent labels: maximum, last and selected day. The value is always
-    // the server's money label; the canvas only decides where it fits.
+    // the server's money label; the canvas only decides where it fits. UIX-105
+    // keeps all three at every width - the collision rule below yields the
+    // lower-priority label when there is no room, and the table holds every
+    // value, so a narrow chart no longer loses the maximum and last marks.
     var permanentLabels = {
       id: 'trendPermanentLabels',
       afterDatasetsDraw: function (instance) {
         var meta = instance.getDatasetMeta(0);
         if (!meta || !meta.data || !meta.data.length || !instance.width) return;
-        var compact = instance.width < COMPACT_CHART_WIDTH;
         var placed = [];
         var used = [];
         var ctx = instance.ctx;
@@ -297,9 +307,6 @@
         var candidates = labelCandidates();
         for (var index = 0; index < candidates.length; index += 1) {
           var candidate = candidates[index];
-          // Below the compact width only the selected day is marked; the
-          // summary below is what keeps the other two values readable.
-          if (compact && candidate.index !== selectedIndex) continue;
           if (used.indexOf(candidate.index) !== -1) continue;
           var bar = meta.data[candidate.index];
           if (!bar || typeof bar.x !== 'number' || typeof bar.y !== 'number') {
@@ -402,6 +409,11 @@
       }
     }
 
+    canvas.addEventListener('mouseleave', function () {
+      // Leaving the canvas must not leave a hand cursor behind.
+      canvas.style.cursor = 'default';
+    });
+
     helper.load(canvas.getAttribute('data-chart-src')).then(function () {
       try {
         // Navigating away before the runtime resolves must not leave a chart
@@ -432,6 +444,7 @@
               label: 'Importe de ventas registradas',
               data: days.map(function (day) { return day.amount; }),
               backgroundColor: barColors(),
+              hoverBackgroundColor: HOVER_BAR_COLOR,
               borderRadius: 3,
               maxBarThickness: 28
             }]
@@ -442,7 +455,22 @@
             // A short arrival animation, or none at all when the reader
             // prefers reduced motion. Selection always repaints without it.
             animation: reduceMotion ? false : { duration: 180, easing: 'easeOutQuart' },
-            interaction: { mode: 'index', intersect: false },
+            // The whole column is the hit area (UIX-105): selecting by index
+            // on the X axis means a tap between two short bars still lands on
+            // its day, and the hover highlight follows the same column.
+            interaction: { mode: 'index', intersect: false, axis: 'x' },
+            onHover: function (event, elements, instance) {
+              // The plot answers with a hand cursor, including the empty
+              // space above a short bar: every column is clickable.
+              var area = instance.chartArea;
+              var inPlot =
+                event.x >= area.left &&
+                event.x <= area.right &&
+                event.y >= area.top &&
+                event.y <= area.bottom;
+              canvas.style.cursor =
+                inPlot && elements && elements.length ? 'pointer' : 'default';
+            },
             onClick: function (event, elements, instance) {
               if (!elements || !elements.length) return;
               // Chart.js falls back to the last hovered elements when the

@@ -11,6 +11,7 @@ the URL names.
 import re
 from datetime import timedelta
 from typing import cast
+from unittest import mock
 
 import pytest
 from django.http import HttpResponse
@@ -82,10 +83,28 @@ def _card_value(body: str, label: str) -> str:
     return match.group("value")
 
 
+def _card_for(body: str, label: str) -> str:
+    """Return the card markup that carries a metric's own label.
+
+    The card is the nearest ``<div>`` before the label and its closing tag
+    after the value. Reading the container, not just the words, is what pins
+    the UIX-105 surface rule: the same white card must wrap the figure in
+    every period, not only in the one that happened to be checked.
+    """
+    position = body.find(f">{label}</p>")
+    assert position != -1, f"no metric card labelled {label!r}"
+    start = body.rfind("<div", 0, position)
+    end = body.find("</div>", position)
+    assert start != -1, f"metric card {label!r} does not open"
+    assert end != -1, f"metric card {label!r} is not closed"
+    return body[start:end]
+
+
 #: Written out rather than imported from the service: a renamed or reworded
 #: label must fail here, not pass because both sides moved together.
-AVERAGE_LABEL = "Valor promedio por venta registrada (incluye anuladas)"
-COMPARISON_NOTE = "Variación vs. período anterior equivalente"
+AVERAGE_LABEL = "Valor promedio por venta"
+COMPARISON_NOTE = "Incluye ventas anuladas · Variación vs. período anterior equivalente"
+CARD_CLASSES = ("bg-white", "border-gray-200", "rounded-xl", "p-5", "shadow-sm")
 
 
 class TestPeriodFallback:
@@ -253,16 +272,72 @@ class TestMetricCopy:
         # The retired generic rendering: a peso sign glued to a bare number.
         assert "$1250" not in body
 
-    def test_sales_labels_should_state_that_cancelled_sales_are_included(
+    def test_sales_labels_should_be_short_and_state_cancelled_sales_once(
         self,
     ) -> None:
+        """UIX-105: three short labels plus one legend, not seven caveats."""
         body = screen_markup(_dashboard())
 
-        assert "Importe de ventas registradas (incluye anuladas)" in body
-        assert "Ventas registradas (incluye anuladas)" in body
+        assert "Importe de ventas</p>" in body
+        assert "Ventas registradas</p>" in body
+        assert "Valor promedio por venta</p>" in body
+        # The one legend beside the period chips states the inclusion.
+        assert body.lower().count("incluye ventas anuladas") == 1
+        # The old repeated parenthetical is gone from every heading and card.
+        assert "(incluye anuladas)" not in body
         # Neither figure may read as revenue: no "vendido", no "del mes".
         assert "Total vendido" not in body
         assert "Ventas del mes" not in body
+
+
+class TestCardSurfaces:
+    """UIX-105: one white card per surface in every period.
+
+    The same KPI grid, the daily chart and each ranking keep the same
+    container whether the selected window is Hoy, Últimos 7 días or Este mes.
+    The container is asserted on markup, not remembered from a browser check:
+    a later condition that drops the classes fails here.
+    """
+
+    @pytest.mark.parametrize("period", ALL_PERIODS)
+    def test_kpi_cards_should_share_the_same_white_container(self, period: str) -> None:
+        body = screen_markup(_dashboard(f"?periodo={period}"))
+
+        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+            card = _card_for(body, label)
+            for css_class in CARD_CLASSES:
+                assert css_class in card, f"{label!r} is missing {css_class!r}"
+
+    @pytest.mark.parametrize("period", ["7dias", "mes"])
+    def test_chart_and_rankings_should_sit_in_white_cards(self, period: str) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        if period == "mes":
+            # The first day of a month has a single bucket and draws no
+            # chart by design; pin a mid-month reference so the surface rule
+            # is exercised on the render that actually has one.
+            with mock.patch(
+                "apps.reports.services.timezone.localdate",
+                return_value=today.replace(day=20),
+            ):
+                body = screen_markup(_dashboard("?periodo=mes"))
+        else:
+            body = screen_markup(_dashboard(f"?periodo={period}"))
+
+        for section_id in (
+            "trend-section",
+            "vendor-ranking-section",
+            "product-ranking-section",
+        ):
+            start = body.find(f'<section id="{section_id}"')
+            assert start != -1, f"{section_id} is absent from {period}"
+            end = body.find(">", start)
+            opening_tag = body[start:end]
+            for css_class in CARD_CLASSES:
+                assert css_class in opening_tag, (
+                    f"{section_id} is missing {css_class!r} in {period}"
+                )
 
 
 class TestComparisonWithThePreviousPeriod:
@@ -293,17 +368,23 @@ class TestComparisonWithThePreviousPeriod:
         # One Sale against one Sale: the count did not move at all.
         assert "0 · +0,0 %" in body
 
-    def test_dashboard_when_the_previous_period_is_empty_should_render_a_dash(
+    def test_dashboard_when_the_previous_period_is_empty_should_explain_it(
         self,
     ) -> None:
-        """No previous figure means no percentage - and the delta still shows."""
+        """No previous figure means no percentage - and the delta still shows.
+
+        UIX-105 replaced the lone dash with a sentence: a reader no longer has
+        to guess whether the percentage was omitted or the comparison was
+        impossible.
+        """
         today = timezone.localdate()
         SaleFactory(created_at=local_instant(today), total=1250)
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        assert "+1 · —" in body
-        assert "+$ 1.250 · —" in body
+        assert "+1 · Sin comparación previa" in body
+        assert "+$ 1.250 · Sin comparación previa" in body
+        assert "· —" not in body
 
     def test_dashboard_should_name_what_the_comparison_compares(self) -> None:
         body = screen_markup(_dashboard("?periodo=mes"))
@@ -331,10 +412,7 @@ class TestAverageFigure:
         assert _card_value(body, AVERAGE_LABEL) == "—"
         # The rest of the empty period stays a figure, never a blank card.
         assert "$ 0" in body
-        assert (
-            _card_value(body, "Importe de ventas registradas (incluye anuladas)")
-            == "$ 0"
-        )
+        assert _card_value(body, "Importe de ventas") == "$ 0"
 
     def test_dashboard_average_should_ignore_the_previous_window(self) -> None:
         today = timezone.localdate()

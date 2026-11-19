@@ -5,9 +5,10 @@
   the numbers come from the service.
 
   The rows are the window's vendors by amount, with every lifecycle status
-  included - so the heading says "registradas" and never "ingresos", the
-  same honesty the cards above keep. The amount is the money filter's
-  amount, the application's single format.
+  included - so the heading says "registradas" and never "ingresos", the same
+  honesty the cards above keep. The cancelled-Sales inclusion is stated once
+  in the page's legend (UIX-105), not repeated in this heading. The amount is
+  the money filter's amount, the application's single format.
 
   A row links to the Administrator's sales list, already filtered by that
   vendor and by the very window on screen: the point is to reach the detail
@@ -19,11 +20,13 @@
   a link that looks like a filter and is not one is worse than no link. The
   row stays, though - that sale happened, and the ranking reports history.
 {% endcomment %}
-<section id="vendor-ranking-section" aria-labelledby="vendor-ranking-heading" class="mt-6">
-  <h2 id="vendor-ranking-heading" class="text-sm font-semibold text-gray-900">Top 5 de vendedores por importe de ventas registradas (incluye anuladas)</h2>
+<section id="vendor-ranking-section" aria-labelledby="vendor-ranking-heading"
+         class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+  <h2 id="vendor-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de vendedores por importe de ventas registradas</h2>
   {% if section.rows %}
-    <p class="text-sm text-gray-600 mt-1">Importe de las ventas registradas por cada vendedor en el período, con las anuladas incluidas.</p>
-    <table class="mt-2 w-full text-left text-sm">
+    <p class="mt-1 text-sm text-gray-600">Importe de las ventas registradas por cada vendedor en el período.</p>
+    <div class="mt-2 overflow-x-auto">
+      <table class="w-full text-left text-sm">
       <thead>
         <tr class="border-b border-gray-200">
           <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Vendedor</th>
@@ -44,8 +47,9 @@
         </tr>
         {% endfor %}
       </tbody>
-    </table>
+      </table>
+    </div>
   {% else %}
-    <p class="text-sm text-gray-600 mt-1">No hay ventas registradas en este período, así que no hay vendedores en el ranking.</p>
+    <p class="mt-1 text-sm text-gray-600">No hay ventas registradas en este período, así que no hay vendedores en el ranking.</p>
   {% endif %}
 </section>

@@ -225,8 +225,8 @@ class TestExistingSectionsRemainUnchanged:
         response = dashboard_response(administrador)
         body = screen_markup(response)
 
-        assert "Importe de ventas registradas (incluye anuladas)" in body
-        assert "Ventas registradas (incluye anuladas)" in body
+        assert "Importe de ventas" in body
+        assert "Ventas registradas" in body
         assert "Clientes activos" in body
         assert "Productos activos" in body
         assert "Administración" in body
