@@ -37,8 +37,20 @@
   hashed static manifest remains the server's authority. If the helper is
   missing, the payload cannot be read or the library fails, the chart region
   gives way to a fallback message and the table stays untouched.
+
+  The chart region and the readout ship hidden and are only revealed once the
+  bootstrap has a runtime to draw with. Without JavaScript nothing is left
+  waiting for a script that will never run: the ``<noscript>`` message explains
+  the situation and points at the disclosure that holds the same values and
+  day links. The bootstrap hides both again if the runtime fails, so a failed
+  load ends in the fallback message, not in an empty canvas.
 {% endcomment %}
-<div data-trend-chart-region class="relative mt-2 h-56 w-full">
+<noscript>
+  <p class="mt-2 text-sm text-gray-600">
+    La gráfica interactiva necesita JavaScript. Los valores por día siguen disponibles en la tabla «Ver los valores por día».
+  </p>
+</noscript>
+<div data-trend-chart-region hidden class="relative mt-2 h-56 w-full">
   <canvas data-trend-chart
           data-chart-src="{% static 'vendor/chart.js/4.6.1/chart.umd.min.js' %}"
           role="img"
@@ -58,8 +70,9 @@
   <span aria-hidden="true">·</span>
   <span class="whitespace-nowrap">Último: <span class="font-semibold text-gray-900">{{ trend.last_bucket.total|money }}</span> el {{ trend.last_bucket.day|date:"d/m/Y" }}</span>
 </p>
-<p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla.</p>
+<p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla «Ver los valores por día».</p>
 <div data-trend-readout
+     hidden
      aria-live="polite"
      aria-atomic="true"
      class="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
@@ -399,6 +412,12 @@
           showFallback();
           return;
         }
+        // The region and the readout ship hidden: only a chart that has a
+        // runtime to draw with may show them. Without JavaScript they never
+        // appear, and a failed load leaves the fallback message instead of an
+        // empty canvas and an invitation nobody can answer.
+        if (region) region.hidden = false;
+        if (readout) readout.hidden = false;
         // One instance per chart. A canvas that somehow still carries an
         // instance is released before the new one is built.
         var existing = Chart.getChart(canvas);

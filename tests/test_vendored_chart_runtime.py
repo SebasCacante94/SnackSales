@@ -15,6 +15,7 @@ JavaScript disabled, blocked library).
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 from django.conf import settings
@@ -142,6 +143,23 @@ class TestTrendBootstrap:
         # an empty canvas with no message.
         assert "} catch (error) {" in partial
         assert "if (chart) chart.destroy();" in partial
+
+    def test_the_chart_should_only_be_revealed_with_a_runtime(self) -> None:
+        """Without JavaScript the page must not wait on a script that never runs."""
+        partial = _read(CHART_PARTIAL)
+
+        assert "<noscript>" in partial
+        assert "La gráfica interactiva necesita JavaScript." in partial
+        assert "Ver los valores por día" in partial
+        # The region and the readout ship hidden; only a resolved runtime
+        # reveals them, and the fallback hides both again.
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-chart-region\b[^>]*\bhidden\b", partial
+        )
+        assert re.search(r"<div\b[^>]*\bdata-trend-readout\b[^>]*\bhidden\b", partial)
+        assert "if (region) region.hidden = false;" in partial
+        assert "if (readout) readout.hidden = false;" in partial
+        assert "if (readout) readout.hidden = true;" in partial
 
 
 class TestTrendSelectionAndReadout:

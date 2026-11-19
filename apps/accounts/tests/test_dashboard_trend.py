@@ -57,6 +57,14 @@ CANCELLED_INCLUDED_NOTE = "El importe y la cantidad incluyen las ventas anuladas
 READOUT_INVITATION = "Selecciona un día en la gráfica para ver su detalle."
 READOUT_DAY_LABEL = "Día seleccionado"
 DAY_LINK_LABEL = "Ver ventas del día"
+NO_JAVASCRIPT_NOTICE = (
+    "La gráfica interactiva necesita JavaScript. Los valores por día siguen "
+    "disponibles en la tabla «Ver los valores por día»."
+)
+CHART_FALLBACK_MESSAGE = (
+    "No se pudo cargar la gráfica interactiva. Los valores por día siguen "
+    "disponibles en la tabla «Ver los valores por día»."
+)
 
 #: The one approved chart runtime, at its vendored path (ADR 0020). The shell
 #: helper is a different asset and deliberately not the library.
@@ -200,6 +208,18 @@ def _summary_text(region: str) -> str:
     assert match is not None, "the trend has no summary line"
     text = re.sub(r"<[^>]+>", " ", match.group(1))
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _noscript_block(region: str) -> str:
+    """Return the trend's own no-JavaScript explanation."""
+    match = re.search(r"<noscript>(.*?)</noscript>", region, re.DOTALL)
+    assert match is not None, "the trend has no noscript explanation"
+    return match.group(1)
+
+
+def _day_link_count(region: str) -> int:
+    """Count the server-rendered day links, not the bootstrap's selector."""
+    return len(re.findall(r"<a\b[^>]*\bdata-trend-day-link\b", region))
 
 
 class TestTrendChartIsDrawnForTheRightPeriods:
@@ -755,6 +775,91 @@ class TestTrendSelectionReadout:
         assert "aria-selected" not in table
         assert "data-trend-selected" not in table
         assert "onclick=" not in table
+
+
+class TestTrendDegradesWithoutScripting:
+    """The values, the table and its links never depend on the library.
+
+    The chart is an enhancement. JavaScript disabled, the helper missing or
+    Chart.js failing all end at the same place: an explanation, a fallback
+    message and the server-rendered table with one day link per row.
+    """
+
+    def test_without_javascript_the_trend_should_explain_and_keep_the_table(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        noscript = _noscript_block(region)
+
+        assert NO_JAVASCRIPT_NOTICE in noscript
+        # The chart region and the readout ship hidden and are only revealed
+        # once a runtime exists: without JavaScript nothing waits for a script
+        # that will never run.
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-chart-region\b[^>]*\bhidden\b[^>]*>",
+            region,
+        ), "the chart region must start hidden"
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-readout\b[^>]*\bhidden\b[^>]*>",
+            region,
+        ), "the readout must start hidden"
+        # The table and its links are server-rendered and stay reachable.
+        assert "<details" in region
+        assert TABLE_SUMMARY in region
+        assert region.count('scope="row"') == 7
+        assert _day_link_count(region) == 7
+
+    def test_when_the_runtime_fails_the_trend_should_fall_back_and_keep_the_table(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert CHART_FALLBACK_MESSAGE in region
+        assert re.search(
+            r"<p\b[^>]*\bdata-trend-chart-fallback\b[^>]*\bhidden\b[^>]*>",
+            region,
+        ), "the fallback starts hidden and the bootstrap reveals it"
+        assert _day_link_count(region) == 7
+
+
+class TestTrendAccessibleAlternative:
+    """The complete accessible contract the screen ships for the chart.
+
+    The canvas is a named image that adds no tab stop, the readout is a live
+    region that announces the selection as text, and the table is the real
+    keyboard path with one accessible day link per row.
+    """
+
+    def test_the_trend_should_offer_one_accessible_alternative_to_the_canvas(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        canvas = _canvas_opening_tag(region)
+        readout = _readout_opening_tag(region)
+
+        assert 'role="img"' in canvas
+        assert f'aria-label="{TREND_ARIA_LABEL}"' in canvas
+        assert 'aria-describedby="trend-description"' in canvas
+        # The canvas is not a keyboard surface: 31 tab stops would make the
+        # page worse, and the table already carries the values and actions.
+        assert "tabindex" not in canvas
+        assert "tabindex" not in region
+        assert 'aria-live="polite"' in readout
+        assert 'aria-atomic="true"' in readout
+        for header in (
+            "Día",
+            "Importe de ventas registradas",
+            COUNT_COLUMN_HEADER,
+            ACTIONS_COLUMN_HEADER,
+        ):
+            assert _has_column_header(region, header)
+        assert _day_link_count(region) == 7
 
 
 class TestTrendEmptyState:

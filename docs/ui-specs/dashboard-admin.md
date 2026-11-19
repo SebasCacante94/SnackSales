@@ -1,10 +1,10 @@
 # UI Spec: Dashboard de Administrador (`/panel/`)
 
 Status: implemented and verified against code and tests (2026-10). The daily
-trend evolution was approved on 2026-11-18 (ADR 0020) and is implemented
-ticket by ticket: tickets 01-04 shipped, with the browser acceptance pass
-(ticket 05) still pending. This specification is its authority. The rest of
-the screen is
+trend evolution was approved on 2026-11-18 (ADR 0020) and implemented ticket by
+ticket: tickets 01-05 shipped on 2026-11-18, and the browser acceptance pass
+(ticket 05) was executed the same day, with its checklist and evidence recorded
+below. This specification is its authority. The rest of the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
 `docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
@@ -142,7 +142,12 @@ collision priority, the selected-only rule below 480 px of canvas width, the
 server-rendered maximum/last summary line, the external HTML tooltip that
 cannot be clipped by the canvas, and the reduced-motion behavior; it also pins
 the already-present 44 px readout link target and the X-axis auto-skip.
-The browser acceptance pass (ticket 05) remains the target described below.
+Ticket 05 (2026-11-18) shipped the degradation and accessibility pass: the
+chart region and the readout appear only with a working runtime, the
+`<noscript>` message explains the JavaScript-disabled state and points at the
+data disclosure, a failed load shows the fallback message instead of an empty
+canvas, and the browser acceptance checklist was executed with evidence (see
+"Browser acceptance checklist (ticket 05)" below).
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales
@@ -223,7 +228,7 @@ The browser acceptance pass (ticket 05) remains the target described below.
   canvas, but the count line could still be cut at the first or last bar on a
   phone. The DOM box is clamped inside the chart region on both axes and its
   title, amount and count come from the same server-formatted callbacks; the
-  first and last bar are checked in the S3 checklist (ticket 05). X-axis ticks
+  first and last bar were checked in the S3 checklist (ticket 05). X-axis ticks
   auto-skip with no rotation, and the canvas fills its fixed-height container
   with no horizontal scroll.
 - **The table is independent, not a chart controller.** The equivalent data
@@ -238,12 +243,18 @@ The browser acceptance pass (ticket 05) remains the target described below.
   `maintainAspectRatio: false`; `interaction.mode: "index"` with
   `intersect: false` selects the nearest day column, so a tap does not require
   hitting an 11 px bar at 360 px. X labels are auto-skipped. No horizontal
-  scroll; the readout stacks below with a 44 px link target. To be verified at
-  360, 390 and 412 px in the S3 checklist (ticket 05).
-- **No JavaScript and failures.** `<noscript>` points at the table, which keeps
-  its values and links. If the helper is missing or Chart.js fails to load, the
-  bootstrap shows the same kind of message and leaves the table usable. The
-  information never depends on the library.
+  scroll; the readout stacks below with a 44 px link target. Verified at
+  360, 390 and 412 px in the S3 checklist (ticket 05): no horizontal scroll and
+  non-overlapping X labels at all three widths.
+- **No JavaScript and failures.** The chart region and the readout ship `hidden`
+  and are revealed only once the bootstrap has a runtime to draw with, so no
+  script-less page shows an empty canvas or an invitation nobody can answer.
+  Without JavaScript a `<noscript>` message states that the interactive chart
+  needs JavaScript and points at the "Ver los valores por día" disclosure,
+  which keeps its values and links. If the helper is missing or Chart.js fails
+  to load, the bootstrap hides both surfaces again and shows the fallback
+  message in their place, leaving the table usable. The information never
+  depends on the library.
 - Heading: "Importe diario de ventas registradas (incluye anuladas)" - the
   same honesty standard as the cards (US 44). A visible note states that the
   amount and the count include cancelled Sales.
@@ -435,13 +446,15 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   order/ties/limit, trend buckets including the daily count and its parity with
   the daily amount, and `inventory_section`'s counter scope (control active,
   catalog-active only, uncontrolled never agotado).
-- **S3 - browser acceptance checklist** (manual, evidence attached to the PR):
-  hover, touch, selection, readout, day link, first/middle/last bar, a day that
-  is both selected and maximum (single `Sel.` label, collision priority), 31
-  days at 360/390/412 px without horizontal scrolling and with non-overlapping
-  X labels, a complete external tooltip at the first and last bar, direct
-  load, sidebar navigation, period change, Back/Forward, JavaScript disabled
-  and Chart.js blocked. No Playwright or JavaScript harness is added.
+- **S3 - browser acceptance checklist** (manual, executed 2026-11-18; results
+  and evidence recorded in the next section): hover, touch, selection, readout,
+  day link, first/middle/last bar, a day that is both selected and maximum
+  (single `Sel.` label, collision priority), the 1-18 November window at
+  360/390/412 px without horizontal scrolling and with non-overlapping X
+  labels, a complete external tooltip at the first and last bar, direct load,
+  sidebar navigation, period change, Back/Forward, the keyboard disclosure,
+  JavaScript disabled and Chart.js blocked. No Playwright or JavaScript
+  harness is added.
 - **S4 - vendored runtime source seam**
   (`tests/test_vendored_chart_runtime.py`): the artifact's hash, license and
   provenance, the helper's memoized load and its one cleanup listener, the
@@ -453,3 +466,41 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   skip, the summary anchors, the reduced-motion branch, the external tooltip
   clamp and the X-axis auto-skip.
   It asserts the shipped sources, not a browser run; S3 still owns behaviour.
+
+## Browser acceptance checklist (ticket 05, 2026-11-18)
+
+Executed on 2026-11-18 against the development server and the local
+PostgreSQL database, in Chrome 157 headless driven over the DevTools protocol
+from a throwaway script kept outside the repository. No Playwright, Selenium or
+JavaScript harness is added to the suite. The reference data was "Este mes"
+from 1 to 18 November 2026: 22 registered Sales across three days (9, 12 and
+13 November), 18 daily buckets, a maximum of `$ 617.900` on 12 November, and
+zero-valued first, middle and last bars. Screenshots and the machine-readable
+result list live next to the ticket evidence
+(`.scratch/dashboard-trend-chartjs/evidence/`, git-ignored) and are attached to
+the PR.
+
+| Check | Result |
+|---|---|
+| Direct load of `/panel/?periodo=mes` | Pass: 18 buckets, canvas 896 px, chart instance created |
+| Canvas contract | Pass: `role="img"`, accessible name, `aria-describedby="trend-description"`, `tabIndex` -1 |
+| Table parity | Pass: 18 rows and 18 day links for 18 payload days |
+| Hover first / middle / last bar | Pass: external tooltip shown for each, fully inside the chart region |
+| Selection and readout | Pass: 12/11/2026, `$ 617.900`, "Ventas registradas: 17 (incluye anuladas)" |
+| Readout day link | Pass: `/ventas/?date_from=2026-11-12&date_to=2026-11-12`, copied from the matching table row |
+| Selected = maximum | Pass: a single `Sel. $ 617.900` label, no overprinted `Máx.` label |
+| Touch selection at 390 px | Pass: the same readout via `Input.dispatchTouchEvent` |
+| 360 / 390 / 412 px | Pass: document and body scroll width equal the viewport; canvas 328/358/380 px; X labels auto-skipped, no overlap |
+| Period change (boosted) | Pass: "Últimos 7 días" rebuilt the chart with 7 buckets |
+| Back / Forward | Pass: Back restored "Este mes" and rebuilt the 18-bucket chart |
+| Sidebar navigation | Pass: Clientes -> Dashboard rebuilt the chart |
+| Keyboard path | Pass: zero focusable controls inside the chart region; Enter opened "Ver los valores por día" and the first day link received focus with its accessible name |
+| JavaScript disabled | Pass: `<noscript>` message rendered, 18 table rows and 18 day links, chart region and readout `display: none` |
+| Chart.js blocked | Pass: fallback message shown, region and readout hidden, 18 table rows and 18 day links still present |
+
+Known presentation caveat: in development the page's styling comes from the
+Tailwind Play CDN, which is a script (see `AGENTS.md` §21). A JavaScript-disabled
+capture is therefore unstyled, although the `<noscript>` message, the summary,
+the disclosure, the 18 rows and the 18 links are all present and readable. The
+production build ships a compiled stylesheet, so that visual difference is a
+development artifact, not a no-JavaScript regression in the screen's markup.

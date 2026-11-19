@@ -28,15 +28,17 @@ The product decisions that bound this change are:
 - The comparison of the trend series with the previous period is deferred. The
   chosen integration must allow it later without rebuilding the chart.
 
-Status: accepted 2026-11-18; implementation in progress (ticket 02 shipped
-2026-11-18: vendored Chart.js, shell helper, server-built payload and the
-interactive chart lifecycle; ticket 03 shipped 2026-11-18: fixed bar
-selection, announced readout and per-day links; ticket 04 shipped 2026-11-18:
+Status: accepted 2026-11-18; implemented and browser-accepted 2026-11-18
+(ticket 02 shipped the vendored Chart.js, shell helper, server-built payload
+and the interactive chart lifecycle; ticket 03 shipped the fixed bar
+selection, announced readout and per-day links; ticket 04 shipped the
 permanent maximum/last/selected labels with their collision priority, the
 selected-only rule below 480 px of canvas width, the server-rendered
 maximum/last summary line, the server-carried `peak_index`, the external HTML
 tooltip that cannot be clipped by the canvas, and the reduced-motion behavior;
-the browser acceptance pass remains pending).
+ticket 05 shipped the no-JavaScript explanation, the hidden-until-ready chart
+region and readout, the failed-load fallback and the executed browser
+acceptance checklist recorded in `docs/ui-specs/dashboard-admin.md`).
 
 **Decision:**
 
