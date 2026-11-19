@@ -186,6 +186,22 @@ def _readout_opening_tag(region: str) -> str:
     return match.group(0)
 
 
+def _summary_text(region: str) -> str:
+    """Return the visible text of the server-rendered summary line.
+
+    The line carries styled spans around the values, so the assertion reads
+    what the Administrator reads: tags stripped, whitespace collapsed.
+    """
+    match = re.search(
+        r"<p\b[^>]*\bdata-trend-summary\b[^>]*>(.*?)</p>",
+        region,
+        re.DOTALL,
+    )
+    assert match is not None, "the trend has no summary line"
+    text = re.sub(r"<[^>]+>", " ", match.group(1))
+    return re.sub(r"\s+", " ", text).strip()
+
+
 class TestTrendChartIsDrawnForTheRightPeriods:
     """A trend needs more than one day, and only two periods have that."""
 
@@ -285,6 +301,21 @@ class TestTrendChartDataContract:
 
         assert f'data-chart-src="{CHART_SOURCE}"' in _canvas_opening_tag(region)
         assert response.content.decode().count(CHART_SOURCE) == 1
+
+    def test_the_tooltip_should_ship_as_a_hidden_dom_box_inside_the_chart(
+        self,
+    ) -> None:
+        """The external tooltip starts hidden and is not canvas-drawn."""
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-tooltip\b[^>]*\bhidden\b[^>]*"
+            r'aria-hidden="true"[^>]*>',
+            region,
+            re.DOTALL,
+        ), "the trend tooltip must be a hidden, screen-reader-silent box"
 
     def test_the_payload_should_carry_server_formatted_day_amount_and_count(
         self,
@@ -528,6 +559,81 @@ class TestTrendTableShowsTheRegisteredSaleCount:
         )
 
 
+class TestTrendSummaryLine:
+    """The permanent labels' values survive even when a label is hidden.
+
+    The chart draws at most three permanent labels and drops the lowest
+    priority one when they would collide. This server-rendered line is what
+    makes that lossless: the maximum and the last value (with their dates)
+    stay on the page, and both agree with the table row for the same day.
+    """
+
+    def test_the_summary_should_state_the_maximum_and_last_value_with_dates(
+        self,
+    ) -> None:
+        today = timezone.localdate()
+        peak_day = today - timedelta(days=2)
+        SaleFactory(created_at=local_instant(peak_day), total=4200)
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=500)
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert _summary_text(region) == (
+            f"Máximo: $ 4.200 el {peak_day:%d/%m/%Y} · "
+            f"Último: $ 1.250 el {today:%d/%m/%Y}"
+        )
+
+    def test_the_payload_should_mark_the_same_maximum_day_as_the_summary(
+        self,
+    ) -> None:
+        today = timezone.localdate()
+        peak_day = today - timedelta(days=2)
+        SaleFactory(created_at=local_instant(peak_day), total=4200)
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        payload = _chart_payload(region)
+        peak = payload["days"][payload["peak_index"]]
+
+        assert peak["long_label"] == f"{peak_day:%d/%m/%Y}"
+        assert (
+            f"Máximo: {peak['amount_label']} el {peak['long_label']}"
+            in _summary_text(region)
+        )
+
+    def test_the_summary_should_agree_with_the_table_rows_it_names(self) -> None:
+        today = timezone.localdate()
+        peak_day = today - timedelta(days=2)
+        SaleFactory(created_at=local_instant(peak_day), total=4200)
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert _has_cell(_row_for_day(region, peak_day), "$ 4.200")
+        assert _has_cell(_row_for_day(region, today), "$ 1.250")
+
+    def test_a_last_day_without_sales_should_read_as_a_real_zero(self) -> None:
+        """Today is always in the window: its zero is a value, not a blank."""
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today - timedelta(days=1)), total=1000)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert f"Último: $ 0 el {today:%d/%m/%Y}" in _summary_text(region)
+
+    def test_the_summary_should_be_markup_that_survives_a_blocked_library(
+        self,
+    ) -> None:
+        """It is server-rendered, so no library or script state can hide it."""
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert "data-trend-summary" in region
+        assert region.find("data-trend-summary") < region.find("<script")
+
+
 class TestTrendSelectionReadout:
     """Selecting a day is a text state first and a colour second.
 
@@ -618,6 +724,21 @@ class TestTrendSelectionReadout:
 
         assert response.status_code == 403
 
+    def test_the_readout_link_should_offer_a_44_px_touch_target(self) -> None:
+        """Tailwind's ``min-h-11`` is 2.75rem = 44 px, stack-friendly."""
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        match = re.search(
+            r"<a\b[^>]*\bdata-trend-readout-link\b[^>]*>", region, re.DOTALL
+        )
+        assert match is not None, "the trend has no readout link"
+
+        tag = match.group(0)
+        assert "min-h-11" in tag
+        assert "inline-flex" in tag
+        assert "items-center" in tag
+
     def test_the_table_should_remain_independent_from_the_readout(self) -> None:
         today = timezone.localdate()
         SaleFactory(created_at=local_instant(today), total=1250)
@@ -649,6 +770,7 @@ class TestTrendEmptyState:
         assert sections.trend.has_sales is False
         region = _trend_region(screen_markup(response))
         assert TREND_EMPTY_STATE in region
+        assert "data-trend-summary" not in region
         assert 'role="img"' not in region
         assert "<canvas" not in region
         assert CHART_PAYLOAD_ID not in region

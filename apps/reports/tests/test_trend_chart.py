@@ -129,6 +129,36 @@ class TestTrendChartAxis:
         assert payload["y_ticks"] == [{"value": 0, "label": "$ 0"}]
 
 
+class TestTrendChartPeakAnchor:
+    """The maximum label reads the service's anchor, not a second rule."""
+
+    def test_should_point_at_the_day_with_the_largest_amount(self) -> None:
+        payload = trend_chart_payload(
+            _trend(
+                DailyBucket(day=DAY, total=1250, count=1),
+                DailyBucket(day=DAY + timedelta(days=1), total=4200, count=2),
+            )
+        )
+
+        assert payload["peak_index"] == 1
+
+    def test_should_keep_the_earliest_day_when_the_largest_ties(self) -> None:
+        payload = trend_chart_payload(
+            _trend(
+                DailyBucket(day=DAY, total=4200, count=2),
+                DailyBucket(day=DAY + timedelta(days=1), total=4200, count=1),
+            )
+        )
+
+        assert payload["peak_index"] == 0
+
+    def test_when_every_amount_is_zero_should_carry_no_peak_index(self) -> None:
+        """The screen renders its empty state instead, but the contract holds."""
+        payload = trend_chart_payload(_trend(DailyBucket(day=DAY, total=0, count=0)))
+
+        assert payload["peak_index"] is None
+
+
 class TestTrendChartPayloadBoundaries:
     """What the payload must never contain."""
 
@@ -156,3 +186,4 @@ class TestTrendChartPayloadBoundaries:
         assert [day["count"] for day in payload["days"]] == [
             bucket.count for bucket in trend.buckets
         ]
+        assert payload["peak_index"] == 2

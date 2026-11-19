@@ -279,6 +279,31 @@ class TrendSection:
         """
         return self.peak > 0
 
+    @property
+    def peak_bucket(self) -> DailyBucket | None:
+        """The first day that reached the window's largest amount.
+
+        Ties keep the earliest day, so the chart's permanent maximum label
+        and the server-rendered summary line always name the same day instead
+        of depending on iteration order. A window without any amount has no
+        maximum to mark and answers ``None`` - the screen renders its empty
+        state rather than labelling a zero day.
+        """
+        if not self.has_sales:
+            return None
+        peak = self.peak
+        return next(bucket for bucket in self.buckets if bucket.total == peak)
+
+    @property
+    def last_bucket(self) -> DailyBucket | None:
+        """The window's last day, even when it holds no Sales.
+
+        ``mes`` and ``7dias`` both end today, and a zero today is an explicit
+        bucket like any other: the summary line can always state the last
+        value without guessing or hiding the day.
+        """
+        return self.buckets[-1] if self.buckets else None
+
 
 @dataclass(frozen=True)
 class ClientsSection:

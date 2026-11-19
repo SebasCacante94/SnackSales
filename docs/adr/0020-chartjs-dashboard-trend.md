@@ -31,8 +31,12 @@ The product decisions that bound this change are:
 Status: accepted 2026-11-18; implementation in progress (ticket 02 shipped
 2026-11-18: vendored Chart.js, shell helper, server-built payload and the
 interactive chart lifecycle; ticket 03 shipped 2026-11-18: fixed bar
-selection, announced readout and per-day links; permanent labels/summary,
-mobile refinement and browser acceptance pending).
+selection, announced readout and per-day links; ticket 04 shipped 2026-11-18:
+permanent maximum/last/selected labels with their collision priority, the
+selected-only rule below 480 px of canvas width, the server-rendered
+maximum/last summary line, the server-carried `peak_index`, the external HTML
+tooltip that cannot be clipped by the canvas, and the reduced-motion behavior;
+the browser acceptance pass remains pending).
 
 **Decision:**
 
@@ -104,7 +108,19 @@ mobile refinement and browser acceptance pending).
   line below the chart always states the maximum and last values with their
   dates, and the tooltip, the fixed readout and the table cover any other point.
   Hiding a label never hides the value, it only moves it to the summary,
-  readout or table.
+  readout or table. The maximum anchor travels in the payload as `peak_index`,
+  computed by the server from the earliest-on-tie rule, so the label and the
+  summary cannot disagree and JavaScript does not re-derive the rule.
+- **The tooltip is an external HTML box, and the arrival animation is
+  bounded.** Chart.js can clamp a canvas tooltip to the canvas, but it cannot
+  guarantee that the long count line survives at the first or last bar on a
+  phone; the external HTML box is the fallback this decision already recorded
+  for that case, so it is the implementation rather than a canvas box whose
+  safety is assumed. The box is clamped inside the chart region on both axes
+  and its text still comes from the server-formatted callbacks. The bar
+  arrival animation lasts 180 ms and is disabled entirely under
+  `prefers-reduced-motion: reduce`; selecting a day repaints with
+  `chart.update('none')` at every preference.
 - **Mobile is a first-class target.** The chart lives in a dedicated,
   relatively-positioned container with a fixed height and
   `maintainAspectRatio: false`; `interaction.mode: "index"` with
@@ -204,9 +220,11 @@ compression claim is made.
 Risks and review triggers: a Chart.js major release, or a change to
 `Chart.getChart`, is reviewed in the helper before upgrading; if a second chart
 needs shared axes, tooltip or label configuration, the shared part is extracted
-then, with two real cases, not before; if browser acceptance shows tooltip
-clipping at the edges, the fallback is an external HTML tooltip, not a redesign
-of the chart; if the accessibility of the canvas is judged insufficient, the
-table remains the authority and the chart is treated as a visual enhancement;
+then, with two real cases, not before; browser acceptance still checks the
+external tooltip's edges, but its containment is structural (the box is DOM,
+not canvas paint), so an observed clip is a bug in the clamp rather than a
+reason to redesign the chart; if the accessibility of the canvas is judged
+insufficient, the table remains the authority and the chart is treated as a
+visual enhancement;
 if the comparison with the previous period is approved, it is added as a second
 dataset and a second series in the payload, not as a new chart component.

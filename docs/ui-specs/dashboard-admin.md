@@ -1,8 +1,10 @@
 # UI Spec: Dashboard de Administrador (`/panel/`)
 
 Status: implemented and verified against code and tests (2026-10). The daily
-trend evolution was approved on 2026-11-18 (ADR 0020) and is **not yet
-implemented**; this specification is its authority. The rest of the screen is
+trend evolution was approved on 2026-11-18 (ADR 0020) and is implemented
+ticket by ticket: tickets 01-04 shipped, with the browser acceptance pass
+(ticket 05) still pending. This specification is its authority. The rest of
+the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
 `docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
@@ -133,10 +135,14 @@ column. Ticket 02 (2026-11-18) shipped the vendored Chart.js 4.6.1 runtime,
 the synchronous shell helper, the server-built payload, the interactive bar
 chart with its server-formatted tooltip and the HTMX lifecycle. Ticket 03
 (2026-11-18) shipped the fixed bar selection, the `aria-live="polite"` readout
-with its date/amount/count and its day link copied from the matching table
-row, plus one accessible "Ver ventas del día" link per table row; the
-permanent labels/summary, the mobile refinement and the browser acceptance
-pass (tickets 04-05) remain the target described below.
+with its date/amount/count, its day link copied from the matching table row,
+and one accessible "Ver ventas del día" link per table row. Ticket 04
+(2026-11-18) shipped the permanent maximum/last/selected labels with their
+collision priority, the selected-only rule below 480 px of canvas width, the
+server-rendered maximum/last summary line, the external HTML tooltip that
+cannot be clipped by the canvas, and the reduced-motion behavior; it also pins
+the already-present 44 px readout link target and the X-axis auto-skip.
+The browser acceptance pass (ticket 05) remains the target described below.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
   the amount (`SUM(Sale.total)`) and the count of registered Sales
@@ -176,9 +182,10 @@ pass (tickets 04-05) remain the target described below.
   `htmx:historyRestore` rebuilds the chart after Back/Forward.
 - **Data and formatting.** The payload comes from the same `TrendSection` as
   the table: ISO day, long and short labels, integer amount, amount label
-  (`money`), integer count, count label and the Y-axis ticks. Amounts and dates
-  are formatted by the server; JavaScript never formats COP or reconstructs a
-  local day. The payload contains **no sales URL**.
+  (`money`), integer count, count label, the index of the maximum day and the
+  Y-axis ticks. Amounts and dates are formatted by the server; JavaScript never
+  formats COP or reconstructs a local day. The payload contains **no sales
+  URL**.
 - **Interaction and exact readout.** Clicking or tapping a bar selects that day.
   The fixed readout below the chart shows the date, the exact amount, "Ventas
   registradas: N (incluye anuladas)" and "Ver ventas del día". On selection the
@@ -195,6 +202,30 @@ pass (tickets 04-05) remain the target described below.
   states the maximum and the last value with their dates. The tooltip (date,
   amount, count) serves any other point. Hiding a label never hides the value:
   it moves to the summary, the readout or the table.
+- **Precision implementation (ticket 04, 2026-11-18).** The permanent labels
+  are drawn by a small Chart.js plugin in the trend bootstrap, not by CSS or
+  extra DOM. Each label carries the server's `amount_label`, prefixed `Máx.`,
+  `Últ.` or `Sel.`, is placed above its bar and is kept inside the chart area
+  on both axes. Candidates are checked in priority order, so a day that is
+  both maximum and last receives one label and a colliding lower-priority
+  label is skipped without overprinting. The maximum anchor comes from the
+  payload's `peak_index`, which `apps/reports/chart.py` computes from
+  `TrendSection.peak_bucket`; JavaScript never re-derives the earliest-on-tie
+  rule. The compact rule compares the **canvas** width with 480 px, because
+  that is the width the labels share. The summary line is server-rendered
+  from the same `peak_bucket` (the earliest day on a tie) and
+  `TrendSection.last_bucket`: the same anchors the labels use and the same
+  buckets the table lists. The readout link carries `min-h-11` (44 px).
+  The arrival animation is 180 ms and is disabled entirely under
+  `prefers-reduced-motion: reduce`; a selection repaints with
+  `chart.update('none')` at every preference. The tooltip is an **external
+  HTML box**, not a canvas drawing: Chart.js clamps its canvas tooltip to the
+  canvas, but the count line could still be cut at the first or last bar on a
+  phone. The DOM box is clamped inside the chart region on both axes and its
+  title, amount and count come from the same server-formatted callbacks; the
+  first and last bar are checked in the S3 checklist (ticket 05). X-axis ticks
+  auto-skip with no rotation, and the canvas fills its fixed-height container
+  with no horizontal scroll.
 - **The table is independent, not a chart controller.** The equivalent data
   table stays in the DOM behind a native `<details>` ("Ver los valores por
   día"), with one row per day: "Día", "Importe de ventas registradas", "Ventas
@@ -207,8 +238,8 @@ pass (tickets 04-05) remain the target described below.
   `maintainAspectRatio: false`; `interaction.mode: "index"` with
   `intersect: false` selects the nearest day column, so a tap does not require
   hitting an 11 px bar at 360 px. X labels are auto-skipped. No horizontal
-  scroll; the readout stacks below with a 44 px link target. Verified at 360,
-  390 and 412 px.
+  scroll; the readout stacks below with a 44 px link target. To be verified at
+  360, 390 and 412 px in the S3 checklist (ticket 05).
 - **No JavaScript and failures.** `<noscript>` points at the table, which keeps
   its values and links. If the helper is missing or Chart.js fails to load, the
   bootstrap shows the same kind of message and leaves the table usable. The
@@ -392,7 +423,9 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   row, the trend's canvas accessibility attributes, its exact vendored asset
   path, the payload/table parity, the Django-generated day links (one per row,
   with its accessible name and its day filter), the fixed readout's
-  `aria-live` contract, the no-JS fallback, the absence of any chart asset on
+  `aria-live` contract and its 44 px link target, the server-rendered
+  maximum/last summary line and its parity with the table, the no-JS fallback,
+  the absence of any chart asset on
   Vendor screens, `aria-current`, query budget and non-growth, and the
   inventory section's presence/absence by `inventory.view` with its counters
   linking to filtered Existencias.
@@ -403,14 +436,20 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   the daily amount, and `inventory_section`'s counter scope (control active,
   catalog-active only, uncontrolled never agotado).
 - **S3 - browser acceptance checklist** (manual, evidence attached to the PR):
-  hover, touch, selection, readout, day link, first/middle/last bar, 31 days at
-  360/390/412 px without horizontal scrolling, direct load, sidebar
-  navigation, period change, Back/Forward, JavaScript disabled and Chart.js
-  blocked. No Playwright or JavaScript harness is added.
+  hover, touch, selection, readout, day link, first/middle/last bar, a day that
+  is both selected and maximum (single `Sel.` label, collision priority), 31
+  days at 360/390/412 px without horizontal scrolling and with non-overlapping
+  X labels, a complete external tooltip at the first and last bar, direct
+  load, sidebar navigation, period change, Back/Forward, JavaScript disabled
+  and Chart.js blocked. No Playwright or JavaScript harness is added.
 - **S4 - vendored runtime source seam**
   (`tests/test_vendored_chart_runtime.py`): the artifact's hash, license and
   provenance, the helper's memoized load and its one cleanup listener, the
   bootstrap's instance/fallback lifecycle, and the selection/readout code
   contract - the click callback, the highlight, the server-formatted readout
-  labels, the row-href copy and the hidden link when a row has no href. It
-  asserts the shipped sources, not a browser run; S3 still owns behaviour.
+  labels, the row-href copy and the hidden link when a row has no href - plus
+  the permanent-label contract: the three anchors and their priority order,
+  the server-carried `peak_index`, the 480 px compact threshold, the collision
+  skip, the summary anchors, the reduced-motion branch, the external tooltip
+  clamp and the X-axis auto-skip.
+  It asserts the shipped sources, not a browser run; S3 still owns behaviour.

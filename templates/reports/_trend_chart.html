@@ -1,4 +1,4 @@
-{% load static %}
+{% load money static %}
 {% comment %}
   The interactive daily trend (ADR 0020): one bar per business-local day, the
   amount drawn from the service's buckets, and a tooltip whose date, amount
@@ -9,6 +9,20 @@
   The canvas is the accessible image: ``role="img"`` plus a name and a
   description, and deliberately no tab stop. The table below the chart is the
   keyboard path and the exact alternative, and it renders the same buckets.
+
+  The server-rendered summary line under the chart always states the maximum
+  and the last value with their dates. It exists because the permanent chart
+  labels are best-effort: three labels can collide on a narrow chart, and
+  below 480 px only the selected one is drawn. Hiding a label therefore moves
+  its value here (or to the readout and the table), never out of reach. The
+  line and the labels read the same anchors - the payload's ``peak_index``
+  comes from ``peak_bucket`` - so they cannot name different days.
+
+  The tooltip is an external HTML box, not a canvas drawing: Chart.js clamps
+  a canvas tooltip to the canvas, but a long count line could still be cut at
+  the first or last bar on a phone. The box is placed and clamped inside the
+  chart region on both axes, while its title, amount and count still come
+  from the server-formatted callbacks.
 
   Clicking or tapping a bar fixes a selection: the bar is highlighted and the
   fixed readout below the chart states the day, its exact amount and its
@@ -30,7 +44,20 @@
           role="img"
           aria-label="Tendencia diaria del importe de ventas registradas (incluye anuladas)"
           aria-describedby="trend-description"></canvas>
+  <div data-trend-tooltip
+       hidden
+       aria-hidden="true"
+       class="pointer-events-none absolute z-10 max-w-[calc(100%_-_1rem)] -translate-x-1/2 rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs shadow-lg">
+    <p data-trend-tooltip-title class="font-semibold text-gray-900"></p>
+    <p data-trend-tooltip-amount class="mt-1 font-semibold text-gray-900"></p>
+    <p data-trend-tooltip-count class="mt-1 text-gray-700"></p>
+  </div>
 </div>
+<p data-trend-summary class="mt-2 text-xs leading-relaxed text-gray-600">
+  <span class="whitespace-nowrap">Máximo: <span class="font-semibold text-gray-900">{{ trend.peak_bucket.total|money }}</span> el {{ trend.peak_bucket.day|date:"d/m/Y" }}</span>
+  <span aria-hidden="true">·</span>
+  <span class="whitespace-nowrap">Último: <span class="font-semibold text-gray-900">{{ trend.last_bucket.total|money }}</span> el {{ trend.last_bucket.day|date:"d/m/Y" }}</span>
+</p>
 <p data-trend-chart-fallback hidden class="text-sm text-gray-600 mt-2">No se pudo cargar la gráfica interactiva. Los valores por día siguen disponibles en la tabla.</p>
 <div data-trend-readout
      aria-live="polite"
@@ -70,6 +97,10 @@
       '[data-trend-readout-link-wrapper]'
     );
     var readoutLink = section.querySelector('[data-trend-readout-link]');
+    var tooltip = section.querySelector('[data-trend-tooltip]');
+    var tooltipTitle = section.querySelector('[data-trend-tooltip-title]');
+    var tooltipAmount = section.querySelector('[data-trend-tooltip-amount]');
+    var tooltipCount = section.querySelector('[data-trend-tooltip-count]');
 
     function showFallback() {
       if (region) region.hidden = true;
@@ -116,10 +147,31 @@
     var chart = null;
     var selectedIndex = -1;
 
+    // The server's maximum anchor, carried by the payload: the chart label
+    // and the summary line read the same day, and no tie rule is re-derived
+    // in JavaScript.
+    var peakIndex = payload.peak_index;
+
     // The chart's two bar colours, named once: the selected bar is the darker
     // echo of a selection whose authority is the text readout below.
     var BAR_COLOR = '#2563eb';
     var SELECTED_BAR_COLOR = '#1e40af';
+
+    // A preference, not a decoration: the bars still draw and the selection
+    // still repaints without animation when the reader asks for less motion.
+    var reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // Below this width three permanent labels would crowd the plot: only the
+    // selected one is drawn, and the server-rendered summary keeps the
+    // maximum and last values on the page.
+    var COMPACT_CHART_WIDTH = 480;
+    var LABEL_FONT =
+      '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+    var LABEL_HEIGHT = 18;
+    var LABEL_PADDING_X = 5;
+    var LABEL_GAP = 4;
 
     function barColors() {
       return days.map(function (_, position) {
@@ -127,10 +179,180 @@
       });
     }
 
+    function labelCandidates() {
+      // Priority order: selection, maximum, last. The first label to claim a
+      // spot keeps it, so a tied day never receives two stacked labels.
+      var candidates = [];
+      if (selectedIndex >= 0) {
+        candidates.push({
+          index: selectedIndex,
+          text: 'Sel. ' + days[selectedIndex].amount_label
+        });
+      }
+      if (
+        typeof peakIndex === 'number' &&
+        peakIndex >= 0 &&
+        peakIndex < days.length
+      ) {
+        candidates.push({
+          index: peakIndex,
+          text: 'Máx. ' + days[peakIndex].amount_label
+        });
+      }
+      candidates.push({
+        index: days.length - 1,
+        text: 'Últ. ' + days[days.length - 1].amount_label
+      });
+      return candidates;
+    }
+
+    function labelRect(ctx, candidate, bar, area) {
+      var width = ctx.measureText(candidate.text).width + LABEL_PADDING_X * 2;
+      // A label wider than the plot cannot be drawn without covering the
+      // axis: the summary line below still carries its value.
+      if (width > area.right - area.left) return null;
+      // Keep the label inside the plot on both axes: a first-bar label shifts
+      // right instead of painting over the Y-axis money labels, and a tallest
+      // bar pushes its label down over the bar instead of over the top
+      // gridline.
+      var centerX = Math.min(
+        Math.max(bar.x, area.left + width / 2),
+        area.right - width / 2
+      );
+      var centerY = bar.y - LABEL_GAP - LABEL_HEIGHT / 2;
+      var minCenterY = area.top + LABEL_HEIGHT / 2;
+      var maxCenterY = area.bottom - LABEL_HEIGHT / 2;
+      if (centerY < minCenterY) centerY = minCenterY;
+      if (centerY > maxCenterY) centerY = maxCenterY;
+      return {
+        left: centerX - width / 2,
+        right: centerX + width / 2,
+        top: centerY - LABEL_HEIGHT / 2,
+        bottom: centerY + LABEL_HEIGHT / 2,
+        centerX: centerX,
+        centerY: centerY,
+        width: width
+      };
+    }
+
+    function overlaps(rect, placed) {
+      for (var index = 0; index < placed.length; index += 1) {
+        var other = placed[index];
+        if (
+          rect.left < other.right &&
+          rect.right > other.left &&
+          rect.top < other.bottom &&
+          rect.bottom > other.top
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function drawLabel(ctx, candidate, rect) {
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(rect.left, rect.top, rect.width, LABEL_HEIGHT, 4);
+      } else {
+        ctx.rect(rect.left, rect.top, rect.width, LABEL_HEIGHT);
+      }
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = '#d1d5db';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#1f2937';
+      ctx.fillText(candidate.text, rect.centerX, rect.centerY + 0.5);
+    }
+
+    // Permanent labels: maximum, last and selected day. The value is always
+    // the server's money label; the canvas only decides where it fits.
+    var permanentLabels = {
+      id: 'trendPermanentLabels',
+      afterDatasetsDraw: function (instance) {
+        var meta = instance.getDatasetMeta(0);
+        if (!meta || !meta.data || !meta.data.length || !instance.width) return;
+        var compact = instance.width < COMPACT_CHART_WIDTH;
+        var placed = [];
+        var used = [];
+        var ctx = instance.ctx;
+        ctx.save();
+        ctx.font = LABEL_FONT;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        var candidates = labelCandidates();
+        for (var index = 0; index < candidates.length; index += 1) {
+          var candidate = candidates[index];
+          // Below the compact width only the selected day is marked; the
+          // summary below is what keeps the other two values readable.
+          if (compact && candidate.index !== selectedIndex) continue;
+          if (used.indexOf(candidate.index) !== -1) continue;
+          var bar = meta.data[candidate.index];
+          if (!bar || typeof bar.x !== 'number' || typeof bar.y !== 'number') {
+            continue;
+          }
+          var rect = labelRect(ctx, candidate, bar, instance.chartArea);
+          if (!rect || overlaps(rect, placed)) continue;
+          used.push(candidate.index);
+          placed.push(rect);
+          drawLabel(ctx, candidate, rect);
+        }
+        ctx.restore();
+      }
+    };
+
     function rowLinkFor(day) {
       // The table row is the URL's only author: the payload carries none.
       var row = section.querySelector('[data-trend-day="' + day.day + '"]');
       return row ? row.querySelector('[data-trend-day-link]') : null;
+    }
+
+    function externalTooltipHandler(context) {
+      // The tooltip is DOM, not a canvas drawing: Chart.js cannot clip it at
+      // the first or last bar, and the box is clamped inside the chart
+      // region on both axes. Its text comes from the server-formatted
+      // callbacks, so no peso or local day is rebuilt here.
+      if (
+        !region ||
+        !tooltip ||
+        !tooltipTitle ||
+        !tooltipAmount ||
+        !tooltipCount
+      ) {
+        return;
+      }
+      var model = context.tooltip;
+      if (!model || !model.opacity) {
+        tooltip.hidden = true;
+        return;
+      }
+      var lines = [];
+      var body = model.body || [];
+      for (var index = 0; index < body.length; index += 1) {
+        lines = lines.concat(body[index].lines || []);
+      }
+      tooltipTitle.textContent = (model.title || []).join(' ');
+      tooltipAmount.textContent = lines[0] || '';
+      tooltipCount.textContent = lines.slice(1).join(' ');
+      tooltip.hidden = false;
+      // Measure before placing: the clamp needs the rendered box size.
+      tooltip.style.visibility = 'hidden';
+      var regionWidth = region.clientWidth;
+      var regionHeight = region.clientHeight;
+      var width = tooltip.offsetWidth;
+      var height = tooltip.offsetHeight;
+      var minLeft = width / 2 + 4;
+      var maxLeft = Math.max(minLeft, regionWidth - width / 2 - 4);
+      var left = Math.min(Math.max(model.caretX, minLeft), maxLeft);
+      var top = model.caretY - height - 10;
+      if (top < 4) top = model.caretY + 12;
+      if (top + height > regionHeight - 4) {
+        top = Math.max(4, regionHeight - height - 4);
+      }
+      tooltip.style.left = left + 'px';
+      tooltip.style.top = top + 'px';
+      tooltip.style.visibility = 'visible';
     }
 
     function selectDay(index) {
@@ -184,6 +406,7 @@
 
         chart = new Chart(canvas, {
           type: 'bar',
+          plugins: [permanentLabels],
           data: {
             labels: days.map(function (day) { return day.short_label; }),
             datasets: [{
@@ -197,7 +420,9 @@
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: false,
+            // A short arrival animation, or none at all when the reader
+            // prefers reduced motion. Selection always repaints without it.
+            animation: reduceMotion ? false : { duration: 180, easing: 'easeOutQuart' },
             interaction: { mode: 'index', intersect: false },
             onClick: function (event, elements, instance) {
               if (!elements || !elements.length) return;
@@ -218,6 +443,11 @@
             plugins: {
               legend: { display: false },
               tooltip: {
+                // Chart.js must not paint its canvas tooltip: the external
+                // handler renders the same server-formatted lines as DOM, so
+                // the first and last bar can never be cut by the canvas edge.
+                enabled: false,
+                external: externalTooltipHandler,
                 callbacks: {
                   title: function (items) {
                     var day = days[items[0].dataIndex];

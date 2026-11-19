@@ -90,11 +90,18 @@ class TrendChartPayload(TypedDict):
     Attributes:
         days: One entry per bucket, in chronological order - the same days,
             amounts and counts the table lists.
+        peak_index: The position in ``days`` of the day the permanent maximum
+            label marks, or ``None`` when the window holds no amount at all.
+            It comes from :attr:`TrendSection.peak_bucket` (the earliest day
+            on a tie), so the chart label and the server-rendered summary
+            line read one anchor instead of re-deriving the rule in
+            JavaScript.
         y_ticks: The Y-axis marks, ascending from zero and ending at or above
             the window's largest day.
     """
 
     days: list[TrendChartDay]
+    peak_index: int | None
     y_ticks: list[TrendAxisTick]
 
 
@@ -160,4 +167,10 @@ def trend_chart_payload(trend: TrendSection) -> TrendChartPayload:
         }
         for bucket in trend.buckets
     ]
-    return {"days": days, "y_ticks": _axis_ticks(trend.peak)}
+    peak = trend.peak_bucket
+    peak_index = trend.buckets.index(peak) if peak is not None else None
+    return {
+        "days": days,
+        "peak_index": peak_index,
+        "y_ticks": _axis_ticks(trend.peak),
+    }

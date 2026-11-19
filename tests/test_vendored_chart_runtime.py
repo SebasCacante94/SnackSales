@@ -238,6 +238,136 @@ class TestTrendSelectionAndReadout:
         assert "aria-selected" not in partial
 
 
+class TestTrendPermanentLabels:
+    """Maximum, last and selected values stay readable at every width.
+
+    The chart draws at most three permanent labels and yields by priority
+    (selected > maximum > last) when they would collide. Below 480 px only the
+    selected label is drawn. The server-rendered summary line is what keeps
+    the hidden values reachable, so dropping a label never drops data.
+    """
+
+    def test_the_bootstrap_should_name_the_three_anchors_with_server_labels(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "'Sel. ' + days[selectedIndex].amount_label" in partial
+        assert "'Máx. ' + days[peakIndex].amount_label" in partial
+        assert "'Últ. ' + days[days.length - 1].amount_label" in partial
+        assert "toLocaleString" not in partial
+
+    def test_the_maximum_label_should_read_the_server_peak_index(self) -> None:
+        """The JS anchor and ``TrendSection.peak_bucket`` must not diverge."""
+        partial = _read(CHART_PARTIAL)
+
+        assert "var peakIndex = payload.peak_index;" in partial
+        assert "days[peakIndex].amount_label" in partial
+        assert "function maxDayIndex()" not in partial
+
+    def test_the_selection_should_win_a_collision_before_maximum_and_last(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        selected = partial.index("'Sel. '")
+        maximum = partial.index("'Máx. '")
+        last = partial.index("'Últ. '")
+        assert selected < maximum < last
+
+    def test_below_480_px_only_the_selected_label_should_be_drawn(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "var COMPACT_CHART_WIDTH = 480;" in partial
+        assert "if (compact && candidate.index !== selectedIndex) continue;" in partial
+
+    def test_a_label_that_would_collide_should_be_skipped_not_overprinted(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "function overlaps(rect, placed)" in partial
+        assert "if (!rect || overlaps(rect, placed)) continue;" in partial
+        # One day may be the maximum, the last and the selected day at once:
+        # it still receives one label, not three stacked copies.
+        assert "used.indexOf(candidate.index) !== -1" in partial
+
+    def test_a_label_should_stay_inside_the_chart_area_on_both_axes(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "var minCenterY = area.top + LABEL_HEIGHT / 2;" in partial
+        assert "var maxCenterY = area.bottom - LABEL_HEIGHT / 2;" in partial
+        assert "if (centerY < minCenterY) centerY = minCenterY;" in partial
+        assert "if (centerY > maxCenterY) centerY = maxCenterY;" in partial
+
+    def test_the_label_plugin_should_be_installed_on_the_chart(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "id: 'trendPermanentLabels'" in partial
+        assert "afterDatasetsDraw: function (instance)" in partial
+        assert "plugins: [permanentLabels]," in partial
+
+    def test_the_summary_should_keep_both_anchors_when_labels_hide(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "data-trend-summary" in partial
+        assert "trend.peak_bucket.total|money" in partial
+        assert "trend.peak_bucket.day|date" in partial
+        assert "trend.last_bucket.total|money" in partial
+        assert "trend.last_bucket.day|date" in partial
+
+
+class TestTrendMobileAndMotion:
+    """The chart stays inside the phone and respects a motion preference."""
+
+    def test_the_chart_should_respect_prefers_reduced_motion(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "'(prefers-reduced-motion: reduce)'" in partial
+        assert "var reduceMotion =" in partial
+        assert "animation: reduceMotion ? false :" in partial
+        # Selection repaints without animating the bars at any preference.
+        assert "chart.update('none');" in partial
+
+    def test_the_x_axis_should_auto_skip_its_labels(self) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "autoSkip: true" in partial
+        assert "maxRotation: 0" in partial
+
+    def test_the_chart_should_fill_its_container_without_a_fixed_width(
+        self,
+    ) -> None:
+        partial = _read(CHART_PARTIAL)
+
+        assert "relative mt-2 h-56 w-full" in partial
+        assert "maintainAspectRatio: false" in partial
+        assert "overflow-x-auto" not in partial
+        assert "overflow-x-scroll" not in partial
+
+    def test_the_tooltip_should_be_an_external_box_clamped_inside_the_region(
+        self,
+    ) -> None:
+        """A canvas tooltip can be cut at the edges; this one is DOM."""
+        partial = _read(CHART_PARTIAL)
+
+        assert "data-trend-tooltip" in partial
+        assert 'aria-hidden="true"' in partial
+        assert "enabled: false," in partial
+        assert "external: externalTooltipHandler," in partial
+        assert "function externalTooltipHandler(context)" in partial
+        assert "var minLeft = width / 2 + 4;" in partial
+        assert (
+            "var maxLeft = Math.max(minLeft, regionWidth - width / 2 - 4);" in partial
+        )
+        assert "tooltip.style.left = left + 'px';" in partial
+        assert "tooltip.style.top = top + 'px';" in partial
+        assert "innerHTML" not in partial
+        assert "toLocaleString" not in partial
+
+
 class TestOldSvgIsRetired:
     """The server-drawn SVG and its geometry are gone with their tests."""
 

@@ -171,6 +171,61 @@ class TestTrendAmounts:
         assert trend.has_sales is False
 
 
+class TestTrendSummaryAnchors:
+    """The maximum and the last day the chart labels and the summary name.
+
+    Both the permanent chart label and the server-rendered summary line read
+    these two anchors, so they can never point the Administrator at different
+    days. Ties keep the earliest day: one deterministic representative of the
+    largest value, not a label that moves depending on iteration order.
+    """
+
+    def test_peak_bucket_should_be_the_day_with_the_largest_amount(self) -> None:
+        SaleFactory(created_at=local_instant(TODAY), total=4000)
+        SaleFactory(created_at=local_instant(TODAY - timedelta(days=1)), total=1000)
+
+        trend = _trend("7dias")
+
+        assert trend.peak_bucket is not None
+        assert trend.peak_bucket.day == TODAY
+        assert trend.peak_bucket.total == 4000
+
+    def test_peak_bucket_should_keep_the_earliest_day_when_the_largest_ties(
+        self,
+    ) -> None:
+        tied = TODAY - timedelta(days=2)
+        SaleFactory(created_at=local_instant(tied), total=4000)
+        SaleFactory(created_at=local_instant(TODAY), total=4000)
+
+        trend = _trend("7dias")
+
+        assert trend.peak_bucket is not None
+        assert trend.peak_bucket.day == tied
+
+    def test_last_bucket_should_be_the_window_last_day_even_without_sales(
+        self,
+    ) -> None:
+        SaleFactory(created_at=local_instant(TODAY - timedelta(days=1)), total=1000)
+
+        trend = _trend("7dias")
+
+        assert trend.last_bucket is not None
+        assert trend.last_bucket.day == TODAY
+        assert trend.last_bucket.total == 0
+        assert trend.last_bucket.count == 0
+
+    def test_when_the_window_holds_no_sales_should_answer_no_peak_bucket(
+        self,
+    ) -> None:
+        """There is no maximum to mark; the screen renders its empty state."""
+        trend = _trend("mes")
+
+        assert trend.has_sales is False
+        assert trend.peak_bucket is None
+        assert trend.last_bucket is not None
+        assert trend.last_bucket.day == TODAY
+
+
 class TestTrendCounts:
     """The count is the same record set as the amount, one per day.
 
