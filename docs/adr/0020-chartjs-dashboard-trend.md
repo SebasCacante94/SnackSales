@@ -130,11 +130,14 @@ acceptance checklist recorded in `docs/ui-specs/dashboard-admin.md`).
   hitting an 11 px bar at 360 px. X labels are auto-skipped, the readout is
   stacked below the chart with a 44 px link target, and no horizontal scrolling
   is introduced.
-- **No JavaScript is a degraded but complete path.** The canvas stays empty; a
-  `<noscript>` message points at the table, which remains in the DOM with its
-  values and links. If Chart.js fails to load or the helper is missing, the
-  bootstrap shows the same kind of message and leaves the table usable. The
-  information never depends on the library.
+- **No JavaScript is a degraded but complete path.** The chart region and the
+  readout ship hidden and are revealed only by a bootstrap that has a runtime,
+  so a script-less page never shows an empty canvas or a dead invitation. A
+  `<noscript>` message states that the chart needs JavaScript and points at the
+  table, which remains in the DOM with its values and links. If Chart.js fails
+  to load, the helper is missing or the load times out, the bootstrap shows the
+  fallback message and leaves the table usable. The information never depends
+  on the library.
 - **The old test contract is replaced, not weakened.**
   `apps/accounts/tests/test_dashboard_trend.py` currently asserts that the
   dashboard contains no `<canvas>`, no `<script>`, no `chart.js` and no

@@ -85,6 +85,16 @@ class TestShellHelper:
         assert "pending = new Promise" in helper
         assert "forget();" in helper
 
+    def test_the_helper_should_not_wait_forever_for_the_runtime(self) -> None:
+        """A hung request must become the fallback, not a permanently blank page."""
+        helper = _read(HELPER)
+
+        assert "var LOAD_TIMEOUT_MS = 10000;" in helper
+        assert "global.setTimeout(function () {" in helper
+        assert "global.clearTimeout(timer);" in helper
+        assert "SnacksalesCharts.load: the runtime timed out" in helper
+        assert "if (settled) return;" in helper
+
     def test_the_helper_should_install_one_cleanup_listener(self) -> None:
         helper = _read(HELPER)
 

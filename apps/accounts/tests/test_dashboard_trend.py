@@ -66,6 +66,11 @@ CHART_FALLBACK_MESSAGE = (
     "disponibles en la tabla «Ver los valores por día»."
 )
 
+#: The server-rendered day link, matched in both the row helper and the count
+#: assertions. The bootstrap also carries this selector as a string, so counting
+#: ``data-trend-day-link`` occurrences directly would include the script.
+DAY_LINK_TAG = re.compile(r"<a\b[^>]*\bdata-trend-day-link\b[^>]*>", re.DOTALL)
+
 #: The one approved chart runtime, at its vendored path (ADR 0020). The shell
 #: helper is a different asset and deliberately not the library.
 CHART_SOURCE = "/static/vendor/chart.js/4.6.1/chart.umd.min.js"
@@ -174,7 +179,7 @@ def _row_for_day(region: str, day: date) -> str:
 def _day_link_opening_tag(region: str, day: date) -> str:
     """Return the opening tag of the day link inside ``day``'s table row."""
     row = _row_for_day(region, day)
-    match = re.search(r"<a\b[^>]*\bdata-trend-day-link\b[^>]*>", row, re.DOTALL)
+    match = DAY_LINK_TAG.search(row)
     assert match is not None, f"the table row for {day:%d/%m/%Y} has no day link"
     return match.group(0)
 
@@ -219,7 +224,7 @@ def _noscript_block(region: str) -> str:
 
 def _day_link_count(region: str) -> int:
     """Count the server-rendered day links, not the bootstrap's selector."""
-    return len(re.findall(r"<a\b[^>]*\bdata-trend-day-link\b", region))
+    return len(DAY_LINK_TAG.findall(region))
 
 
 class TestTrendChartIsDrawnForTheRightPeriods:
@@ -686,9 +691,7 @@ class TestTrendSelectionReadout:
         payload = _chart_payload(region)
 
         assert _has_column_header(region, ACTIONS_COLUMN_HEADER)
-        assert len(re.findall(r"<a\b[^>]*\bdata-trend-day-link\b", region)) == len(
-            payload["days"]
-        )
+        assert len(DAY_LINK_TAG.findall(region)) == len(payload["days"])
         for entry in payload["days"]:
             day = date.fromisoformat(entry["day"])
             row = _row_for_day(region, day)
@@ -834,7 +837,7 @@ class TestTrendAccessibleAlternative:
     keyboard path with one accessible day link per row.
     """
 
-    def test_the_trend_should_offer_one_accessible_alternative_to_the_canvas(
+    def test_the_trend_should_ship_the_complete_accessible_contract(
         self,
     ) -> None:
         SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)

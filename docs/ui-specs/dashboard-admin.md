@@ -129,7 +129,8 @@ window or status set):
 
 ### Daily trend ("Tendencia") - interactive (ADR 0020, approved 2026-11-18)
 
-**Implementation status:** approved. Ticket 01 (2026-11-18) shipped the daily
+**Implementation status:** implemented (tickets 01-05, 2026-11-18). Ticket 01
+(2026-11-18) shipped the daily
 registered-Sale count in the aggregation and in the accessible table's new
 column. Ticket 02 (2026-11-18) shipped the vendored Chart.js 4.6.1 runtime,
 the synchronous shell helper, the server-built payload, the interactive bar
@@ -251,10 +252,11 @@ canvas, and the browser acceptance checklist was executed with evidence (see
   script-less page shows an empty canvas or an invitation nobody can answer.
   Without JavaScript a `<noscript>` message states that the interactive chart
   needs JavaScript and points at the "Ver los valores por día" disclosure,
-  which keeps its values and links. If the helper is missing or Chart.js fails
-  to load, the bootstrap hides both surfaces again and shows the fallback
-  message in their place, leaving the table usable. The information never
-  depends on the library.
+  which keeps its values and links. If the helper is missing, Chart.js fails
+  to load or the load times out (the helper gives up after 10 seconds), the
+  bootstrap hides both surfaces again and shows the fallback message in their
+  place, leaving the table usable. The information never depends on the
+  library.
 - Heading: "Importe diario de ventas registradas (incluye anuladas)" - the
   same honesty standard as the cards (US 44). A visible note states that the
   amount and the count include cancelled Sales.
@@ -449,16 +451,17 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
 - **S3 - browser acceptance checklist** (manual, executed 2026-11-18; results
   and evidence recorded in the next section): hover, touch, selection, readout,
   day link, first/middle/last bar, a day that is both selected and maximum
-  (single `Sel.` label, collision priority), the 1-18 November window at
-  360/390/412 px without horizontal scrolling and with non-overlapping X
-  labels, a complete external tooltip at the first and last bar, direct load,
-  sidebar navigation, period change, Back/Forward, the keyboard disclosure,
-  JavaScript disabled and Chart.js blocked. No Playwright or JavaScript
+  (single `Sel.` label, collision priority), 31 days at 360/390/412 px without
+  horizontal scrolling and with non-overlapping X labels, a complete external
+  tooltip at the first and last bar, direct load, sidebar navigation, period
+  change, Back and Forward, the keyboard disclosure, JavaScript disabled,
+  Chart.js blocked and a stalled Chart.js request. No Playwright or JavaScript
   harness is added.
 - **S4 - vendored runtime source seam**
   (`tests/test_vendored_chart_runtime.py`): the artifact's hash, license and
-  provenance, the helper's memoized load and its one cleanup listener, the
-  bootstrap's instance/fallback lifecycle, and the selection/readout code
+  provenance, the helper's memoized load, its 10-second timeout and its one
+  cleanup listener, the bootstrap's instance/fallback lifecycle and the
+  hidden-until-ready chart region and readout, and the selection/readout code
   contract - the click callback, the highlight, the server-formatted readout
   labels, the row-href copy and the hidden link when a row has no href - plus
   the permanent-label contract: the three anchors and their priority order,
@@ -472,35 +475,42 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
 Executed on 2026-11-18 against the development server and the local
 PostgreSQL database, in Chrome 157 headless driven over the DevTools protocol
 from a throwaway script kept outside the repository. No Playwright, Selenium or
-JavaScript harness is added to the suite. The reference data was "Este mes"
-from 1 to 18 November 2026: 22 registered Sales across three days (9, 12 and
-13 November), 18 daily buckets, a maximum of `$ 617.900` on 12 November, and
-zero-valued first, middle and last bars. Screenshots and the machine-readable
-result list live next to the ticket evidence
+JavaScript harness is added to the suite. The run used the densest window the
+screen can draw: **31 daily buckets**, by pinning the throwaway server's
+`timezone.localdate` to 2026-12-31 (no application code change). The reference
+data was "Este mes" from 1 to 31 December 2026: 4 registered Sales on 2, 10, 20
+and 30 December, a maximum of `$ 500.000` on 30 December, and zero-valued
+first, middle and last bars. Every check below passed (25/25); screenshots and
+the machine-readable result list live with the ticket evidence
 (`.scratch/dashboard-trend-chartjs/evidence/`, git-ignored) and are attached to
 the PR.
 
 | Check | Result |
 |---|---|
-| Direct load of `/panel/?periodo=mes` | Pass: 18 buckets, canvas 896 px, chart instance created |
+| Direct load of `/panel/?periodo=mes` | Pass: 31 buckets, canvas 896 px, chart instance created |
 | Canvas contract | Pass: `role="img"`, accessible name, `aria-describedby="trend-description"`, `tabIndex` -1 |
-| Table parity | Pass: 18 rows and 18 day links for 18 payload days |
-| Hover first / middle / last bar | Pass: external tooltip shown for each, fully inside the chart region |
-| Selection and readout | Pass: 12/11/2026, `$ 617.900`, "Ventas registradas: 17 (incluye anuladas)" |
-| Readout day link | Pass: `/ventas/?date_from=2026-11-12&date_to=2026-11-12`, copied from the matching table row |
-| Selected = maximum | Pass: a single `Sel. $ 617.900` label, no overprinted `Máx.` label |
-| Touch selection at 390 px | Pass: the same readout via `Input.dispatchTouchEvent` |
-| 360 / 390 / 412 px | Pass: document and body scroll width equal the viewport; canvas 328/358/380 px; X labels auto-skipped, no overlap |
+| Table parity | Pass: 31 rows and 31 day links for 31 payload days |
+| Hover first / middle / last bar | Pass: external tooltip shown for 01/12, 16/12 and 31/12, fully inside the chart region |
+| Selection and readout | Pass: 30/12/2026, `$ 500.000`, "Ventas registradas: 1 (incluye anuladas)" |
+| Readout day link | Pass: `/ventas/?date_from=2026-12-30&date_to=2026-12-30`, copied from the matching table row |
+| Selected = maximum | Pass: a single `Sel. $ 500.000` label, no overprinted `Máx.` label |
+| Touch selection at 390 px | Pass: after a reload with no selection, `Input.dispatchTouchEvent` filled the readout with 30/12/2026, `$ 500.000` and "1" |
+| 360 / 390 / 412 px / 31 days | Pass: document and body scroll width equal the viewport; canvas 328/358/380 px; X labels auto-skipped, no overlap |
 | Period change (boosted) | Pass: "Últimos 7 días" rebuilt the chart with 7 buckets |
-| Back / Forward | Pass: Back restored "Este mes" and rebuilt the 18-bucket chart |
+| Back | Pass: Back restored "Este mes" and rebuilt the 31-bucket chart |
+| Forward | Pass: Forward returned to "Últimos 7 días" and rebuilt the 7-bucket chart |
 | Sidebar navigation | Pass: Clientes -> Dashboard rebuilt the chart |
 | Keyboard path | Pass: zero focusable controls inside the chart region; Enter opened "Ver los valores por día" and the first day link received focus with its accessible name |
-| JavaScript disabled | Pass: `<noscript>` message rendered, 18 table rows and 18 day links, chart region and readout `display: none` |
-| Chart.js blocked | Pass: fallback message shown, region and readout hidden, 18 table rows and 18 day links still present |
+| JavaScript disabled | Pass: `<noscript>` message rendered, 31 table rows and 31 day links, chart region and readout `display: none` |
+| Chart.js blocked | Pass: fallback message shown, region and readout hidden, 31 table rows and 31 day links still present |
+| Stalled Chart.js request | Pass: the helper's 10-second timeout rejected, the fallback replaced the chart surfaces, and the 31-row table stayed available |
 
 Known presentation caveat: in development the page's styling comes from the
-Tailwind Play CDN, which is a script (see `AGENTS.md` §21). A JavaScript-disabled
-capture is therefore unstyled, although the `<noscript>` message, the summary,
-the disclosure, the 18 rows and the 18 links are all present and readable. The
-production build ships a compiled stylesheet, so that visual difference is a
-development artifact, not a no-JavaScript regression in the screen's markup.
+Tailwind Play CDN, which is a script (see `AGENTS.md` §21), so a
+JavaScript-disabled capture is unstyled even though the `<noscript>` message,
+the summary, the disclosure, the table rows and the day links are all present
+and readable. The compiled Tailwind stylesheet for production is still pending
+infrastructure (the standalone CLI stage does not exist yet); until it replaces
+the Play CDN, a JavaScript-disabled screen is expected to be unstyled in every
+environment. That is a styling/build gap, not a regression in the screen's
+markup or in its data availability.

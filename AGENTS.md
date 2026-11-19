@@ -1572,9 +1572,9 @@ treat these as non-negotiable coverage, not aspirational:
     independent pages, two email templates, sidebar, receipt, technical
     identifiers preserved).
 14. Administrator dashboard daily trend (ADR 0020, approved 2026-11-18;
-    authority `docs/ui-specs/dashboard-admin.md`; **tickets 01-05 shipped
-    and accepted in a browser on 2026-11-18**). Ticket 01 shipped the daily count in
-    the aggregation and the table; ticket 02 shipped the vendored Chart.js
+    authority `docs/ui-specs/dashboard-admin.md`; **tickets 01-05 shipped and
+    accepted in a browser on 2026-11-18**). Ticket 01 shipped the daily count
+    in the aggregation and the table; ticket 02 shipped the vendored Chart.js
     4.6.1 asset (`chart.umd.min.js` with `README.md`, `LICENSE` and
     `SHA256SUMS`), the synchronous `static/js/charts.js` helper, the
     server-built payload (`apps/reports/chart.py`) and the interactive chart
@@ -1594,42 +1594,41 @@ treat these as non-negotiable coverage, not aspirational:
     are revealed only by a bootstrap that has a runtime (so a no-JavaScript
     page shows neither an empty canvas nor an unanswerable invitation), a
     `<noscript>` message states that the chart needs JavaScript and points at
-    the "Ver los valores por día" disclosure, a missing helper or failed
-    runtime shows `[data-trend-chart-fallback]` and hides both surfaces again,
-    and the executed browser checklist (Chrome over CDP, no repository
-    harness) covered direct load, hover on the first/middle/last bar, touch and
-    click selection, the readout and its copied day link, selected = maximum
-    with one `Sel.` label, 360/390/412 px without horizontal scrolling, the
-    keyboard disclosure and day links, period change, Back/Forward, sidebar
-    navigation, JavaScript disabled and a blocked Chart.js; the checklist,
-    its results and the evidence location are recorded in the UI spec. The
-    guarantees to
-    protect: the
-    daily count and amount come from the same grouped row and cover
-    `active`/`modified`/`cancelled`; the payload and the accessible table agree
-    on the shared day/amount/count fields (`amount`, `amount_label`, `count`,
-    `count_label`) while `long_label`, `short_label`, `peak_index` and
-    `y_ticks` serve the chart only; the payload carries no URL, and the
-    table's Django-rendered day
-    links are the only navigation; the readout copies the matching row's
-    `href`, hides its link when the row has none, and the table stays passive
-    (row clicks and rows carry no selected state); the vendored Chart.js path is
-    the only chart runtime, travels in the canvas's `data-chart-src`, is fetched
-    only through `SnacksalesCharts.load()` and appears on no Vendor screen;
-    the helper is a synchronous head script that declares no library and
-    installs exactly one `htmx:beforeCleanupElement` listener; `load()` is
-    memoized, each chart
-    releases `Chart.getChart(canvas)` before creating, a canvas disconnected
-    before the load resolves aborts, and the old no-canvas/no-script assertion
-    is replaced by this contract, never deleted without replacement; the canvas
-    has `role="img"`, its accessible name and description and no tab stop,
-    while the table with its headers and per-day links remains the keyboard
-    path; the permanent labels are
-    best-effort and their values always survive in the summary, the readout or
-    the table; `hoy`, the first day of `mes`
-    and the empty window render no chart; the query budget stays 14/8 with
-    exactly one trend query. No Playwright, Selenium or JavaScript harness is
-    added to the suite.
+    the "Ver los valores por día" disclosure, a missing helper or a failed,
+    timed-out runtime (`SnacksalesCharts.load()` gives up after 10 seconds)
+    shows `[data-trend-chart-fallback]` and hides both surfaces again, and the
+    executed browser checklist (Chrome over CDP, no repository harness) covered
+    direct load, hover on the first/middle/last bar, touch and click selection,
+    the readout and its copied day link, selected = maximum with one `Sel.`
+    label, 31 days at 360/390/412 px without horizontal scrolling or X-label
+    overlap, the keyboard disclosure and day links, period change,
+    Back/Forward, sidebar navigation, JavaScript disabled and a blocked
+    Chart.js; the checklist, its results and the evidence location are recorded
+    in the UI spec. The guarantees to protect: the daily count and amount come
+    from the same grouped row and cover `active`/`modified`/`cancelled`; the
+    payload and the accessible table agree on the shared day/amount/count
+    fields (`amount`, `amount_label`, `count`, `count_label`) while
+    `long_label`, `short_label`, `peak_index` and `y_ticks` serve the chart
+    only; the payload carries no URL, and the table's Django-rendered day links
+    are the only navigation; the readout copies the matching row's `href`,
+    hides its link when the row has none, and the table stays passive (row
+    clicks and rows carry no selected state); the vendored Chart.js path is the
+    only chart runtime, travels in the canvas's `data-chart-src`, is fetched
+    only through `SnacksalesCharts.load()` and appears on no Vendor screen; the
+    helper is a synchronous head script that declares no library and installs
+    exactly one `htmx:beforeCleanupElement` listener; `load()` is memoized and
+    bounded, each chart releases `Chart.getChart(canvas)` before creating, a
+    canvas disconnected before the load resolves aborts, and the old
+    no-canvas/no-script assertion is replaced by this contract, never deleted
+    without replacement; the canvas has `role="img"`, its accessible name and
+    description and no tab stop, while the table with its headers and per-day
+    links remains the keyboard path; the permanent labels are best-effort and
+    their values always survive in the summary, the readout or the table;
+    `hoy`, the first day of `mes` and the empty window render no chart; the
+    query budget stays 14/8 with exactly one trend query; and the browser
+    checklist still covers label collision, tooltip edges and HTMX navigation
+    on every change. No Playwright, Selenium or JavaScript harness is added to
+    the suite.
 15. Production settings and static build (2026-11-18): `prod.py` in
     `production` and `local-production-test` modes (forced `DEBUG=False`,
     secret/host/email/HTTPS/HSTS validation, wildcard and local-host

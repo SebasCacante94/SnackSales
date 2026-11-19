@@ -25,6 +25,11 @@
   // injecting a second script.
   var pending = null;
 
+  // A stalled request must not leave the page waiting forever: the trend
+  // reveals its chart only after this promise settles, so the timeout is what
+  // turns a hung request into the visible fallback instead of a blank page.
+  var LOAD_TIMEOUT_MS = 10000;
+
   function forget() {
     pending = null;
   }
@@ -53,21 +58,37 @@
     }
     pending = new Promise(function (resolve, reject) {
       var script = document.createElement('script');
+      var settled = false;
+      var timer = null;
+
+      function fail(message) {
+        if (settled) return;
+        settled = true;
+        if (timer) global.clearTimeout(timer);
+        forget();
+        if (script.parentNode) script.parentNode.removeChild(script);
+        reject(new Error(message));
+      }
+
+      // Without this timer a request that never settles would keep the chart
+      // surfaces hidden and no fallback would ever replace them.
+      timer = global.setTimeout(function () {
+        fail('SnacksalesCharts.load: the runtime timed out');
+      }, LOAD_TIMEOUT_MS);
       script.src = src;
       script.async = true;
       script.onload = function () {
+        if (settled) return;
         if (global.Chart) {
+          settled = true;
+          global.clearTimeout(timer);
           resolve(global.Chart);
           return;
         }
-        forget();
-        if (script.parentNode) script.parentNode.removeChild(script);
-        reject(new Error('SnacksalesCharts.load: the runtime did not load'));
+        fail('SnacksalesCharts.load: the runtime did not load');
       };
       script.onerror = function () {
-        forget();
-        if (script.parentNode) script.parentNode.removeChild(script);
-        reject(new Error('SnacksalesCharts.load: the runtime failed'));
+        fail('SnacksalesCharts.load: the runtime failed');
       };
       document.head.appendChild(script);
     });
