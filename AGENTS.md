@@ -183,8 +183,11 @@ explains how to build the system correctly.
   reduced motion, the mobile refinements and the no-JavaScript/failed-load
   degradation; UIX-105 (2026-11-18) homogenized the screen's white cards,
   reduced the cancelled-Sales caveat to one legend and added the chart's
-  hover/cursor affordance; the browser acceptance pass ran on 2026-11-18 and
-  its evidence is recorded in `docs/ui-specs/dashboard-admin.md`);
+  hover/cursor affordance; UIX-106 (2026-11-19) widened the desktop container
+  to `max-w-6xl`, paired the rankings and the operational summaries from
+  `lg`, and moved the module grid to mobile only; the browser acceptance pass
+  ran on 2026-11-18 and its evidence is recorded in
+  `docs/ui-specs/dashboard-admin.md`);
   the rest of the screen remains server-rendered.
   All these screens
   share a persistent **Application Shell** (`templates/base.html`):

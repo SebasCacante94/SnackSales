@@ -4,7 +4,7 @@
 {% block title %}Panel de administración{% endblock %}
 
 {% block content %}
-  <div class="max-w-4xl mx-auto">
+  <div class="max-w-6xl mx-auto">
     {% comment %}
       The whole data area is gated by section: absent (no permission) means the
       markup is never rendered, while authorized-with-no-data renders its zeroes
@@ -17,9 +17,17 @@
       cards (KPI grid, daily chart and both rankings), and the cancelled-Sales
       caveat plus the comparison note live once, beside the period chips,
       instead of being repeated in every heading and card.
+
+      UIX-106 widens the desktop composition: the container grew from
+      ``max-w-4xl`` to ``max-w-6xl``, and the content now lives in one
+      single-column grid that becomes two columns from ``lg``. Full-width rows
+      (selector, KPIs and trend) span both columns, the two rankings share a
+      row, and the operational row pairs Existencias with the catalog counts.
+      The module grid moved to mobile only because from ``lg`` the permanent
+      sidebar already offers exactly the same destinations.
     {% endcomment %}
     {% if sections.sales or sections.clients or sections.products or sections.inventory %}
-      <div class="space-y-6 mb-8">
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {% if sections.sales %}
           {% comment %}
             Period selector (dashboard extension US 16-19). Plain GET links with
@@ -36,7 +44,7 @@
             equivalent previous window. One sentence for the whole surface is
             enough - repeating it in each heading was the noise, not the fact.
           {% endcomment %}
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between lg:col-span-full">
             <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
               {% for choice in period_choices %}
                 {% if choice.slug == period %}
@@ -77,7 +85,7 @@
             its own: rounded for display, and a dash rather than a zero when
             the window has no Sales at all.
           {% endcomment %}
-          <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 lg:col-span-full">
             <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
               <p class="text-sm text-gray-500">Importe de ventas</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
@@ -92,7 +100,7 @@
                 {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
               </p>
             </div>
-            <div class="col-span-2 md:col-span-1 bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+            <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
               <p class="text-sm text-gray-500">Valor promedio por venta</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
             </div>
@@ -105,10 +113,12 @@
             sits under the sales cards because it shares their permission gate
             and their window: same section, same periodo, same cancelled-Sales
             inclusion stated once in the legend above. The section renders its
-            own white card (UIX-105).
+            own white card (UIX-105) and takes the full row (UIX-106).
           {% endcomment %}
           {% if sections.trend %}
-            {% trend_section sections.trend %}
+            <div class="lg:col-span-full">
+              {% trend_section sections.trend %}
+            </div>
           {% endif %}
 
           {% comment %}
@@ -118,7 +128,8 @@
             above. Each one is a fragment of its own, included with its section:
             the service decides whether the section exists at all, so a viewer
             without ``sales.view_all`` never sees a heading either. Each
-            fragment renders its own white card (UIX-105).
+            fragment renders its own white card (UIX-105) and the outer
+            two-column grid pairs them side by side on desktop (UIX-106).
           {% endcomment %}
           {% if sections.vendor_ranking %}
             {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}
@@ -128,70 +139,99 @@
           {% endif %}
         {% endif %}
 
-        {% if sections.clients or sections.products %}
-          {% comment %}
-            The two catalog counts are an instantaneous snapshot and ignore the
-            period. Each card carries its own permission (customers.view /
-            products.view), so either half can stand alone.
-          {% endcomment %}
-          <div class="grid grid-cols-2 gap-4">
-            {% if sections.clients %}
-              <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
-                <p class="text-sm text-gray-500">Clientes activos</p>
-                <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.clients.count }}</p>
-              </div>
-            {% endif %}
-            {% if sections.products %}
-              <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
-                <p class="text-sm text-gray-500">Productos activos</p>
-                <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.products.count }}</p>
-              </div>
-            {% endif %}
-          </div>
-        {% endif %}
-
         {% if sections.inventory %}
           {% comment %}
             Stock health is instantaneous and independent of ?periodo=. The two
             alert counters and the note's total share one population - Products
             with active control and a commercially active catalog row - so the
-            total is exactly the denominator of the counters. The counters link
-            to Existencias with the list's own state filter; the note links to
-            the unfiltered list, because the total has no chip of its own.
+            total is exactly the denominator of the counters. UIX-106 groups
+            them in one white card, pairs it with the catalog card on desktop
+            and adds a direct "Ver existencias" exit only when something is
+            actually alerting. The counters keep the list's own state filter;
+            the note links to the unfiltered list, because the total has no
+            chip of its own.
           {% endcomment %}
-          <section id="dashboard-inventory" aria-labelledby="dashboard-inventory-title">
-            <h2 id="dashboard-inventory-title" class="text-lg font-bold text-gray-900 mb-3">Existencias</h2>
-            <div class="grid grid-cols-2 gap-4">
+          <section id="dashboard-inventory" aria-labelledby="dashboard-inventory-title"
+                   class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm{% if not sections.clients and not sections.products %} lg:col-span-full{% endif %}">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <h2 id="dashboard-inventory-title" class="text-lg font-bold text-gray-900">Existencias</h2>
+              {% if sections.inventory.alert_count %}
+                <a href="{% url 'inventory:stocks' %}"
+                   class="text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">
+                  Ver existencias
+                </a>
+              {% endif %}
+            </div>
+            <div class="mt-4 grid grid-cols-2 gap-4">
               <a href="{% url 'inventory:stocks' %}?state=out_of_stock"
-                 class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
+                 class="block rounded-lg border border-gray-100 bg-gray-50 p-4 hover:border-blue-300 transition-colors">
                 <p class="text-sm text-gray-500">Agotados</p>
                 <p data-inventory-figure="out_of_stock"
                    class="mt-1 text-2xl font-bold text-gray-900">{{ sections.inventory.out_of_stock|units }}</p>
               </a>
               <a href="{% url 'inventory:stocks' %}?state=low"
-                 class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
+                 class="block rounded-lg border border-gray-100 bg-gray-50 p-4 hover:border-blue-300 transition-colors">
                 <p class="text-sm text-gray-500">Existencia baja</p>
                 <p data-inventory-figure="low"
                    class="mt-1 text-2xl font-bold text-gray-900">{{ sections.inventory.low|units }}</p>
               </a>
             </div>
-            <p class="text-sm text-gray-600 mt-2">
+            <p class="text-sm text-gray-600 mt-3">
               <a href="{% url 'inventory:stocks' %}" class="hover:underline">
                 {{ sections.inventory.total|units }} producto{{ sections.inventory.total|pluralize:"s" }} con control activo
               </a>
             </p>
           </section>
         {% endif %}
+
+        {% if sections.clients or sections.products %}
+          {% comment %}
+            The two catalog counts are an instantaneous snapshot and ignore the
+            period. Each card carries its own permission (customers.view /
+            products.view), so either half can stand alone. UIX-106 groups both
+            figures into one card, the operational companion of Existencias on
+            desktop; the inner grid collapses to one column when only one of
+            the two permissions is held.
+          {% endcomment %}
+          <section id="dashboard-catalog" aria-labelledby="dashboard-catalog-title"
+                   class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm{% if not sections.inventory %} lg:col-span-full{% endif %}">
+            <h2 id="dashboard-catalog-title" class="text-lg font-bold text-gray-900">Catálogo y clientes</h2>
+            <div class="mt-4 grid gap-4 {% if sections.clients and sections.products %}grid-cols-2{% else %}grid-cols-1{% endif %}">
+              {% if sections.clients %}
+                <div class="rounded-lg border border-gray-100 bg-gray-50 p-4">
+                  <p class="text-sm text-gray-500">Clientes activos</p>
+                  <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.clients.count }}</p>
+                </div>
+              {% endif %}
+              {% if sections.products %}
+                <div class="rounded-lg border border-gray-100 bg-gray-50 p-4">
+                  <p class="text-sm text-gray-500">Productos activos</p>
+                  <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.products.count }}</p>
+                </div>
+              {% endif %}
+            </div>
+          </section>
+        {% endif %}
       </div>
     {% endif %}
 
-    <h2 class="text-lg font-bold text-gray-900 mb-3">Administración</h2>
-    <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
-      {% for item in admin_nav %}
-      <a href="{% url item.url_name %}" class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
-        <span class="font-semibold text-gray-900">{{ item.label }}</span>
-      </a>
-      {% endfor %}
-    </div>
+    {% comment %}
+      The module grid is a mobile shortcut, not a desktop surface (UIX-106).
+      From ``lg`` the permanent sidebar already offers every one of these
+      destinations, so repeating them at the foot of the dashboard was pure
+      duplication. Below ``lg`` the sidebar is a drawer, so the shortcuts stay
+      one tap away. What the wrapper hides is the grid, never the permission
+      filter: ``admin_nav`` keeps following each item's own codename.
+    {% endcomment %}
+    <section class="mt-6 lg:hidden" aria-labelledby="dashboard-admin-title">
+      <h2 id="dashboard-admin-title" class="text-lg font-bold text-gray-900 mb-3">Administración</h2>
+      <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+        {% for item in admin_nav %}
+        <a href="{% url item.url_name %}" class="block bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 transition-colors">
+          <span class="font-semibold text-gray-900">{{ item.label }}</span>
+        </a>
+        {% endfor %}
+      </div>
+    </section>
   </div>
 {% endblock %}

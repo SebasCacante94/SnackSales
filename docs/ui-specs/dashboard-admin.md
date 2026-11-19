@@ -8,7 +8,10 @@ below. UIX-105 (2026-11-18) homogenized the screen's card surfaces, reduced the
 repeated cancelled-Sales caveat to one legend beside the period chips, replaced
 the lone variation dash with "Sin comparación previa", removed the duplicate
 maximum/last line under the chart and strengthened the chart's hover/click
-affordance. This specification is its authority. The rest of the screen is
+affordance. UIX-106 (2026-11-19) widened the desktop container to
+`max-w-6xl`, paired the rankings and the operational summaries in a
+two-column grid from `lg`, and moved the module grid to mobile only. This
+specification is its authority. The rest of the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
 `docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
@@ -39,6 +42,37 @@ this capability, and its 2026-11-18 dated note preserves the 2026-10 text.
 - Rendering is **one synchronous GET**: no HTMX of its own (the period chips
   are plain links), no auto-refresh, no per-widget requests, no refresh
   button, no cache.
+
+## Desktop composition (UIX-106, 2026-11-19)
+
+The page is one `max-w-6xl mx-auto` container. Its data area is a single
+`grid grid-cols-1 gap-6 lg:grid-cols-2`, so mobile and tablet read in one
+column and desktop pairs the blocks that answer together. The order is:
+
+1. Period selector and its one legend, full width (`lg:col-span-full`).
+2. The three sales KPIs, full width, `grid-cols-1 md:grid-cols-3 gap-4`.
+3. The daily trend card, full width (`lg:col-span-full`), in `7dias` and
+   `mes` only, exactly as before.
+4. The vendor ranking and then the product ranking, one per column.
+5. Existencias and Catálogo y clientes, one card each per column. The
+   catalog card groups **Clientes activos** and **Productos activos**; its
+   inner grid collapses to one column when only one of the two permissions
+   is held. Either operational card takes the full row when the other is
+   absent.
+6. The module grid ("Administración") is mobile-only (`lg:hidden`): from
+   `lg` the permanent sidebar already offers every destination. It stays in
+   the DOM below `lg`, where the sidebar is a drawer, and keeps following
+   each item's own codename.
+
+The Existencias card groups its two alert counters and the controlled-total
+note in one white surface. Each counter keeps its state-filtered link, the
+note keeps the unfiltered link, and the card adds a direct "Ver existencias"
+link to `inventory:stocks` only while `alert_count > 0`. Every card keeps
+the UIX-105 white surface. No query, permission or data contract changes
+with the layout: the module grid is still permission-filtered per item and
+the section composition point still decides what exists before it renders.
+The layout contract is pinned by
+`apps/accounts/tests/test_dashboard_layout.py`.
 
 ## Period selector
 
@@ -346,7 +380,10 @@ affordance; the current contract is described in the bullets below.
 - **Clientes activos** (`Client.objects.filter(is_active=True).count()`) and
   **Productos activos** (`Product.objects.filter(is_active=True).count()`):
   instantaneous, period-independent, `0` when the catalog is empty (US 28-29).
-- Each card carries its own permission, so either half can stand alone.
+- Each count carries its own permission, so either half can stand alone.
+- UIX-106 groups both counts in one card titled **Catálogo y clientes**, the
+  operational companion of Existencias on desktop. The inner grid uses two
+  columns when both permissions are held and one when only one is.
 
 ### Inventory counts (dated amendment 2026-11; shipped with inventory-admin ticket 10)
 
@@ -364,6 +401,10 @@ affordance; the current contract is described in the bullets below.
   filter; the total links unfiltered.
 - One grouped query inside `inventory_section`; no top-5, no chart, no period
   dependence.
+- UIX-106 groups the two counters and the note into one white card, pairs it
+  with **Catálogo y clientes** on desktop and adds a direct "Ver existencias"
+  link to the unfiltered list only when one of the two alerts is non-zero.
+  The counters and the note keep their existing links.
 - Permission: `inventory.view` (without it the section is absent and the
   aggregation is never invoked).
 
@@ -391,6 +432,12 @@ No new codename, no group-name check, no group name as a permission
 substitute (US 13-14, 95-96).
 
 ## Module grid ("Administración")
+
+Since UIX-106 the grid is **mobile-only**: the whole section carries
+`lg:hidden`, because from `lg` the permanent sidebar already offers exactly
+these six destinations. It remains in the DOM below `lg`, where the sidebar
+is a drawer, so the shortcuts stay one tap away, and the data still comes
+from the same permission-filtered `admin_nav`.
 
 Six cards, permission-filtered per item (`ADMIN_MODULE_NAV` in
 `apps/accounts/navigation.py`), all pointing at the module's own shell screens
@@ -454,7 +501,9 @@ Administrator (this screen's only audience) with a 403 since ADR 0014 (US
   single render there is no partial-failure state, and the screen never
   presents partial data as complete (US 59).
 - Responsive layout with comfortable touch targets on both mobile and desktop
-  (US 60); the sidebar complements this screen, it does not replace it.
+  (US 60); the sidebar complements this screen, it does not replace it. The
+  widened desktop composition and the mobile-only module grid are pinned by
+  `apps/accounts/tests/test_dashboard_layout.py` (UIX-106).
 
 ## Out of scope (as of ADR 0020)
 
@@ -484,9 +533,11 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
   and its day filter), the fixed readout's `aria-live` contract and its 44 px
   link target, the visually hidden maximum/last summary and its parity with the
   table, the no-JS fallback, the absence of any chart asset on
-  Vendor screens, `aria-current`, query budget and non-growth, and the
-  inventory section's presence/absence by `inventory.view` with its counters
-  linking to filtered Existencias.
+  Vendor screens, `aria-current`, query budget and non-growth, the widened
+  desktop grid and its full-width/pairing rules, the mobile-only module grid,
+  and the inventory section's presence/absence by `inventory.view` with its
+  counters linking to filtered Existencias and its alert-only "Ver
+  existencias" exit.
 - **S2 - service aggregations** (`apps/reports/tests/test_dashboard_*.py`):
   exact numeric contracts without rendering - window cuts (day 31 vs a 30-day
   previous month, day 1), local-day resolution, zero/`—` semantics, ranking
@@ -589,3 +640,27 @@ UIX-105 only narrows the canvas by the card padding and keeps all three
 floating labels as candidates, with the collision rule and the `sr-only`
 summary preserving the values. A future CDP device-metrics run should repeat
 the 360/390/412 px checks if the card padding changes again.
+
+### UIX-106 browser pass (2026-11-19)
+
+Checked on 2026-11-19 in the development environment with Chrome headless
+over a signed-in render of the real development data (3 Sales in the last
+7 days, 2 active Clients, 3 active Products). Captures live in
+`.scratch/dashboard-admin-uix106/evidence/` (git-ignored):
+
+| Check | Result |
+|---|---|
+| Desktop at 1920 px | Pass: `max-w-6xl` container centered; selector and legend on their own full-width row |
+| Desktop KPI row | Pass: exactly three cards side by side |
+| Desktop chart row | Pass: the daily trend card spans the full width below the KPIs |
+| Desktop rankings | Pass: Top 5 vendedores on the left and Top 5 productos on the right, in one row |
+| Desktop operational row | Pass: Existencias on the left and Catálogo y clientes on the right, in one row |
+| Desktop module grid | Pass: no "Administración" grid at the foot of the 1920 px page; the permanent sidebar carries the same destinations |
+| Narrow viewport at 500 px | Pass: one column, stacked KPIs, chart and both rankings; operational cards and their inner two-column counters remain readable |
+| Mobile module grid | Pass: the six permission-filtered shortcuts still render below the operational cards, where the sidebar is a drawer |
+| Horizontal scroll | Pass: the captures show no horizontal scrollbar or clipped column at either width |
+
+Limitation: Windows Chrome headless clamps its layout viewport to 500 px, so
+the narrow capture is 500 px rather than 360/390/412; no device-metrics run is
+claimed. The responsive breakpoints are the deterministic Tailwind classes
+pinned by `apps/accounts/tests/test_dashboard_layout.py`.
