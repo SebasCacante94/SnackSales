@@ -12,9 +12,14 @@ build no model instance directly.
 
 from __future__ import annotations
 
+from typing import NamedTuple, cast
+
 from apps.accounts.models import User
+from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
+from apps.inventory.models import StockLevel
+from apps.inventory.services import activate_stock_control
 from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import default_price_list
 from apps.products.models import Product
@@ -26,6 +31,52 @@ DEFAULT_BUSINESS_NAME = "Tienda Don Jorge"
 DEFAULT_PRODUCT_NAME = "Papas Limón"
 DEFAULT_UNIT_PRICE = 1500
 DEFAULT_UNITS = 2
+
+
+class ControlledSale(NamedTuple):
+    """A registered Sale whose only line deducted a controlled Product.
+
+    The named fields replace the six-value tuples the cancellation suites used
+    to unpack positionally, so a reader cannot silently swap the Sale and its
+    ``StockLevel``.
+    """
+
+    administrator: User
+    vendor: User
+    client: Client
+    product: Product
+    sale: Sale
+    level: StockLevel
+
+
+def controlled_sale(
+    *,
+    quantity: int = 3,
+    stock: int = 10,
+    administrator: User | None = None,
+    vendor: User | None = None,
+) -> ControlledSale:
+    """Register a Sale whose line deducted a controlled Product.
+
+    The shared starting world for the cancellation and stock suites: control
+    opens through ``activate_stock_control`` (so the generation has its
+    bridging movement), and the Sale is registered through
+    ``register_sale_with_lines`` (so it carries its frozen price, Receipt and
+    the real stock deduction). The returned balance is refreshed, never a stale
+    in-memory row.
+    """
+    admin = administrator or cast(User, AdministratorFactory())
+    seller = vendor or cast(User, VendorFactory())
+    client = cast(Client, ClientFactory())
+    product = cast(Product, ProductFactory(name=DEFAULT_PRODUCT_NAME))
+    level = activate_stock_control(product, count=stock, actor=admin)
+    sale = register_sale_with_lines(
+        actor=seller,
+        client=client,
+        lines=[(product, quantity, DEFAULT_UNIT_PRICE)],
+    )
+    level.refresh_from_db()
+    return ControlledSale(admin, seller, client, product, sale, level)
 
 
 def registered_sale_for(actor: User) -> Sale:

@@ -61,6 +61,7 @@ from apps.sales.exceptions import (
 )
 from apps.sales.models import Sale, SaleItem
 from apps.sales.services import cancel_sale, modify_sale
+from apps.sales.tests.sale_setup import controlled_sale as _controlled_sale
 from apps.sales.tests.sale_setup import register_sale_with_lines
 from tests.markup import form_opening_tag, page_body
 
@@ -102,27 +103,6 @@ def _administrator() -> User:
 def _vendor() -> User:
     """Return a persisted Vendor holding the base group."""
     return cast(User, VendorFactory())
-
-
-def _controlled_sale(
-    *,
-    quantity: int = 3,
-    stock: int = 10,
-    administrator: User | None = None,
-    vendor: User | None = None,
-) -> tuple[User, User, Client, Product, Sale, StockLevel]:
-    """Return a controlled Product and a registered Sale that deducted it."""
-    admin = administrator or _administrator()
-    seller = vendor or _vendor()
-    client = cast(Client, ClientFactory())
-    product = cast(Product, ProductFactory(name="Papas Limón"))
-    level = activate_stock_control(product, count=stock, actor=admin)
-    sale = register_sale_with_lines(
-        actor=seller,
-        client=client,
-        lines=[(product, quantity, 1500)],
-    )
-    return admin, seller, client, product, sale, level
 
 
 class TestCancellationRestitution:

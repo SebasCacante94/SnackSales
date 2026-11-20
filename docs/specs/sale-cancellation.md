@@ -1,6 +1,6 @@
 # Anulación de ventas con restitución de inventario
 
-**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-04 implementados, tickets 05-06 pendientes.
+**Estado:** especificación aprobada (2026-11-19). Implementación completa: tickets 01-06 implementados y verificados (2026-11-20).
 **Autoridad de la decisión:** `docs/adr/0021-sale-cancellation-restores-stock.md`.
 **Reglas de negocio:** `docs/PRD.md` FR-038, BR-029 y sus enmiendas datadas 2026-11-19.
 **Regla histórica sustituida:** `docs/adr/0016-inventory-stock-control.md` (2026-10). `docs/spec-mvp.md` está congelado y no se modifica.
@@ -303,7 +303,7 @@ Reducir o eliminar una línea de una venta cuya deducción vive en una generaci�
 5. **Sin UI de devoluciones:** las dos puertas `record_sale_return` y la entrada ligada no tienen pantalla en v1; los mensajes mejorados son para servicios y pruebas.
 6. **Integridad vs. completitud:** `check_stock_consistency` prueba saldo/libro, no que toda anulación haya escrito su movimiento. La garantía de una sola restitución es el constraint.
 7. **Contención:** la anulación puede fallar por locks; no es un fallo silencioso, pero requiere reintento.
-8. **Noveno tipo:** la UI de movimientos debe incorporar el tipo y su filtro; esta actualización documental ya registra el noveno tipo, pero la pantalla y las pruebas que hoy fijan ocho tipos siguen pendientes de implementación.
+8. **Noveno tipo (resuelto 2026-11-19):** el libro de movimientos y su filtro incorporan `sale_cancellation`; las pruebas que fijaban ocho tipos se actualizaron sin debilitar sus demás aserciones.
 9. **Reportes retroactivos:** el dashboard es una vista actual; anular hoy cambia las cifras de ayer. Aceptado.
 10. **Puerta vigente cerrada:** una devolución física de una venta anulada en la misma generación ya no es posible. Es la consecuencia buscada, no un defecto.
 11. **Cambio de modificación:** reducir una línea nunca descontada deja de escribir movimiento; es un cambio de comportamiento acotado.
@@ -373,5 +373,28 @@ pantalla e impresión. El bloque de anulación muestra «Anulada el [fecha] por
 nuevas-, seguido del motivo y la nota cuando existe. La modificación previa se
 conserva como referencia histórica. Las cuatro superficies comparten
 `receipt_body.html`; si falta la transición `SALE_CANCELLED`, el motivo y la
-nota siguen renderizando sin inventar fecha ni autor. Los tickets 05-06 siguen
-pendientes.
+nota siguen renderizando sin inventar fecha ni autor.
+
+**Ticket 05 implementado (2026-11-20):** las tarjetas, la tendencia diaria y
+ambos rankings del dashboard usan solo `active` + `modified`. La exclusión es
+retroactiva por el estado actual, la copia dice «Ventas vigentes» y la leyenda
+única «No incluye ventas anuladas · Variación vs. período anterior
+equivalente»; el listado administrativo y la exportación conservan todos los
+estados. `VALID_SALE_STATUSES` es la única definición compartida con el
+Resumen de hoy y el presupuesto de consultas no crece.
+
+**Ticket 06 implementado (2026-11-20):** la verificación de aceptación cierra
+AC-01..AC-35 y las matrices N1-N8/H1-H4. El módulo
+`apps/sales/tests/test_sale_cancellation_acceptance.py` recorre las secuencias
+de la implementación nueva y las heredadas, prueba la equivalencia entre
+retirar todas las líneas y anular con los servicios públicos, la reactivación
+que no infla el cupo ligado, el rechazo de la devolución vigente en cada fila y
+el rechazo de la entrada ligada cuando el cupo se agota. `ACCEPTANCE_COVERAGE`
+reúne, para cada fila de la tabla §11, las pruebas que la demuestran,
+incluidas las suites de los tickets anteriores para el constraint parcial
+único, la doble anulación real contra PostgreSQL, el comprobante en sus cuatro
+superficies, la exclusión retroactiva del dashboard y el contrato nativo
+`400`/`409`. `test_acceptance_matrix_when_read_from_the_spec_should_cover_every_row`
+parsea esa tabla, importa cada test referenciado y falla si una fila
+desaparece o una referencia deja de existir. La suite completa, `ruff check`,
+`ruff format --check` y `mypy` strict pasan sin errores.
