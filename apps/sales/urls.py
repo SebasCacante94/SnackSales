@@ -1,8 +1,8 @@
 """URL configuration for the sales application.
 
 Routes for the Administrator's sales query views (list with filters, sale
-detail, receipt display) and its modification editor, the Vendor's mobile
-sale-registration flow
+detail, receipt display) and its modification editor and cancellation screen,
+the Vendor's mobile sale-registration flow
 (create, starting a new sale from the receipt, client search/selection,
 product list, cart, the Home's explicit discard, confirm, the
 post-confirmation receipt, and the confirmation recovery screen), and the
@@ -45,6 +45,14 @@ urlpatterns = [
         "ventas/<uuid:pk>/modificar/",
         views.VendorModifySaleView.as_view(),
         name="admin_modify",
+    ),
+    # The cancellation screen is shared too. The route the actor came from
+    # decides the shell entry and the way back, so the Administrator stays
+    # under /ventas/ and the Vendor under /mis-ventas/.
+    path(
+        "ventas/<uuid:pk>/cancelar/",
+        views.SaleCancelView.as_view(),
+        name="admin_cancel",
     ),
     # Vendor mobile sale-registration flow
     path(
@@ -155,7 +163,7 @@ urlpatterns = [
     ),
     path(
         "mis-ventas/<uuid:pk>/cancelar/",
-        views.VendorCancelSaleView.as_view(),
+        views.SaleCancelView.as_view(),
         name="cancel",
     ),
 ]

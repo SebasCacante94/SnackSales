@@ -1459,9 +1459,11 @@ class TestVendorCancelPost:
         response = client.post(reverse("sales:cancel", args=[sale.pk]), {})
 
         assert response.status_code == 400
-        assert "obligatorio" in _content(response)
+        body = page_body(_content(response))
+        assert "obligatorio" in body
         sale.refresh_from_db()
         assert sale.status == Sale.Status.ACTIVE
+        assert not StockMovement.objects.filter(sale=sale).exists()
 
     def test_cancel_reason_otro_requires_a_note(self) -> None:
         """``otro`` is only accepted together with an explanation."""
@@ -1478,9 +1480,11 @@ class TestVendorCancelPost:
         )
 
         assert response.status_code == 400
-        assert "nota" in _content(response)
+        body = page_body(_content(response))
+        assert "nota" in body
         sale.refresh_from_db()
         assert sale.status == Sale.Status.ACTIVE
+        assert not StockMovement.objects.filter(sale=sale).exists()
 
     def test_cancel_reason_otro_with_note_is_accepted(self) -> None:
         """The free-text reason needs its note to be auditable."""

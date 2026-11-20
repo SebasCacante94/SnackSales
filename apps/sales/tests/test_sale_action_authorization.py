@@ -160,10 +160,10 @@ class TestAdministratorVisibilityAndEndpoints:
             reverse("sales:admin_sale_detail", args=[sale.pk])
         )
         body = screen_markup(response)
-        assert reverse("sales:cancel", args=[sale.pk]) not in body
+        assert reverse("sales:admin_cancel", args=[sale.pk]) not in body
 
         cancel = signed_in_as(admin).post(
-            reverse("sales:cancel", args=[sale.pk]), _cancel_payload()
+            reverse("sales:admin_cancel", args=[sale.pk]), _cancel_payload()
         )
         assert cancel.status_code == 404
 
@@ -205,7 +205,7 @@ class TestAdministratorVisibilityAndEndpoints:
         )
 
         assert reverse("sales:admin_modify", args=[sale.pk]) in body
-        assert reverse("sales:cancel", args=[sale.pk]) in body
+        assert reverse("sales:admin_cancel", args=[sale.pk]) in body
 
 
 class TestVendorVisibilityAndEndpoints:

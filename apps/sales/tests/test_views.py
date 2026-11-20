@@ -640,7 +640,7 @@ class TestAdminSaleDetail:
         assert 'onclick="window.print()"' in body
         assert reverse("sales:admin_sale_receipt", args=[sale.pk]) not in body
         assert reverse("sales:modify", args=[sale.pk]) not in body
-        assert reverse("sales:cancel", args=[sale.pk]) not in body
+        assert reverse("sales:admin_cancel", args=[sale.pk]) not in body
         assert "Cancelada" in body
 
 

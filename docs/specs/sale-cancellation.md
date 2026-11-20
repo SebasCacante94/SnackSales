@@ -1,6 +1,6 @@
 # Anulación de ventas con restitución de inventario
 
-**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-02 implementados, tickets 03-06 pendientes.
+**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-03 implementados, tickets 04-06 pendientes.
 **Autoridad de la decisión:** `docs/adr/0021-sale-cancellation-restores-stock.md`.
 **Reglas de negocio:** `docs/PRD.md` FR-038, BR-029 y sus enmiendas datadas 2026-11-19.
 **Regla histórica sustituida:** `docs/adr/0016-inventory-stock-control.md` (2026-10). `docs/spec-mvp.md` está congelado y no se modifica.
@@ -348,5 +348,19 @@ deltas positivos de la modificación y el escritor de conciliación compartido
 con la anulación. Una reducción que supera el pendiente aplica solo el
 pendiente, una línea nunca descontada no escribe movimiento, los aumentos y
 agregados conservan la validación de disponibilidad, y los movimientos
-positivos históricos quedan intactos y se netean por `outstanding`. Los
-tickets 03-06 siguen pendientes.
+positivos históricos quedan intactos y se netean por `outstanding`.
+
+**Ticket 03 implementado (2026-11-20):** el formulario de anulación es un POST
+nativo con `hx-boost="false"`; el `400` por motivo inválido o `otro` sin nota
+conserva la página completa con el error visible en su campo, y el `409` por
+contención de inventario se renderiza como página completa con el mensaje
+exacto en los errores no asociados del formulario. La ruta
+`sales:admin_cancel` (`/ventas/<uuid>/cancelar/`) comparte la vista y el
+formulario con `sales:cancel`, pero conserva la navegación administrativa y el
+regreso al detalle administrativo; el Vendedor conserva la navegación de Mis
+ventas y su detalle. El diálogo y la pantalla declaran que se anula la venta
+completa, que las unidades con control activo vuelven a las existencias y que
+un problema de calidad posterior se registra como merma. Las pruebas cubren la
+marca `hx-boost="false"`, la navegación y el regreso por superficie, el `404`
+de una venta ajena, el `409` con venta, libro y auditoría intactos, y el
+reintento seguro con una sola restitución. Los tickets 04-06 siguen pendientes.

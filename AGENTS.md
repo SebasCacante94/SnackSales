@@ -811,8 +811,10 @@ There is **no public JSON API in the MVP** (ADR 0004). "Endpoints" in this
 project are either **Django Admin** (the technical-superuser-only console,
 including the read-only `AuditLogAdmin`) or **custom Django
 views** returning full-page HTML or HTMX fragments (the `sales` flow,
-including its Administrator list/filter/detail/receipt views, the Vendor's
-`sales:my_sales | detail | receipt` management screens, plus the
+including its Administrator list/filter/detail/receipt views and its
+`sales:admin_modify | admin_cancel` write screens, the Vendor's
+`sales:my_sales | detail | receipt | modify | cancel` management screens,
+plus the
 `sales:restore_cart`, `sales:discard_cart` and `sales:resolve_confirmation`
 recovery endpoints,
 the client
@@ -2117,11 +2119,19 @@ separate static-compression task, not to the chart capability.
   rendered once per full page, and a partial `#main-content` swap cannot
   correct it.
 - **The cancellation form is a full-page native form (ADR 0021).**
+  The cancellation screen is shared by `sales:cancel` (Vendor surface) and
+  `sales:admin_cancel` (`/ventas/<uuid>/cancelar/`); the route the actor came
+  from, not their role, decides the active shell entry and whether the way
+  back is the administrative detail or the Vendor detail.
   `templates/sales/cancel.html` declares `hx-boost="false"` so the shell's
   boost does not intercept its POST. An invalid reason answers `400` and stock
-  contention answers `409`; both render the full cancellation page with the
-  message visible (`form.non_field_errors`), and neither changes the Sale, the
-  ledger or the audit trail. Do not turn it into an htmx fragment form without
+  contention answers `409`; both render the full cancellation page with their
+  messages visible, and neither changes the Sale, the ledger or the audit
+  trail. The `400` keeps its error on the rejected field; the `409` uses
+  `form.non_field_errors`. The dialog and the screen state that the whole
+  Sale is cancelled (not one Product), that controlled units return to stock
+  and that a later quality problem is registered as a loss. Do not turn it
+  into an htmx fragment form without
   applying the `200` feedback contract, and do not add a global
   `responseHandling` override: htmx does not swap `4xx` responses by default,
   which is exactly why the form is native.

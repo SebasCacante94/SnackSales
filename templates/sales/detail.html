@@ -204,7 +204,7 @@ clean full page, not because the receipt is standalone.
          data-confirm-open
          data-confirm-title="Anular venta"
          data-confirm-entity="Venta {{ sale.receipt.number }}"
-         data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
+         data-confirm-body="Se anulará la venta completa y no podrás deshacerlo. Las unidades con control de inventario activo vuelven a las existencias; si luego detectas un problema de calidad, regístralo como merma. En el siguiente paso indicarás el motivo."
          data-confirm-label="Continuar"
          data-confirm-cancel="Volver"
          data-confirm-url="{% url 'sales:cancel' sale.pk %}"

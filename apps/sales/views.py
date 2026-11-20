@@ -49,7 +49,7 @@ from apps.accounts.permissions import (
 )
 from apps.audit.models import AuditLog
 from apps.customers.models import Client
-from apps.inventory.exceptions import InsufficientStockError
+from apps.inventory.exceptions import InsufficientStockError, StockContentionError
 from apps.inventory.presentation import VendorAvailability, vendor_availability
 from apps.inventory.services import available_balances
 from apps.pricing.exceptions import UnresolvablePriceError
@@ -4354,8 +4354,73 @@ class ModifyProductListView(View):
         )
 
 
+#: Exact copy the cancellation screen returns when a stock lock cannot be
+#: taken (ADR 0021). It is the view's message, not the stock service's generic
+#: confirmation wording: this flow retries a cancellation, not a confirmation.
+CANCELLATION_CONTENTION_MESSAGE = (
+    "No se pudo anular la venta porque el inventario está siendo modificado. "
+    "Intenta de nuevo."
+)
+
+
+@dataclass(frozen=True)
+class _CancellationSurface:
+    """The route names that decide a cancellation screen's presentation."""
+
+    action: str
+    detail: str
+    active_nav: str
+
+
+def _cancel_surface(request: HttpRequest) -> _CancellationSurface:
+    """Return the cancellation surface that opened the screen.
+
+    The cancellation screen is shared, like the modification editor. The route
+    the actor came from - not their role - decides the active shell entry, the
+    form's action and the way back, so the Administrator stays under
+    ``/ventas/`` and the Vendor under ``/mis-ventas/`` (ADR 0021, ticket 03).
+    Reading the resolver match also keeps a re-rendered rejection on the
+    surface that submitted it.
+    """
+    resolver_match = request.resolver_match
+    is_admin = resolver_match is not None and resolver_match.url_name == "admin_cancel"
+    if is_admin:
+        return _CancellationSurface(
+            action="sales:admin_cancel",
+            detail="sales:admin_sale_detail",
+            active_nav="sales:admin_sales_list",
+        )
+    return _CancellationSurface(
+        action="sales:cancel",
+        detail="sales:detail",
+        active_nav="sales:my_sales",
+    )
+
+
+def _cancel_detail_url(request: HttpRequest, sale: Sale) -> str:
+    """Return the sale detail URL of the surface that opened the screen."""
+    return reverse(_cancel_surface(request).detail, args=[sale.pk])
+
+
+def _cancel_context(
+    request: HttpRequest,
+    sale: Sale,
+    form: CancelSaleForm,
+) -> dict[str, Any]:
+    """Build the cancellation screen's context for the current surface."""
+    surface = _cancel_surface(request)
+    ctx: dict[str, Any] = {
+        "sale": sale,
+        "form": form,
+        "cancel_action": reverse(surface.action, args=[sale.pk]),
+        "back_url": reverse(surface.detail, args=[sale.pk]),
+    }
+    ctx.update(_shell_context(request, surface.active_nav, "Anular venta"))
+    return ctx
+
+
 @method_decorator(SALES_CANCEL_SHARED_PERMISSION, name="dispatch")
-class VendorCancelSaleView(View):
+class SaleCancelView(View):
     """Cancel a Sale, collecting why before doing it (US 48).
 
     A dedicated screen rather than a bare "are you sure?": a cancellation
@@ -4365,33 +4430,50 @@ class VendorCancelSaleView(View):
     shared confirmation dialog, so the irreversible consequence is stated
     once and the reason is chosen deliberately.
 
+    The screen is shared by both surfaces. ``sales:cancel`` keeps the Vendor's
+    shell entry and returns to the Vendor detail; ``sales:admin_cancel`` keeps
+    the Administrator's Ventas entry and returns to the administrative detail
+    (ADR 0021). Ownership and permission stay in ``_load_sale_for_actor`` and
+    ``cancel_sale``; the route only decides presentation.
+
     A cancellation is terminal: the Sale, its items, and its Receipt remain
     in history, and the units it still has deducted in the current control
     generation are restituted to stock by ``cancel_sale`` (ADR 0021).
     Cancelling an already-cancelled Sale is a no-op that just redirects to
-    the detail page.
+    the detail page. A stock contention answers ``409`` with the full screen
+    and the retry message; the Sale, ledger and audit trail stay untouched.
+
+    The form is a native full-page POST. Its template declares
+    ``hx-boost="false"`` because htmx does not swap ``4xx`` responses by
+    default, and both the invalid-reason ``400`` and the stock-contention
+    ``409`` must render with their messages visible.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Render the cancellation screen with its reason form."""
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
-            return redirect("sales:detail", pk=sale.pk)
+            return redirect(_cancel_detail_url(request, sale))
         form = CancelSaleForm(initial={"reason": sale.cancel_reason})
-        ctx = {"sale": sale, "form": form}
-        ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
-        return render(request, "sales/cancel.html", ctx)
+        return render(
+            request,
+            "sales/cancel.html",
+            _cancel_context(request, sale, form),
+        )
 
     def post(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:
         """Process the cancellation with its reason."""
         sale = _load_sale_for_actor(request, pk)
         if sale.status == Sale.Status.CANCELLED:
-            return redirect("sales:detail", pk=sale.pk)
+            return redirect(_cancel_detail_url(request, sale))
         form = CancelSaleForm(request.POST)
         if not form.is_valid():
-            ctx = {"sale": sale, "form": form}
-            ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
-            return render(request, "sales/cancel.html", ctx, status=400)
+            return render(
+                request,
+                "sales/cancel.html",
+                _cancel_context(request, sale, form),
+                status=400,
+            )
         try:
             cancel_sale(
                 sale=sale,
@@ -4405,11 +4487,22 @@ class VendorCancelSaleView(View):
             raise Http404("No se encontró la venta.") from None
         except InvalidCancellationReasonError as exc:
             form.add_error(None, str(exc))
-            ctx = {"sale": sale, "form": form}
-            ctx.update(_shell_context(request, "sales:my_sales", "Anular venta"))
-            return render(request, "sales/cancel.html", ctx, status=400)
+            return render(
+                request,
+                "sales/cancel.html",
+                _cancel_context(request, sale, form),
+                status=400,
+            )
+        except StockContentionError:
+            form.add_error(None, CANCELLATION_CONTENTION_MESSAGE)
+            return render(
+                request,
+                "sales/cancel.html",
+                _cancel_context(request, sale, form),
+                status=409,
+            )
         messages.success(request, "La venta fue anulada.")
-        return redirect("sales:detail", pk=sale.pk)
+        return redirect(_cancel_detail_url(request, sale))
 
 
 def _apply_filters(queryset: QuerySet[Sale], form: SalesFilterForm) -> QuerySet[Sale]:

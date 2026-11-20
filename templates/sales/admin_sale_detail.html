@@ -109,18 +109,20 @@
               {% comment %}
                 Same shared dialog and cancellation screen as the Vendor detail:
                 the trigger only opens the dialog, which then leads to the
-                reason form. The receipt action above stays available after
-                cancellation because the document is still the sale's record.
+                reason form. The Administrator stays on the administrative
+                surface, so the screen keeps the Ventas entry and returns here.
+                The receipt action above stays available after cancellation
+                because the document is still the sale's record.
               {% endcomment %}
-              <a href="{% url 'sales:cancel' sale.pk %}"
+              <a href="{% url 'sales:admin_cancel' sale.pk %}"
                  hx-boost="false"
                  data-confirm-open
                  data-confirm-title="Anular venta"
                  data-confirm-entity="Venta {{ sale.receipt.number }}"
-                 data-confirm-body="La venta quedará en solo lectura y no podrás deshacer la anulación. En el siguiente paso indicarás el motivo."
+                 data-confirm-body="Se anulará la venta completa y no podrás deshacerlo. Las unidades con control de inventario activo vuelven a las existencias; si luego detectas un problema de calidad, regístralo como merma. En el siguiente paso indicarás el motivo."
                  data-confirm-label="Continuar"
                  data-confirm-cancel="Volver"
-                 data-confirm-url="{% url 'sales:cancel' sale.pk %}"
+                 data-confirm-url="{% url 'sales:admin_cancel' sale.pk %}"
                  data-confirm-method="GET"
                  data-confirm-mode="form"
                  data-confirm-tone="danger"

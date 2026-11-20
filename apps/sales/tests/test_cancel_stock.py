@@ -62,17 +62,36 @@ from apps.sales.exceptions import (
 from apps.sales.models import Sale, SaleItem
 from apps.sales.services import cancel_sale, modify_sale
 from apps.sales.tests.sale_setup import register_sale_with_lines
+from tests.markup import form_opening_tag, page_body
 
 pytestmark = pytest.mark.django_db
 
 REASON = Sale.CancellationReason.VENTA_DUPLICADA
 CANCELLATION = StockMovement.Kind.SALE_CANCELLATION
+#: Literal on purpose: the ticket and ADR pin this exact copy, so importing
+#: ``CANCELLATION_CONTENTION_MESSAGE`` would let a wording drift still pass.
+CONTENTION_MESSAGE = (
+    "No se pudo anular la venta porque el inventario está siendo modificado. "
+    "Intenta de nuevo."
+)
 
 
 class _ContentionCauseError(Exception):
     """Minimal psycopg-like error carrying the lock-timeout SQLSTATE."""
 
     sqlstate = "55P03"
+
+
+def _force_stock_contention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the next stock lock fail with a lock-timeout-shaped error."""
+
+    def _contended(_product_ids: list[object]) -> list[StockLevel]:
+        try:
+            raise _ContentionCauseError("lock not available")
+        except _ContentionCauseError as exc:
+            raise OperationalError("lock timeout") from exc
+
+    monkeypatch.setattr("apps.inventory.services._acquire_stock_locks", _contended)
 
 
 def _administrator() -> User:
@@ -508,16 +527,9 @@ class TestCancellationRestitution:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A lock that cannot be taken leaves the Sale, ledger and audit intact."""
-
-        def _contended(_product_ids: list[object]) -> list[StockLevel]:
-            try:
-                raise _ContentionCauseError("lock not available")
-            except _ContentionCauseError as exc:
-                raise OperationalError("lock timeout") from exc
-
         _admin, vendor, _client, _product, sale, level = _controlled_sale()
         before = Sale.objects.get(pk=sale.pk)
-        monkeypatch.setattr("apps.inventory.services._acquire_stock_locks", _contended)
+        _force_stock_contention(monkeypatch)
 
         with pytest.raises(StockContentionError):
             cancel_sale(sale=sale, actor=vendor, reason=REASON)
@@ -562,7 +574,7 @@ class TestCancellationRestitution:
 
 
 class TestCancellationOverHttp:
-    """The existing shared route keeps ownership and permission in the service."""
+    """The shared view keeps ownership and permission in the service."""
 
     def test_cancel_when_vendor_requests_a_foreign_sale_should_answer_404(
         self,
@@ -584,16 +596,16 @@ class TestCancellationOverHttp:
         level.refresh_from_db()
         assert level.quantity == 7
 
-    def test_cancel_when_administrator_cancels_over_http_should_record_their_actor(
+    def test_cancel_when_administrator_uses_the_admin_route_should_record_their_actor(
         self,
     ) -> None:
-        """The Administrator path works through the same shared route."""
+        """The Administrator's canonical route cancels any Sale."""
         admin, _owner, _client, _product, sale, level = _controlled_sale()
         http = HttpClient()
         http.force_login(admin)
 
         response = http.post(
-            reverse("sales:cancel", args=[sale.pk]), {"reason": REASON.value}
+            reverse("sales:admin_cancel", args=[sale.pk]), {"reason": REASON.value}
         )
 
         assert response.status_code == 302
@@ -601,6 +613,62 @@ class TestCancellationOverHttp:
         assert sale.status == Sale.Status.CANCELLED
         movement = StockMovement.objects.get(sale=sale, kind=CANCELLATION)
         assert movement.actor_id == admin.pk
+        level.refresh_from_db()
+        assert level.quantity == 10
+
+    def test_cancel_when_stock_is_contended_over_http_should_answer_409(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A contention renders the full page with its exact retry message."""
+        _admin, vendor, _client, _product, sale, level = _controlled_sale()
+        before = Sale.objects.get(pk=sale.pk)
+        http = HttpClient()
+        http.force_login(vendor)
+        _force_stock_contention(monkeypatch)
+        url = reverse("sales:cancel", args=[sale.pk])
+
+        response = http.post(url, {"reason": REASON.value})
+
+        assert response.status_code == 409
+        body = page_body(response.content.decode())
+        form = form_opening_tag(body, url)
+        assert CONTENTION_MESSAGE in body
+        assert 'method="post"' in form
+        assert 'hx-boost="false"' in form
+        sale.refresh_from_db()
+        assert sale.status == before.status
+        assert sale.version == before.version
+        assert sale.updated_at == before.updated_at
+        assert not StockMovement.objects.filter(sale=sale, kind=CANCELLATION).exists()
+        assert not AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_CANCELLED, entity_id=sale.pk
+        ).exists()
+        level.refresh_from_db()
+        assert level.quantity == 7
+
+    def test_cancel_when_contention_clears_should_restitute_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The retry is safe and restitutes exactly once once locks are free."""
+        _admin, vendor, _client, _product, sale, level = _controlled_sale()
+        http = HttpClient()
+        http.force_login(vendor)
+        _force_stock_contention(monkeypatch)
+
+        contended = http.post(
+            reverse("sales:cancel", args=[sale.pk]), {"reason": REASON.value}
+        )
+        assert contended.status_code == 409
+
+        monkeypatch.undo()
+        retried = http.post(
+            reverse("sales:cancel", args=[sale.pk]), {"reason": REASON.value}
+        )
+
+        assert retried.status_code == 302
+        sale.refresh_from_db()
+        assert sale.status == Sale.Status.CANCELLED
+        assert StockMovement.objects.filter(sale=sale, kind=CANCELLATION).count() == 1
         level.refresh_from_db()
         assert level.quantity == 10
 

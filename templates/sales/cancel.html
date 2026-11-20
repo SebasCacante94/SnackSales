@@ -6,8 +6,7 @@
 {% block content %}
   <div class="max-w-md mx-auto pb-8">
     <div class="flex items-center justify-between mb-4">
-      {% url 'sales:detail' sale.pk as back_href %}
-      {% include "components/back_link.html" with href=back_href label="Volver a la venta" %}
+      {% include "components/back_link.html" with href=back_url label="Volver a la venta" %}
       <div>
         {% include "components/sale_status_badge.html" %}
       </div>
@@ -30,10 +29,11 @@
 
     {% comment %}
       The reason is required and the sale is irreversible, so this screen is
-      the confirmation, not a "yes/no" popup: the Vendor states what happened
-      and the record keeps it.
+      the confirmation, not a "yes/no" popup: the actor states what happened
+      and the record keeps it. ``hx-boost="false"`` is load-bearing: htmx does
+      not swap a 400 or 409 response by default, so both must be full pages.
     {% endcomment %}
-    <form method="post" action="{% url 'sales:cancel' sale.pk %}" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+    <form method="post" action="{{ cancel_action }}" hx-boost="false" class="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
       {% csrf_token %}
 
       {% if form.non_field_errors %}
@@ -44,9 +44,15 @@
       </div>
       {% endif %}
 
+      <p class="text-sm text-gray-700 mb-2">
+        Se anula la venta completa, no un producto. La venta queda en solo
+        lectura y no se puede deshacer; su comprobante y su n&uacute;mero se
+        conservan.
+      </p>
       <p class="text-sm text-gray-700 mb-3">
-        Al anular, la venta queda en solo lectura y no se puede deshacer. El
-        comprobante y su n&uacute;mero se conservan.
+        Las unidades con control de inventario activo vuelven a las
+        existencias. Si después detectas un problema de calidad, regístralo
+        como merma.
       </p>
 
       <fieldset class="mb-4">
@@ -89,7 +95,7 @@
       </div>
 
       <div class="flex gap-2">
-        <a href="{% url 'sales:detail' sale.pk %}"
+        <a href="{{ back_url }}"
            class="flex-1 text-center bg-gray-100 text-gray-700 px-4 py-4 rounded-lg text-base font-medium active:bg-gray-200">
           Volver
         </a>
