@@ -51,6 +51,22 @@
     </div>
 
     {% comment %}
+    Ticket 04 (sale cancellation): a voided Sale states it before any other
+    content. The band is a plain red border deliberately - no rotation, no
+    transform, no background image - so it survives the browser's print path
+    and a monochrome printer. It sits under the company identity and above
+    the client data, while the "Venta anulada" badge in the header remains
+    the primary state. The Receipt keeps its number; this band is not a new
+    document.
+    {% endcomment %}
+    {% if sale.status == sale.Status.CANCELLED %}
+    <div data-receipt-cancelled-band
+         class="mb-4 border-2 border-red-600 px-3 py-2 text-center text-lg font-bold uppercase tracking-widest text-red-700 break-inside-avoid">
+      ANULADA
+    </div>
+    {% endif %}
+
+    {% comment %}
     The latest SALE_MODIFIED, read from AuditLog and not from a duplicated
     field on the Sale. Deliberately shown for a cancelled Sale too: the trail
     is what happened, and the receipt must not hide it because the status has
@@ -145,8 +161,17 @@
     </div>
 
     {% if sale.status == sale.Status.CANCELLED %}
-    <div class="mt-4 border-t pt-4 text-sm">
-      <div class="flex justify-between gap-4">
+    <div class="mt-4 border-t pt-4 text-sm break-inside-avoid" data-receipt-cancellation>
+      {% comment %}
+      Ticket 04: the date and author are the latest SALE_CANCELLED from
+      AuditLog, never a duplicated column on the Sale (ADR 0002/0021). A
+      missing trail row - possible only through manual data loss - must not
+      invent them; the reason and the note are Sale data and still render.
+      {% endcomment %}
+      {% if transitions.cancelled %}
+      <p class="text-gray-900" data-receipt-cancelled-line>Anulada el {{ transitions.cancelled.when|date:"d/m/Y H:i" }}{% if transitions.cancelled.by %} por {{ transitions.cancelled.by }}{% endif %}</p>
+      {% endif %}
+      <div class="{% if transitions.cancelled %}mt-2 {% endif %}flex justify-between gap-4">
         <span class="font-semibold text-gray-500">Anulaci&oacute;n:</span>
         <span class="text-gray-900 text-right">{{ sale.get_cancel_reason_display }}</span>
       </div>

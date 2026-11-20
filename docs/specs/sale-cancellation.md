@@ -1,6 +1,6 @@
 # Anulación de ventas con restitución de inventario
 
-**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-03 implementados, tickets 04-06 pendientes.
+**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-04 implementados, tickets 05-06 pendientes.
 **Autoridad de la decisión:** `docs/adr/0021-sale-cancellation-restores-stock.md`.
 **Reglas de negocio:** `docs/PRD.md` FR-038, BR-029 y sus enmiendas datadas 2026-11-19.
 **Regla histórica sustituida:** `docs/adr/0016-inventory-stock-control.md` (2026-10). `docs/spec-mvp.md` está congelado y no se modifica.
@@ -363,4 +363,15 @@ completa, que las unidades con control activo vuelven a las existencias y que
 un problema de calidad posterior se registra como merma. Las pruebas cubren la
 marca `hx-boost="false"`, la navegación y el regreso por superficie, el `404`
 de una venta ajena, el `409` con venta, libro y auditoría intactos, y el
-reintento seguro con una sola restitución. Los tickets 04-06 siguen pendientes.
+reintento seguro con una sola restitución.
+
+**Ticket 04 implementado (2026-11-20):** el comprobante anulado conserva su
+número y el badge «Venta anulada» como estado principal, y añade bajo la
+identidad de la empresa una banda «ANULADA» de borde rojo simple, visible en
+pantalla e impresión. El bloque de anulación muestra «Anulada el [fecha] por
+[autor]» leído del `AuditLog` -nunca de `Sale.updated_at` ni de columnas
+nuevas-, seguido del motivo y la nota cuando existe. La modificación previa se
+conserva como referencia histórica. Las cuatro superficies comparten
+`receipt_body.html`; si falta la transición `SALE_CANCELLED`, el motivo y la
+nota siguen renderizando sin inventar fecha ni autor. Los tickets 05-06 siguen
+pendientes.
