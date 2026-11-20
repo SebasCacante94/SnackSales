@@ -16,13 +16,14 @@ of merely suspected.
 Deltas carry the sign of the *physical* change (positive = entry,
 negative = exit), never the sign of the business event, so the balance
 formula stays a plain sum with no per-kind case analysis and a reader of
-the ledger sees the direction goods moved. The eight kinds form a closed
+the ledger sees the direction goods moved. The nine kinds form a closed
 vocabulary future features must extend deliberately, never reinterpret.
 
 The database enforces the invariants that must hold regardless of code
 path: a non-negative balance, the dictated sign per kind, a ``sale``
-reference storable only on the four compatible kinds, and the
-``(operation_id, product)`` uniqueness that backs batch idempotency.
+reference storable only on the compatible kinds, the cancellation's single
+restitution per Sale and Product, and the ``(operation_id, product)``
+uniqueness that backs batch idempotency.
 """
 
 from __future__ import annotations
@@ -36,11 +37,11 @@ from core.models import UUIDModel
 
 
 class StockMovementKind(models.TextChoices):
-    """The eight closed movement kinds, each with the physical sign.
+    """The nine closed movement kinds, each with the physical sign.
 
-    ``sale``, ``sale_return``, ``receipt`` and ``loss`` fix their
-    direction (database-enforced); ``sale_modification`` and
-    ``correction`` carry either sign; ``initial`` and
+    ``sale``, ``sale_return``, ``sale_cancellation``, ``receipt`` and
+    ``loss`` fix their direction (database-enforced); ``sale_modification``
+    and ``correction`` carry either sign; ``initial`` and
     ``count_adjustment`` also allow zero, because "counted and matched"
     is information. Declared at module level so the constraint sets below
     have one source of truth; re-exported as ``StockMovement.Kind``.
@@ -48,6 +49,7 @@ class StockMovementKind(models.TextChoices):
 
     SALE = "sale", "Venta"
     SALE_MODIFICATION = "sale_modification", "Modificación de venta"
+    SALE_CANCELLATION = "sale_cancellation", "Anulación de venta"
     SALE_RETURN = "sale_return", "Devolución de venta"
     RECEIPT = "receipt", "Entrada física"
     LOSS = "loss", "Merma"
@@ -68,19 +70,21 @@ NEGATIVE_DELTA_KINDS = frozenset(
 POSITIVE_DELTA_KINDS = frozenset(
     {
         StockMovementKind.SALE_RETURN,
+        StockMovementKind.SALE_CANCELLATION,
         StockMovementKind.RECEIPT,
     }
 )
 
-#: Kinds that may carry a ``sale`` reference. On ``sale``, ``sale_modification``
-#: and ``sale_return`` the reference is lifecycle participation (and the
-#: pending-deduction formula is scoped to exactly those three by name); on
-#: ``receipt`` it is a *commercial origin* reference (a prior-generation
-#: return), which must never leak into that arithmetic.
+#: Kinds that may carry a ``sale`` reference. On ``sale``, ``sale_modification``,
+#: ``sale_cancellation`` and ``sale_return`` the reference is lifecycle
+#: participation (and the pending-deduction formula is scoped to exactly those
+#: four by name); on ``receipt`` it is a *commercial origin* reference (a
+#: prior-generation return), which must never leak into that arithmetic.
 SALE_REFERENCE_KINDS = frozenset(
     {
         StockMovementKind.SALE,
         StockMovementKind.SALE_MODIFICATION,
+        StockMovementKind.SALE_CANCELLATION,
         StockMovementKind.SALE_RETURN,
         StockMovementKind.RECEIPT,
     }
@@ -91,6 +95,9 @@ SALE_REFERENCE_KINDS = frozenset(
 #: ``receipt`` row may carry a ``sale`` reference as the *commercial origin*
 #: of merchandise re-entering stock, and letting it into this arithmetic
 #: would let a physical entry claim that a Sale's merchandise left again.
+#: A cancellation is lifecycle participation for the same reason (ADR 0021):
+#: once its generation closes, the restitution reduces ``prior_deduction``,
+#: so the linked entry cannot re-enter units that already came back.
 #: Any future kind that may carry a ``sale`` FK must be classified into one
 #: set or the other deliberately, never added to the enum and trusted.
 PENDING_DEDUCTION_KINDS = SALE_REFERENCE_KINDS - {StockMovementKind.RECEIPT}
@@ -338,7 +345,7 @@ class StockMovement(UUIDModel):
 
     Attributes:
         product: The Product whose stock moved (never deleted: PROTECT).
-        kind: One of the eight closed movement kinds.
+        kind: One of the nine closed movement kinds.
         delta: Signed change with the physical sign (positive = entry).
         balance_after: The product's resulting balance after this
             movement - what makes the chain re-derivable.
@@ -347,8 +354,8 @@ class StockMovement(UUIDModel):
             to; movements never cross generations.
         sale: Optional Sale the movement participates in, or - on a
             ``receipt`` - the commercial origin of merchandise returned
-            from a prior-generation Sale. Only storable on the four
-            compatible kinds (database-enforced).
+            from a prior-generation Sale. Only storable on the compatible
+            kinds (database-enforced).
         operation_id: Batch idempotency tag; ``(operation_id, product)``
             is unique so replaying a batch row never double-applies.
         actor: The User who performed the operation. Optional at the
@@ -429,8 +436,9 @@ class StockMovement(UUIDModel):
 
         The checks make the ledger's discipline a database guarantee, not
         a service convention: dictated signs per kind, a ``sale`` reference
-        only on the kinds that can carry one, a non-negative resulting
-        balance and chain fields counted from 1. The
+        only on the kinds that can carry one, a cancellation that always
+        names its Sale and can never restitute the same Product twice, a
+        non-negative resulting balance and chain fields counted from 1. The
         ``(operation_id, product)`` uniqueness backs batch idempotency;
         plain (non-batch) movements carry a null ``operation_id``, which
         PostgreSQL never treats as a duplicate.
@@ -461,6 +469,16 @@ class StockMovement(UUIDModel):
                 condition=models.Q(sale__isnull=True)
                 | models.Q(kind__in=SALE_REFERENCE_KINDS),
                 name="stock_movement_sale_reference_kind",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(kind=StockMovementKind.SALE_CANCELLATION)
+                | models.Q(sale__isnull=False),
+                name="stock_movement_cancellation_requires_sale",
+            ),
+            models.UniqueConstraint(
+                fields=["sale", "product"],
+                condition=models.Q(kind=StockMovementKind.SALE_CANCELLATION),
+                name="unique_stock_movement_sale_cancellation",
             ),
             models.CheckConstraint(
                 condition=models.Q(balance_after__gte=0),

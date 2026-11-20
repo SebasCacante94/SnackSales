@@ -368,7 +368,8 @@ FILTERABLE_MOVEMENT_KINDS: tuple[str, ...] = tuple(
 
 #: The selector's options: the filterable kinds plus the neutral "all" value.
 #: The labels come from the model's closed vocabulary, so the screen can never
-#: invent a ninth kind such as a cancellation.
+#: invent a kind of its own - a new real kind appears here by declaring itself
+#: in ``StockMovement.Kind``.
 MOVEMENT_KIND_CHOICES: list[tuple[str, str]] = [
     ("", "Todos"),
     *[

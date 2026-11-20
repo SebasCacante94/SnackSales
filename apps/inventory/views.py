@@ -70,7 +70,7 @@ refuses both with ``StockLedgerCorruptError``, and the screen says the Product
 needs technical review rather than pretending the system can self-heal.
 
 The seventh is the read-only ledger (ticket 08): ``inventory:movements`` is
-the whole ``StockMovement`` list with its eight real kinds, the shared
+the whole ``StockMovement`` list with its nine real kinds, the shared
 product/kind/date filters and the deterministic newest-first order, and
 ``inventory:history`` is the same page restricted to one Product and ordered
 by that Product's own ``seq``. Neither writes anything; a Sale reference is a

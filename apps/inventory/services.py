@@ -5,19 +5,21 @@ opens a control generation with a physical count, ``deactivate_stock_control``
 freezes it, and ``is_control_active`` is the read seam the sale services
 consult to decide whether a Product's lines move stock at all (BR-028).
 The manual physical operations - ``register_entry``, ``register_loss``
-and ``register_correction`` - live here, and so do the two sale-derived
+and ``register_correction`` - live here, and so do the sale-derived
 writers (``deduct_stock_for_sale`` for a registration,
 ``adjust_stock_for_sale_modification`` for the physical deltas an edit
-implies), the current-generation physical return (``record_sale_return``,
-capped by ``pending_deduction``) and the counting door (``register_count``
-individually, ``register_batch_counts`` coordinating a shelf walk); the
-ledger's read side is the consistency door (``check_stock_consistency``
-classifying, ``repair_stock_balance`` recomputing a divergent balance),
-and ``stock_state`` holds the single classification - predicate and SQL
-annotation - every surface renders (FR-044); ``set_minimum_level`` is the
-single write path for the per-product minimum (FR-034), configuration
-that lives on the balance row rather than stock that moves. The writers
-among them follow the same three disciplines:
+implies, ``restitute_stock_for_sale_cancellation`` for the pending a
+cancellation restitutes), the current-generation physical return
+(``record_sale_return``, capped by ``pending_deduction``) and the counting
+door (``register_count`` individually, ``register_batch_counts``
+coordinating a shelf walk); the ledger's read side is the consistency door
+(``check_stock_consistency`` classifying, ``repair_stock_balance``
+recomputing a divergent balance), and ``stock_state`` holds the single
+classification - predicate and SQL annotation - every surface renders
+(FR-044); ``set_minimum_level`` is the single write path for the
+per-product minimum (FR-034), configuration that lives on the balance row
+rather than stock that moves. The writers among them follow the same three
+disciplines:
 
 1. **The ledger is written once, never edited.** A physical change is a
    new ``StockMovement`` row; the balance moves with it inside the same
@@ -52,8 +54,8 @@ and has not re-entered yet (BR-031), before it may write.
 The two return doors never share a quota, which is what makes double
 counting impossible in either order. ``record_sale_return`` consumes only
 the Sale's **pending deduction** (BR-030): ``pending = -SUM(delta)`` over
-that Sale's ``sale``/``sale_modification``/``sale_return`` deltas in the
-current control generation. ``register_entry(origin="sale_return")``
+that Sale's ``sale``/``sale_modification``/``sale_return``/``sale_cancellation``
+deltas in the current control generation. ``register_entry(origin="sale_return")``
 consumes only ``prior_quota = prior_deduction - reentered``, where
 ``prior_deduction = -SUM(delta)`` over the same lifecycle kinds in
 *closed* generations and ``reentered`` is the sum of ``receipt`` rows
@@ -62,7 +64,11 @@ already linked to the Sale; its cap is additionally bounded by
 that restocked in the current generation) can never let the entry bring
 back more than the Sale still owes physically. Both formulas are scoped
 *by name* (``PENDING_DEDUCTION_KINDS``), so a ``receipt`` row carrying a
-``sale`` commercial reference can never leak into the arithmetic. A Sale
+``sale`` commercial reference can never leak into the arithmetic. The
+cancellation's restitution is part of that lifecycle too (ADR 0021): once
+the generation closes, the ``sale_cancellation`` delta reduces
+``prior_deduction``, so the entry door cannot re-enter units that already
+came back. A Sale
 with no prior deduction is refused by the entry door with
 ``EntryCurrentGenerationSaleError`` - those units belong to
 ``record_sale_return``, and reporting an exhausted quota there would
@@ -1110,6 +1116,78 @@ def _acquire_stock_locks(product_ids: list[uuid.UUID]) -> list[StockLevel]:
     return levels
 
 
+def _lock_stock_levels(product_ids: list[uuid.UUID]) -> list[StockLevel]:
+    """Lock the active balances, translating PostgreSQL contention (ADR 0016).
+
+    One seam behind every sale-derived writer: a lock timeout (``55P03``) or
+    a detected deadlock (``40P01``) becomes the retryable
+    ``StockContentionError``, while any other database failure propagates as
+    itself. Translating anything else would launder a genuine bug into a
+    "try again" that cannot succeed.
+
+    Args:
+        product_ids: The Product identifiers whose balances are being locked.
+
+    Returns:
+        The locked, active ``StockLevel`` rows in ascending Product order; a
+        Product without active control is simply absent.
+
+    Raises:
+        StockContentionError: On a lock timeout or a deadlock; retryable.
+    """
+    try:
+        return _acquire_stock_locks(product_ids)
+    except OperationalError as exc:
+        if _sqlstate_of(exc) in CONTENTION_SQLSTATES:
+            raise StockContentionError() from exc
+        raise
+
+
+def _append_sale_movement(
+    level: StockLevel,
+    *,
+    product: Product,
+    kind: StockMovementKind,
+    delta: int,
+    sale: Sale,
+    actor: User | None,
+) -> StockMovement:
+    """Append one sale-derived movement and move the locked balance with it.
+
+    Registration, modification and cancellation all record their physical
+    change as the same shape: a movement tied to the Sale, its actor and the
+    balance's control generation, with no note and no ``STOCK_*`` audit row
+    (the sale's own audit action is the evidence). The caller holds the
+    ``StockLevel`` row lock, so ``seq`` cannot fork and the balance cannot
+    move underneath it.
+
+    Args:
+        level: The locked, active ``StockLevel`` being moved.
+        product: The Product whose balance is being moved.
+        kind: The sale-derived kind the operation records.
+        delta: Signed physical change (positive = stock back on the shelf).
+        sale: The Sale the movement participates in.
+        actor: The User performing the operation, recorded as the author.
+
+    Returns:
+        The persisted ``StockMovement``.
+    """
+    balance_after = level.quantity + delta
+    movement = StockMovement.objects.create(
+        product=product,
+        kind=kind,
+        delta=delta,
+        balance_after=balance_after,
+        seq=_next_seq(product),
+        control_generation=level.control_generation,
+        sale=sale,
+        actor=actor,
+    )
+    level.quantity = balance_after
+    level.save(update_fields=["quantity"])
+    return movement
+
+
 def deduct_stock_for_sale(
     *,
     sale: Sale,
@@ -1161,12 +1239,7 @@ def deduct_stock_for_sale(
     # Ascending Product id is the global lock order (ADR 0016).
     product_ids = sorted(quantities)
 
-    try:
-        levels = _acquire_stock_locks(product_ids)
-    except OperationalError as exc:
-        if _sqlstate_of(exc) in CONTENTION_SQLSTATES:
-            raise StockContentionError() from exc
-        raise
+    levels = _lock_stock_levels(product_ids)
 
     balances = {level.product_id: level for level in levels}
 
@@ -1195,20 +1268,16 @@ def deduct_stock_for_sale(
         if level is None:
             continue
         requested = quantities[product_id]
-        balance_after = level.quantity - requested
-        movement = StockMovement.objects.create(
-            product=products[product_id],
-            kind=StockMovement.Kind.SALE,
-            delta=-requested,
-            balance_after=balance_after,
-            seq=_next_seq(products[product_id]),
-            control_generation=level.control_generation,
-            sale=sale,
-            actor=actor,
+        movements.append(
+            _append_sale_movement(
+                level,
+                product=products[product_id],
+                kind=StockMovement.Kind.SALE,
+                delta=-requested,
+                sale=sale,
+                actor=actor,
+            )
         )
-        level.quantity = balance_after
-        level.save(update_fields=["quantity"])
-        movements.append(movement)
     return movements
 
 
@@ -1278,12 +1347,7 @@ def adjust_stock_for_sale_modification(
     if not product_ids:
         return []
 
-    try:
-        levels = _acquire_stock_locks(product_ids)
-    except OperationalError as exc:
-        if _sqlstate_of(exc) in CONTENTION_SQLSTATES:
-            raise StockContentionError() from exc
-        raise
+    levels = _lock_stock_levels(product_ids)
 
     balances = {level.product_id: level for level in levels}
 
@@ -1314,21 +1378,100 @@ def adjust_stock_for_sale_modification(
         level = balances.get(product_id)
         if level is None:
             continue
-        delta = deltas[product_id]
-        balance_after = level.quantity + delta
-        movement = StockMovement.objects.create(
-            product=products[product_id],
-            kind=StockMovement.Kind.SALE_MODIFICATION,
-            delta=delta,
-            balance_after=balance_after,
-            seq=_next_seq(products[product_id]),
-            control_generation=level.control_generation,
-            sale=sale,
-            actor=actor,
+        movements.append(
+            _append_sale_movement(
+                level,
+                product=products[product_id],
+                kind=StockMovement.Kind.SALE_MODIFICATION,
+                delta=deltas[product_id],
+                sale=sale,
+                actor=actor,
+            )
         )
-        level.quantity = balance_after
-        level.save(update_fields=["quantity"])
-        movements.append(movement)
+    return movements
+
+
+def restitute_stock_for_sale_cancellation(
+    sale: Sale, *, actor: User | None
+) -> list[StockMovement]:
+    """Restitute the current-generation pending a cancelled Sale still deducts.
+
+    Cancelling a Sale is, physically, removing every line of it (ADR 0021):
+    the units the Sale still has out in the control generation in force walk
+    back into the warehouse, one positive ``sale_cancellation`` movement per
+    Product, computed as ``max(0, pending)`` from the ledger - never from the
+    commercial quantities, because a Sale registered before control was
+    activated deducted nothing and must not invent stock.
+
+    The read side and the write side share the pending formula
+    (``PENDING_DEDUCTION_KINDS``): a cancellation participates in the
+    lifecycle, so once its generation closes it reduces ``prior_deduction``
+    and the closed-generation entry quota cannot re-enter units that already
+    came back. Closed generations are never restituted here - their fresh
+    count already re-established physical reality - and a Product whose
+    control is inactive receives no movement at all and no debt for a later
+    reactivation.
+
+    This runs inside the caller's cancellation transaction, after the Sale
+    row lock (the global lock order puts ``StockLevel`` here) and before the
+    status change, so the ledger, the balance, the Sale's new state and its
+    ``SALE_CANCELLED`` audit rows commit together or not at all. It opens no
+    transaction of its own. It emits no ``STOCK_*`` audit row: the evidence
+    is the Sale's own cancellation rows plus the movement's actor and Sale
+    reference (ADR 0021).
+
+    Args:
+        sale: The Sale being cancelled; the row must already be locked by the
+            caller.
+        actor: The User cancelling the Sale, recorded as the movement author.
+
+    Returns:
+        The persisted ``sale_cancellation`` movements, one per controlled
+        Product whose current-generation pending was positive, in ascending
+        Product id order. Empty when the Sale deducted nothing in the
+        generation in force or no Product is under active control.
+
+    Raises:
+        StockContentionError: If a stock lock could not be taken within the
+            short lock timeout (``55P03``) or a deadlock was detected
+            (``40P01``); retryable, and the caller's whole cancellation rolls
+            back.
+    """
+    product_ids = sorted(
+        StockMovement.objects.filter(sale=sale, kind__in=PENDING_DEDUCTION_KINDS)
+        .values_list("product_id", flat=True)
+        .distinct()
+    )
+    if not product_ids:
+        return []
+
+    levels = _lock_stock_levels(product_ids)
+    if not levels:
+        return []
+
+    levels_by_product = {level.product_id: level for level in levels}
+    products = {
+        product.pk: product
+        for product in Product.objects.filter(pk__in=levels_by_product)
+    }
+
+    pending = _pending_deductions_by_product(sale, levels_by_product)
+
+    movements: list[StockMovement] = []
+    for product_id in sorted(pending):
+        units = max(0, pending[product_id])
+        if units == 0:
+            continue
+        movements.append(
+            _append_sale_movement(
+                levels_by_product[product_id],
+                product=products[product_id],
+                kind=StockMovement.Kind.SALE_CANCELLATION,
+                delta=units,
+                sale=sale,
+                actor=actor,
+            )
+        )
     return movements
 
 
@@ -1546,6 +1689,48 @@ def _deduction_in_generation(sale: Sale, product: Product, generation: int) -> i
     return -(total or 0)
 
 
+def _pending_deductions_by_product(
+    sale: Sale, levels_by_product: dict[uuid.UUID, StockLevel]
+) -> dict[uuid.UUID, int]:
+    """Return each Product's current-generation pending in one grouped read.
+
+    The batch form of ``_deduction_in_generation``: one statement groups the
+    Sale's lifecycle deltas by Product and generation, and only the row that
+    matches the locked balance's generation becomes that Product's pending.
+    A Product with no lifecycle movement in the generation in force is
+    absent (its pending is zero), which is what keeps a Sale registered
+    before control was activated from inventing a restitution.
+
+    Callers must hold the ``StockLevel`` rows, so the generation and the
+    amounts they read cannot move underneath them.
+
+    Args:
+        sale: The Sale whose pending dedications are being read.
+        levels_by_product: The locked, active balances keyed by Product.
+
+    Returns:
+        ``{product_id: pending}`` for the Products with lifecycle rows in
+        their current generation; the value may be negative when historical
+        restocks exceeded the deduction.
+    """
+    totals = (
+        StockMovement.objects.filter(
+            sale=sale,
+            product_id__in=levels_by_product,
+            kind__in=PENDING_DEDUCTION_KINDS,
+        )
+        .values("product_id", "control_generation")
+        .annotate(total=Sum("delta"))
+    )
+    pending: dict[uuid.UUID, int] = {}
+    for row in totals:
+        level = levels_by_product[row["product_id"]]
+        if row["control_generation"] != level.control_generation:
+            continue
+        pending[row["product_id"]] = -(row["total"] or 0)
+    return pending
+
+
 def _prior_generation_deduction(
     sale: Sale, product: Product, current_generation: int
 ) -> int:
@@ -1708,7 +1893,7 @@ def register_correction(
 def _lifecycle_movements(sale: Sale, product: Product) -> QuerySet[StockMovement]:
     """That Sale and Product's movements the lifecycle formulas read.
 
-    Scoped to the three lifecycle kinds *by name* (ADR 0016's subtle
+    Scoped to the lifecycle kinds *by name* (ADR 0016's subtle
     invariant): a ``receipt`` carrying the Sale as commercial origin is
     deliberately outside this queryset, so every reader of lifecycle
     participation - the pending-deduction seam, the writer's generation
@@ -1727,17 +1912,17 @@ def pending_deduction(sale: Sale, product: Product) -> int:
 
     The pending deduction is a *current-generation* number by definition
     (BR-028): ``pending = -SUM(delta)`` over that Sale's ``sale``,
-    ``sale_modification`` and ``sale_return`` movements for this Product
-    in the control generation currently in force. It is therefore the
-    authority for what a physical return may consume, and it is exposed as
-    its own read seam because the cap it feeds is a business rule other
-    callers - a future screen showing "what could still be returned", a
-    reconciliation report - must read from one place instead of
-    re-deriving.
+    ``sale_modification``, ``sale_return`` and ``sale_cancellation``
+    movements for this Product in the control generation currently in
+    force. It is therefore the authority for what a physical return may
+    consume, and it is exposed as its own read seam because the cap it
+    feeds is a business rule other callers - a future screen showing "what
+    could still be returned", a reconciliation report - must read from one
+    place instead of re-deriving.
 
     Two consequences the scoping is designed to produce. A ``receipt``
     row carrying a ``sale`` commercial reference never contributes (the
-    formula is scoped to the three kinds by name, ADR 0016), so a
+    formula is scoped to the lifecycle kinds by name, ADR 0016), so a
     physical entry can never claim the Sale's merchandise left again. And
     a Sale whose deductions all sit in a *closed* generation computes to
     zero here: that history belongs to a generation that is over, and
@@ -1860,15 +2045,17 @@ def record_sale_return(
 ) -> StockMovement:
     """Register the physical return of merchandise belonging to a current Sale (FR-040).
 
-    What cancelling a Sale deliberately never does, this does explicitly:
-    merchandise physically walking back into the warehouse against the
-    Sale it was sold from. The return is capped at that Sale's **pending
-    deduction** for this Product (BR-030) - units sold and not yet
-    returned in the current control generation - so a Product can never be
-    returned twice or in more units than were deducted, and a second
-    return is capped by whatever pending remains. An over-return raises
-    before anything is written: no movement, no balance change, no audit
-    row.
+    What a cancellation restitutes automatically in the current generation,
+    this does explicitly for any generation: merchandise physically walking
+    back into the warehouse against the Sale it was sold from. The return
+    is capped at that Sale's **pending deduction** for this Product (BR-030)
+    - units sold and not yet returned in the current control generation -
+    so a Product can never be returned twice or in more units than were
+    deducted, and a second return is capped by whatever pending remains. An
+    over-return raises before anything is written: no movement, no balance
+    change, no audit row. A cancelled Sale has already restituted its
+    current-generation pending, so its pending is zero and the refusal says
+    so.
 
     The accepted return appends a positive ``sale_return`` movement that
     references the Sale and moves the balance, and emits its audit row,

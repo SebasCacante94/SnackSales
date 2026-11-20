@@ -495,6 +495,17 @@ class SaleReturnExceedsPendingError(SnackSalesError):
         self.product_name = product_name
         self.requested = requested
         self.pending = pending
+        if pending == 0:
+            # A cancelled Sale has already restituted its current-generation
+            # pending (ADR 0021), so the zero is not an accident and the
+            # message must name the reason instead of leaving the caller to
+            # guess why nothing is returnable.
+            super().__init__(
+                "La venta no tiene unidades pendientes de devolución en la "
+                "generación vigente. Si la venta fue anulada, la anulación ya "
+                "restituyó sus unidades."
+            )
+            return
         super().__init__(
             f"La devolución de {requested} unidades de '{product_name}' excede el "
             f"pendiente realmente descontado de la venta ({pending} unidades). Solo "

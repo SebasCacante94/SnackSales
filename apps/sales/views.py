@@ -4365,9 +4365,11 @@ class VendorCancelSaleView(View):
     shared confirmation dialog, so the irreversible consequence is stated
     once and the reason is chosen deliberately.
 
-    A cancellation is a status change only; the Sale, its items, and its
-    Receipt remain in history. Cancelling an already-cancelled Sale is a
-    no-op that just redirects to the detail page.
+    A cancellation is terminal: the Sale, its items, and its Receipt remain
+    in history, and the units it still has deducted in the current control
+    generation are restituted to stock by ``cancel_sale`` (ADR 0021).
+    Cancelling an already-cancelled Sale is a no-op that just redirects to
+    the detail page.
     """
 
     def get(self, request: HttpRequest, pk: uuid.UUID) -> HttpResponse:

@@ -16,23 +16,22 @@ carries an optimistic-concurrency check: a submission made against a
 ``version`` that has moved on is rejected instead of overwriting the other
 edit.
 
-Stock follows the physical truth of both moves (ADR 0016 / FR-038): a
+Stock follows the physical truth of both moves (ADR 0016 / ADR 0021): a
 modification adjusts every touched line with the sign of its change inside
-the edit's own transaction, and a cancellation writes no movement at all -
-cancellation never claims merchandise came back to the warehouse.
+the edit's own transaction, and a cancellation restitutes the Sale's
+current-generation pending as one positive ``sale_cancellation`` movement
+per Product - the same result as removing every line would produce.
 """
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier, Thread
-from typing import Any
 from unittest.mock import patch
 
 import pytest
 from django.db import connections
 from django.utils import timezone
 
-from apps.accounts.models import User
 from apps.accounts.permissions import sync_permission_catalog
 from apps.accounts.tests.factories import (
     AdminFactory,
@@ -41,7 +40,6 @@ from apps.accounts.tests.factories import (
     VendorFactory,
 )
 from apps.audit.models import AuditLog
-from apps.customers.models import Client
 from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.inventory.exceptions import InsufficientStockError
@@ -82,39 +80,12 @@ from apps.sales.services import (
     modify_sale,
     register_sale,
 )
+from apps.sales.tests.sale_setup import register_sale_with_lines
 
 
 def _default_pricelist() -> PriceList:
     """Return the default PriceList seeded by the bootstrap migration."""
     return PriceList.objects.get(is_default=True)
-
-
-def _register_active_sale(
-    *,
-    actor: User,
-    client: Client,
-    lines: list[tuple[Any, int, int]],
-) -> Sale:
-    """Register an active Sale through the service, pricing its product lines.
-
-    Each tuple in ``lines`` is ``(product, quantity, price)``; the price is
-    added to the Client's assigned PriceList so resolution succeeds at
-    registration time (BR-006). Tests use the service path rather than
-    ``SaleFactory`` so the Sale comes with items, a frozen unit_price, an
-    atomic Receipt, and the resulting receipt sequence (ADR 0003). The
-    product slot is typed loosely because factory-boy models are statically
-    their factory class; at runtime it is always a ``Product``.
-    """
-    for product, _quantity, price in lines:
-        add_pricelist_item(client.price_list, product, price)
-    return register_sale(
-        actor=actor,
-        client=client,
-        items=[
-            {"product": product, "quantity": quantity}
-            for product, quantity, _price in lines
-        ],
-    )
 
 
 def _backdate_updated_at(sale: Sale) -> datetime:
@@ -145,7 +116,7 @@ class TestCancelSale:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         assert sale.status == Sale.Status.ACTIVE
@@ -161,7 +132,7 @@ class TestCancelSale:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         cancel_sale(
@@ -180,7 +151,7 @@ class TestCancelSale:
         other_vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -199,7 +170,7 @@ class TestCancelSale:
         admin = AdminFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -217,7 +188,7 @@ class TestCancelSale:
         admin = AdministratorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -232,7 +203,7 @@ class TestCancelSale:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -253,7 +224,7 @@ class TestCancelSale:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -283,7 +254,7 @@ class TestModifySaleOwnership:
         other_vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -303,7 +274,7 @@ class TestModifySaleOwnership:
         admin = AdminFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -330,7 +301,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -356,7 +327,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product1 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
@@ -375,7 +346,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -397,7 +368,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
@@ -424,7 +395,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
@@ -456,7 +427,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -481,7 +452,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -503,7 +474,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -525,7 +496,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -548,7 +519,7 @@ class TestModifySaleLifecycle:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -571,7 +542,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
 
@@ -586,7 +557,7 @@ class TestModifySaleLifecycle:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -613,7 +584,7 @@ class TestModifySaleNoOp:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -639,7 +610,7 @@ class TestModifySaleAtomicity:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -676,7 +647,7 @@ class TestModifySaleAtomicity:
         client = ClientFactory()
         product_a = ProductFactory()
         product_c = ProductFactory(is_active=False)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product_a, 2, 1500)],
@@ -718,7 +689,7 @@ class TestModifySalePriceResolution:
         product2 = ProductFactory()
         add_pricelist_item(client_list, product2, 2000)
         add_pricelist_item(_default_pricelist(), product2, 2500)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
@@ -742,7 +713,7 @@ class TestModifySalePriceResolution:
         client = ClientFactory()
         product1 = ProductFactory()
         product3 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product1, 2, 1500)]
         )
         item1 = SaleItem.objects.get(sale=sale, product=product1)
@@ -777,7 +748,7 @@ class TestModifySalePriceResolution:
         product_a = ProductFactory(name="Papas Clásicas")
         product_b = ProductFactory(name="Papas BBQ")
 
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product_a, 2, 1000)],
@@ -832,7 +803,7 @@ class TestModifyCorrectionVersusNewUnits:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Clásicas")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 5, 1000)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -863,7 +834,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         level.refresh_from_db()
@@ -901,7 +872,7 @@ class TestModifyCorrectionVersusNewUnits:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -930,7 +901,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -958,7 +929,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         kept_product = ProductFactory(name="Papas Limón")
         dropped_product = ProductFactory(name="Papas BBQ")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(kept_product, 2, 1500), (dropped_product, 1, 2000)],
@@ -985,7 +956,7 @@ class TestModifyCorrectionVersusNewUnits:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1010,7 +981,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1037,7 +1008,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         kept_product = ProductFactory(name="Papas Limón")
         dropped_product = ProductFactory(name="Papas BBQ")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(kept_product, 2, 1500), (dropped_product, 1, 2000)],
@@ -1060,7 +1031,7 @@ class TestModifyCorrectionVersusNewUnits:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1087,7 +1058,7 @@ class TestModifyCorrectionVersusNewUnits:
         client = ClientFactory()
         existing_product = ProductFactory(name="Papas Limón")
         added_product = ProductFactory(name="Papas BBQ")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(existing_product, 2, 1500)]
         )
         existing_item = SaleItem.objects.get(sale=sale, product=existing_product)
@@ -1122,7 +1093,7 @@ class TestModifyCorrectionVersusNewUnits:
         added_product = ProductFactory(name="Papas BBQ")
         reduced_level = activate_stock_control(reduced_product, count=10, actor=admin)
         added_level = activate_stock_control(added_product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(reduced_product, 3, 1500)]
         )
         reduced_item = SaleItem.objects.get(sale=sale, product=reduced_product)
@@ -1173,7 +1144,7 @@ class TestModifySalePermissions:
         outsider = UserFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1194,7 +1165,7 @@ class TestModifySalePermissions:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1217,7 +1188,7 @@ class TestModifySaleVersion:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1237,7 +1208,7 @@ class TestModifySaleVersion:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1256,7 +1227,7 @@ class TestModifySaleVersion:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -1291,7 +1262,7 @@ class TestModifySaleVersion:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1310,7 +1281,7 @@ class TestModifySaleVersion:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1353,7 +1324,7 @@ class TestConcurrentModifyVersionConflict:
         client = ClientFactory()
         product1 = ProductFactory()
         product2 = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(product1, 2, 1500), (product2, 1, 2000)],
@@ -1457,7 +1428,7 @@ class TestQuantityCeiling:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1479,7 +1450,7 @@ class TestQuantityCeiling:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1502,7 +1473,7 @@ class TestCancelSaleReason:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -1522,7 +1493,7 @@ class TestCancelSaleReason:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -1541,7 +1512,7 @@ class TestCancelSaleReason:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
 
@@ -1555,7 +1526,7 @@ class TestCancelSaleReason:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         assert sale.version == 1
@@ -1576,7 +1547,7 @@ class TestCancelSaleReason:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         cancel_sale(
@@ -1599,7 +1570,7 @@ class TestCancelSaleReason:
         outsider = UserFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         outsider.groups.clear()
@@ -1631,7 +1602,7 @@ class TestSaleUpdatedAt:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1660,7 +1631,7 @@ class TestSaleUpdatedAt:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -1688,7 +1659,7 @@ class TestSaleUpdatedAt:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         previous = _backdate_updated_at(sale)
@@ -1721,7 +1692,7 @@ class TestSaleUpdatedAt:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory()
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 1, 1500)]
         )
         cancel_sale(
@@ -1771,7 +1742,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         level.refresh_from_db()
@@ -1812,7 +1783,7 @@ class TestModifySaleStockAdjustment:
         controlled = ProductFactory(name="Controlado")
         uncontrolled = ProductFactory(name="Sin control")
         level = activate_stock_control(controlled, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(controlled, 2, 1500), (uncontrolled, 1, 2000)],
@@ -1849,7 +1820,7 @@ class TestModifySaleStockAdjustment:
         added = ProductFactory(name="Recién agregado")
         existing_level = activate_stock_control(existing, count=10, actor=admin)
         added_level = activate_stock_control(added, count=5, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(existing, 2, 1500)]
         )
         existing_item = SaleItem.objects.get(sale=sale, product=existing)
@@ -1887,7 +1858,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         level.refresh_from_db()
@@ -1920,7 +1891,7 @@ class TestModifySaleStockAdjustment:
         untouched = ProductFactory(name="Intocado")
         edited_level = activate_stock_control(edited, count=10, actor=admin)
         untouched_level = activate_stock_control(untouched, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor,
             client=client,
             lines=[(edited, 2, 1500), (untouched, 1, 2000)],
@@ -1956,7 +1927,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         deactivate_stock_control(product, actor=admin)
@@ -1984,7 +1955,7 @@ class TestModifySaleStockAdjustment:
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Sin control")
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -2010,7 +1981,7 @@ class TestModifySaleStockAdjustment:
         added = ProductFactory(name="Sin existencias")
         activate_stock_control(existing, count=10, actor=admin)
         added_level = activate_stock_control(added, count=1, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(existing, 2, 1500)]
         )
         existing_item = SaleItem.objects.get(sale=sale, product=existing)
@@ -2059,7 +2030,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=5, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -2097,7 +2068,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -2139,7 +2110,7 @@ class TestModifySaleStockAdjustment:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -2170,21 +2141,23 @@ class TestModifySaleStockAdjustment:
 
 
 @pytest.mark.django_db
-class TestCancelSaleDoesNotRestock:
-    """Cancelling writes no stock movement of any kind (FR-038 / BR-029).
+class TestCancelSaleRestitutesStock:
+    """Cancelling restitutes the current-generation pending (ADR 0021).
 
-    Cancellation is a state change, not a physical event: the balance and the
-    ledger must stay exactly where the Sale left them.
+    From the inventory's point of view, cancelling is removing every line of
+    the Sale: the units it still has deducted walk back into the warehouse as
+    one positive ``sale_cancellation`` movement per Product, and the balance
+    returns to what it held before the sale deducted.
     """
 
-    def test_cancel_should_write_no_stock_movement(self) -> None:
-        """Cancelling leaves the balance and the ledger untouched."""
+    def test_cancel_should_restitute_the_pending_in_one_movement(self) -> None:
+        """One sale line produces one cancellation movement of its pending."""
         admin = AdministratorFactory()
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         level.refresh_from_db()
@@ -2197,11 +2170,17 @@ class TestCancelSaleDoesNotRestock:
         )
 
         level.refresh_from_db()
-        assert level.quantity == 7
-        kinds = set(
-            StockMovement.objects.filter(product=product).values_list("kind", flat=True)
+        assert level.quantity == 10
+        movements = StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_CANCELLATION
         )
-        assert kinds == {StockMovement.Kind.INITIAL, StockMovement.Kind.SALE}
+        assert movements.count() == 1
+        movement = movements.get()
+        assert movement.delta == 3
+        assert movement.balance_after == 10
+        assert movement.sale_id == sale.pk
+        assert movement.actor_id == vendor.pk
+        assert movement.control_generation == level.control_generation
         total = sum(
             StockMovement.objects.filter(product=product).values_list(
                 "delta", flat=True
@@ -2209,14 +2188,16 @@ class TestCancelSaleDoesNotRestock:
         )
         assert total == level.quantity
 
-    def test_cancel_of_a_modified_sale_should_add_no_movement(self) -> None:
-        """The movements a modification already wrote are all cancel leaves."""
+    def test_cancel_of_a_modified_sale_should_restitute_the_net_pending(
+        self,
+    ) -> None:
+        """The restitution is the net pending after the edit, not the original."""
         admin = AdministratorFactory()
         vendor = VendorFactory()
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 3, 1500)]
         )
         item = SaleItem.objects.get(sale=sale, product=product)
@@ -2227,12 +2208,6 @@ class TestCancelSaleDoesNotRestock:
         )
         level.refresh_from_db()
         assert level.quantity == 9
-        assert (
-            StockMovement.objects.filter(
-                product=product, kind=StockMovement.Kind.SALE_MODIFICATION
-            ).count()
-            == 1
-        )
 
         cancel_sale(
             sale=sale,
@@ -2241,8 +2216,25 @@ class TestCancelSaleDoesNotRestock:
         )
 
         level.refresh_from_db()
-        assert level.quantity == 9
-        assert StockMovement.objects.filter(product=product).count() == 3
+        assert level.quantity == 10
+        cancellation = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_CANCELLATION
+        )
+        assert cancellation.delta == 1
+        assert cancellation.balance_after == 10
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+            ).count()
+            == 1
+        )
+        assert StockMovement.objects.filter(product=product).count() == 4
+        total = sum(
+            StockMovement.objects.filter(product=product).values_list(
+                "delta", flat=True
+            )
+        )
+        assert total == level.quantity
 
 
 class TestModifySaleStockConcurrency:
@@ -2269,7 +2261,7 @@ class TestModifySaleStockConcurrency:
         client = ClientFactory()
         product = ProductFactory(name="Papas Limón")
         level = activate_stock_control(product, count=10, actor=admin)
-        sale = _register_active_sale(
+        sale = register_sale_with_lines(
             actor=vendor, client=client, lines=[(product, 2, 1500)]
         )
         level.refresh_from_db()

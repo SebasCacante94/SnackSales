@@ -99,7 +99,7 @@ Pasos:
 
 `modify_sale` pasa sus deltas comerciales (eliminación `+quantity`, reducción `old-new`, aumento `-delta`, agregado `-quantity`) y obtiene el tope.
 
-`cancel_sale` usa `restock_stock_for_sale_cancellation(sale, actor)`:
+`cancel_sale` usa `restitute_stock_for_sale_cancellation(sale, actor)`:
 - Lee los Products candidatos del libro (los que tienen movimientos de ciclo de vida de esa venta).
 - Bloquea sus niveles.
 - Recalcula `P` bajo el lock.
@@ -115,7 +115,7 @@ transaction.atomic():
     locked = Sale.objects.select_for_update().get(pk=sale.pk)
     if locked.status == CANCELLED: refresh y return   # idempotente
     validar motivo/nota
-    restock_stock_for_sale_cancellation(locked, actor)  # locks StockLevel
+    restitute_stock_for_sale_cancellation(locked, actor)  # locks StockLevel
     locked.status = CANCELLED
     locked.cancel_reason / cancel_notes
     locked.version += 1
@@ -333,4 +333,12 @@ Devoluciones parciales como flujo, sustituciones parciales, aprobación administ
 
 ## 15. Estado
 
-Especificación documental aprobada. No hay migraciones, código ni tickets creados por este documento. La implementación requiere autorización separada y debe derivar sus tickets de los AC-01..AC-35.
+Especificación documental aprobada. Los tickets derivados viven en
+`.scratch/sale-cancellation/issues`.
+
+**Ticket 01 implementado (2026-11-19):** el noveno tipo `sale_cancellation` con
+su constraint parcial único `(venta, producto)` y su check de referencia a una
+venta, la restitución atómica en `cancel_sale` (`max(0, pendiente)` de la
+generación vigente, sin generaciones cerradas ni deuda con control inactivo),
+el rechazo explicativo de `record_sale_return`, y el tipo en el libro y su
+filtro. Los tickets 02-06 siguen pendientes.

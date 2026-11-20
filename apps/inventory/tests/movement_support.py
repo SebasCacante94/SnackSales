@@ -65,13 +65,13 @@ def movement_at(
         moment: The instant the row should carry. A naive datetime is
             interpreted in the business time zone (America/Bogota).
         product: The Product whose ledger receives the row.
-        kind: One of the eight real movement kinds.
+        kind: One of the nine real movement kinds.
         delta: The signed physical change; it must satisfy the model's
             dictated-sign constraint for ``kind``.
         balance_after: The stored resulting balance (non-negative).
         seq: The per-product ledger sequence.
         control_generation: The control generation the row belongs to.
-        sale: An optional Sale reference, only on the four compatible kinds.
+        sale: An optional Sale reference, only on the compatible kinds.
         actor: An optional User recorded as the movement's author.
         note: The optional free-text note.
 

@@ -38,9 +38,11 @@ Vendor no longer wants, and adds new lines priced with the current resolution
 rules; status moves to ``modified`` (ADR 0005) only on a real change.
 Cancellation (``cancel_sale``) moves a Sale to ``cancelled`` with a reason
 from a closed vocabulary; from then on it is read-only. Stock follows the
-physical truth of those two moves (ADR 0016): a modification adjusts every
-touched line with the sign of its change inside the same transaction, and a
-cancellation writes no movement at all. Ownership is
+physical truth of those two moves (ADR 0016 / ADR 0021): a modification
+adjusts every touched line with the sign of its change inside the same
+transaction, and a cancellation restitutes the units that Sale still has
+deducted in the control generation in force as one positive
+``sale_cancellation`` movement per Product. Ownership is
 enforced here, not merely in the UI: a Vendor may only modify/cancel sales
 they registered (BR-007), while an Administrator may act on any sale
 (FR-021). Both operations also require the matching catalog codename
@@ -72,6 +74,7 @@ from apps.customers.models import Client
 from apps.inventory.services import (
     adjust_stock_for_sale_modification,
     deduct_stock_for_sale,
+    restitute_stock_for_sale_cancellation,
 )
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.services import (
@@ -1456,8 +1459,8 @@ def modify_sale(
     increase exceeds the available stock is rejected as a whole by
     ``InsufficientStockError``, leaving the Sale's previous content, audit
     trail and version exactly as they were. Cancellation - the sibling use
-    case - deliberately writes no movement: voiding a record never claims
-    merchandise came back to the warehouse.
+    case - restitutes the Sale's current-generation pending in the same
+    transaction (ADR 0021); see ``cancel_sale``.
 
     Args:
         sale: The persisted Sale being modified.
@@ -1629,20 +1632,32 @@ def cancel_sale(
 ) -> Sale:
     """Cancel a Sale, moving it to the read-only ``cancelled`` state.
 
-    A cancellation is a status change only: the Sale, its items, and its
-    Receipt are never deleted (a cancelled Sale remains in history and its
-    receipt number is never reused, ADR 0003). Cancelling an already
-    cancelled Sale is a no-op (idempotent), so a double submit cannot raise.
-    A real transition stamps ``updated_at``, the technical last-update
-    timestamp; the repeated cancellation leaves it (and the version, and the
-    audit trail) untouched. ``AuditLog`` stays the semantic record of who
-    cancelled and when.
+    A cancellation is terminal: the Sale, its items, and its Receipt are
+    never deleted (a cancelled Sale remains in history and its receipt
+    number is never reused, ADR 0003), it is never reactivated and it is
+    never modified again. Cancelling an already cancelled Sale is a no-op
+    (idempotent), so a double submit cannot raise. A real transition stamps
+    ``updated_at``, the technical last-update timestamp; the repeated
+    cancellation leaves it (and the version, and the audit trail)
+    untouched. ``AuditLog`` stays the semantic record of who cancelled and
+    when.
 
-    It writes no stock movement of any kind, either (FR-038 / BR-029): the
-    merchandise did not walk back into the warehouse because a record was
-    voided, so the balance and the ledger stay exactly where the Sale left
-    them. Restocking is always an explicit, audited physical operation of the
-    Administrator - never a side effect of cancellation.
+    Stock follows the physical truth of the act (ADR 0021): cancelling is,
+    from the inventory's point of view, removing every line of the Sale, so
+    the units it still has deducted in the control generation in force walk
+    back into the warehouse as one positive ``sale_cancellation`` movement
+    per Product, computed as ``max(0, pending)`` from the ledger - never
+    from the commercial quantities, which can exceed what the Sale ever
+    deducted. Closed generations are never restituted (their fresh count
+    already re-established physical reality), a Product whose control is
+    inactive receives no movement and no deferred debt, and a Sale that
+    deducted nothing in the generation in force writes nothing. The
+    restitution runs inside this same transaction, before the status
+    change, so the movements, the Sale's new state and its
+    ``SALE_CANCELLED`` rows land together or not at all (RC-08). A stock
+    lock that cannot be taken raises the retryable
+    ``StockContentionError`` and rolls the whole cancellation back; a
+    retry after the contention clears is safe.
 
     A reason from a closed vocabulary is mandatory, and ``otro``
     additionally requires a note: a cancellation nobody can explain is not
@@ -1673,6 +1688,8 @@ def cancel_sale(
             codename and is not the registering Vendor (BR-007 / FR-021).
         InvalidCancellationReasonError: If ``reason`` is outside the closed
             vocabulary or ``otro`` carries no note.
+        StockContentionError: If a stock lock could not be taken (contention
+            or deadlock); retryable, and the whole cancellation rolls back.
     """
     _require_sale_authorization(sale, actor, "cancel")
 
@@ -1696,6 +1713,12 @@ def cancel_sale(
             raise InvalidCancellationReasonError()
 
         previous_status = locked.status
+        # The restitution joins this very transaction (ADR 0021). It runs
+        # after the reason is validated - a refused cancellation must never
+        # touch stock - and before the status change, so the ledger rows,
+        # the cancelled state and the audit rows are one atomic unit.
+        restitute_stock_for_sale_cancellation(locked, actor=actor)
+
         locked.status = Sale.Status.CANCELLED
         locked.cancel_reason = reason
         locked.cancel_notes = clean_notes

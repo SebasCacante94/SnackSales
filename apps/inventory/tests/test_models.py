@@ -111,6 +111,36 @@ class TestMovementSignConstraints:
                 **_valid_movement(kind="sale_return", delta=-2)
             )
 
+    def test_sale_cancellation_with_negative_delta_should_be_rejected_by_the_database(
+        self,
+    ) -> None:
+        """Restituting a cancellation brings merchandise back: no negatives."""
+        with pytest.raises(IntegrityError), transaction.atomic():
+            StockMovement.objects.create(
+                **_valid_movement(kind="sale_cancellation", delta=-2, balance_after=8),
+                sale=SaleFactory(),
+            )
+
+    def test_sale_cancellation_with_zero_delta_should_be_rejected_by_the_database(
+        self,
+    ) -> None:
+        """A cancellation with nothing pending writes no row at all."""
+        with pytest.raises(IntegrityError), transaction.atomic():
+            StockMovement.objects.create(
+                **_valid_movement(kind="sale_cancellation", delta=0),
+                sale=SaleFactory(),
+            )
+
+    def test_sale_cancellation_with_positive_delta_should_be_accepted(
+        self,
+    ) -> None:
+        """A positive delta is the physical sign of a restitution."""
+        movement = StockMovement.objects.create(
+            **_valid_movement(kind="sale_cancellation", delta=3, balance_after=13),
+            sale=SaleFactory(),
+        )
+        assert movement.delta == 3
+
     def test_receipt_with_negative_delta_should_be_rejected_by_the_database(
         self,
     ) -> None:
@@ -192,6 +222,120 @@ class TestMovementSaleReferenceConstraint:
             sale=SaleFactory(),
         )
         assert movement.sale is not None
+
+    def test_sale_reference_on_sale_cancellation_should_be_accepted(self) -> None:
+        """The cancellation is lifecycle participation and always names its Sale."""
+        movement = StockMovement.objects.create(
+            **_valid_movement(kind="sale_cancellation", delta=1, balance_after=1),
+            sale=SaleFactory(),
+        )
+        assert movement.sale is not None
+
+    def test_sale_cancellation_without_a_sale_should_be_rejected(self) -> None:
+        """A restitution with no Sale to restitute is not a cancellation."""
+        with pytest.raises(IntegrityError), transaction.atomic():
+            StockMovement.objects.create(
+                **_valid_movement(kind="sale_cancellation", delta=1, balance_after=1)
+            )
+
+
+@pytest.mark.django_db
+class TestCancellationUniquenessConstraint:
+    """A Sale restitutes a given Product at most once (ADR 0021)."""
+
+    def test_a_second_cancellation_for_the_same_sale_and_product_is_rejected(
+        self,
+    ) -> None:
+        """Even a forgotten status guard cannot double the restitution."""
+        product = ProductFactory()
+        sale = SaleFactory()
+        StockMovement.objects.create(
+            **_valid_movement(
+                product=product, kind="sale_cancellation", delta=1, balance_after=11
+            ),
+            sale=sale,
+        )
+        with pytest.raises(IntegrityError), transaction.atomic():
+            StockMovement.objects.create(
+                **_valid_movement(
+                    product=product,
+                    kind="sale_cancellation",
+                    delta=1,
+                    balance_after=12,
+                    seq=2,
+                ),
+                sale=sale,
+            )
+
+    def test_the_same_sale_may_cancel_different_products(self) -> None:
+        """A multi-line Sale restitutes one movement per Product."""
+        sale = SaleFactory()
+        StockMovement.objects.create(
+            **_valid_movement(kind="sale_cancellation", delta=1, balance_after=1),
+            sale=sale,
+        )
+        StockMovement.objects.create(
+            **_valid_movement(
+                kind="sale_cancellation", delta=1, balance_after=1, seq=2
+            ),
+            sale=sale,
+        )
+        assert (
+            StockMovement.objects.filter(
+                sale=sale, kind=StockMovement.Kind.SALE_CANCELLATION
+            ).count()
+            == 2
+        )
+
+    def test_the_same_product_may_be_cancelled_by_different_sales(self) -> None:
+        """The uniqueness is per Sale, never per Product."""
+        product = ProductFactory()
+        StockMovement.objects.create(
+            **_valid_movement(
+                product=product, kind="sale_cancellation", delta=1, balance_after=1
+            ),
+            sale=SaleFactory(),
+        )
+        StockMovement.objects.create(
+            **_valid_movement(
+                product=product,
+                kind="sale_cancellation",
+                delta=1,
+                balance_after=2,
+                seq=2,
+            ),
+            sale=SaleFactory(),
+        )
+        assert (
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_CANCELLATION
+            ).count()
+            == 2
+        )
+
+    def test_other_sale_lifecycle_kinds_are_not_limited_by_the_partial_index(
+        self,
+    ) -> None:
+        """A Sale may be modified more than once; only cancellation is unique."""
+        product = ProductFactory()
+        sale = SaleFactory()
+        StockMovement.objects.create(
+            **_valid_movement(
+                product=product, kind="sale_modification", delta=1, balance_after=11
+            ),
+            sale=sale,
+        )
+        StockMovement.objects.create(
+            **_valid_movement(
+                product=product,
+                kind="sale_modification",
+                delta=-1,
+                balance_after=10,
+                seq=2,
+            ),
+            sale=sale,
+        )
+        assert StockMovement.objects.filter(sale=sale).count() == 2
 
 
 @pytest.mark.django_db

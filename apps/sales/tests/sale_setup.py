@@ -13,9 +13,11 @@ build no model instance directly.
 from __future__ import annotations
 
 from apps.accounts.models import User
+from apps.customers.models import Client
 from apps.customers.tests.factories import ClientFactory
 from apps.pricing.services import add_pricelist_item
 from apps.pricing.tests.factories import default_price_list
+from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.models import Sale
 from apps.sales.services import cancel_sale, modify_sale, register_sale
@@ -38,6 +40,33 @@ def registered_sale_for(actor: User) -> Sale:
         actor=actor,
         client=client_obj,
         items=[{"product": product, "quantity": DEFAULT_UNITS}],
+    )
+
+
+def register_sale_with_lines(
+    *,
+    actor: User,
+    client: Client,
+    lines: list[tuple[Product, int, int]],
+) -> Sale:
+    """Register a Sale through the service, pricing each line as it goes.
+
+    Each tuple in ``lines`` is ``(product, quantity, price)``; the price is
+    added to the Client's assigned PriceList so resolution succeeds at
+    registration time (BR-006). Tests use the service path rather than
+    ``SaleFactory`` so the Sale comes with items, a frozen unit_price, an
+    atomic Receipt, and the resulting receipt sequence (ADR 0003), which is
+    what the cancellation and stock flows operate on.
+    """
+    for product, _quantity, price in lines:
+        add_pricelist_item(client.price_list, product, price)
+    return register_sale(
+        actor=actor,
+        client=client,
+        items=[
+            {"product": product, "quantity": quantity}
+            for product, quantity, _price in lines
+        ],
     )
 
 

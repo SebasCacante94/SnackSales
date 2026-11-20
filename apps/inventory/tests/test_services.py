@@ -9,15 +9,16 @@ classes cover the physical events that move stock outside of sales -
 general entries, losses and corrections - each writing one audited
 movement whose physical sign matches the change it records. The return
 classes cover the other half of the physical-reality door: the pending
-formula (a current-generation number, scoped to three movement kinds by
-name) and ``record_sale_return``, which consumes it, caps every attempt
-at it and refuses a Sale from a closed generation - whose merchandise
-re-enters instead through the sale-linked entry class: a ``receipt`` of
-the current generation carrying the Sale as commercial origin, judged
-against the closed-generation deduction it has not re-entered yet and
-never touching that Sale's pending. The two return doors therefore spend
-separate quotas - ``pending`` for ``record_sale_return``, ``prior_quota``
-bounded by ``outstanding`` for the linked entry - so neither can
+formula (a current-generation number, scoped to the lifecycle movement
+kinds by name) and ``record_sale_return``, which consumes it, caps every
+attempt at it and refuses a Sale from a closed generation - whose
+merchandise re-enters instead through the sale-linked entry class: a
+``receipt`` of the current generation carrying the Sale as commercial
+origin, judged against the closed-generation deduction it has not
+re-entered yet and never touching that Sale's pending. The two return
+doors therefore spend separate quotas - ``pending`` for
+``record_sale_return``, ``prior_quota`` bounded by ``outstanding`` for the
+linked entry - so neither can
 double-count the other's units in any order. The counting classes cover
 the third door of FR-039: a recount
 of one Product (``register_count``) and the shelf-wide batch that
@@ -1268,12 +1269,12 @@ class TestRegisterSaleLinkedEntry:
     ) -> None:
         """A cancelled prior-generation Sale still re-enters as a receipt.
 
-        Cancellation does not restock and does not close the physical
-        door: merchandise a closed generation deducted may still walk
-        back in, and it does so as a ``receipt`` of the generation in
-        force carrying the Sale as commercial origin - never as a
-        ``sale_return``, never touching that Sale's pending (FR-038 /
-        BR-029 / BR-031). The cancelled Sale is left exactly as it was.
+        The cancellation restitutes only the current generation, so this
+        closed-generation deduction stays owed physically: merchandise may
+        still walk back in, and it does so as a ``receipt`` of the
+        generation in force carrying the Sale as commercial origin - never
+        as a ``sale_return``, never touching that Sale's pending (ADR 0021
+        / BR-031). The cancelled Sale is left exactly as it was.
         """
         product = ProductFactory()
         administrator = _administrator()
@@ -2392,9 +2393,10 @@ class TestPendingDeduction:
     ) -> None:
         """A ``receipt`` row's ``sale`` is commercial origin, not participation.
 
-        The formula is scoped to the three lifecycle kinds *by name*
-        (ADR 0016): a physical entry that happens to carry the Sale as its
-        origin must never read as merchandise leaving the Sale again. So
+        The formula is scoped to the lifecycle kinds *by name*
+        (ADR 0016 / ADR 0021): a physical entry that happens to carry the
+        Sale as its origin must never read as merchandise leaving the Sale
+        again. So
         the pending stays 10 after the entry, the full 10 can still be
         returned afterwards, and the entry's units never count as a
         ``sale_return`` of that Sale. Since B' the service refuses to
@@ -2675,17 +2677,16 @@ class TestRecordSaleReturn:
             product=product, kind=StockMovement.Kind.SALE_RETURN
         ).exists()
 
-    def test_record_sale_return_when_the_sale_is_cancelled_should_still_restock(
+    def test_record_sale_return_when_the_sale_is_cancelled_should_refuse(
         self,
     ) -> None:
-        """Cancelling restocks nothing; the explicit return still re-enters.
+        """The cancellation already restituted the pending; nothing is returnable.
 
-        A cancelled Sale is read-only in the commercial domain, but its
-        merchandise is still physically with the customer, so the
-        Administrator may register the return later. The inventory
-        operation writes its own movement and audit row and leaves the
-        cancelled Sale untouched: cancelling restocks nothing (FR-038 /
-        BR-029), and returning does not un-cancel or edit the Sale.
+        ADR 0021 reversed the old rule: cancelling restocks the
+        current-generation pending in its own transaction, so the explicit
+        return door finds a pending of zero and refuses with the message that
+        names the cancellation. The cancelled Sale is left untouched and no
+        second movement appears.
         """
         product = ProductFactory()
         administrator = _administrator()
@@ -2698,14 +2699,17 @@ class TestRecordSaleReturn:
             actor=vendor,
             reason=Sale.CancellationReason.ERROR_AL_REGISTRAR,
         )
-        movement = record_sale_return(
-            sale=cancelled, product=product, quantity=4, actor=administrator
-        )
-        assert movement.kind == StockMovement.Kind.SALE_RETURN
-        assert movement.delta == 4
-        assert movement.sale_id == sale.pk
-        assert StockLevel.objects.get(product=product).quantity == 14
-        assert _ledger_sum(product) == 14
+        assert StockLevel.objects.get(product=product).quantity == 20
+        with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
+            record_sale_return(
+                sale=cancelled, product=product, quantity=4, actor=administrator
+            )
+        assert excinfo.value.pending == 0
+        assert "la anulación ya restituyó sus unidades" in str(excinfo.value)
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_RETURN
+        ).exists()
+        assert _ledger_sum(product) == 20
         cancelled.refresh_from_db()
         assert cancelled.status == Sale.Status.CANCELLED
         assert cancelled.version == 2  # the cancellation only

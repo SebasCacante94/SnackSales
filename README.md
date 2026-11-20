@@ -95,7 +95,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Sin estado borrador; venta creada como `active` inmediatamente.
 - Modificación ilimitada y sin límite de tiempo (BR-008); solo productos activos se pueden **añadir**; productos inactivos ya en la venta permanecen visibles.
 - Venta anulada = read-only en "Mis ventas" del vendedor.
-- **Anulación con restitución (ADR 0021; aprobada 2026-11-19, implementación pendiente):** anular restituye el pendiente de la generación vigente como un movimiento `sale_cancellation`, de forma atómica, idempotente y una sola vez por venta y producto; no restituye generaciones cerradas ni crea deuda si el control está inactivo. La modificación topa sus deltas positivos en `max(0, min(R, P))`.
+- **Anulación con restitución (ADR 0021; aprobada 2026-11-19, implementación en curso):** anular restituye el pendiente de la generación vigente como un movimiento `sale_cancellation`, de forma atómica, idempotente y una sola vez por venta y producto; no restituye generaciones cerradas ni crea deuda si el control está inactivo. La restitución y el noveno tipo de movimiento están implementados (ticket 01); el tope de la modificación, la pantalla nativa, el comprobante y los KPI quedan en los tickets siguientes.
 - Validación de cliente activo **en confirmación** (no solo en selección).
 
 ### Exportación de ventas (ADR 0011)

@@ -1,15 +1,17 @@
-"""HTTP-seam tests for the read-only ledger (ticket 08).
+"""HTTP-seam tests for the read-only ledger (ticket 08; ninth kind added by
+the sale-cancellation ticket 01).
 
 Two surfaces read the same immutable ``StockMovement`` ledger. **Movimientos**
-is the whole list: the eight real kinds, their Spanish labels, the signed
+is the whole list: the nine real kinds, their Spanish labels, the signed
 physical change, the resulting balance, the Sale reference, the author and the
 note, filterable by product, kind and a date range defaulting to the current
 month. **Historial de existencias** is the same page restricted to one Product
 and ordered by that Product's own ``seq`` descending.
 
 The suite pins the ticket's checklist over HTTP: the read-only shape and the
-absence of totals, the eight labels and the deliberate absence of a ninth
-kind, the shared date rules and their wording, the deterministic order
+absence of totals, the nine labels (including the cancellation's ninth kind and
+the Corrección row that stays readable after its filter option was retired), the
+shared date rules and their wording, the deterministic order
 (timestamp, then ``seq``, then the unique identifier) and a page boundary that
 neither repeats nor skips a row, the single-product history order, the
 Sale-reference link rule against the real access contract, the dashes for
@@ -162,19 +164,20 @@ class TestMovementPermissions:
 class TestMovementRendering:
     """The ledger renders every stored fact and nothing else."""
 
-    def test_all_eight_kinds_render_their_model_labels(self) -> None:
+    def test_all_nine_kinds_render_their_model_labels(self) -> None:
         user = _admin_with(VIEW)
         product = ProductFactory(name="Papas Clásicas")
         sale = sale_with_receipt(vendor=user)
         rows = (
             (StockMovement.Kind.SALE, -1, 9, sale),
             (StockMovement.Kind.SALE_MODIFICATION, 1, 10, sale),
-            (StockMovement.Kind.SALE_RETURN, 1, 11, sale),
-            (StockMovement.Kind.RECEIPT, 2, 13, sale),
-            (StockMovement.Kind.LOSS, -1, 12, None),
-            (StockMovement.Kind.CORRECTION, 0, 12, None),
-            (StockMovement.Kind.INITIAL, 12, 12, None),
-            (StockMovement.Kind.COUNT_ADJUSTMENT, 0, 12, None),
+            (StockMovement.Kind.SALE_CANCELLATION, 1, 11, sale),
+            (StockMovement.Kind.SALE_RETURN, 1, 12, sale),
+            (StockMovement.Kind.RECEIPT, 2, 14, sale),
+            (StockMovement.Kind.LOSS, -1, 13, None),
+            (StockMovement.Kind.CORRECTION, 0, 13, None),
+            (StockMovement.Kind.INITIAL, 13, 13, None),
+            (StockMovement.Kind.COUNT_ADJUSTMENT, 0, 13, None),
         )
         for index, (kind, delta, balance, reference) in enumerate(rows, start=1):
             movement_at(
@@ -192,7 +195,6 @@ class TestMovementRendering:
 
         for kind in StockMovement.Kind:
             assert kind.label in body
-        assert "Anulación" not in body
 
     def test_the_eight_columns_render_in_order(self) -> None:
         user = _admin_with(VIEW)
@@ -381,6 +383,41 @@ class TestMovementFilters:
         )
 
         assert movement_notes(_movements_html(user, {"kind": "loss"})) == ["merma"]
+
+    def test_kind_selector_offers_the_cancellation_kind(self) -> None:
+        """The ninth kind is filterable; the option comes from the vocabulary."""
+        user = _admin_with(VIEW)
+        product = ProductFactory(name="Papas Clásicas")
+        sale = sale_with_receipt(vendor=user)
+        movement_at(
+            _at(9),
+            product=product,
+            kind=StockMovement.Kind.SALE_CANCELLATION,
+            delta=1,
+            balance_after=11,
+            sale=sale,
+            note="anulacion",
+        )
+        movement_at(
+            _at(10),
+            product=product,
+            kind=StockMovement.Kind.LOSS,
+            delta=-1,
+            balance_after=10,
+            note="merma",
+        )
+
+        body = page_body(_movements_html(user))
+        selector = re.search(
+            r'<select[^>]*id="id_kind"[^>]*>.*?</select>', body, re.DOTALL
+        )
+
+        assert selector is not None
+        assert 'value="sale_cancellation"' in selector.group(0)
+        assert "Anulación de venta" in selector.group(0)
+        assert movement_notes(_movements_html(user, {"kind": "sale_cancellation"})) == [
+            "anulacion"
+        ]
 
     def test_kind_selector_should_not_offer_correction_but_old_rows_stay_readable(
         self,
