@@ -52,6 +52,7 @@ from apps.inventory.services import (
     register_entry,
     sale_linked_entry_quota,
 )
+from apps.inventory.tests.ledger_support import seed_historical_restock
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
 from apps.sales.exceptions import (
@@ -194,6 +195,34 @@ class TestCancellationRestitution:
         level.refresh_from_db()
         assert level.quantity == 10
 
+    def test_cancel_after_a_capped_reduction_should_write_no_movement(self) -> None:
+        """A reduction that already spent the pending leaves nothing to restitute.
+
+        The return consumed most of the pending and the capped reduction
+        applied the last unit, so the cancellation finds a pending of zero
+        and writes no second movement (AC-24). The linked-entry quota stays
+        at zero, because the deduction belonged to the generation in force.
+        """
+        admin, vendor, _client, product, sale, level = _controlled_sale(quantity=5)
+        record_sale_return(sale, product, quantity=4, actor=admin)
+        item = SaleItem.objects.get(sale=sale, product=product)
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+        assert pending_deduction(sale, product) == 0
+        level.refresh_from_db()
+        assert level.quantity == 10
+
+        cancel_sale(sale=sale, actor=vendor, reason=REASON)
+
+        assert not StockMovement.objects.filter(sale=sale, kind=CANCELLATION).exists()
+        level.refresh_from_db()
+        assert level.quantity == 10
+        assert sale_linked_entry_quota(sale, product) == 0
+        assert Sale.objects.get(pk=sale.pk).status == Sale.Status.CANCELLED
+
     def test_cancel_when_sale_predates_control_should_write_no_movement(self) -> None:
         """The ledger, not the commercial quantity, decides the restitution."""
         admin = _administrator()
@@ -279,21 +308,10 @@ class TestCancellationRestitution:
 
         A positive ``sale_modification`` above the deduction can only come
         from the implementation before ADR 0021, so it is seeded directly
-        instead of through the modification writer that the cap ticket owns.
+        instead of through the capped modification writer.
         """
         _admin, vendor, _client, product, sale, level = _controlled_sale()
-        StockMovement.objects.create(
-            product=product,
-            kind=StockMovement.Kind.SALE_MODIFICATION,
-            delta=5,
-            balance_after=12,
-            seq=3,
-            control_generation=level.control_generation,
-            sale=sale,
-            actor=vendor,
-        )
-        level.quantity = 12
-        level.save(update_fields=["quantity"])
+        seed_historical_restock(sale, product, units=5, actor=vendor)
         assert pending_deduction(sale, product) == -2
 
         cancel_sale(sale=sale, actor=vendor, reason=REASON)
@@ -301,6 +319,55 @@ class TestCancellationRestitution:
         assert not StockMovement.objects.filter(sale=sale, kind=CANCELLATION).exists()
         level.refresh_from_db()
         assert level.quantity == 12
+
+    def test_cancel_with_a_historical_positive_modification_should_net_its_quota(
+        self,
+    ) -> None:
+        """A pre-ADR-0021 over-restock is not rewritten; the entry quota nets it.
+
+        H1 of the approved matrix: the Sale deducted 10 in a closed
+        generation and a historical positive ``sale_modification`` in the
+        current one already returned 5. The cancellation writes nothing
+        because the current pending is -5, and the linked entry may re-enter
+        only the 5 units the Sale still owes physically, so the total
+        restituted never exceeds what was deducted.
+        """
+        admin = _administrator()
+        vendor = _vendor()
+        client = cast(Client, ClientFactory())
+        product = cast(Product, ProductFactory(name="Papas Limón"))
+        activate_stock_control(product, count=20, actor=admin)
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 10, 1500)]
+        )
+        deactivate_stock_control(product, actor=admin)
+        reopened = activate_stock_control(product, count=10, actor=admin)
+        historical = seed_historical_restock(sale, product, units=5, actor=vendor)
+        assert pending_deduction(sale, product) == -5
+        assert sale_linked_entry_quota(sale, product) == 5
+
+        cancel_sale(sale=sale, actor=vendor, reason=REASON)
+
+        assert not StockMovement.objects.filter(sale=sale, kind=CANCELLATION).exists()
+        reopened.refresh_from_db()
+        assert reopened.quantity == 15
+        assert sale_linked_entry_quota(sale, product) == 5
+
+        register_entry(
+            product,
+            quantity=5,
+            origin=EntryOrigin.SALE_RETURN,
+            actor=admin,
+            note="Devolución de la generación cerrada",
+            sale=sale,
+        )
+
+        reopened.refresh_from_db()
+        assert reopened.quantity == 20
+        assert sale_linked_entry_quota(sale, product) == 0
+        stored = StockMovement.objects.get(pk=historical.pk)
+        assert stored.delta == 5
+        assert stored.kind == StockMovement.Kind.SALE_MODIFICATION
 
     def test_cancel_when_stock_changed_after_registration_should_use_the_locked_balance(
         self,

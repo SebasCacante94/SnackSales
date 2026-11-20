@@ -1,6 +1,6 @@
 # Anulación de ventas con restitución de inventario
 
-**Estado:** especificación aprobada (2026-11-19). Implementación y tickets pendientes.
+**Estado:** especificación aprobada (2026-11-19). Implementación en curso: tickets 01-02 implementados, tickets 03-06 pendientes.
 **Autoridad de la decisión:** `docs/adr/0021-sale-cancellation-restores-stock.md`.
 **Reglas de negocio:** `docs/PRD.md` FR-038, BR-029 y sus enmiendas datadas 2026-11-19.
 **Regla histórica sustituida:** `docs/adr/0016-inventory-stock-control.md` (2026-10). `docs/spec-mvp.md` está congelado y no se modifica.
@@ -341,4 +341,12 @@ su constraint parcial único `(venta, producto)` y su check de referencia a una
 venta, la restitución atómica en `cancel_sale` (`max(0, pendiente)` de la
 generación vigente, sin generaciones cerradas ni deuda con control inactivo),
 el rechazo explicativo de `record_sale_return`, y el tipo en el libro y su
-filtro. Los tickets 02-06 siguen pendientes.
+filtro.
+
+**Ticket 02 implementado (2026-11-20):** el tope `max(0, min(R, P))` en los
+deltas positivos de la modificación y el escritor de conciliación compartido
+con la anulación. Una reducción que supera el pendiente aplica solo el
+pendiente, una línea nunca descontada no escribe movimiento, los aumentos y
+agregados conservan la validación de disponibilidad, y los movimientos
+positivos históricos quedan intactos y se netean por `outstanding`. Los
+tickets 03-06 siguen pendientes.

@@ -9,7 +9,11 @@ and ``register_correction`` - live here, and so do the sale-derived
 writers (``deduct_stock_for_sale`` for a registration,
 ``adjust_stock_for_sale_modification`` for the physical deltas an edit
 implies, ``restitute_stock_for_sale_cancellation`` for the pending a
-cancellation restitutes), the current-generation physical return
+cancellation restitutes). Modification and cancellation share one internal
+reconciliation writer: a positive edit delta is capped at the Sale's
+current-generation pending (``max(0, min(R, P))``), while a negative one
+keeps the physical availability check (ADR 0021). The current-generation
+physical return
 (``record_sale_return``, capped by ``pending_deduction``) and the counting
 door (``register_count`` individually, ``register_batch_counts``
 coordinating a shelf walk); the ledger's read side is the consistency door
@@ -1281,6 +1285,154 @@ def deduct_stock_for_sale(
     return movements
 
 
+def _apply_sale_stock_movements(
+    sale: Sale,
+    requested_deltas: Iterable[tuple[Product, int]] | None,
+    *,
+    kind: StockMovementKind,
+    actor: User | None,
+) -> list[StockMovement]:
+    """Lock, cap and append the movements one sale-derived operation implies.
+
+    The single reconciliation writer behind modification and cancellation
+    (ADR 0016 / ADR 0021). The two operations differ only in what they ask
+    for, so they share every step that must not diverge: aggregate the
+    requested deltas per Product, drop the zero nets, lock the active
+    ``StockLevel`` rows in ascending Product order, recompute the Sale's
+    pending under that lock in one grouped read, apply the cap, and append
+    the movements with their balance updates. It emits no ``STOCK_*`` audit
+    row: the evidence is the Sale's own semantic action and the movement's
+    actor and reference.
+
+    A requested positive delta ``R`` is a restock, and it is limited to the
+    pending ``P`` the Sale still has deducted for that Product in the
+    generation in force: ``max(0, min(R, P))``. This is what prevents a
+    current-generation edit from returning units the Sale never took out
+    (a Sale registered before control was activated, a prior return, or an
+    inherited historical over-restock) and from driving the pending
+    negative. A requested negative delta is a deduction and is not capped by
+    ``P``; it keeps the physical availability check. A net zero, or an
+    applied zero, writes nothing at all.
+
+    ``requested_deltas=None`` is the cancellation's request: the caller
+    wants every unit still pending, so the candidate Products are read from
+    the Sale's lifecycle movements and each applied delta is
+    ``max(0, P)``. The candidate set is stable before the lock because the
+    Sale row is already locked by the cancellation and returns or entries
+    only touch Products already in that set.
+
+    Callers must run inside their own ``transaction.atomic()`` block and
+    must already hold the Sale row lock, so the global order
+    ``Sale -> StockLevel by ascending Product`` is preserved. The balance
+    rows are locked before the pending is read, so a concurrent return
+    cannot slip between the read and the write, and every negative delta is
+    judged against the balance before the first movement is appended, so a
+    shortfall rejects the whole caller transaction.
+
+    Args:
+        sale: The Sale whose operation is moving stock; every movement
+            references it.
+        requested_deltas: ``(Product, physical delta)`` pairs - positive for
+            stock coming back, negative for stock leaving - or ``None`` to
+            request the Sale's whole current-generation pending.
+        kind: The movement kind the operation records.
+        actor: The User performing the operation, recorded as the author.
+
+    Returns:
+        The persisted movements, one per controlled Product whose applied
+        delta was non-zero, in ascending Product id order.
+
+    Raises:
+        InsufficientStockError: For a requested negative delta that exceeds
+            the locked balance; the error names every deficient Product and
+            its shortfall.
+        StockContentionError: If a stock lock could not be taken within the
+            short lock timeout (``55P03``) or a deadlock was detected
+            (``40P01``); retryable, and the caller's whole transaction rolls
+            back.
+    """
+    requested: dict[uuid.UUID, int] = {}
+    products: dict[uuid.UUID, Product] = {}
+    if requested_deltas is None:
+        product_ids = sorted(
+            StockMovement.objects.filter(sale=sale, kind__in=PENDING_DEDUCTION_KINDS)
+            .values_list("product_id", flat=True)
+            .distinct()
+        )
+    else:
+        for product, delta in requested_deltas:
+            products[product.pk] = product
+            requested[product.pk] = requested.get(product.pk, 0) + delta
+        # Ascending Product id is the global lock order (ADR 0016); a
+        # Product whose net change is zero never takes a lock at all.
+        product_ids = sorted(pid for pid, delta in requested.items() if delta)
+    if not product_ids:
+        return []
+
+    levels = _lock_stock_levels(product_ids)
+    if not levels:
+        return []
+    levels_by_product = {level.product_id: level for level in levels}
+
+    if requested_deltas is None:
+        products = {
+            product.pk: product
+            for product in Product.objects.filter(pk__in=levels_by_product)
+        }
+    else:
+        # Every negative delta is judged against the balance before a single
+        # movement is written, so a shortfall rejects the caller as a whole.
+        shortfalls: list[StockShortfall] = []
+        for product_id in product_ids:
+            level = levels_by_product.get(product_id)
+            delta = requested[product_id]
+            if level is None or delta >= 0:
+                continue
+            wanted = -delta
+            available = level.quantity
+            if wanted > available:
+                shortfalls.append(
+                    StockShortfall(
+                        product_name=products[product_id].name,
+                        requested=wanted,
+                        available=available,
+                        shortfall=wanted - available,
+                    )
+                )
+        if shortfalls:
+            raise InsufficientStockError(shortfalls)
+
+    pending = _pending_deductions_by_product(sale, levels_by_product)
+
+    applied: dict[uuid.UUID, int] = {}
+    for product_id in product_ids:
+        if product_id not in levels_by_product:
+            continue
+        if requested_deltas is None:
+            units = max(0, pending.get(product_id, 0))
+        else:
+            delta = requested[product_id]
+            units = (
+                max(0, min(delta, pending.get(product_id, 0))) if delta > 0 else delta
+            )
+        if units:
+            applied[product_id] = units
+
+    movements: list[StockMovement] = []
+    for product_id in sorted(applied):
+        movements.append(
+            _append_sale_movement(
+                levels_by_product[product_id],
+                product=products[product_id],
+                kind=kind,
+                delta=applied[product_id],
+                sale=sale,
+                actor=actor,
+            )
+        )
+    return movements
+
+
 def adjust_stock_for_sale_modification(
     *,
     sale: Sale,
@@ -1291,14 +1443,24 @@ def adjust_stock_for_sale_modification(
 
     The signed counterpart of ``deduct_stock_for_sale``: a modification does
     not deduct a quantity, it applies the *physical change* each edited line
-    represents. Reducing a line (or dropping it) restocks the difference as a
-    positive delta; adding a line (or increasing one) deducts it as a negative
-    one; a line left alone contributes nothing, so no movement is invented for
-    stock that never moved. What lands is one ``sale_modification`` movement
-    per controlled Product - tagged with the Sale and the acting User - in the
-    *same* transaction as the Sale's new items, their audit rows and its bumped
-    version: the edit and its stock either both land or neither does
+    represents. Reducing a line (or dropping it) restocks a positive delta;
+    adding a line (or increasing one) deducts a negative one; a line left
+    alone contributes nothing, so no movement is invented for stock that
+    never moved. What lands is one ``sale_modification`` movement per
+    controlled Product - tagged with the Sale and the acting User - in the
+    *same* transaction as the Sale's new items, their audit rows and its
+    bumped version: the edit and its stock either both land or neither does
     (BR-029).
+
+    The positive side is capped by the Sale's current-generation pending
+    ``P``: ``max(0, min(R, P))`` (ADR 0021). A reduction therefore restocks
+    only units the Sale actually took out and has not already returned, and
+    a current-generation edit can no longer drive the pending negative. The
+    applied physical delta may be smaller than the commercial correction -
+    or zero, in which case no movement is written at all - while the
+    ``SALE_MODIFIED`` rows still record the full commercial change. The
+    negative side keeps the physical availability check and is not bounded
+    by ``P``.
 
     This runs inside the caller's transaction (``modify_sale``'s atomic block)
     and must not open a transaction of its own, for the same reason the
@@ -1326,7 +1488,8 @@ def adjust_stock_for_sale_modification(
 
     Returns:
         The persisted ``sale_modification`` movements, one per controlled
-        Product whose balance actually moved, in ascending Product id order.
+        Product whose applied delta was non-zero, in ascending Product id
+        order.
 
     Raises:
         InsufficientStockError: If an increase exceeds the available balance;
@@ -1336,59 +1499,12 @@ def adjust_stock_for_sale_modification(
             short lock timeout (``55P03``) or a deadlock was detected
             (``40P01``); retryable.
     """
-    deltas: dict[uuid.UUID, int] = {}
-    products: dict[uuid.UUID, Product] = {}
-    for product, delta in changes:
-        products[product.pk] = product
-        deltas[product.pk] = deltas.get(product.pk, 0) + delta
-    # Ascending Product id is the global lock order (ADR 0016); a Product
-    # whose net change is zero never takes a lock at all.
-    product_ids = sorted(pid for pid, delta in deltas.items() if delta)
-    if not product_ids:
-        return []
-
-    levels = _lock_stock_levels(product_ids)
-
-    balances = {level.product_id: level for level in levels}
-
-    # Every negative delta is judged against the balance before a single
-    # movement is written, so a shortfall rejects the edit as a whole.
-    shortfalls: list[StockShortfall] = []
-    for product_id in product_ids:
-        level = balances.get(product_id)
-        delta = deltas[product_id]
-        if level is None or delta >= 0:
-            continue
-        requested = -delta
-        available = level.quantity
-        if requested > available:
-            shortfalls.append(
-                StockShortfall(
-                    product_name=products[product_id].name,
-                    requested=requested,
-                    available=available,
-                    shortfall=requested - available,
-                )
-            )
-    if shortfalls:
-        raise InsufficientStockError(shortfalls)
-
-    movements: list[StockMovement] = []
-    for product_id in product_ids:
-        level = balances.get(product_id)
-        if level is None:
-            continue
-        movements.append(
-            _append_sale_movement(
-                level,
-                product=products[product_id],
-                kind=StockMovement.Kind.SALE_MODIFICATION,
-                delta=deltas[product_id],
-                sale=sale,
-                actor=actor,
-            )
-        )
-    return movements
+    return _apply_sale_stock_movements(
+        sale,
+        changes,
+        kind=StockMovement.Kind.SALE_MODIFICATION,
+        actor=actor,
+    )
 
 
 def restitute_stock_for_sale_cancellation(
@@ -1401,7 +1517,9 @@ def restitute_stock_for_sale_cancellation(
     back into the warehouse, one positive ``sale_cancellation`` movement per
     Product, computed as ``max(0, pending)`` from the ledger - never from the
     commercial quantities, because a Sale registered before control was
-    activated deducted nothing and must not invent stock.
+    activated deducted nothing and must not invent stock. It shares the
+    reconciliation writer with modification, so both operations apply the
+    same cap and the same lock discipline.
 
     The read side and the write side share the pending formula
     (``PENDING_DEDUCTION_KINDS``): a cancellation participates in the
@@ -1437,42 +1555,12 @@ def restitute_stock_for_sale_cancellation(
             (``40P01``); retryable, and the caller's whole cancellation rolls
             back.
     """
-    product_ids = sorted(
-        StockMovement.objects.filter(sale=sale, kind__in=PENDING_DEDUCTION_KINDS)
-        .values_list("product_id", flat=True)
-        .distinct()
+    return _apply_sale_stock_movements(
+        sale,
+        None,
+        kind=StockMovement.Kind.SALE_CANCELLATION,
+        actor=actor,
     )
-    if not product_ids:
-        return []
-
-    levels = _lock_stock_levels(product_ids)
-    if not levels:
-        return []
-
-    levels_by_product = {level.product_id: level for level in levels}
-    products = {
-        product.pk: product
-        for product in Product.objects.filter(pk__in=levels_by_product)
-    }
-
-    pending = _pending_deductions_by_product(sale, levels_by_product)
-
-    movements: list[StockMovement] = []
-    for product_id in sorted(pending):
-        units = max(0, pending[product_id])
-        if units == 0:
-            continue
-        movements.append(
-            _append_sale_movement(
-                levels_by_product[product_id],
-                product=products[product_id],
-                kind=StockMovement.Kind.SALE_CANCELLATION,
-                delta=units,
-                sale=sale,
-                actor=actor,
-            )
-        )
-    return movements
 
 
 def register_entry(

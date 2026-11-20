@@ -1451,7 +1451,13 @@ def modify_sale(
     stock with the sign of the physical change (FR-038 / ADR 0016): a line
     that shrank or was dropped restocks its difference as a positive
     movement, a line added or grown deducts its own as a negative one, and a
-    line nobody edited writes nothing at all. The adjustment runs inside this
+    line nobody edited writes nothing at all. A positive delta is capped at
+    the Sale's current-generation pending (``max(0, min(R, P))``, ADR 0021):
+    a reduction never restocks units the Sale never deducted in the
+    generation in force, and may apply less than the commercial correction -
+    or nothing - while the ``SALE_MODIFIED`` rows still record the commercial
+    change. A negative delta keeps the physical availability check and is not
+    capped by the pending. The adjustment runs inside this
     same transaction, after the Sale row lock (so the global lock order
     Client -> Sale -> StockLevel holds) and before the version bump, which is
     what makes the movements, the ``SALE_MODIFIED`` audit rows and the new

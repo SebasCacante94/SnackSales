@@ -8,6 +8,12 @@ the inventory-admin tracker) both need to build those defects before asserting
 what the service reports or what the screen renders, so the mechanics live
 here once instead of being copied into each suite.
 
+The module also seeds the inherited over-restock of ADR 0021: a positive
+``sale_modification`` above the current-generation pending, which the capped
+writer shipped by ticket 02 can no longer produce. Both the inventory suite
+and the sales cancellation suite need that historical row to prove it is never
+rewritten and that the linked-entry quota nets it.
+
 Seeding respects the ledger's append-only guard: a defect is a new movement or
 a direct update of the mutable balance column, never an edit of a recorded
 movement and never a production service call, because no service produces
@@ -18,8 +24,10 @@ from __future__ import annotations
 
 from django.db.models import Max
 
-from apps.inventory.models import StockLevel, StockMovement
+from apps.accounts.models import User
+from apps.inventory.models import StockLevel, StockMovement, StockMovementKind
 from apps.products.models import Product
+from apps.sales.models import Sale
 
 
 def _last_seq(product: Product) -> int:
@@ -31,29 +39,44 @@ def _last_seq(product: Product) -> int:
 
 
 def _append_movement(
-    product: Product, *, delta: int, balance_after: int, control_generation: int
-) -> None:
+    product: Product,
+    *,
+    delta: int,
+    balance_after: int,
+    control_generation: int,
+    kind: StockMovementKind = StockMovement.Kind.CORRECTION,
+    sale: Sale | None = None,
+    actor: User | None = None,
+) -> StockMovement:
     """Append one movement directly, bypassing every service (test-only seeding).
 
     No service produces the ledger states the consistency door has to
     classify, because those are precisely the states the services can never
-    write. The ``CORRECTION`` kind and the next per-product ``seq`` are
-    incidental to what is being seeded - the defect lives in the delta, the
-    resulting balance or the generation.
+    write. The caller picks the kind and the optional references; the next
+    per-product ``seq`` is always derived here. The defect lives in the
+    delta, the resulting balance or the generation, never in the append.
 
     Args:
         product: The Product whose ledger is being seeded.
         delta: The movement's signed delta (the physical change).
         balance_after: The stored resulting balance (the chain field).
         control_generation: The generation the movement claims.
+        kind: The movement kind being seeded; a correction by default.
+        sale: Optional Sale reference the seeded row carries.
+        actor: Optional User the seeded row attributes.
+
+    Returns:
+        The persisted movement.
     """
-    StockMovement.objects.create(
+    return StockMovement.objects.create(
         product=product,
-        kind=StockMovement.Kind.CORRECTION,
+        kind=kind,
         delta=delta,
         balance_after=balance_after,
         seq=_last_seq(product) + 1,
         control_generation=control_generation,
+        sale=sale,
+        actor=actor,
     )
 
 
@@ -114,3 +137,32 @@ def _seed_movement_without_a_level(product: Product) -> None:
     the row unreconcilable.
     """
     _append_movement(product, delta=5, balance_after=5, control_generation=1)
+
+
+def seed_historical_restock(
+    sale: Sale, product: Product, *, units: int, actor: User | None = None
+) -> StockMovement:
+    """Seed a positive ``sale_modification`` the capped writer can no longer produce.
+
+    Before ADR 0021, reducing or removing a line restocked the full commercial
+    difference even when the Sale had never deducted those units in the
+    generation in force. The modified writer now applies
+    ``max(0, min(R, P))``, so a test that needs the inherited state - a
+    negative pending or an over-restock the cancellation must net instead of
+    repeating - has to seed it directly. The row still carries the Sale, the
+    actor and the generation in force, and the cached balance moves with it,
+    so the ledger/balance invariant and the ``outstanding`` arithmetic stay
+    coherent.
+    """
+    level = StockLevel.objects.get(product=product)
+    movement = _append_movement(
+        product,
+        delta=units,
+        balance_after=level.quantity + units,
+        control_generation=level.control_generation,
+        kind=StockMovement.Kind.SALE_MODIFICATION,
+        sale=sale,
+        actor=actor,
+    )
+    StockLevel.objects.filter(pk=level.pk).update(quantity=level.quantity + units)
+    return movement

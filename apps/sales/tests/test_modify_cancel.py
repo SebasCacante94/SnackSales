@@ -44,7 +44,13 @@ from apps.customers.services import deactivate_client
 from apps.customers.tests.factories import ClientFactory
 from apps.inventory.exceptions import InsufficientStockError
 from apps.inventory.models import StockLevel, StockMovement
-from apps.inventory.services import activate_stock_control, deactivate_stock_control
+from apps.inventory.services import (
+    activate_stock_control,
+    deactivate_stock_control,
+    pending_deduction,
+    record_sale_return,
+    sale_linked_entry_quota,
+)
 from apps.pricing.exceptions import UnresolvablePriceError
 from apps.pricing.models import PriceList, PriceListItem
 from apps.pricing.services import (
@@ -1772,6 +1778,239 @@ class TestModifySaleStockAdjustment:
             )
         )
         assert total == level.quantity
+
+    def test_modify_when_reducing_beyond_the_pending_should_apply_only_the_pending(
+        self,
+    ) -> None:
+        """A reduction never restocks more than the Sale still has out (AC-23).
+
+        The Sale sold 5 and 4 already came back physically, so only 1 unit
+        is still deducted. Reducing the line from 5 to 1 is a commercial
+        change of 4, but the ledger may only return the 1 pending unit; the
+        Sale and its audit row still record the full commercial correction.
+        """
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 5, 1500)]
+        )
+        record_sale_return(sale, product, quantity=4, actor=admin)
+        item = SaleItem.objects.get(sale=sale, product=product)
+        assert pending_deduction(sale, product) == 1
+        level.refresh_from_db()
+        assert level.quantity == 9
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 10
+        assert pending_deduction(sale, product) == 0
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == 1
+        assert movement.balance_after == 10
+        assert SaleItem.objects.get(pk=item.pk).quantity == 1
+        assert Sale.objects.get(pk=sale.pk).total == 1500
+        row = AuditLog.objects.get(
+            action=AuditLog.Action.SALE_MODIFIED,
+            entity_id=sale.pk,
+            field=f"item.{product.pk}.quantity",
+        )
+        assert (row.old_value, row.new_value) == ("5", "1")
+
+    def test_modify_when_sale_predates_control_should_write_no_movement(self) -> None:
+        """Reducing a line the Sale never deducted writes no movement (AC-22).
+
+        Control was activated after registration, so the Sale has no pending
+        in the generation in force. The correction still reaches the Sale,
+        its total and the ``SALE_MODIFIED`` row; the ledger stays untouched.
+        """
+        vendor = VendorFactory()
+        admin = AdministratorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 3, 1500)]
+        )
+        level = activate_stock_control(product, count=10, actor=admin)
+        item = SaleItem.objects.get(sale=sale, product=product)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 10
+        assert pending_deduction(sale, product) == 0
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert SaleItem.objects.get(pk=item.pk).quantity == 1
+        stored = Sale.objects.get(pk=sale.pk)
+        assert stored.version == 2
+        assert stored.total == 1500
+        assert AuditLog.objects.filter(
+            action=AuditLog.Action.SALE_MODIFIED,
+            entity_id=sale.pk,
+            field=f"item.{product.pk}.quantity",
+        ).exists()
+
+    def test_modify_when_deduction_is_in_a_closed_generation_should_not_restock(
+        self,
+    ) -> None:
+        """A reduction cannot reach a deduction whose generation already closed (AC-35).
+
+        The fresh count that reopened the generation already re-established
+        physical reality, so the correction writes no movement and leaves the
+        linked-entry quota reading the same ``prior_deduction``. The operator
+        declares any physical return through that door.
+        """
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        activate_stock_control(product, count=20, actor=admin)
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 10, 1500)]
+        )
+        deactivate_stock_control(product, actor=admin)
+        reopened = activate_stock_control(product, count=10, actor=admin)
+        item = SaleItem.objects.get(sale=sale, product=product)
+        quota_before = sale_linked_entry_quota(sale, product)
+        assert quota_before == 10
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 5}],
+        )
+
+        reopened.refresh_from_db()
+        assert reopened.quantity == 10
+        assert pending_deduction(sale, product) == 0
+        assert sale_linked_entry_quota(sale, product) == quota_before
+        assert not StockMovement.objects.filter(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert SaleItem.objects.get(pk=item.pk).quantity == 5
+        assert Sale.objects.get(pk=sale.pk).version == 2
+
+    def test_modify_when_removing_a_never_deducted_line_should_write_no_movement(
+        self,
+    ) -> None:
+        """Dropping a line the Sale never deducted invents no stock either."""
+        vendor = VendorFactory()
+        admin = AdministratorFactory()
+        client = ClientFactory()
+        dropped = ProductFactory(name="Papas BBQ")
+        kept = ProductFactory(name="Papas Limón")
+        sale = register_sale_with_lines(
+            actor=vendor,
+            client=client,
+            lines=[(dropped, 2, 1500), (kept, 1, 2000)],
+        )
+        level = activate_stock_control(dropped, count=10, actor=admin)
+        kept_item = SaleItem.objects.get(sale=sale, product=kept)
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": kept_item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 10
+        assert not StockMovement.objects.filter(
+            product=dropped, kind=StockMovement.Kind.SALE_MODIFICATION
+        ).exists()
+        assert not SaleItem.objects.filter(sale=sale, product=dropped).exists()
+
+    def test_modify_when_increasing_should_not_be_capped_by_the_pending(self) -> None:
+        """An increase deducts its full physical delta, above the pending if needed."""
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        assert pending_deduction(sale, product) == 2
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 6}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 4
+        assert pending_deduction(sale, product) == 6
+        movement = StockMovement.objects.get(
+            product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+        )
+        assert movement.delta == -4
+        assert movement.balance_after == 4
+
+    def test_modify_when_a_prior_sequence_changed_the_pending_should_read_the_net(
+        self,
+    ) -> None:
+        """The cap reads the ledger's net pending after earlier edits.
+
+        An increase in the generation in force creates pending, and a later
+        reduction consumes it. Both movements already net into the number the
+        next reduction is judged against.
+        """
+        admin = AdministratorFactory()
+        vendor = VendorFactory()
+        client = ClientFactory()
+        product = ProductFactory(name="Papas Limón")
+        level = activate_stock_control(product, count=10, actor=admin)
+        sale = register_sale_with_lines(
+            actor=vendor, client=client, lines=[(product, 2, 1500)]
+        )
+        item = SaleItem.objects.get(sale=sale, product=product)
+        assert pending_deduction(sale, product) == 2
+
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 5}],
+        )
+        assert pending_deduction(sale, product) == 5
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 4}],
+        )
+        assert pending_deduction(sale, product) == 4
+        modify_sale(
+            sale=sale,
+            actor=vendor,
+            items=[{"item": item, "product": None, "quantity": 1}],
+        )
+
+        level.refresh_from_db()
+        assert level.quantity == 9
+        assert pending_deduction(sale, product) == 1
+        movements = list(
+            StockMovement.objects.filter(
+                product=product, kind=StockMovement.Kind.SALE_MODIFICATION
+            ).order_by("seq")
+        )
+        assert [movement.delta for movement in movements] == [-3, 1, 3]
+        assert [movement.balance_after for movement in movements] == [5, 6, 9]
 
     def test_modify_when_removing_a_line_should_restock_the_whole_line(
         self,

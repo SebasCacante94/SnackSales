@@ -115,6 +115,7 @@ from apps.inventory.tests.ledger_support import (
     _seed_chain_corruption,
     _seed_movement_without_a_level,
     _seed_orphan_beyond_generation,
+    seed_historical_restock,
 )
 from apps.products.models import Product
 from apps.products.tests.factories import ProductFactory
@@ -1632,12 +1633,14 @@ class TestSaleLinkedEntryQuota:
     def test_sale_linked_entry_quota_when_pending_is_negative_should_cap_by_outstanding(
         self,
     ) -> None:
-        """A restocking edit narrows the entry to what the Sale still owes.
+        """A historical restock narrows the entry to what the Sale still owes.
 
-        The Sale deducted 10 in a closed generation, but an edit in the
-        current one already brought 8 back: only 2 of that historical
-        deduction is still out in the world, so the entry may re-enter at
-        most 2 even though ``prior_quota`` is still 10.
+        The Sale deducted 10 in a closed generation, but a pre-ADR-0021
+        positive ``sale_modification`` in the current one already brought 8
+        back. The capped writer can no longer produce that row, so the test
+        seeds it directly. Only 2 of the historical deduction is still out in
+        the world, so the entry may re-enter at most 2 even though
+        ``prior_quota`` is still 10.
         """
         product = ProductFactory()
         administrator = _administrator()
@@ -1645,9 +1648,7 @@ class TestSaleLinkedEntryQuota:
         sale, _level = _prior_generation_sale(
             product, deducted=10, administrator=administrator, vendor=vendor
         )
-        adjust_stock_for_sale_modification(
-            sale=sale, changes=[(product, 8)], actor=vendor
-        )
+        seed_historical_restock(sale, product, units=8, actor=vendor)
         assert pending_deduction(sale, product) == -8
         assert sale_linked_entry_quota(sale, product) == 2
 
@@ -1967,11 +1968,13 @@ class TestReturnDoorSeparation:
     ) -> None:
         """The entry never brings back more than the Sale still owes.
 
-        The Sale deducted 10 in a closed generation and a current-generation
-        edit already returned 8, so ``prior_quota`` is still 10 but only 2
-        units are physically attributable to the Sale. The entry is capped
-        at 2 and, once they come back, refuses everything else - including
-        units the prior quota would still nominally allow.
+        The Sale deducted 10 in a closed generation and a pre-ADR-0021
+        positive modification already returned 8, so ``prior_quota`` is still
+        10 but only 2 units are physically attributable to the Sale. The
+        capped writer can no longer produce that historical row, so it is
+        seeded directly. The entry is capped at 2 and, once they come back,
+        refuses everything else - including units the prior quota would still
+        nominally allow.
         """
         product = ProductFactory()
         administrator = _administrator()
@@ -1979,9 +1982,7 @@ class TestReturnDoorSeparation:
         sale, _level = _prior_generation_sale(
             product, deducted=10, administrator=administrator, vendor=vendor
         )
-        adjust_stock_for_sale_modification(
-            sale=sale, changes=[(product, 8)], actor=vendor
-        )
+        seed_historical_restock(sale, product, units=8, actor=vendor)
         assert pending_deduction(sale, product) == -8
         assert sale_linked_entry_quota(sale, product) == 2
         with pytest.raises(EntryExceedsReentryQuotaError) as excinfo:
@@ -2465,6 +2466,123 @@ class TestPendingDeduction:
 
 
 @pytest.mark.django_db
+class TestSaleStockReconciliation:
+    """The modification writer and the cancellation share one physical result.
+
+    Removing every line through the reconciliation seam and cancelling the
+    whole Sale must put the same units back on the shelf when the pending
+    equals the line quantity (AC-15). The test applies the line's whole
+    quantity as the writer's positive adjustment - the modification-level
+    equivalent of dropping it - and cancels a sibling Sale, then compares
+    the resulting balances.
+    """
+
+    def test_reconciliation_when_pending_equals_the_line_should_match_cancellation(
+        self,
+    ) -> None:
+        """Both roads restock the Sale's full current-generation pending."""
+        administrator = _administrator()
+        vendor = _vendor()
+        reconciled_product = ProductFactory()
+        cancelled_product = ProductFactory()
+        reconciled_sale, reconciled_level = _controlled_sale(
+            reconciled_product,
+            deducted=3,
+            administrator=administrator,
+            vendor=vendor,
+        )
+        cancelled_sale, cancelled_level = _controlled_sale(
+            cancelled_product,
+            deducted=3,
+            administrator=administrator,
+            vendor=vendor,
+        )
+
+        adjust_stock_for_sale_modification(
+            sale=reconciled_sale, changes=[(reconciled_product, 3)], actor=vendor
+        )
+        cancel_sale(
+            sale=cancelled_sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        reconciled_level.refresh_from_db()
+        cancelled_level.refresh_from_db()
+        assert reconciled_level.quantity == cancelled_level.quantity == 6
+        assert pending_deduction(reconciled_sale, reconciled_product) == 0
+        assert pending_deduction(cancelled_sale, cancelled_product) == 0
+        assert (
+            StockMovement.objects.get(
+                sale=reconciled_sale, kind=StockMovement.Kind.SALE_MODIFICATION
+            ).delta
+            == 3
+        )
+        assert (
+            StockMovement.objects.get(
+                sale=cancelled_sale, kind=StockMovement.Kind.SALE_CANCELLATION
+            ).delta
+            == 3
+        )
+
+    def test_reconciliation_when_pending_is_below_the_line_should_cap_both(
+        self,
+    ) -> None:
+        """Both roads stop at the pending, not at the line's commercial quantity."""
+        administrator = _administrator()
+        vendor = _vendor()
+        reconciled_product = ProductFactory()
+        cancelled_product = ProductFactory()
+        reconciled_sale, reconciled_level = _controlled_sale(
+            reconciled_product,
+            deducted=5,
+            administrator=administrator,
+            vendor=vendor,
+        )
+        cancelled_sale, cancelled_level = _controlled_sale(
+            cancelled_product,
+            deducted=5,
+            administrator=administrator,
+            vendor=vendor,
+        )
+        record_sale_return(
+            reconciled_sale, reconciled_product, quantity=4, actor=administrator
+        )
+        record_sale_return(
+            cancelled_sale, cancelled_product, quantity=4, actor=administrator
+        )
+        assert pending_deduction(reconciled_sale, reconciled_product) == 1
+        assert pending_deduction(cancelled_sale, cancelled_product) == 1
+
+        adjust_stock_for_sale_modification(
+            sale=reconciled_sale, changes=[(reconciled_product, 5)], actor=vendor
+        )
+        cancel_sale(
+            sale=cancelled_sale,
+            actor=vendor,
+            reason=Sale.CancellationReason.VENTA_DUPLICADA,
+        )
+
+        reconciled_level.refresh_from_db()
+        cancelled_level.refresh_from_db()
+        assert reconciled_level.quantity == cancelled_level.quantity == 10
+        assert pending_deduction(reconciled_sale, reconciled_product) == 0
+        assert pending_deduction(cancelled_sale, cancelled_product) == 0
+        assert (
+            StockMovement.objects.get(
+                sale=reconciled_sale, kind=StockMovement.Kind.SALE_MODIFICATION
+            ).delta
+            == 1
+        )
+        assert (
+            StockMovement.objects.get(
+                sale=cancelled_sale, kind=StockMovement.Kind.SALE_CANCELLATION
+            ).delta
+            == 1
+        )
+
+
+@pytest.mark.django_db
 class TestRecordSaleReturn:
     """A return consumes the Sale's pending deduction, audited, atomically (FR-040).
 
@@ -2567,20 +2685,19 @@ class TestRecordSaleReturn:
     def test_record_sale_return_when_a_restock_broke_the_pending_should_refuse(
         self,
     ) -> None:
-        """A prior-generation Sale restocked now leaves a negative pending - refused.
+        """A historical restock in the generation in force leaves a negative pending.
 
         A *foreseen* consequence of two approved rules, not an invalid
-        state created by the edit (ticket 04's open point 1, handed off
-        to this ticket): the restock physically happened in the generation
-        in force, so ADR 0016 stamps it there - blocking the edit would
-        either reach into a closed generation or silence a real physical
-        event, both rejected by approved rules (BR-008, ADR 0005) - while
-        BR-028 scopes the pending to the current generation. The Sale
-        *does* have a current-generation lifecycle movement, so the
-        classification is the over-return cap judged against the pending
-        as computed (-4), never the prior-generation error; and every
-        attempt is refused before any write. The commercial truth stays in
-        the ledger across generations: 10 sold, 4 restocked, 6 units
+        state created by the capped writer: the restock physically happened
+        in the generation in force, so ADR 0016 stamps it there, while
+        BR-028 scopes the pending to the current generation. Since ADR 0021
+        the modification writer can no longer produce a positive delta above
+        the pending, so the over-restock is seeded directly as the historical
+        row it would be. The Sale *does* have a current-generation lifecycle
+        movement, so the classification is the over-return cap judged against
+        the pending as computed (-4), never the prior-generation error; and
+        every attempt is refused before any write. The commercial truth stays
+        in the ledger across generations: 10 sold, 4 restocked, 6 units
         still out in the world.
         """
         product = cast(Product, ProductFactory())
@@ -2591,9 +2708,7 @@ class TestRecordSaleReturn:
         )
         deactivate_stock_control(product, actor=administrator)
         activate_stock_control(product, count=20, actor=administrator)
-        adjust_stock_for_sale_modification(
-            sale=sale, changes=[(product, 4)], actor=vendor
-        )
+        seed_historical_restock(sale, product, units=4, actor=vendor)
         assert pending_deduction(sale, product) == -4
         with pytest.raises(SaleReturnExceedsPendingError) as excinfo:
             record_sale_return(sale, product, quantity=1, actor=administrator)
