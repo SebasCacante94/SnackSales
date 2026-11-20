@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 from typing import cast
 
 import pytest
-from django.urls import reverse
 
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
@@ -37,7 +36,11 @@ from apps.sales.tests.sale_setup import (
     change_first_line_quantity,
     registered_sale_for,
 )
-from tests.sessions import screen_markup, signed_in_as
+from tests.receipts import (
+    admin_receipt_page,
+    created_receipt_body,
+    vendor_receipt_page,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -50,27 +53,6 @@ CANCELLED_ON = datetime(2024, 7, 2, 9, 5, tzinfo=UTC)
 DECOY_UPDATED_AT = datetime(2025, 12, 25, 8, 0, tzinfo=UTC)
 
 
-def _receipt_markup(user: User, sale: Sale, *, admin_receipt: bool = False) -> str:
-    """GET a receipt as ``user`` and return the rendered document.
-
-    The default is the Vendor's in-shell copy (``sales:receipt``, BUG-045);
-    ``admin_receipt=True`` reads the Administrator's standalone document. Both
-    wrappers include the same ``receipt_body.html``, which is exactly what the
-    Administrator test at the bottom pins.
-    """
-    url_name = "sales:admin_sale_receipt" if admin_receipt else "sales:receipt"
-    response = signed_in_as(user).get(reverse(url_name, args=[sale.pk]))
-    assert response.status_code == 200
-    return response.content.decode()
-
-
-def _created_markup(user: User, sale: Sale) -> str:
-    """GET the post-registration receipt inside the Application Shell."""
-    response = signed_in_as(user).get(reverse("sales:created", args=[sale.pk]))
-    assert response.status_code == 200
-    return screen_markup(response)
-
-
 class TestActiveReceipt:
     """A Sale nobody modified must not look modified."""
 
@@ -78,7 +60,7 @@ class TestActiveReceipt:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        body = _receipt_markup(vendor, sale)
+        body = vendor_receipt_page(vendor, sale)
 
         assert "Venta modificada" not in body
         assert "Modificada:" not in body
@@ -90,7 +72,7 @@ class TestActiveReceipt:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        body = _created_markup(vendor, sale)
+        body = created_receipt_body(vendor, sale)
 
         assert "Venta registrada" in body
         assert "Venta modificada" not in body
@@ -103,7 +85,7 @@ class TestModifiedReceipt:
         vendor = cast(User, VendorFactory())
         sale = change_first_line_quantity(vendor, registered_sale_for(vendor), 3)
 
-        body = _receipt_markup(vendor, sale)
+        body = vendor_receipt_page(vendor, sale)
 
         assert "Venta modificada" in body
 
@@ -123,7 +105,7 @@ class TestModifiedReceipt:
         )
         pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
 
-        body = _receipt_markup(vendor, modified)
+        body = vendor_receipt_page(vendor, modified)
 
         assert "Modificada:" in body
         assert local_stamp(pinned) in body
@@ -142,7 +124,7 @@ class TestModifiedReceipt:
             after=FIRST_MODIFICATION_ON,
         )
 
-        body = _receipt_markup(vendor, second)
+        body = vendor_receipt_page(vendor, second)
 
         assert local_stamp(latest) in body
         assert local_stamp(FIRST_MODIFICATION_ON) not in body
@@ -154,7 +136,7 @@ class TestModifiedReceipt:
         pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
         Sale.objects.filter(pk=modified.pk).update(updated_at=DECOY_UPDATED_AT)
 
-        body = _receipt_markup(vendor, modified)
+        body = vendor_receipt_page(vendor, modified)
 
         assert local_stamp(pinned) in body
         assert local_stamp(DECOY_UPDATED_AT) not in body
@@ -166,7 +148,7 @@ class TestModifiedReceipt:
         pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
         administrator = cast(User, AdministratorFactory())
 
-        body = _receipt_markup(administrator, modified, admin_receipt=True)
+        body = admin_receipt_page(administrator, modified)
 
         assert "Venta modificada" in body
         assert local_stamp(pinned) in body
@@ -193,7 +175,7 @@ class TestCancelledModifiedReceipt:
         administrator = cast(User, AdministratorFactory())
         cancelled, _ = self._cancelled_modified(vendor, administrator)
 
-        body = _receipt_markup(vendor, cancelled)
+        body = vendor_receipt_page(vendor, cancelled)
 
         assert "Venta anulada" in body
         assert "Venta modificada" not in body
@@ -206,7 +188,7 @@ class TestCancelledModifiedReceipt:
         administrator = cast(User, AdministratorFactory())
         cancelled, pinned = self._cancelled_modified(vendor, administrator)
 
-        body = _receipt_markup(vendor, cancelled)
+        body = vendor_receipt_page(vendor, cancelled)
 
         assert "Modificada:" in body
         assert local_stamp(pinned) in body
@@ -219,7 +201,7 @@ class TestCancelledModifiedReceipt:
         administrator = cast(User, AdministratorFactory())
         cancelled, _ = self._cancelled_modified(vendor, administrator)
 
-        body = _receipt_markup(vendor, cancelled)
+        body = vendor_receipt_page(vendor, cancelled)
 
         assert cancelled.get_cancel_reason_display() in body
 
@@ -266,7 +248,7 @@ class TestReceiptIdentity:
         modified = change_first_line_quantity(vendor, sale, 3)
         cancel_with_reason(vendor, modified, Sale.CancellationReason.VENTA_DUPLICADA)
 
-        body = _receipt_markup(vendor, modified)
+        body = vendor_receipt_page(vendor, modified)
 
         assert original.number in body
         assert local_stamp(original.generated_at) in body
@@ -288,7 +270,7 @@ class TestBothReceiptSurfaces:
         modified = change_first_line_quantity(vendor, registered_sale_for(vendor), 3)
         pinned = pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
 
-        body = _created_markup(vendor, modified)
+        body = created_receipt_body(vendor, modified)
 
         assert "Venta modificada" in body
         assert "Venta registrada" not in body
@@ -305,7 +287,7 @@ class TestBothReceiptSurfaces:
             vendor, sale, Sale.CancellationReason.VENTA_DUPLICADA
         )
 
-        body = _created_markup(vendor, cancelled)
+        body = created_receipt_body(vendor, cancelled)
 
         assert "Venta anulada" in body
         assert "Venta registrada" not in body
@@ -321,7 +303,7 @@ class TestPrintLegibility:
         modified = change_first_line_quantity(vendor, registered_sale_for(vendor), 3)
         pin_audit_dates(modified, AuditLog.Action.SALE_MODIFIED, MODIFIED_ON)
 
-        body = _receipt_markup(vendor, modified)
+        body = vendor_receipt_page(vendor, modified)
 
         opening = body.index('<div class="print-area')
         printable = body[opening : body.index("</main>")]

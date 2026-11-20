@@ -30,6 +30,7 @@ from apps.sales.tests.sale_setup import (
     registered_sale_for,
 )
 from tests.markup import page_body
+from tests.receipts import admin_detail_body, print_only_receipt
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -42,31 +43,11 @@ def _admin_sale() -> tuple[User, Sale]:
     return admin, sale
 
 
-def _detail_body(admin: User, sale: Sale) -> str:
-    """Return the ``#main-content`` of the Administrator sale detail."""
-    response = signed_in_as(admin).get(
-        reverse("sales:admin_sale_detail", args=[sale.pk])
-    )
-    assert response.status_code == 200
-    return page_body(response.content.decode())
-
-
 def _opening_tag(body: str, marker: str) -> str:
     """Return the opening ``<div>`` tag carrying ``marker``."""
     found = re.search(rf"<div\b[^>]*\b{re.escape(marker)}\b[^>]*>", body)
     assert found is not None, f"no element carries {marker!r}"
     return found.group(0)
-
-
-def _print_region(body: str) -> str:
-    """Return the print-only receipt, from its opening tag to the end.
-
-    The block is the last element of the screen, so the tail of
-    ``#main-content`` is exactly the paper copy plus its closing ``</div>``.
-    """
-    marker = "data-sale-detail-print"
-    assert marker in body, "the detail renders no print-only receipt"
-    return body[body.index(marker) :]
 
 
 class TestTheDetailPrintsInPlace:
@@ -75,7 +56,7 @@ class TestTheDetailPrintsInPlace:
     def test_print_action_when_rendered_should_call_the_browser(self) -> None:
         admin, sale = _admin_sale()
 
-        body = _detail_body(admin, sale)
+        body = admin_detail_body(admin, sale)
         button = re.search(
             r'<button\b[^>]*\bonclick="window\.print\(\)"[^>]*>',
             body,
@@ -89,7 +70,7 @@ class TestTheDetailPrintsInPlace:
         """The old detour is not offered from the detail anymore."""
         admin, sale = _admin_sale()
 
-        body = _detail_body(admin, sale)
+        body = admin_detail_body(admin, sale)
 
         assert reverse("sales:admin_sale_receipt", args=[sale.pk]) not in body
 
@@ -97,7 +78,7 @@ class TestTheDetailPrintsInPlace:
         """The number identifies the document; it is not a second way to it."""
         admin, sale = _admin_sale()
 
-        body = _detail_body(admin, sale)
+        body = admin_detail_body(admin, sale)
         row = re.search(
             r"<dt[^>]*>\s*Recibo\s*</dt>\s*<dd[^>]*>(.*?)</dd>",
             body,
@@ -115,7 +96,7 @@ class TestWhatReachesThePaper:
     def test_the_administrative_layout_when_printed_should_be_hidden(self) -> None:
         admin, sale = _admin_sale()
 
-        body = _detail_body(admin, sale)
+        body = admin_detail_body(admin, sale)
         screen = _opening_tag(body, "data-sale-detail-screen")
         receipt = _opening_tag(body, "data-sale-detail-print")
 
@@ -128,7 +109,7 @@ class TestWhatReachesThePaper:
         item = sale.items.first()
         assert item is not None
 
-        printed = _print_region(_detail_body(admin, sale))
+        printed = print_only_receipt(admin_detail_body(admin, sale))
 
         assert "Comprobante de venta" in printed
         assert sale.receipt.number in printed
@@ -143,7 +124,7 @@ class TestWhatReachesThePaper:
         admin, sale = _admin_sale()
         modified = change_first_line_quantity(admin, sale, 4)
 
-        printed = _print_region(_detail_body(admin, modified))
+        printed = print_only_receipt(admin_detail_body(admin, modified))
 
         assert "Venta modificada" in printed
         assert "Modificada:" in printed

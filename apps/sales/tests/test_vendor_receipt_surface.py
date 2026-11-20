@@ -31,20 +31,13 @@ from apps.accounts.tests.factories import (
     UserFactory,
     VendorFactory,
 )
-from apps.sales.models import Sale
 from apps.sales.templatetags.money import format_cop
 from apps.sales.tests.sale_setup import registered_sale_for
 from tests.markup import anchor_with_attribute, control_opening_tag
-from tests.sessions import screen_markup, signed_in_as
+from tests.receipts import vendor_receipt_body, vendor_receipt_page
+from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
-
-
-def _vendor_receipt(vendor: User, sale: Sale) -> tuple[str, str]:
-    """Return the Vendor receipt's full HTML and its ``#main-content`` slice."""
-    response = signed_in_as(vendor).get(reverse("sales:receipt", args=[sale.pk]))
-    assert response.status_code == 200
-    return response.content.decode(), screen_markup(response)
 
 
 class TestVendorReceiptContext:
@@ -54,7 +47,7 @@ class TestVendorReceiptContext:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        html, _ = _vendor_receipt(vendor, sale)
+        html = vendor_receipt_page(vendor, sale)
 
         assert 'id="main-content"' in html
         assert 'aria-label="Abrir menú"' in html
@@ -66,7 +59,7 @@ class TestVendorReceiptContext:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        _, body = _vendor_receipt(vendor, sale)
+        body = vendor_receipt_body(vendor, sale)
         back_link = anchor_with_attribute(
             body, f'href="{reverse("sales:detail", args=[sale.pk])}"'
         )
@@ -81,7 +74,7 @@ class TestVendorReceiptContext:
         item = sale.items.first()
         assert item is not None
 
-        _, body = _vendor_receipt(vendor, sale)
+        body = vendor_receipt_body(vendor, sale)
 
         assert "Comprobante de venta" in body
         assert sale.client_business_name in body
@@ -95,7 +88,7 @@ class TestVendorReceiptContext:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        _, body = _vendor_receipt(vendor, sale)
+        body = vendor_receipt_body(vendor, sale)
 
         assert "Venta registrada" not in body
 
@@ -107,7 +100,7 @@ class TestVendorReceiptPrinting:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        _, body = _vendor_receipt(vendor, sale)
+        body = vendor_receipt_body(vendor, sale)
         printing = control_opening_tag(body, "Imprimir")
 
         assert 'onclick="window.print()"' in printing
@@ -116,7 +109,7 @@ class TestVendorReceiptPrinting:
         vendor = cast(User, VendorFactory())
         sale = registered_sale_for(vendor)
 
-        _, body = _vendor_receipt(vendor, sale)
+        body = vendor_receipt_body(vendor, sale)
         row = re.search(r"<div[^>]*\bshell-nav-actions\b[^>]*>", body)
 
         assert row is not None
