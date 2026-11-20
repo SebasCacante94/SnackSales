@@ -39,6 +39,8 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 | **Auditoría** | Registro inmutable de operaciones sensibles (quién, cuándo, qué cambió, valores anterior/nuevo), acciones semánticas (`SALE_CANCELLED`, `PRICE_CHANGED`, `PERMISSION_CHANGED`, etc.) |
 | **Dashboard y reportes** | Dashboard del administrador con selector de período, comparación con el período anterior, tendencia diaria interactiva (Chart.js vendorizado, ADR 0020; tickets 01-05 implementados y aceptados en navegador), rankings top 5 y sección de existencias; listado de ventas con filtros por fecha/cliente/vendedor |
 
+> **Cambio aprobado pendiente de implementación (2026-11-19):** la anulación de ventas restituye el pendiente de la generación vigente con el tipo `sale_cancellation`; la modificación topa sus deltas positivos en `max(0, min(R, P))`; los KPI de ventas excluyen las anuladas; y el comprobante muestra la banda «ANULADA». Autoridad: `docs/specs/sale-cancellation.md` + ADR 0021. Todavía no hay código ni migraciones de esta capacidad.
+
 ### Dos experiencias, por diseño
 
 - **Administrador**: Dashboard con selector de período, métricas, tendencia interactiva con Chart.js vendorizado (ADR 0020; tickets 01-05 implementados y aceptados en navegador), rankings y sección de existencias + grid de módulos (gestión custom en el shell para clientes, productos, listas de precios, usuarios y la consulta de auditoría read-only; la identidad de la empresa vive en la entrada «Empresa» de ADMINISTRACIÓN; vistas custom para ventas; sin acceso a Django Admin, reservado al Superusuario técnico; ADR 0014).
@@ -93,6 +95,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - Sin estado borrador; venta creada como `active` inmediatamente.
 - Modificación ilimitada y sin límite de tiempo (BR-008); solo productos activos se pueden **añadir**; productos inactivos ya en la venta permanecen visibles.
 - Venta anulada = read-only en "Mis ventas" del vendedor.
+- **Anulación con restitución (ADR 0021; aprobada 2026-11-19, implementación pendiente):** anular restituye el pendiente de la generación vigente como un movimiento `sale_cancellation`, de forma atómica, idempotente y una sola vez por venta y producto; no restituye generaciones cerradas ni crea deuda si el control está inactivo. La modificación topa sus deltas positivos en `max(0, min(R, P))`.
 - Validación de cliente activo **en confirmación** (no solo en selección).
 
 ### Exportación de ventas (ADR 0011)
@@ -106,6 +109,7 @@ El comprobante digital (Receipt) es la **única fuente de verdad** de las ventas
 - `Receipt`: one-to-one con `Sale`, número `YYYY-NNNNN`. Sin columna `html_content`: el snapshot es la data congelada en `Sale`/`SaleItem` y el HTML se renderiza en lectura (ADR 0010).
 - `ReceiptSequence`: una fila por año, `SELECT ... FOR UPDATE` para concurrencia (ADR 0003).
 - Accesible por URL, renderizado con `@media print` para impresión usable.
+- **Anulación (ADR 0021; pendiente):** conserva su número y añade una banda «ANULADA» visible en pantalla e impresión, con fecha, autor, motivo y nota.
 
 ### Auditoría
 - `AuditLog`: inmutable (bloqueado en manager, queryset y modelo), una fila por campo modificado en UPDATE.
@@ -164,6 +168,7 @@ flowchart TD
         Reports[reports]
         Audit[audit]
         Company[company]
+        Inventory[inventory]
     end
 
     Views --> Templates
@@ -184,7 +189,9 @@ flowchart TD
     Services --> Sales
     Services --> Audit
     Services --> Company
+    Services --> Inventory
     Views --> Company
+    Views --> Inventory
 ```
 
 ### Capas
@@ -246,6 +253,7 @@ SnackSales/
 │   ├── audit/              # AuditLog inmutable, acciones semánticas
 │   ├── company/            # Identidad de la empresa, logo, retención y vistas públicas
 │   ├── customers/          # Clientes, cartera, asignación de PriceList
+│   ├── inventory/          # StockLevel, StockMovement, conciliación, devoluciones y conteos
 │   ├── pricing/            # PriceList, PriceListItem, resolución de precio, lifecycle
 │   ├── products/           # Catálogo de productos
 │   ├── reports/            # Dashboard métricas (agregación cross-domain)
@@ -275,9 +283,10 @@ SnackSales/
 ├── media/                  # Subidas (fotos de productos, logo de la empresa)
 ├── docs/
 │   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
-│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (histórico; no se reescribe para identidad de empresa ni para la tendencia del Dashboard; admite notas datadas)
+│   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (histórico; no se reescribe para identidad de empresa, la tendencia del Dashboard ni la anulación de ventas con restitución; admite notas datadas)
+│   ├── specs/              # Especificaciones funcionales/técnicas, incluida sale-cancellation.md
 │   ├── ui-specs/           # Especificaciones de interfaz, incluidas company-identity.md y dashboard-admin.md
-│   └── adr/                # Architecture Decision Records (ADR 0001-0020)
+│   └── adr/                # Architecture Decision Records (ADR 0001-0021)
 ├── docker/
 │   └── Entrypoint.sh       # Migrate + collectstatic + exec CMD
 ├── docker-compose.yml      # Stack producción (api + db, target runtime)
@@ -302,8 +311,9 @@ SnackSales/
 | `customers` | `Client` | `PriceList` obligatoria, desactivación suave, servicio reasignación |
 | `products` | `Product` | Desactivación suave, foto opcional, sin categorías/variantes |
 | `pricing` | `PriceList`, `PriceListItem` | Una default (fallback), unique (price_list, product), cupo 5 activas (advisory lock), precios enteros COP |
-| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, vistas admin de ventas, resumen personal del día (`vendor_day_summary`) | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación |
-| `reports` | Métricas del dashboard del Administrador | Solo lectura cross-domain (sales + customers + products + inventory), incluida la tendencia interactiva (Chart.js vendorizado, ADR 0020; tickets 01-05 implementados y aceptados en navegador); el resumen personal del Vendedor vive en `sales` |
+| `inventory` | `StockLevel`, `StockMovement`, movimientos manuales, devoluciones, conteos, integridad y restitución al anular (ADR 0016 / ADR 0021; restitución especificada, pendiente) | Saldo = suma del libro, generaciones de control, conciliación compartida por modificación y anulación, `sale_cancellation`, tope `max(0, min(R, P))` y unicidad parcial `(sale, product)` |
+| `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, vistas admin de ventas, resumen personal del día (`vendor_day_summary`) | Lifecycle venta, unit_price congelado, receipt atómico, cliente re-validado en confirmación, restitución del pendiente al anular (ADR 0021; especificado, pendiente) |
+| `reports` | Métricas del dashboard del Administrador | Solo lectura cross-domain (sales + customers + products + inventory), incluida la tendencia interactiva (Chart.js vendorizado, ADR 0020; tickets 01-05 implementados y aceptados en navegador); cifras de ventas vigentes = `active` + `modified`, anuladas excluidas (ADR 0021; especificado, pendiente); el resumen personal del Vendedor vive en `sales` |
 | `audit` | `AuditLog` | Trail inmutable, campo a campo + acciones semánticas |
 
 ---
@@ -537,6 +547,7 @@ uv run pytest --cov=apps --cov=core --cov=config
 7. **PriceList lifecycle**: default intocable, cliente asignado bloquea, deactivate/reactivate idempotente, cupo 5 activas con race condition real (ejercita `pg_advisory_xact_lock`).
 8. **Company identity** (autoridad `docs/ui-specs/company-identity.md` + ADR 0019): nombre por entorno, singleton/versionado del logo, fallos de almacenamiento y rollback con singleton intacto, retención/poda, caché acotada, permisos, auditoría, SVG estructural, Cropper local y superficies de la identidad.
 9. **Tendencia del dashboard** (autoridad `docs/ui-specs/dashboard-admin.md` + ADR 0020): conteo diario y paridad con el importe, payload/tabla, enlaces por día generados por Django, único runtime vendorizado y ausente en pantallas del Vendedor, accesibilidad del canvas y de la tabla, estados sin gráfica, presupuesto de consultas y checklist de navegador ejecutada el 2026-11-18 con evidencia (hover, toque, selección, lectura, enlace, primera/media/última barra, 360/390/412 px, carga directa, sidebar, cambio de período, Atrás/Adelante, teclado, JavaScript desactivado y Chart.js bloqueado).
+10. **Anulación con restitución** (autoridad `docs/specs/sale-cancellation.md` + ADR 0021; pendiente de implementación): restitución del pendiente vigente, generaciones cerradas sin movimiento, control inactivo sin deuda, idempotencia/concurrencia, unicidad parcial `(sale, product)`, tope `max(0, min(R, P))` en modificación, 409 y comprobante ANULADA.
 
 ### Factories
 - Una `factories.py` por app en `apps/<app>/tests/factories.py` (modelos de **esa** app).
@@ -659,11 +670,12 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 | `AGENTS.md` | Guías de ingeniería, capas, convenciones, reglas de contribución | Cómo modificar código, arquitectura, principios |
 | `CONTEXT.md` | Glosario ubicuo (términos en inglés para código) | Nombrado de modelos, variables, enums, commits |
 | `docs/PRD.md` | Requisitos funcionales (FR), reglas de negocio (BR), NFR, criterios de aceptación | Qué debe hacer el sistema (negocio) |
-| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope (histórico; no se reescribe para identidad de empresa ni para la tendencia del Dashboard; admite notas datadas) | Cómo se implementa el MVP (técnico), salvo la autoridad específica de `docs/ui-specs/company-identity.md` + ADR 0019 y `docs/ui-specs/dashboard-admin.md` + ADR 0020 |
-| `docs/adr/` | ADR 0001–0020 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario, carrito local, identidad de la empresa y tendencia del dashboard con Chart.js) | Decisiones arquitectónicas vinculantes |
+| `docs/spec-mvp.md` | Decisiones de implementación, user stories, catálogo permisos, data model, Out of Scope (histórico; no se reescribe para identidad de empresa, la tendencia del Dashboard ni la anulación de ventas con restitución; admite notas datadas) | Cómo se implementa el MVP (técnico), salvo la autoridad específica de `docs/ui-specs/company-identity.md` + ADR 0019, `docs/ui-specs/dashboard-admin.md` + ADR 0020 y `docs/specs/sale-cancellation.md` + ADR 0021 |
+| `docs/adr/` | ADR 0001–0021 (User model, Audit, ReceiptSequence, Frontend stack, Sale lifecycle, migraciones de módulos administrativos, export, auditoría, perfil, Admin exclusivo del superusuario, precios/recuperación, inventario, carrito local, identidad de la empresa, tendencia del dashboard con Chart.js y anulación con restitución de inventario) | Decisiones arquitectónicas vinculantes |
+| `docs/specs/` | Especificaciones funcionales/técnicas; `sale-cancellation.md` contiene la anulación con restitución y la matriz AC-01..AC-35 | Comportamiento funcional y técnico de la anulación (junto con ADR 0021) |
 | `docs/ui-specs/` | Especificaciones de interfaz: dashboard del Administrador, inventario y disponibilidad del Vendedor, Inicio del Vendedor e identidad de la empresa | Comportamiento visual e interacción de esas pantallas; `company-identity.md` y `dashboard-admin.md` también son la autoridad técnica de sus capacidades (ADR 0019 y ADR 0020) |
 
-> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR. **Excepción aprobada (2026-11-15):** para identidad de empresa, la autoridad es `docs/ui-specs/company-identity.md` + ADR 0019; `spec-mvp.md` se conserva como historial y no se reescribe para esa capacidad. **Excepción aprobada (2026-11-18):** para la tendencia del Dashboard, la autoridad es `docs/ui-specs/dashboard-admin.md` + ADR 0020; `spec-mvp.md` se conserva como historial, no se reescribe y las decisiones posteriores se añaden como notas datadas.
+> **Jerarquía de conflicto**: ADR > `AGENTS.md`. Sobre reglas de negocio, `PRD.md` prevalece sobre `AGENTS.md`; sobre decisiones de implementación ya tomadas, `spec-mvp.md` prevalece sobre `AGENTS.md`. `AGENTS.md` no prevalece sobre un ADR. **Excepción aprobada (2026-11-15):** para identidad de empresa, la autoridad es `docs/ui-specs/company-identity.md` + ADR 0019; `spec-mvp.md` se conserva como historial y no se reescribe para esa capacidad. **Excepción aprobada (2026-11-18):** para la tendencia del Dashboard, la autoridad es `docs/ui-specs/dashboard-admin.md` + ADR 0020; `spec-mvp.md` se conserva como historial, no se reescribe y las decisiones posteriores se añaden como notas datadas. **Excepción aprobada (2026-11-19):** para la anulación de ventas con restitución de inventario, la autoridad es `docs/specs/sale-cancellation.md` + ADR 0021; `spec-mvp.md` se conserva como historial y no se reescribe para esa capacidad.
 
 ---
 
@@ -674,6 +686,8 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 **Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Tickets 01-08 implementados: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante; singleton `CompanyLogo` y sus versiones, permiso `company.manage_logo` (catálogo 32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención, auditoría `COMPANY_LOGO_UPDATED`, página Empresa (`/empresa/`) con nombre como dato estático de solo lectura (UIX-095), columna única ampliada (UIX-096), jerarquía tipográfica del nombre, selector de forma bloqueado sin imagen y «Guardar cambios»/«Cancelar» sincronizados con los cambios pendientes (UIX-097/098), estados sin logo/con logo y editor raster Cropper local, selector de las tres formas con previsualizaciones, cambio solo de forma desde el maestro con conflicto de `expected_version`, reemplazo de imagen de último guardado válido, eliminación con el diálogo compartido que conserva versiones y archivos, encabezado de identidad del comprobante (logo 64 px en pantalla y 24 mm impreso, número y fecha una sola vez, fila «Cliente:» y nombre solo sin logo) en las cuatro superficies, poda a los 395 días programada en `on_commit` tras guardado o eliminación, comando manual `cleanup_company_logo_orphans` con `--dry-run` y validaciones de seguridad, inspección estructural de SVG en el navegador con serialización del DOM validado, rasterización a 1024 × 1024, aviso honesto de imágenes rasterizadas embebidas y errores en español sin envío, y módulo «Empresa» en Auditoría con «Identidad de la empresa», enlace filtrado por `company.manage_logo`, cambios de logo sin tokens ni rutas y formas legibles.
 
 **Tendencia interactiva del Dashboard:** aprobada el 2026-11-18 (`docs/ui-specs/dashboard-admin.md` + ADR 0020). **Tickets 01-05 implementados y aceptados en navegador (2026-11-18).** Chart.js 4.6.1 vendorizado con licencia, SHA-256 y procedencia; helper `static/js/charts.js` síncrono en el shell con carga memoizada y limpieza en `htmx:beforeCleanupElement`; conteo diario con la misma población que el importe; payload generado por el servidor con fechas, importes, cantidades, índice del máximo y marcas del eje ya formateados; gráfica de barras interactiva con tooltip HTML externo acotado a la región y canvas accesible; selección fija de un día con lectura `aria-live` (fecha, importe y cantidad) y enlace al listado administrativo filtrado por ese día, copiado del enlace de la fila correspondiente; etiquetas permanentes de máximo, último y seleccionado con prioridad de colisión y solo la seleccionada por debajo de 480 px; línea de resumen renderizada por el servidor con el máximo y el último valor y sus fechas; objetivo táctil de 44 px ya existente y etiquetas del eje X auto-omitidas, ambos fijados por pruebas; animación reducida que respeta `prefers-reduced-motion`; tabla accesible con encabezados, valores y un enlace «Ver ventas del día» por fila, independiente de la gráfica; región de la gráfica y lectura ocultas hasta que exista runtime, `<noscript>` que explica el estado sin JavaScript y remite a la tabla, respaldo visible si Chart.js o el helper fallan o si la carga supera los 10 segundos, rankings sin cambios; sin comparación entre períodos ni métricas de utilidad o gasto. La checklist manual de navegador se ejecutó el 2026-11-18 en Chrome sobre el servidor de desarrollo, con evidencia en `.scratch/dashboard-trend-chartjs/evidence/`: hover, toque, selección, lectura, enlace del día, primera/media/última barra, 31 días a 360/390/412 px sin scroll horizontal, carga directa, sidebar, cambio de período, Atrás/Adelante, recorrido de teclado por la tabla, JavaScript desactivado, Chart.js bloqueado y una petición detenida que termina en el respaldo.
+
+**Anulación con restitución de inventario:** especificación aprobada el 2026-11-19 (`docs/specs/sale-cancellation.md` + ADR 0021). **Implementación pendiente.** Define la restitución del pendiente de la generación vigente con `sale_cancellation`, el tope `max(0, min(R, P))` en modificación, la exclusión de anuladas de los KPI, la banda ANULADA del comprobante y el contrato nativo 400/409. No se han creado migraciones, código ni tickets de implementación.
 
 **Configuración de producción:** implementada como preparación genérica y verificable en local. Incluye `prod.py` con modos `production`/`local-production-test`, `build.py` para `collectstatic` de imagen, estáticos manifest+gzip sin volumen, separación de variables entre API y PostgreSQL, WSGI/ASGI sin fallback a desarrollo y correo SMTP no-console. **No es un despliegue productivo terminado**: media, TLS/dominio, entrega SMTP real, Tailwind compilado, backups y observabilidad siguen pendientes.
 

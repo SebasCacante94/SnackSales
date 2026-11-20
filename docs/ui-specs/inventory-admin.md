@@ -645,7 +645,7 @@ Page title: **Movimientos**. Read-only: no editing, no deleting, no row actions.
 | Autor | Full name of the actor, or `—` when `actor` is null (system/sale-derived rows) |
 | Nota | The stored note, truncated with the full text available on hover/focus; `—` when empty |
 
-- Filters: **producto** (search by name/code), **tipo** (the eight kinds below),
+- Filters: **producto** (search by name/code), **tipo** (the nine kinds below),
   and a **date range** defaulting to the current month. The date rules are the
   ones the sales and audit screens already share: no date after today, no
   inverted range, pickers bounded accordingly, and the same wording for each
@@ -693,7 +693,8 @@ detail load and the inventory presentation both consult.
 | Kind | Screen label | Created by |
 |---|---|---|
 | `sale` | Venta | Sale registration |
-| `sale_modification` | Modificación de venta | Sale modification |
+| `sale_modification` | Modificación de venta | Sale modification, capped by the current pending |
+| `sale_cancellation` | Anulación de venta | Sale cancellation, `max(0, current pending)` |
 | `sale_return` | Devolución de venta | `record_sale_return` (no screen in v1, still rendered) |
 | `receipt` | Entrada física | `register_entry` (Entrada form; the sale-linked origin has no screen in v1, still rendered) |
 | `loss` | Merma | Merma form |
@@ -701,10 +702,14 @@ detail load and the inventory presentation both consult.
 | `initial` | Conteo inicial | Activar control page |
 | `count_adjustment` | Ajuste por conteo | Conteo and Conteo masivo |
 
-There is deliberately no "Anulación" kind: cancelling a Sale writes no stock
-movement (BR-029). "Saldo inicial" is not a manual operation of this screen
-either; it only appears as the `initial` movement of an activation or
-reactivation.
+A cancellation writes one positive `sale_cancellation` movement per Product
+with current-generation pending, atomically with the status change (ADR 0021).
+The movement is lifecycle participation, never a `receipt`: it carries the
+Sale reference, requires no note and is audited by the Sale's
+`SALE_CANCELLED` rows. A Product whose control is inactive, or whose deduction
+belongs to a closed generation, receives no movement. "Saldo inicial" is not a
+manual operation of this screen either; it only appears as the `initial`
+movement of an activation or reactivation.
 
 ## Historial de existencias (`inventory.history`)
 
@@ -716,7 +721,7 @@ its current balance/state when control is active. Reached from a row's
 - *(Dated amendment 2026-11, ticket 08 of `.scratch/inventory-admin-ui`: the
   shipped surfaces are `inventory:movements` (`/inventario/movimientos/`) and
   `inventory:history` (`/inventario/<product>/historial/`), both read-only and
-  gated on `inventory.view`. Movimientos renders the eight real kinds with
+  gated on `inventory.view`. Movimientos renders the nine real kinds with
   their model labels (including `sale_return` and `receipt`, whose creating
   screens stay out of v1), the signed delta, the resulting balance, the Sale
   receipt number, the author's full name and the note; the note is visually
@@ -1153,7 +1158,7 @@ consistency check and the explicit repair with its incident refusal; the **seven
 inventory-specific actions shipped** (`STOCK_CONTROL_ACTIVATED`,
 `STOCK_CONTROL_DEACTIVATED`, `STOCK_ENTRY_REGISTERED`, `STOCK_LOSS_REGISTERED`,
 `STOCK_ADJUSTMENT_REGISTERED`, `STOCK_INTEGRITY_CHECKED`,
-`STOCK_MINIMUM_LEVEL_CHANGED`); the eight movement kinds with their Spanish
+`STOCK_MINIMUM_LEVEL_CHANGED`); the nine movement kinds with their Spanish
 labels.
 
 **Explicitly not buildable from this spec:** the return screens (both doors), any

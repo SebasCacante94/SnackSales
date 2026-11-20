@@ -3,7 +3,8 @@
 The Administrator dashboard draws its daily trend as a server-generated inline
 SVG (`apps/reports/templatetags/trend.py` and
 `templates/reports/_trend_section.html`). The drawing is honest - it is the
-amount associated with registered Sales, cancelled ones included - but it is
+amount associated with registered Sales, cancelled ones included in that
+historical decision - but it is
 not consultable: it has no day labels, no per-day values, no hover, and the only
 way to know what a bar means is to open the equivalent table. The business wants
 the dashboard to become a consultation tool, with exact values, a modern
@@ -11,15 +12,22 @@ presentation and room to add further visualizations. The original decision to
 avoid charting libraries was a provisional simplification taken while the
 architecture was being explored; it is no longer a current restriction.
 
+**Dated amendment 2026-11-19 (ADR 0021).** The status set of the dashboard's
+sales figures is now `active` + `modified`; cancelled Sales are excluded from
+the cards, the trend and both rankings. This changes the population of the
+trend and its daily count, not the Chart.js scope, the interaction, the payload
+shape or the query budget. The references to cancelled Sales below are
+preserved as the historical record of the 2026-11-18 decision.
+
 The product decisions that bound this change are:
 
 - Only information the system can compute correctly is shown. The system has no
   cost, purchase-price, expense or margin data, so no profit, net income or
   collected-money figure is introduced or implied. The sales amount keeps its
   current meaning.
-- The daily count of registered Sales is added to the interactive readout. It
-  covers exactly the same records as the amount: `active`, `modified` and
-  `cancelled`.
+- The daily count of valid Sales is added to the interactive readout. It
+  covers exactly the same records as the amount: `active` and `modified`;
+  cancelled Sales are excluded (dated amendment 2026-11-19, ADR 0021).
 - Selecting a day yields an exact readout (date, amount, count) and a link to
   the Administrator sales list filtered to that day.
 - Permanent labels mark maximum, last and selected values; a tooltip serves any
@@ -97,8 +105,8 @@ and accessible table - is unchanged.
 - **The aggregation stays in `reports` and keeps its single query.** `DailyBucket`
   gains a `count`; one grouped statement over the same half-open local-day
   window returns `SUM(Sale.total)` and `COUNT(Sale.id)` per day. A modified Sale
-  counts once at its current total; a cancelled Sale counts once at the total it
-  retained (cancellation changes status, reason and version, not the amount). A
+  counts once at its current total; a cancelled Sale is excluded and contributes
+  neither amount nor count (dated amendment 2026-11-19, ADR 0021). A
   day without Sales is an explicit bucket with total `0` and count `0`. The
   existing query budget is unchanged: at most 8 section queries, 14 for the full
   GET, and exactly one for the trend.

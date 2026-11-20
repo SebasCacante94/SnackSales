@@ -1012,6 +1012,11 @@ de 56 px y el nombre, o solo el nombre sin logo.
   nombre.
 - Estado «Venta registrada / modificada / anulada», historial de modificación y
   pie no cambian.
+- *(Enmienda datada 2026-11-19, ADR 0021: el comprobante de una venta anulada
+  añade una banda «ANULADA» visible en pantalla e impresión y la fecha y el
+  autor de la anulación leídos de `AuditLog`, junto al motivo y la nota. El
+  badge «Venta anulada» sigue siendo el estado principal. El encabezado de
+  identidad y los datos congelados de Cliente, Vendedor y Producto no cambian.)*
 - Se comprueba en pantalla, impresión en color y blanco y negro.
 - Identidad vigente, no congelada por venta (ADR 0019).
 

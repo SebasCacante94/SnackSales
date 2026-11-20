@@ -158,18 +158,28 @@ The layout contract is pinned by
 
 ## Status semantics and money (honesty rules)
 
+*(Dated amendment 2026-11-19, ADR 0021: the earlier rule that included
+cancelled Sales in every figure is superseded. The current rule excludes them
+from the sales KPIs and is recorded below.)*
+
 - Every sales figure - count, amount, average, trend and both rankings -
-  includes **all lifecycle statuses** (`active`, `modified`, `cancelled`),
-  matching the Administrator sale list default (US 24, 51). The trend's daily
+  includes **`active` and `modified` only**. A cancelled Sale is excluded by
+  its current status, even when it was registered inside the window. The
+  exclusion is retroactive: a Sale registered in an earlier period and
+  cancelled today no longer contributes to that period. The trend's daily
   count and daily amount are the **same population**: both come from the same
   grouped row, so they cannot diverge into different sets of Sales.
-- No label may suggest net income or money actually collected. Since UIX-105
-  the inclusion is stated **once**, in one discreet legend beside the period
-  chips: "Incluye ventas anuladas · Variación vs. período anterior
-  equivalente". Cards, chart headings, chart notes, the tooltip/readout count
-  and the rankings do not repeat it; "ventas registradas" plus that one legend
-  is the whole honesty contract. A net-of-cancellations metric, if ever wanted,
-  is a new metric with its own name and permission.
+- No label may suggest net income or money actually collected. The figures are
+  "Ventas vigentes" and their amount is the amount associated with those
+  Sales; never "Ingresos" or "Recaudo". Since UIX-105 the status rule is
+  stated **once**, in one discreet legend beside the period chips: "No incluye
+  ventas anuladas · Variación vs. período anterior equivalente". Cards, chart
+  headings, chart notes, the tooltip/readout count and the rankings do not
+  repeat it. A net-of-cancellations metric, if ever wanted, is a new metric
+  with its own name and permission.
+- The Administrator sales list and the export keep every lifecycle status as
+  a consultable historical record. The list's total is a filter subtotal, not
+  a KPI.
 - Every amount uses the application's `money` filter
   (`apps/sales/templatetags/money.py`): `$ 1.250`; a negative delta renders
   `-$ 750`. Integers end to end - no `floatformat` on this screen (US 30).
@@ -191,20 +201,21 @@ scale), UIX-110 raised the border from `border-gray-200` to `border-gray-300`
 for a clear edge against the shell's `bg-gray-100`, and shortened the labels
 so the single legend, not three parentheticals, carries the status rule:
 
-1. **Importe de ventas** - `SUM(Sale.total)` over the window, via `money`
-   filter.
-2. **Ventas registradas** - `COUNT(Sale)` over the window.
-3. **Valor promedio por venta** - amount divided by count, rounded half-up to
-   whole pesos for display only (never persisted); `—` when the window holds
-   no Sales (US 26-27). The domain term remains "Valor promedio por venta
-   registrada" (`CONTEXT.md`); "ticket promedio" is deliberately not used.
+1. **Importe de ventas vigentes** - `SUM(Sale.total)` over the `active` +
+   `modified` Sales of the window, via `money` filter.
+2. **Ventas vigentes** - `COUNT(Sale)` over the `active` + `modified` Sales of
+   the window.
+3. **Valor promedio por venta vigente** - amount divided by count, rounded
+   half-up to whole pesos for display only (never persisted); `—` when the
+   window holds no Sales (US 26-27). The domain term is "Valor promedio por
+   venta vigente" (`CONTEXT.md`); "ticket promedio" is deliberately not used.
    Since UIX-107 the card carries the same secondary line as the other two:
    its own average compared against the previous window's average. When that
    window has no Sales the line reads "Sin datos del período anterior", so the
    three cards keep the same height in every period.
 
 One legend sits beside the period chips and is the only place that states the
-status rule: "Incluye ventas anuladas · Variación vs. período anterior
+status rule: "No incluye ventas anuladas · Variación vs. período anterior
 equivalente". It renders with the selector, so it disappears with the sales
 section like the chips do.
 
@@ -257,18 +268,18 @@ visually hidden instead of a duplicate line, and added the hover/cursor
 affordance; the current contract is described in the bullets below.
 
 - Own aggregation `trend_section`: one grouped query returns, per local day,
-  the amount (`SUM(Sale.total)`) and the count of registered Sales
-  (`COUNT(Sale.id)`). It shares the sales window, the status set and
-  `sales.view_all` with the cards (US 38, 51).
+  the amount (`SUM(Sale.total)`) and the count of `active` + `modified` Sales
+  (`COUNT(Sale.id)`). It shares the sales window, the `active` + `modified`
+  status set and `sales.view_all` with the cards (US 38, 51).
 - Rendered only for multi-day windows: `7dias` (7 buckets) and `mes` (day
   1..today). **No chart for `hoy`**, and none on the first day of a month when
   `mes` still holds a single day - a single point is not a trend (US 39).
 - Buckets resolve per **local day** (a Sale at 00:30 local lands on the local
   date); a day without Sales is an explicit bucket with amount `0` and count
   `0`, never a gap (US 40). A modified Sale counts once at its current total; a
-  cancelled Sale counts once at the total it retained.
+  cancelled Sale is excluded and contributes neither amount nor count.
 - An all-zero window renders the empty state instead of a flat chart:
-  "No hay ventas registradas en este período, así que no hay tendencia que
+  "No hay ventas vigentes en este período, así que no hay tendencia que
   mostrar." (US 41).
 - **Chart.js 4.6.1, vendored and loaded per page.** The UMD bundle is
   `static/vendor/chart.js/4.6.1/chart.umd.min.js` (MIT, SHA-256 recorded); no
@@ -314,7 +325,7 @@ affordance; the current contract is described in the bullets below.
   (`money`), integer count, count label, the index of the maximum day and the
   Y-axis ticks. Amounts and dates are formatted by the server; JavaScript never
   formats COP or reconstructs a local day. The count label reads
-  "Ventas registradas: N" and does not repeat the cancelled-Sales caveat: the
+  "Ventas vigentes: N" and does not repeat the status rule: the
   page legend owns it once (UIX-105). The payload contains **no sales URL**.
 - **Interaction and exact readout.** Clicking or tapping anywhere in a day's
   column selects that day. The whole column is the hit area
@@ -322,8 +333,8 @@ affordance; the current contract is described in the bullets below.
   between two short bars still lands on its day. Over the plot the pointer
   becomes a hand and the hovered bar lightens (UIX-105 affordance); the
   selected bar darkens. The lower panel then shows the date, the exact amount
-  and "Ventas registradas: N" (the page legend already states that cancelled
-  Sales are included) plus "Ver ventas del día". It is an
+  and "Ventas vigentes: N" (the page legend already states that cancelled
+  Sales are excluded) plus "Ver ventas del día". It is an
   `aria-live="polite"` region, so the text - not only the colour change -
   announces the selection. On selection the bootstrap copies the `href` from
   the matching table row into the panel, so the link is generated by the
@@ -331,7 +342,7 @@ affordance; the current contract is described in the bullets below.
   `date_to` equal to the day) and no path literal exists in JavaScript or in
   the payload. If the row has no link, the panel link stays hidden.
   Without a selection the panel invites the user to select a day. A day with
-  no Sales shows `$ 0` and `0 ventas registradas`, never a blank.
+  no Sales shows `$ 0` and `0 ventas vigentes`, never a blank.
 - **Precision.** Permanent labels mark the maximum, the last and the selected
   day above their bars at **every width**, with collision priority selected >
   maximum > last; a label that would collide is skipped, never overprinted
@@ -369,8 +380,8 @@ affordance; the current contract is described in the bullets below.
   with no horizontal scroll.
 - **The table is independent, not a chart controller.** The equivalent data
   table stays in the DOM behind a native `<details>` ("Ver los valores por
-  día"), with one row per day: "Día", "Importe de ventas registradas", "Ventas
-  registradas" and a "Ver ventas del día" link. Clicking a row does **not**
+  día"), with one row per day: "Día", "Importe de ventas vigentes", "Ventas
+  vigentes" and a "Ver ventas del día" link. Clicking a row does **not**
   update the readout and rows have no selected state; the table is the
   complete, keyboard-operable alternative, and each row carries its own link.
   The canvas is `role="img"` with an accessible name and description, and is
@@ -398,9 +409,9 @@ affordance; the current contract is described in the bullets below.
   bootstrap hides both surfaces again and shows the fallback message in their
   place, leaving the table usable. The information never depends on the
   library.
-- Heading: "Importe diario de ventas registradas" (US 44). The cancelled-Sales
-  inclusion is stated once in the legend beside the period chips, not in the
-  heading, the description or a second note under the chart (UIX-105).
+- Heading: "Importe diario de ventas vigentes" (US 44). The status rule is
+  stated once in the legend beside the period chips, not in the heading, the
+  description or a second note under the chart (UIX-105).
 
 ### Vendor ranking (top 5)
 
@@ -417,11 +428,11 @@ affordance; the current contract is described in the bullets below.
   "(Inactivo)" note): the list's vendor filter only accepts active users, so
   the link would open the list unfiltered - a link that looks like a filter
   and is not one is worse than no link (US 47).
-- Empty state: "No hay ventas registradas en este período, así que no hay
+- Empty state: "No hay ventas vigentes en este período, así que no hay
   vendedores en el ranking." (US 52).
-- Heading: "Top 5 de vendedores por importe de ventas registradas". The
+- Heading: "Top 5 de vendedores por importe de ventas vigentes". The
   ranking renders in its own white card (UIX-105) and does not repeat the
-  cancelled-Sales caveat. The amount header and every amount cell are
+  status rule. The amount header and every amount cell are
   right-aligned with `text-right tabular-nums`, and rows are separated by one
   `divide-y divide-gray-100` rule (UIX-107).
 
@@ -437,11 +448,11 @@ affordance; the current contract is described in the bullets below.
   a row is the product catalog (`products:admin_list`), and only for a viewer
   holding `products.view` - a permission that gates the link, not the section
   (US 50).
-- Empty state: "No hay ventas registradas en este período, así que no hay
+- Empty state: "No hay ventas vigentes en este período, así que no hay
   productos en el ranking." (US 52).
-- Heading: "Top 5 de productos por unidades en ventas registradas". The
+- Heading: "Top 5 de productos por unidades en ventas vigentes". The
   ranking renders in its own white card (UIX-105) and does not repeat the
-  cancelled-Sales caveat. Both numeric columns (units and amount) are
+  status rule. Both numeric columns (units and amount) are
   right-aligned with `text-right tabular-nums` under their right-aligned
   headers, and rows share the same `divide-y divide-gray-100` rule as the
   vendor ranking (UIX-107).
@@ -595,7 +606,8 @@ recorded in `AGENTS.md` §21. See ADR 0020 and, for the historical boundary,
 - **S1 - HTTP over the Dashboard view** (`apps/accounts/tests/test_dashboard*.py`):
   period fallback and codes, section presence/absence by effective permission,
   aggregations asserted not invoked when unauthorized, copy and money output,
-  the single cancelled-Sales legend and the absence of repeated parentheticals,
+  the single "No incluye ventas anuladas" legend and the exclusion of
+  cancelled Sales from every sales figure,
   the white card on every KPI, the chart and both rankings in all three periods,
   the variation lines' text and semantic colour in the four states (rise, fall,
   real zero, no previous data), the third card's own comparison in every
@@ -667,7 +679,7 @@ the PR.
 | Canvas contract | Pass: `role="img"`, accessible name, `aria-describedby="trend-description"`, `tabIndex` -1 |
 | Table parity | Pass: 31 rows and 31 day links for 31 payload days |
 | Hover first / middle / last bar | Pass: external tooltip shown for 01/12, 16/12 and 31/12, fully inside the chart region |
-| Selection and readout | Pass: 30/12/2026, `$ 500.000`, "Ventas registradas: 1" (the ticket-05 run predates UIX-105, when the count still carried "(incluye anuladas)"; the current panel states the count once, with the page legend owning the caveat) |
+| Selection and readout | Pass: 30/12/2026, `$ 500.000`, "Ventas vigentes: 1" (the ticket-05 run predates UIX-105, when the count still carried "(incluye anuladas)"; the current panel states the count once, with the page legend owning the status rule) |
 | Readout day link | Pass: `/ventas/?date_from=2026-12-30&date_to=2026-12-30`, copied from the matching table row |
 | Selected = maximum | Pass: a single `Sel. $ 500.000` label, no overprinted `Máx.` label |
 | Touch selection at 390 px | Pass: after a reload with no selection, `Input.dispatchTouchEvent` filled the readout with 30/12/2026, `$ 500.000` and "1" |
@@ -710,10 +722,10 @@ load the Tailwind CDN and the vendored Chart.js). Captures live in
 |---|---|
 | `hoy`, `7dias`, `mes` KPI grid | Pass: three white cards in every period, the same border, radius, padding and shadow |
 | Daily chart and both rankings | Pass: each in its own white card in the two multi-day periods; the chart card contains heading, description, plot, panel and disclosure |
-| Single legend | Pass: "Incluye ventas anuladas · Variación vs. período anterior equivalente" appears once, beside the chips; no "(incluye anuladas)" remains in a card, heading or note |
+| Single legend | Pass: "No incluye ventas anuladas · Variación vs. período anterior equivalente" appears once, beside the chips; no status caveat remains in a card, heading or note |
 | Variation without a previous figure | Pass (historical: BUG-107/UIX-107 later removed the signed delta from this state and renamed the sentence to "Sin datos del período anterior") |
 | Floating labels and lower panel | Pass: `Máx.` above the peak and `Últ.` at the last day; no visible duplicate summary line; the panel shows the invitation before a selection |
-| Selected day | Pass (synthetic click over 12/11): `Sel. $ 617.900`, dark bar, tooltip `12/11/2026 / $ 617.900 / Ventas registradas: 17`, panel with date, amount, count and "Ver ventas del día" |
+| Selected day | Pass (synthetic click over 12/11): `Sel. $ 617.900`, dark bar, tooltip `12/11/2026 / $ 617.900 / Ventas registradas: 17` (historical label; the current label is "Ventas vigentes"), panel with date, amount, count and "Ver ventas del día" |
 | Disclosure | Pass: "Ver los valores por día" sits inside the chart card behind a divider |
 
 Limitation, stated honestly: the desktop captures used Chrome headless at
