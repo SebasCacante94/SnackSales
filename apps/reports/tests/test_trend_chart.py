@@ -1,7 +1,7 @@
 """The interactive trend's server-built payload (presentation seam).
 
 Chart.js draws the bars but formats nothing: the day, the amount and the
-registered-Sale count arrive as server-composed strings, and the Y-axis marks
+valid-Sale count arrive as server-composed strings, and the Y-axis marks
 arrive with their ``money`` labels. This module pins that data contract
 directly on :func:`apps.reports.chart.trend_chart_payload`, without HTTP and
 without a database, so a change to a label or a serialized key fails here
@@ -54,7 +54,7 @@ class TestTrendChartDays:
                 "amount": 0,
                 "amount_label": "$ 0",
                 "count": 0,
-                "count_label": "Ventas registradas: 0",
+                "count_label": "Ventas vigentes: 0",
             }
         ]
 
@@ -72,7 +72,7 @@ class TestTrendChartDays:
         payload = trend_chart_payload(_trend(DailyBucket(day=DAY, total=1000, count=3)))
 
         assert payload["days"][0]["count"] == 3
-        assert payload["days"][0]["count_label"] == "Ventas registradas: 3"
+        assert payload["days"][0]["count_label"] == "Ventas vigentes: 3"
 
     def test_a_day_without_sales_should_state_zero_and_zero(self) -> None:
         payload = trend_chart_payload(
@@ -84,7 +84,7 @@ class TestTrendChartDays:
 
         empty = payload["days"][0]
         assert empty["amount_label"] == "$ 0"
-        assert empty["count_label"] == "Ventas registradas: 0"
+        assert empty["count_label"] == "Ventas vigentes: 0"
 
 
 class TestTrendChartAxis:

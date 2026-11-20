@@ -1,10 +1,11 @@
 """The dashboard's top-5 rankings (seam S2).
 
 The two rankings are sales figures like the cards above them: the same
-window, the same inclusion of every lifecycle status and the same
-``sales.view_all`` gate at the composition point. What each one adds is an
-ordering - vendors by amount, products by units - and, for the vendors, the
-dates the deep link to the Administrator's sales list has to carry.
+window, the same valid-sale status set (``active`` + ``modified``; cancelled
+Sales excluded) and the same ``sales.view_all`` gate at the composition point.
+What each one adds is an ordering - vendors by amount, products by units -
+and, for the vendors, the dates the deep link to the Administrator's sales
+list has to carry.
 
 Two rules keep the rankings honest rather than merely sortable, and both are
 asserted here:
@@ -98,10 +99,10 @@ class TestVendorRanking:
 
     @pytest.mark.parametrize(
         "status",
-        [Sale.Status.ACTIVE, Sale.Status.MODIFIED, Sale.Status.CANCELLED],
+        [Sale.Status.ACTIVE, Sale.Status.MODIFIED],
     )
-    def test_should_include_sales_in_every_lifecycle_status(self, status: str) -> None:
-        """The status set is the cards' status set: every status counts."""
+    def test_should_include_active_and_modified_sales(self, status: str) -> None:
+        """The status set is the cards' status set: valid Sales count."""
         vendor = VendorFactory()
         SaleFactory(
             vendor=vendor,
@@ -114,6 +115,21 @@ class TestVendorRanking:
 
         assert len(section.rows) == 1
         assert section.rows[0].total == 2500
+
+    def test_when_the_only_sale_is_cancelled_should_not_rank_the_vendor(
+        self,
+    ) -> None:
+        vendor = VendorFactory()
+        SaleFactory(
+            vendor=vendor,
+            total=2500,
+            status=Sale.Status.CANCELLED,
+            created_at=local_instant(TODAY),
+        )
+
+        section = vendor_ranking_section("mes", today=TODAY)
+
+        assert section.rows == ()
 
     def test_when_the_sale_is_outside_the_window_should_not_count_it(self) -> None:
         vendor = VendorFactory()
@@ -235,9 +251,9 @@ class TestProductRanking:
 
     @pytest.mark.parametrize(
         "status",
-        [Sale.Status.ACTIVE, Sale.Status.MODIFIED, Sale.Status.CANCELLED],
+        [Sale.Status.ACTIVE, Sale.Status.MODIFIED],
     )
-    def test_should_include_sales_in_every_lifecycle_status(self, status: str) -> None:
+    def test_should_include_active_and_modified_sales(self, status: str) -> None:
         product = ProductFactory(name="Gaseosa")
         vendor = VendorFactory()
         sale = SaleFactory(
@@ -253,6 +269,50 @@ class TestProductRanking:
         assert len(section.rows) == 1
         assert section.rows[0].units == 3
         assert section.rows[0].total == 3000
+
+    def test_when_the_only_sale_is_cancelled_should_not_rank_the_product(
+        self,
+    ) -> None:
+        product = ProductFactory(name="Gaseosa")
+        vendor = VendorFactory()
+        sale = SaleFactory(
+            vendor=vendor,
+            total=3000,
+            status=Sale.Status.CANCELLED,
+            created_at=local_instant(TODAY),
+        )
+        SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
+
+        section = product_ranking_section("mes", today=TODAY)
+
+        assert section.rows == ()
+
+    def test_when_valid_and_cancelled_sales_mix_should_sum_only_valid_units(
+        self,
+    ) -> None:
+        """A cancelled line of the same Product must not inflate its row."""
+        product = ProductFactory(name="Gaseosa")
+        vendor = VendorFactory()
+        valid = SaleFactory(
+            vendor=vendor,
+            total=2000,
+            status=Sale.Status.MODIFIED,
+            created_at=local_instant(TODAY),
+        )
+        SaleItemFactory(sale=valid, product=product, quantity=2, unit_price=1000)
+        cancelled = SaleFactory(
+            vendor=vendor,
+            total=9000,
+            status=Sale.Status.CANCELLED,
+            created_at=local_instant(TODAY),
+        )
+        SaleItemFactory(sale=cancelled, product=product, quantity=9, unit_price=1000)
+
+        section = product_ranking_section("mes", today=TODAY)
+
+        assert len(section.rows) == 1
+        assert section.rows[0].units == 2
+        assert section.rows[0].total == 2000
 
     def test_when_another_sale_is_outside_the_window_should_not_inflate_the_units(
         self,
@@ -313,6 +373,8 @@ class TestRankingsShareTheWindowOfTheCards:
         ranking = vendor_ranking_section("mes", today=TODAY)
         cards = sales_section("mes", today=TODAY)
 
+        assert cards.count == 1
+        assert cards.total == 1000
         assert sum(row.total for row in ranking.rows) == cards.total
 
     def test_product_ranking_should_add_up_to_the_amount_of_the_cards(self) -> None:
@@ -382,6 +444,12 @@ class TestQueryBudget:
         product = ProductFactory(name="Gaseosa")
         sale = SaleFactory(vendor=vendor, created_at=local_instant(TODAY))
         SaleItemFactory(sale=sale, product=product, quantity=1, unit_price=1000)
+        cancelled = SaleFactory(
+            vendor=vendor,
+            status=Sale.Status.CANCELLED,
+            created_at=local_instant(TODAY),
+        )
+        SaleItemFactory(sale=cancelled, product=product, quantity=1, unit_price=1000)
 
         with CaptureQueriesContext(connection) as queries:
             vendor_ranking_section("mes", today=TODAY)

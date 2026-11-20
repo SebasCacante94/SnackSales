@@ -30,8 +30,8 @@
       fresh response without repainting the whole screen.
 
       UIX-105 homologates the surfaces: every period renders the same white
-      cards (KPI grid, daily chart and both rankings), and the cancelled-Sales
-      caveat plus the comparison note live once, beside the period chips,
+      cards (KPI grid, daily chart and both rankings), and the valid-Sales
+      rule plus the comparison note live once, beside the period chips,
       instead of being repeated in every heading and card.
 
       UIX-106 widens the desktop composition: the container grew from
@@ -55,10 +55,11 @@
             looking at.
 
             The one legend beside the chips (UIX-105) states both readings that
-            used to be repeated on every card: every sales figure includes
-            cancelled Sales, and each KPI's movement compares against the
-            equivalent previous window. One sentence for the whole surface is
-            enough - repeating it in each heading was the noise, not the fact.
+            used to be repeated on every card: every sales figure covers valid
+            Sales only - cancelled Sales are excluded - and each KPI's movement
+            compares against the equivalent previous window. One sentence for
+            the whole surface is enough - repeating it in each heading was the
+            noise, not the fact.
           {% endcomment %}
           <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between lg:col-span-full">
             <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
@@ -77,17 +78,19 @@
               {% endfor %}
             </nav>
             <p class="text-xs leading-relaxed text-gray-500">
-              Incluye ventas anuladas · Variación vs. período anterior equivalente
+              No incluye ventas anuladas · Variación vs. período anterior equivalente
             </p>
           </div>
 
           {% comment %}
-            The sales figures answer to the selected window and include every
-            lifecycle status, cancelled Sales included. That caveat now lives
-            once in the legend above, so the cards keep short labels; none may
-            still be read as revenue actually collected. The money filter is
-            the application's single amount format ($ 1.250); an empty window
-            renders $ 0 and 0, never a blank card.
+            The sales figures answer to the selected window and cover the valid
+            Sales only - ``active`` + ``modified``; cancelled Sales are
+            excluded by their current status, retroactively for the period in
+            which they were registered. That rule now lives once in the legend
+            above, so the cards keep short labels; none may still be read as
+            revenue actually collected. The money filter is the application's
+            single amount format ($ 1.250); an empty window renders $ 0 and 0,
+            never a blank card.
 
             Each figure also carries its movement against the equivalent
             previous window (dashboard extension US 32-37; UIX-107 for the
@@ -107,7 +110,7 @@
           {% endcomment %}
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 lg:col-span-full">
             <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Importe de ventas</p>
+              <p class="text-sm text-gray-500">Importe de ventas vigentes</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
               <p class="mt-1 text-sm {{ sections.sales.total_change|change_tone }}">
                 {% if sections.sales.total_change.has_comparison %}
@@ -118,7 +121,7 @@
               </p>
             </div>
             <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Ventas registradas</p>
+              <p class="text-sm text-gray-500">Ventas vigentes</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
               <p class="mt-1 text-sm {{ sections.sales.count_change|change_tone }}">
                 {% if sections.sales.count_change.has_comparison %}
@@ -129,7 +132,7 @@
               </p>
             </div>
             <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Valor promedio por venta</p>
+              <p class="text-sm text-gray-500">Valor promedio por venta vigente</p>
               <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
               <p class="mt-1 text-sm {{ sections.sales.average_change|change_tone }}">
                 {% if sections.sales.average_change.has_comparison %}
@@ -146,9 +149,10 @@
             windowed periods, never for "hoy" - the service returns None there,
             so the whole section disappears instead of drawing a single day. It
             sits under the sales cards because it shares their permission gate
-            and their window: same section, same periodo, same cancelled-Sales
-            inclusion stated once in the legend above. The section renders its
-            own white card (UIX-105) and takes the full row (UIX-106).
+            and their window: same section, same periodo, same valid-Sale status
+            set (cancelled Sales excluded) stated once in the legend above. The
+            section renders its own white card (UIX-105) and takes the full row
+            (UIX-106).
           {% endcomment %}
           {% if sections.trend %}
             <div class="lg:col-span-full">
@@ -159,12 +163,13 @@
           {% comment %}
             The two rankings (dashboard extension US 45-50) are sales figures
             wearing an order, so they sit under the cards with the same gate,
-            the same window and the same cancelled-Sales inclusion stated once
-            above. Each one is a fragment of its own, included with its section:
-            the service decides whether the section exists at all, so a viewer
-            without ``sales.view_all`` never sees a heading either. Each
-            fragment renders its own white card (UIX-105) and the outer
-            two-column grid pairs them side by side on desktop (UIX-106).
+            the same window and the same valid-Sale status set (cancelled Sales
+            excluded) stated once above. Each one is a fragment of its own,
+            included with its section: the service decides whether the section
+            exists at all, so a viewer without ``sales.view_all`` never sees a
+            heading either. Each fragment renders its own white card (UIX-105)
+            and the outer two-column grid pairs them side by side on desktop
+            (UIX-106).
           {% endcomment %}
           {% if sections.vendor_ranking %}
             {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}

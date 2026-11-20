@@ -3,7 +3,7 @@
 ADR 0020 replaces the server-drawn SVG with a Chart.js bar chart. Chart.js
 draws bars, axes and a tooltip, but it must never format a peso or rebuild a
 business-local day: every string the Administrator reads - the long and short
-day labels, the amount, the registered-Sale count and the Y-axis marks - is
+day labels, the amount, the valid-Sale count and the Y-axis marks - is
 composed here, in the presentation layer, from the same
 :class:`~apps.reports.services.TrendSection` the accessible table renders.
 The template ships that structure as JSON beside the canvas and the chart
@@ -42,10 +42,10 @@ _LONG_DATE_FORMAT = "%d/%m/%Y"
 _SHORT_DATE_FORMAT = "%d/%m"
 
 #: The one phrase both the tooltip and the fixed readout show for the daily
-#: count. It names the registered Sales without repeating the page's single
-#: cancelled-Sales legend (UIX-105), so the chart never becomes a third place
-#: to say the same caveat.
-_COUNT_LABEL_TEMPLATE = "Ventas registradas: {count}"
+#: count. It names the valid Sales (``active`` + ``modified``, cancelled Sales
+#: excluded) without repeating the page's single status legend (UIX-105), so
+#: the chart never becomes a second place to say the same rule.
+_COUNT_LABEL_TEMPLATE = "Ventas vigentes: {count}"
 
 
 class TrendChartDay(TypedDict):
@@ -60,10 +60,10 @@ class TrendChartDay(TypedDict):
             bar is drawn from.
         amount_label: The same amount through the application's single money
             format (``$ 1.250``).
-        count: How many registered Sales the amount covers.
+        count: How many valid Sales the amount covers.
         count_label: The count read out loud. The page's legend states once
-            that cancelled Sales are included; repeating it per day would
-            turn one caveat into 31.
+            that cancelled Sales are excluded; repeating it per day would
+            turn one rule into 31.
     """
 
     day: str

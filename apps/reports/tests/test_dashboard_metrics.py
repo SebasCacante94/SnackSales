@@ -1,18 +1,19 @@
 """Tests for the dashboard's aggregation functions.
 
 Each section of the dashboard is computed by its own function -
-``sales_section`` (Sales of the selected period's window, all statuses,
-matching the Administrator list default), ``clients_section`` and
-``products_section`` (the active catalog counts) - and only the authorized
-ones are invoked by the composition point (``dashboard_sections``, covered in
-``test_dashboard_sections.py``). Windows are resolved in the configured local
-time zone (America/Bogota), so a Sale from outside the window - or from the
-wrong side of a local midnight - must never leak in.
+``sales_section`` (valid Sales of the selected period's window: ``active`` +
+``modified``, cancelled Sales excluded by their current status),
+``clients_section`` and ``products_section`` (the active catalog counts) - and
+only the authorized ones are invoked by the composition point
+(``dashboard_sections``, covered in ``test_dashboard_sections.py``). Windows
+are resolved in the configured local time zone (America/Bogota), so a Sale from
+outside the window - or from the wrong side of a local midnight - must never
+leak in.
 
 The sales figure also carries its comparison against the equivalent previous
-window (absolute delta, signed percentage) and the period's average per
-registered sale - both computed inside this same aggregation, so they always
-share its window, its status set and its permission.
+window (absolute delta, signed percentage) and the period's average per valid
+sale - both computed inside this same aggregation, so they always share its
+window, its status set and its permission.
 
 What each figure *means* on screen is asserted in the Dashboard's HTTP suite;
 what each one *computes* is asserted here.
@@ -102,15 +103,26 @@ def test_sales_section_should_count_only_current_month_sales() -> None:
     assert sales.total == 5000
 
 
-def test_sales_section_should_include_sales_in_all_statuses() -> None:
+def test_sales_section_should_include_only_active_and_modified_sales() -> None:
+    """A cancelled Sale is excluded by its current status (ADR 0021)."""
     _sale_in_current_month(status=Sale.Status.ACTIVE, total=1000)
     _sale_in_current_month(status=Sale.Status.MODIFIED, total=2000)
     _sale_in_current_month(status=Sale.Status.CANCELLED, total=3000)
 
     sales = sales_section()
 
-    assert sales.count == 3
-    assert sales.total == 6000
+    assert sales.count == 2
+    assert sales.total == 3000
+
+
+def test_sales_section_when_only_cancelled_sales_exist_should_report_zero() -> None:
+    _sale_in_current_month(status=Sale.Status.CANCELLED, total=3000)
+
+    sales = sales_section()
+
+    assert sales.count == 0
+    assert sales.total == 0
+    assert sales.average is None
 
 
 def test_catalog_sections_should_count_only_active_clients_and_products() -> None:
@@ -237,6 +249,10 @@ def test_aggregations_when_measured_should_stay_within_the_query_budget() -> Non
     """
     SaleFactory(created_at=local_instant(timezone.localdate()))
     SaleFactory(created_at=local_instant(timezone.localdate(), hour=23))
+    SaleFactory(
+        created_at=local_instant(timezone.localdate()),
+        status=Sale.Status.CANCELLED,
+    )
     ClientFactory(is_active=True)
     ProductFactory(is_active=True)
 
@@ -257,6 +273,10 @@ def test_sales_section_when_measured_should_read_both_windows_in_one_query() -> 
     """
     SaleFactory(created_at=local_instant(timezone.localdate()))
     SaleFactory(created_at=local_instant(timezone.localdate() - timedelta(days=1)))
+    SaleFactory(
+        created_at=local_instant(timezone.localdate()),
+        status=Sale.Status.CANCELLED,
+    )
 
     with CaptureQueriesContext(connection) as queries:
         sales_section("7dias")
@@ -419,12 +439,13 @@ class TestComparisonWithTheEquivalentPreviousPeriod:
         self,
         period: str,
     ) -> None:
-        """Both windows count active, modified and cancelled Sales alike.
+        """Both windows count active and modified Sales only.
 
-        The three current-window Sales and the two previous-window ones are
-        built by walking the very windows the cards aggregate, so a figure that
-        drifted onto another window - or onto another status set - would show
-        up as a delta that cannot be reconciled with those five rows.
+        The two current-window valid Sales and the one previous-window valid
+        Sale are built by walking the very windows the cards aggregate, so a
+        figure that drifted onto another window - or onto another status set -
+        would show up as a delta that cannot be reconciled with those valid
+        rows. The cancelled Sales on both sides must contribute nothing.
         """
         windows = period_windows(period)
         current = windows.current.start + timedelta(hours=12)
@@ -437,14 +458,14 @@ class TestComparisonWithTheEquivalentPreviousPeriod:
 
         sales = sales_section(period)
 
-        assert sales.count == 3
+        assert sales.count == 2
         assert sales.count_change.delta == 1
-        assert sales.count_change.percent == "+50,0 %"
-        assert sales.total_change.delta == 0
-        assert sales.total_change.percent == "+0,0 %"
+        assert sales.count_change.percent == "+100,0 %"
+        assert sales.total_change.delta == 1000
+        assert sales.total_change.percent == "+100,0 %"
 
 
-class TestAveragePerRegisteredSale:
+class TestAveragePerValidSale:
     """The period amount over the period count, honest when there is nothing."""
 
     def test_average_should_divide_the_period_amount_by_the_period_count(
@@ -474,19 +495,21 @@ class TestAveragePerRegisteredSale:
 
         assert sales.average == 1000
 
-    def test_average_should_include_cancelled_sales_like_every_other_figure(
-        self,
-    ) -> None:
+    def test_average_should_exclude_cancelled_sales(self) -> None:
+        """The average covers the same valid Sales as its count and total."""
         today = date(2026, 10, 20)
+        SaleFactory(created_at=local_instant(today), total=1000)
         SaleFactory(
             created_at=local_instant(today),
             status=Sale.Status.CANCELLED,
-            total=2000,
+            total=3000,
         )
 
         sales = sales_section("hoy", today=today)
 
-        assert sales.average == 2000
+        assert sales.average == 1000
+        assert sales.count == 1
+        assert sales.total == 1000
 
     def test_average_rounding_should_be_a_whole_peso_of_display_only(self) -> None:
         """334 + 335 = 669 over 2 Sales is 334.5 - rounded up to whole pesos.

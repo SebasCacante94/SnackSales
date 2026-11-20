@@ -39,16 +39,16 @@ pytestmark = pytest.mark.django_db
 
 #: The copy the trend owns, written out rather than imported: a renamed or
 #: reworded label must fail here, not pass because both sides moved together.
-TREND_HEADING = "Importe diario de ventas registradas"
-TREND_ARIA_LABEL = "Tendencia diaria del importe de ventas registradas"
+TREND_HEADING = "Importe diario de ventas vigentes"
+TREND_ARIA_LABEL = "Tendencia diaria del importe de ventas vigentes"
 TREND_DESCRIPTION = (
-    "Cada barra es el importe de las ventas registradas en un día del período."
+    "Cada barra es el importe de las ventas vigentes en un día del período."
 )
 TREND_EMPTY_STATE = (
-    "No hay ventas registradas en este período, así que no hay tendencia que mostrar."
+    "No hay ventas vigentes en este período, así que no hay tendencia que mostrar."
 )
 TABLE_SUMMARY = "Ver los valores por día"
-COUNT_COLUMN_HEADER = "Ventas registradas"
+COUNT_COLUMN_HEADER = "Ventas vigentes"
 ACTIONS_COLUMN_HEADER = "Acciones"
 READOUT_INVITATION = "Selecciona un día en la gráfica para ver su detalle."
 READOUT_DAY_LABEL = "Día seleccionado"
@@ -348,7 +348,7 @@ class TestTrendChartDataContract:
         SaleFactory(
             created_at=local_instant(today),
             total=700,
-            status=Sale.Status.CANCELLED,
+            status=Sale.Status.MODIFIED,
         )
 
         region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
@@ -360,7 +360,7 @@ class TestTrendChartDataContract:
         assert day["amount"] == 1950
         assert day["amount_label"] == "$ 1.950"
         assert day["count"] == 2
-        assert day["count_label"] == "Ventas registradas: 2"
+        assert day["count_label"] == "Ventas vigentes: 2"
 
     def test_the_payload_and_the_table_should_agree_cell_for_cell(self) -> None:
         today = timezone.localdate()
@@ -475,19 +475,19 @@ class TestTrendChartMatchesTheTable:
         assert _has_cell(region, "Día")
 
 
-class TestTrendTableShowsTheRegisteredSaleCount:
+class TestTrendTableShowsTheValidSaleCount:
     """The count is visible beside the amount, covering the same Sales.
 
     The table is the exact alternative to the chart (US 40-42): each row
-    carries the day, the amount and the number of registered Sales that amount
-    covers, all read from the same service bucket, plus the visible note that
-    cancelled Sales are included in both figures.
+    carries the day, the amount and the number of valid Sales that amount
+    covers, all read from the same service bucket, plus the visible rule that
+    cancelled Sales are excluded from both figures.
     """
 
-    def test_the_table_count_column_should_not_repeat_the_caveat(self) -> None:
-        """The count column stays; the cancelled-Sales caveat lives once above.
+    def test_the_table_count_column_should_not_repeat_the_status_rule(self) -> None:
+        """The count column stays; the exclusion rule lives once above.
 
-        UIX-105 moved the inclusion note to the page's single legend beside the
+        UIX-105 moved the status note to the page's single legend beside the
         period chips, so the trend must not state it again in its heading,
         description or footer.
         """
@@ -496,26 +496,30 @@ class TestTrendTableShowsTheRegisteredSaleCount:
         region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
 
         assert _has_column_header(region, COUNT_COLUMN_HEADER)
+        assert "No incluye ventas anuladas" not in region
         assert "(incluye anuladas)" not in region
         assert "anuladas incluidas" not in region.lower()
         assert "incluyen las ventas anuladas" not in region.lower()
 
-    def test_a_day_should_show_the_count_of_sales_its_amount_covers(self) -> None:
-        """Active, modified and cancelled Sales: three records, one amount."""
+    def test_a_day_should_show_the_count_of_valid_sales_its_amount_covers(
+        self,
+    ) -> None:
+        """Active and modified Sales: two records, one amount."""
         today = timezone.localdate()
-        for status in (
-            Sale.Status.ACTIVE,
-            Sale.Status.MODIFIED,
-            Sale.Status.CANCELLED,
-        ):
+        for status in (Sale.Status.ACTIVE, Sale.Status.MODIFIED):
             SaleFactory(created_at=local_instant(today), status=status, total=1000)
+        SaleFactory(
+            created_at=local_instant(today),
+            status=Sale.Status.CANCELLED,
+            total=5000,
+        )
 
         row = _row_for_day(
             _trend_region(screen_markup(_dashboard("?periodo=7dias"))), today
         )
 
-        assert _has_cell(row, "$ 3.000")
-        assert _has_cell(row, "3")
+        assert _has_cell(row, "$ 2.000")
+        assert _has_cell(row, "2")
 
     def test_a_modified_sale_should_show_one_sale_at_its_current_total(self) -> None:
         today = timezone.localdate()
@@ -532,8 +536,13 @@ class TestTrendTableShowsTheRegisteredSaleCount:
         assert _has_cell(row, "$ 4.200")
         assert _has_cell(row, "1")
 
-    def test_a_cancelled_sale_should_show_one_sale_and_keep_its_total(self) -> None:
+    def test_a_cancelled_sale_should_add_no_amount_and_no_count(self) -> None:
         today = timezone.localdate()
+        # A valid Sale on another day keeps the chart and its table rendered.
+        SaleFactory(
+            created_at=local_instant(today - timedelta(days=1)),
+            total=1250,
+        )
         SaleFactory(
             created_at=local_instant(today),
             status=Sale.Status.CANCELLED,
@@ -544,8 +553,8 @@ class TestTrendTableShowsTheRegisteredSaleCount:
             _trend_region(screen_markup(_dashboard("?periodo=7dias"))), today
         )
 
-        assert _has_cell(row, "$ 1.700")
-        assert _has_cell(row, "1")
+        assert _has_cell(row, "$ 0")
+        assert _has_cell(row, "0")
 
     def test_a_day_without_sales_should_show_zero_amount_and_zero_count(self) -> None:
         today = timezone.localdate()
@@ -562,7 +571,12 @@ class TestTrendTableShowsTheRegisteredSaleCount:
     def test_daily_counts_and_amounts_should_add_up_to_the_period_totals(
         self,
     ) -> None:
-        """The chart data and the cards read the same window and statuses."""
+        """The chart data and the cards read the same window and valid statuses.
+
+        Two cancelled Sales sit in the same days as a negative control: if the
+        trend or the cards still counted them, the two totals would disagree
+        with the valid rows they are built from.
+        """
         today = timezone.localdate()
         for offset in range(2):
             day = today - timedelta(days=offset)
@@ -737,7 +751,7 @@ class TestTrendSelectionReadout:
         empty = next(day for day in payload["days"] if day["amount"] == 0)
 
         assert empty["amount_label"] == "$ 0"
-        assert empty["count_label"] == "Ventas registradas: 0"
+        assert empty["count_label"] == "Ventas vigentes: 0"
 
     def test_the_day_link_should_open_the_list_filtered_to_that_day(self) -> None:
         today = timezone.localdate()
@@ -877,7 +891,7 @@ class TestTrendAccessibleAlternative:
         assert 'aria-atomic="true"' in readout
         for header in (
             "Día",
-            "Importe de ventas registradas",
+            "Importe de ventas vigentes",
             COUNT_COLUMN_HEADER,
             ACTIONS_COLUMN_HEADER,
         ):
@@ -918,9 +932,9 @@ class TestTrendEmptyState:
 
 
 class TestTrendCopyIsHonestAndSelfContained:
-    """What the chart says is what the chart contains - registered sales."""
+    """What the chart says is what the chart contains - valid sales."""
 
-    def test_heading_description_and_label_should_name_registered_sale_amounts(
+    def test_heading_description_and_label_should_name_valid_sale_amounts(
         self,
     ) -> None:
         today = timezone.localdate()

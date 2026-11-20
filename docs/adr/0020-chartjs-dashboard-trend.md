@@ -3,8 +3,9 @@
 The Administrator dashboard draws its daily trend as a server-generated inline
 SVG (`apps/reports/templatetags/trend.py` and
 `templates/reports/_trend_section.html`). The drawing is honest - it is the
-amount associated with registered Sales, cancelled ones included in that
-historical decision - but it is
+amount associated with valid Sales (`active` + `modified`; the 2026-11-18
+historical decision included cancelled ones and is superseded by the
+2026-11-19 amendment below) - but it is
 not consultable: it has no day labels, no per-day values, no hover, and the only
 way to know what a bar means is to open the equivalent table. The business wants
 the dashboard to become a consultation tool, with exact values, a modern

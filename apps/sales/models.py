@@ -239,6 +239,14 @@ class Sale(UUIDModel):
         return f"Venta #{self.pk}"
 
 
+#: The Sale states that count as a valid sale for the business figures.
+#: Declared once here so the Administrator dashboard - cards, trend and both
+#: rankings - and the Vendor Home's day summary cannot drift onto two copies of
+#: the same rule (ADR 0021). A cancelled Sale is excluded by its current status,
+#: so the exclusion is retroactive for the period in which it was registered.
+VALID_SALE_STATUSES: tuple[str, ...] = (Sale.Status.ACTIVE, Sale.Status.MODIFIED)
+
+
 class SaleItem(UUIDModel):
     """A single line item within a Sale.
 

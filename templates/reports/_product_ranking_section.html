@@ -4,12 +4,12 @@
   for one section: the heading, the rows and the empty state live here, and
   the numbers come from the service.
 
-  The rows are the window's products by units, with the amount and the name
-  as the tie-breakers, and every lifecycle status included - so the heading
-  says "registradas" and never "ingresos", the same honesty the cards above
-  keep. The cancelled-Sales inclusion is stated once in the page's legend
-  (UIX-105), not repeated in this heading. Units are whole units and the
-  amount is the money filter's amount.
+  The rows are the window's products by units over the valid Sales -
+  ``active`` + ``modified`` only, cancelled Sales excluded - with the amount
+  and the name as the tie-breakers. The heading says "ventas vigentes" and
+  never "ingresos", the same honesty the cards above keep. That status rule is
+  stated once in the page's legend (UIX-105), not repeated in this heading.
+  Units are whole units and the amount is the money filter's amount.
 
   There is no link to a sales list filtered by a product: the system has no
   such filter, and a link that pretends otherwise opens a list nobody
@@ -23,16 +23,16 @@
 {% endcomment %}
 <section id="product-ranking-section" aria-labelledby="product-ranking-heading"
          class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-  <h2 id="product-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de productos por unidades en ventas registradas</h2>
+  <h2 id="product-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de productos por unidades en ventas vigentes</h2>
   {% if section.rows %}
-    <p class="mt-1 text-sm text-gray-600">Unidades e importe de las ventas registradas de cada producto en el período.</p>
+    <p class="mt-1 text-sm text-gray-600">Unidades e importe de las ventas vigentes de cada producto en el período.</p>
     <div class="mt-2 overflow-x-auto">
       <table class="w-full text-left text-sm">
       <thead>
         <tr class="border-b border-gray-200">
           <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Producto</th>
           <th scope="col" class="py-1 pr-4 text-right font-semibold tabular-nums text-gray-900">Unidades</th>
-          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas registradas</th>
+          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas vigentes</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-gray-100">
@@ -53,6 +53,6 @@
       </table>
     </div>
   {% else %}
-    <p class="mt-1 text-sm text-gray-600">No hay ventas registradas en este período, así que no hay productos en el ranking.</p>
+    <p class="mt-1 text-sm text-gray-600">No hay ventas vigentes en este período, así que no hay productos en el ranking.</p>
   {% endif %}
 </section>

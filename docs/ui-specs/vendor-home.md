@@ -465,7 +465,11 @@ El resumen es estrictamente personal. Nunca incluye ventas de otro Vendedor.
 
 ```python
 # apps/sales/services.py
-VENDOR_DAY_STATUSES = (Sale.Status.ACTIVE, Sale.Status.MODIFIED)
+from apps.sales.models import VALID_SALE_STATUSES
+
+# La definición única vive en apps/sales/models.py; este nombre es el alias
+# que conserva la pantalla del Vendedor (ADR 0021).
+VENDOR_DAY_STATUSES = VALID_SALE_STATUSES
 
 
 @dataclass(frozen=True, slots=True)

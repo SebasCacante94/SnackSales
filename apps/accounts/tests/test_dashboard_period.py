@@ -23,6 +23,7 @@ from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
 from apps.reports.services import PERIOD_CHOICES
+from apps.sales.models import Sale
 from apps.sales.tests.factories import SaleFactory
 from tests.dates import local_instant
 from tests.sessions import screen_markup, signed_in_as
@@ -117,8 +118,10 @@ def _card_change(body: str, label: str) -> str:
 
 #: Written out rather than imported from the service: a renamed or reworded
 #: label must fail here, not pass because both sides moved together.
-AVERAGE_LABEL = "Valor promedio por venta"
-COMPARISON_NOTE = "Incluye ventas anuladas · Variación vs. período anterior equivalente"
+AVERAGE_LABEL = "Valor promedio por venta vigente"
+COMPARISON_NOTE = (
+    "No incluye ventas anuladas · Variación vs. período anterior equivalente"
+)
 NO_DATA_LABEL = "Sin datos del período anterior"
 CARD_CLASSES = ("bg-white", "border-gray-300", "rounded-xl", "p-5", "shadow-sm")
 
@@ -243,6 +246,26 @@ class TestPeriodFigures:
         assert sections.sales.count == 1
         assert sections.sales.total == 2000
 
+    def test_dashboard_when_the_window_holds_only_cancelled_sales_should_render_zero(
+        self,
+    ) -> None:
+        """A cancelled Sale is excluded by its current status (ADR 0021)."""
+        today = timezone.localdate()
+        SaleFactory(
+            created_at=local_instant(today),
+            status=Sale.Status.CANCELLED,
+            total=999_000,
+        )
+
+        response = _dashboard("?periodo=hoy")
+
+        sections = response.context["sections"]
+        assert sections.sales.count == 0
+        assert sections.sales.total == 0
+        body = screen_markup(response)
+        assert _card_value(body, "Importe de ventas vigentes") == "$ 0"
+        assert _card_value(body, "Ventas vigentes") == "0"
+
     def test_dashboard_when_the_window_is_empty_should_render_zeroes_never_blank(
         self,
     ) -> None:
@@ -288,22 +311,25 @@ class TestMetricCopy:
         # The retired generic rendering: a peso sign glued to a bare number.
         assert "$1250" not in body
 
-    def test_sales_labels_should_be_short_and_state_cancelled_sales_once(
+    def test_sales_labels_should_be_short_and_state_the_valid_sale_rule_once(
         self,
     ) -> None:
         """UIX-105: three short labels plus one legend, not seven caveats."""
         body = screen_markup(_dashboard())
 
-        assert "Importe de ventas</p>" in body
-        assert "Ventas registradas</p>" in body
-        assert "Valor promedio por venta</p>" in body
-        # The one legend beside the period chips states the inclusion.
-        assert body.lower().count("incluye ventas anuladas") == 1
+        assert "Importe de ventas vigentes</p>" in body
+        assert "Ventas vigentes</p>" in body
+        assert "Valor promedio por venta vigente</p>" in body
+        # The one legend beside the period chips states the exclusion.
+        assert body.count("No incluye ventas anuladas") == 1
+        assert "Incluye ventas anuladas" not in body
         # The old repeated parenthetical is gone from every heading and card.
         assert "(incluye anuladas)" not in body
         # Neither figure may read as revenue: no "vendido", no "del mes".
         assert "Total vendido" not in body
         assert "Ventas del mes" not in body
+        for forbidden in ("Ingresos", "Recaudo", "Recaudado"):
+            assert forbidden not in body
 
 
 class TestCardSurfaces:
@@ -319,7 +345,7 @@ class TestCardSurfaces:
     def test_kpi_cards_should_share_the_same_white_container(self, period: str) -> None:
         body = screen_markup(_dashboard(f"?periodo={period}"))
 
-        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+        for label in ("Importe de ventas vigentes", "Ventas vigentes", AVERAGE_LABEL):
             card = _card_for(body, label)
             for css_class in CARD_CLASSES:
                 assert css_class in card, f"{label!r} is missing {css_class!r}"
@@ -393,7 +419,7 @@ class TestComparisonWithThePreviousPeriod:
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+        for label in ("Importe de ventas vigentes", "Ventas vigentes", AVERAGE_LABEL):
             change = _card_change(body, label)
             assert NO_DATA_LABEL in change
             assert "text-gray-400" in change
@@ -426,14 +452,14 @@ class TestVariationSemantics:
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+        for label in ("Importe de ventas vigentes", "Ventas vigentes", AVERAGE_LABEL):
             change = _card_change(body, label)
             assert "text-emerald-600" in change
             assert "font-medium" in change
             assert "text-red-600" not in change
             assert "text-gray-400" not in change
-        assert "+$ 1.500 · +300,0 %" in _card_change(body, "Importe de ventas")
-        assert "+1 · +100,0 %" in _card_change(body, "Ventas registradas")
+        assert "+$ 1.500 · +300,0 %" in _card_change(body, "Importe de ventas vigentes")
+        assert "+1 · +100,0 %" in _card_change(body, "Ventas vigentes")
         assert "+$ 500 · +100,0 %" in _card_change(body, AVERAGE_LABEL)
 
     def test_a_fall_should_be_red_in_all_three_cards(self) -> None:
@@ -444,13 +470,13 @@ class TestVariationSemantics:
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+        for label in ("Importe de ventas vigentes", "Ventas vigentes", AVERAGE_LABEL):
             change = _card_change(body, label)
             assert "text-red-600" in change
             assert "font-medium" in change
             assert "text-emerald-600" not in change
-        assert "-$ 1.750 · -87,5 %" in _card_change(body, "Importe de ventas")
-        assert "-1 · -50,0 %" in _card_change(body, "Ventas registradas")
+        assert "-$ 1.750 · -87,5 %" in _card_change(body, "Importe de ventas vigentes")
+        assert "-1 · -50,0 %" in _card_change(body, "Ventas vigentes")
         assert "-$ 750 · -75,0 %" in _card_change(body, AVERAGE_LABEL)
 
     def test_a_real_zero_movement_should_be_neutral_gray(self) -> None:
@@ -461,15 +487,15 @@ class TestVariationSemantics:
 
         body = screen_markup(_dashboard("?periodo=hoy"))
 
-        for label in ("Importe de ventas", "Ventas registradas", AVERAGE_LABEL):
+        for label in ("Importe de ventas vigentes", "Ventas vigentes", AVERAGE_LABEL):
             change = _card_change(body, label)
             assert "text-gray-400" in change
             assert "+0,0 %" in change
             assert NO_DATA_LABEL not in change
             assert "text-emerald-600" not in change
             assert "text-red-600" not in change
-        assert "$ 0 · +0,0 %" in _card_change(body, "Importe de ventas")
-        assert "0 · +0,0 %" in _card_change(body, "Ventas registradas")
+        assert "$ 0 · +0,0 %" in _card_change(body, "Importe de ventas vigentes")
+        assert "0 · +0,0 %" in _card_change(body, "Ventas vigentes")
 
 
 class TestAverageFigure:
@@ -492,7 +518,7 @@ class TestAverageFigure:
         assert _card_value(body, AVERAGE_LABEL) == "—"
         # The rest of the empty period stays a figure, never a blank card.
         assert "$ 0" in body
-        assert _card_value(body, "Importe de ventas") == "$ 0"
+        assert _card_value(body, "Importe de ventas vigentes") == "$ 0"
 
     def test_dashboard_average_should_ignore_the_previous_window(self) -> None:
         today = timezone.localdate()
@@ -542,7 +568,7 @@ class TestPeriodDoesNotBreachTheRoleGate:
         assert response.status_code == 200
         body = screen_markup(response)
         assert "Nueva venta" in body
-        assert "Importe de ventas registradas" not in body
+        assert "Importe de ventas vigentes" not in body
         assert "Período de las métricas" not in body
         # The comparison and the average are sales figures too: they never
         # reach a screen that computes no sales figures at all.

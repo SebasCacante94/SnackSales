@@ -108,6 +108,7 @@ from apps.sales.models import (
     CONFIRMATION_ATTEMPT_FAILED_RETENTION,
     CONFIRMATION_ATTEMPT_LEASE,
     MAX_ITEM_QUANTITY,
+    VALID_SALE_STATUSES,
     Receipt,
     ReceiptSequence,
     Sale,
@@ -332,9 +333,10 @@ def sale_cart_summary_for(client: Client, items: dict[str, int]) -> SaleCartSumm
 
 
 #: The Sale states that count as a valid sale in the Vendor's personal day
-#: summary (vendor-home UI spec, section 11.1). The set is declared once here
-#: so neither the view nor the template redefines "valid sale".
-VENDOR_DAY_STATUSES: tuple[str, ...] = (Sale.Status.ACTIVE, Sale.Status.MODIFIED)
+#: summary (vendor-home UI spec, section 11.1). The set has one definition in
+#: ``apps.sales.models`` so the dashboard's figures and this summary cannot
+#: diverge; the name stays as the Vendor Home's local alias.
+VENDOR_DAY_STATUSES: tuple[str, ...] = VALID_SALE_STATUSES
 
 
 @dataclass(frozen=True, slots=True)

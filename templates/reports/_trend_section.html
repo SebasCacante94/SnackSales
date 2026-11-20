@@ -8,14 +8,14 @@
   The chart is an interactive Chart.js bar chart, loaded only by the chart
   partial itself. It sits in the same white card as every other dashboard
   surface (UIX-105); the heading and the image label still say what the bars
-  actually are - the amount associated with the Sales registered on each day -
-  and the cancelled-Sales inclusion is stated once in the page's legend above
-  the cards, never repeated here.
+  actually are - the amount associated with the valid Sales registered on each
+  day - and the exclusion of cancelled Sales is stated once in the page's
+  legend above the cards, never repeated here.
 
   The equivalent table ships behind a native ``<details>``: the same numbers
   stay in the page for a screen reader and for anyone who wants the exact day
   amounts, without a script and without making a 31-row table the first thing
-  a phone shows. It also carries the registered-Sale count beside the amount:
+  a phone shows. It also carries the valid-Sale count beside the amount:
   both come from the same bucket, so the table never shows a count the amount
   does not cover (ADR 0020).
 
@@ -33,9 +33,9 @@
 {% endcomment %}
 <section id="trend-section" aria-labelledby="trend-heading"
          class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-  <h2 id="trend-heading" class="text-base font-semibold text-gray-900">Importe diario de ventas registradas</h2>
+  <h2 id="trend-heading" class="text-base font-semibold text-gray-900">Importe diario de ventas vigentes</h2>
   {% if trend.has_sales %}
-    <p id="trend-description" class="mt-1 text-sm text-gray-600">Cada barra es el importe de las ventas registradas en un día del período.</p>
+    <p id="trend-description" class="mt-1 text-sm text-gray-600">Cada barra es el importe de las ventas vigentes en un día del período.</p>
     {% include "reports/_trend_chart.html" %}
     <details class="mt-4 border-t border-gray-200 pt-3">
       <summary class="cursor-pointer text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver los valores por día</summary>
@@ -44,8 +44,8 @@
           <thead>
             <tr class="border-b border-gray-200">
               <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Día</th>
-              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Importe de ventas registradas</th>
-              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Ventas registradas</th>
+              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Importe de ventas vigentes</th>
+              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Ventas vigentes</th>
               <th scope="col" class="py-1 font-semibold text-gray-900">Acciones</th>
             </tr>
           </thead>
@@ -68,6 +68,6 @@
       </div>
     </details>
   {% else %}
-    <p class="mt-1 text-sm text-gray-600">No hay ventas registradas en este período, así que no hay tendencia que mostrar.</p>
+    <p class="mt-1 text-sm text-gray-600">No hay ventas vigentes en este período, así que no hay tendencia que mostrar.</p>
   {% endif %}
 </section>

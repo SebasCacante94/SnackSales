@@ -42,9 +42,9 @@ class TestAdminDashboard:
         assert response.status_code == 200
         content = response.content.decode()
         assert "Panel de administraci" in content
-        assert "Importe de ventas" in content
-        assert "Ventas registradas" in content
-        assert "Valor promedio por venta" in content
+        assert "Importe de ventas vigentes" in content
+        assert "Ventas vigentes" in content
+        assert "Valor promedio por venta vigente" in content
         assert "Clientes activos" in content
         assert "Productos activos" in content
 
@@ -100,7 +100,7 @@ class TestAdminDashboard:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "Importe de ventas" in content
+        assert "Importe de ventas vigentes" in content
         assert "$ 0" in content
 
 
@@ -174,7 +174,7 @@ class TestVendorWorkspace:
 
         assert response.status_code == 200
         content = response.content.decode()
-        assert "Importe de ventas registradas" not in content
+        assert "Importe de ventas vigentes" not in content
         assert "Clientes activos" not in content
         assert "Panel de administraci" not in content
 
@@ -212,7 +212,7 @@ class TestVendorWorkspace:
         response = client.get(reverse("accounts:dashboard"))
 
         sections.assert_not_called()
-        assert "Importe de ventas registradas" not in response.content.decode()
+        assert "Importe de ventas vigentes" not in response.content.decode()
 
 
 class TestHubAccessControl:

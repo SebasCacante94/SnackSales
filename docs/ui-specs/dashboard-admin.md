@@ -162,6 +162,14 @@ The layout contract is pinned by
 cancelled Sales in every figure is superseded. The current rule excludes them
 from the sales KPIs and is recorded below.)*
 
+**Implementation status (2026-11-20):** sale-cancellation ticket 05 shipped
+the shared `VALID_SALE_STATUSES` definition (`active` + `modified`) in
+`apps/sales/models.py`, the status filter in the four sales aggregations and
+the "Ventas vigentes" copy and single legend. The Administrator sales list and
+the export keep every status and are unchanged; the dashboard query budget
+stays at 8 section / 14 full GET because the filter rides the existing
+statements.
+
 - Every sales figure - count, amount, average, trend and both rankings -
   includes **`active` and `modified` only**. A cancelled Sale is excluded by
   its current status, even when it was registered inside the window. The

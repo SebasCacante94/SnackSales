@@ -2,7 +2,7 @@
 {% comment %}
   The interactive daily trend (ADR 0020): one bar per business-local day, the
   amount drawn from the service's buckets, and a tooltip whose date, amount
-  and registered-Sale count are all formatted by the server. Chart.js is the
+  and valid-Sale count are all formatted by the server. Chart.js is the
   only chart runtime and it is declared here - never in the shell - so a
   screen without this partial downloads no library byte.
 
@@ -40,7 +40,7 @@
   Clicking or tapping anywhere in a day's column fixes a selection: the
   pointer becomes a hand over the plot, the bar under it lightens on hover,
   the selected bar darkens, and the panel below the chart states the day, its
-  exact amount and its registered-Sale count. That panel is an
+  exact amount and its valid-Sale count. That panel is an
   ``aria-live="polite"`` region, so the text - not only the colour change -
   announces what was selected. Its "Ver ventas del día" link copies the
   matching table row's href, keeping the payload URL-free and the
@@ -72,7 +72,7 @@
     <canvas data-trend-chart
             data-chart-src="{% static 'vendor/chart.js/4.6.1/chart.umd.min.js' %}"
             role="img"
-            aria-label="Tendencia diaria del importe de ventas registradas"
+            aria-label="Tendencia diaria del importe de ventas vigentes"
             aria-describedby="trend-description"></canvas>
     <div data-trend-tooltip
          hidden
@@ -574,7 +574,7 @@
               }),
               datasets: [
                 {
-                  label: 'Importe de ventas registradas',
+                  label: 'Importe de ventas vigentes',
                   data: days.map(function (day) {
                     return day.amount;
                   }),

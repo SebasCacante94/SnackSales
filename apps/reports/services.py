@@ -33,14 +33,18 @@ not a template trick.
 
 The sales surface is the one section that answers with more than one number:
 beside the window's count and amount it returns each figure's change against
-the equivalent previous window - the average per registered sale included,
-since its card carries a variation line too (UIX-107) - and the window's
-average. They are computed inside that same aggregation, never beside it, so a
-change of window or status set can never move one figure and leave the others
-behind.
-The trend of daily amounts and registered-sale counts is the exception that
-proves the rule: it is its own aggregation (``trend_section``) because it draws
-a different shape - one bucket per local day - yet it shares the sales window,
+the equivalent previous window - the average per valid sale included, since
+its card carries a variation line too (UIX-107) - and the window's average.
+They are computed inside that same aggregation, never beside it, so a change
+of window or status set can never move one figure and leave the others
+behind. The status set is the one shared ``VALID_SALE_STATUSES`` definition
+(``active`` + ``modified``): a cancelled Sale is excluded by its current
+status, retroactively for the period in which it was registered, and the
+Administrator sales list and export keep every status as a historical record
+(ADR 0021).
+The trend of daily amounts and valid-Sale counts is the exception that proves
+the rule: it is its own aggregation (``trend_section``) because it draws a
+different shape - one bucket per local day - yet it shares the sales window,
 the sales status set and the sales permission, so it joins the sales surface
 instead of opening a gate of its own. Both figures come from that one grouped
 statement, so the amount and the count can never describe different record
@@ -80,7 +84,7 @@ from apps.accounts.permissions import get_effective_permissions
 from apps.customers.models import Client
 from apps.inventory.services import ALERT_STOCK_STATES, StockState, with_stock_state
 from apps.products.models import Product
-from apps.sales.models import Sale
+from apps.sales.models import VALID_SALE_STATUSES, Sale
 from core.local_day import local_day_start
 
 #: The window a Dashboard URL without a usable ``?periodo`` renders: the
@@ -224,9 +228,12 @@ class SalesSection:
     """The sales figures of one period window.
 
     Attributes:
-        count: Sales registered inside the window (local time), in any
-            lifecycle status - mirrors the Administrator sales list, which
-            defaults to all statuses.
+        count: Valid Sales registered inside the window (local time): the ones
+            whose current status is in ``VALID_SALE_STATUSES`` (``active`` +
+            ``modified``). A cancelled Sale is excluded by its current status,
+            so the exclusion is retroactive for the period in which it was
+            registered. The Administrator sales list still shows every status;
+            this figure is the KPI, not that list's filter subtotal.
         total: Their combined amount as a whole number of pesos. ``Sale.total``
             is an integer COP amount (BR-021), so the sum is an ``int`` too -
             exactly what the ``money`` filter accepts; it is never a ``float``,
@@ -239,14 +246,13 @@ class SalesSection:
         total_change: The amount's movement against that same previous window.
         average: The window's amount divided by the window's sale count as
             whole pesos, rounded for display only, or ``None`` when the window
-            holds no Sales - the screen renders that as a dash rather than a
-            fabricated ``0``. Cancelled Sales are included, like every other
-            figure of this section.
+            holds no valid Sales - the screen renders that as a dash rather
+            than a fabricated ``0``.
         average_change: The average's movement against the same previous
             window, computed from that window's total and count (UIX-107).
             It keeps the third card's secondary line aligned with the other
             two and disappears into the shared "no data" state exactly when
-            the previous window holds no Sales. ``None`` on both sides
+            the previous window holds no valid Sales. ``None`` on both sides
             compares as zero with no comparison available, never as a delta
             of an invented figure.
     """
@@ -261,22 +267,21 @@ class SalesSection:
 
 @dataclass(frozen=True)
 class DailyBucket:
-    """One local day's amount and registered-Sale count behind the trend.
+    """One local day's amount and valid-Sale count behind the trend.
 
     Attributes:
         day: The business-time-zone day the figures belong to - never the
             server's day, so a Sale registered at 00:30 local lands on the
             local date.
-        total: The amount associated with the Sales registered that day, as
-            a whole number of pesos, with every lifecycle status included
-            like every other figure of this screen. A day without Sales is
-            an explicit ``0`` - never a missing bucket, which the chart
-            would draw as a gap in the series.
-        count: How many Sales the day's amount covers. It comes from the
+        total: The amount associated with the valid Sales registered that
+            day, as a whole number of pesos. A cancelled Sale contributes
+            nothing, whatever its original status was. A day without valid
+            Sales is an explicit ``0`` - never a missing bucket, which the
+            chart would draw as a gap in the series.
+        count: How many valid Sales the day's amount covers. It comes from the
             same grouped statement as ``total`` and therefore always counts
             the same records: a modified Sale counts once at its current
-            total and a cancelled Sale counts once at the total it kept.
-            A day without Sales is an explicit ``0``, like the amount.
+            total, and a cancelled Sale counts zero.
     """
 
     day: date
@@ -407,9 +412,9 @@ class VendorRankingRow:
         vendor: The User who registered the Sales. Any account can be a
             vendor - the Administrator may register Sales too - so the
             ranking ranks whoever sold, never whoever holds a role.
-        total: The amount of their Sales inside the window, as whole pesos
-            and with every lifecycle status included, like every other
-            figure of this screen.
+        total: The amount of their valid Sales inside the window, as whole
+            pesos: ``active`` + ``modified`` only, the same status set as
+            every other sales figure of this screen.
         is_filterable: Whether the row may carry the link to the sales
             list. It is ``False`` for a deactivated vendor: the list's
             vendor filter only accepts active users, so such a link would
@@ -449,8 +454,8 @@ class ProductRankingRow:
         product: The Product. A deactivated Product stays in the ranking
             when it sold inside the window: the ranking reports what
             moved, not what the catalog offers today.
-        units: The units registered in the window, over every line of
-            every Sale in it.
+        units: The units registered in the window over the valid Sales' lines
+            (``active`` + ``modified`` only).
         total: The amount of those lines, as whole pesos.
     """
 
@@ -622,11 +627,11 @@ def _sales_change(current: int, previous: int) -> SalesChange:
 
 
 def _average_per_sale(total: int, count: int) -> int | None:
-    """Return the amount per registered sale as whole pesos, or ``None``.
+    """Return the amount per valid sale as whole pesos, or ``None``.
 
     Rounding half up to a whole peso is presentation only: nothing is stored
     back, and ``None`` (rather than ``0``) is the answer for a window with no
-    Sales, because "no average" and "a zero average" are different facts.
+    valid Sales, because "no average" and "a zero average" are different facts.
     """
     if count == 0:
         return None
@@ -641,14 +646,17 @@ def sales_section(
 ) -> SalesSection:
     """Compute the sales figures the dashboard renders for ``period``.
 
-    The window's Sales are counted in every lifecycle status (see
-    :class:`SalesSection`), and so are the Sales of the equivalent previous
-    window this figure is compared against: the comparison and the average are
+    The window's Sales are counted under the shared ``VALID_SALE_STATUSES``
+    set - ``active`` + ``modified`` - and so are the Sales of the equivalent
+    previous window this figure is compared against: a cancelled Sale is
+    excluded by its current status, which makes the exclusion retroactive for
+    the period in which it was registered. The comparison and the average are
     computed here rather than beside it, so they can never drift onto another
     window, another status set or another permission. Both windows ride on a
     single aggregate over an indexed range, so the comparison costs no extra
     round trip and nothing grows with the row count (dashboard query budget,
-    <= 8 for the section aggregations together).
+    <= 8 for the section aggregations together). The status filter is part of
+    that same statement, so it adds no query either.
 
     Every sales-derived figure of the screen answers to the same window and the
     same ``SALES_SECTION_PERMISSION``. The trend of daily amounts joins that
@@ -665,9 +673,9 @@ def sales_section(
             against its equivalent days) without freezing time.
 
     Returns:
-        The count and amount for that window with money as whole pesos, plus
-        each figure's change against the previous window - the average
-        included - and the window's average per registered sale.
+        The count and amount of valid Sales for that window with money as
+        whole pesos, plus each figure's change against the previous window -
+        the average included - and the window's average per valid sale.
     """
     windows = period_windows(period, today=today)
     in_current = Q(
@@ -679,11 +687,14 @@ def sales_section(
         created_at__lt=windows.previous.end,
     )
     # One read over the union of the two windows, each aggregate filtered to
-    # its own side: the previous window never overlaps the current one (they
-    # are built disjoint in period_windows), so no Sale can be counted twice.
+    # its own side; the shared status set keeps cancelled Sales out of both.
+    # The previous window never overlaps the current one (they are built
+    # disjoint in period_windows), so no Sale can be counted twice.
     # The aliases deliberately avoid the ``total`` field name - Django resolves
     # a later ``Sum("total")`` against an earlier annotation of the same name.
-    aggregation = Sale.objects.filter(in_current | in_previous).aggregate(
+    aggregation = Sale.objects.filter(
+        in_current | in_previous, status__in=VALID_SALE_STATUSES
+    ).aggregate(
         current_count=Count("id", filter=in_current),
         current_total=Sum("total", filter=in_current, default=0),
         previous_count=Count("id", filter=in_previous),
@@ -702,8 +713,8 @@ def sales_section(
         total_change=_sales_change(total, previous_total),
         average=average,
         # A missing average on either side is a zero for the movement, and a
-        # previous window with no Sales produces NO_PERCENT, so the card lands
-        # in the single "no data" state instead of inventing a percentage.
+        # previous window with no valid Sales produces NO_PERCENT, so the card
+        # lands in the single "no data" state instead of inventing a percentage.
         average_change=_sales_change(average or 0, previous_average or 0),
     )
 
@@ -714,23 +725,24 @@ def trend_section(
     """Compute the daily amounts and counts the dashboard's trend draws.
 
     The trend is a sales figure like the others: the same window, the same
-    inclusion of every lifecycle status and the same
-    ``SALES_SECTION_PERMISSION`` at the composition point. It differs in one
-    rule, its own: it only exists where a trend can exist. ``hoy`` covers a
-    single day and a single point is not a trend, so the answer is ``None``
-    - and costs no query; the same happens on the first day of a month, when
-    "mes" still holds exactly one day.
+    ``VALID_SALE_STATUSES`` set (``active`` + ``modified``, cancelled Sales
+    excluded) and the same ``SALES_SECTION_PERMISSION`` at the composition
+    point. It differs in one rule, its own: it only exists where a trend can
+    exist. ``hoy`` covers a single day and a single point is not a trend, so
+    the answer is ``None`` - and costs no query; the same happens on the first
+    day of a month, when "mes" still holds exactly one day.
 
     Buckets cover the days the window has actually lived (``mes`` stops at
     today, never at the month's end), each resolved in the business time
-    zone, and a day without Sales is a bucket of zero rather than a hole in
-    the series. The amount and the count of registered Sales come from the
-    same grouped statement, so they always cover the same records: a
-    modified Sale counts once at its current total, a cancelled Sale counts
-    once at the total it retained. The whole read is one grouped aggregate
-    over an indexed range: it costs a single query, and the rows it returns
-    grow with the days of the window, never with the number of Sales
-    (dashboard query budget, <= 8 for the section aggregations together).
+    zone, and a day without valid Sales is a bucket of zero rather than a hole
+    in the series. The amount and the count of valid Sales come from the same
+    grouped statement, so they always cover the same records: a modified Sale
+    counts once at its current total, a cancelled Sale counts zero. The whole
+    read is one grouped aggregate over an indexed range: it costs a single
+    query, and the rows it returns grow with the days of the window, never
+    with the number of Sales (dashboard query budget, <= 8 for the section
+    aggregations together). The status filter rides that same statement, so
+    it adds no query either.
 
     Args:
         period: A ``PERIOD_CHOICES`` slug; unusable values fall back to
@@ -741,8 +753,8 @@ def trend_section(
 
     Returns:
         One :class:`DailyBucket` per day of the window with its amount as
-        whole pesos and its registered-Sale count, or ``None`` when the
-        window spans a single day.
+        whole pesos and its valid-Sale count, or ``None`` when the window
+        spans a single day.
     """
     windows = period_windows(period, today=today)
     reference_day = today if today is not None else timezone.localdate()
@@ -755,6 +767,7 @@ def trend_section(
             # The window ends after today: a bucket for a day that has not
             # happened would be a zero the business has not lived yet.
             created_at__lt=local_day_start(reference_day + timedelta(days=1)),
+            status__in=VALID_SALE_STATUSES,
         )
         .values(day=TruncDate("created_at", tzinfo=timezone.get_current_timezone()))
         .annotate(day_total=Sum("total", default=0), day_count=Count("id"))
@@ -875,12 +888,13 @@ def vendor_ranking_section(
     the name as the tie-breaker - so two vendors with the same amount never
     swap places between two renders of the same window.
 
-    The amount is the sum of the Sales of the window with every lifecycle
-    status included: the same window and the same status set as the cards
-    above, so the ranking can never add up to a different total than the
-    figures it sits under. The read is one grouped aggregate over an indexed
-    range - a single query whose cost does not grow with the number of
-    Sales.
+    The amount is the sum of the valid Sales of the window - ``active`` +
+    ``modified``, cancelled Sales excluded - the same window and the same
+    status set as the cards above, so the ranking can never add up to a
+    different total than the figures it sits under. The read is one grouped
+    aggregate over an indexed range - a single query whose cost does not grow
+    with the number of Sales, and the status filter is part of that same
+    statement.
 
     A deactivated vendor is ranked like any other: the sale happened, and
     the ranking reports history. What such a row does not get is the link
@@ -903,6 +917,7 @@ def vendor_ranking_section(
         User.objects.filter(
             sales__created_at__gte=windows.current.start,
             sales__created_at__lt=windows.current.end,
+            sales__status__in=VALID_SALE_STATUSES,
         )
         .annotate(ranking_total=Sum("sales__total", default=0))
         .order_by("-ranking_total", "first_name", "last_name", "pk")[:RANKING_LIMIT]
@@ -934,10 +949,12 @@ def product_ranking_section(
     amount and then the name as the tie-breakers - so the order never
     depends on how the database happened to return the rows.
 
-    The units and the amount come from the SaleItems of the window, with
-    every lifecycle status included like every other figure of the screen.
-    The read is one grouped aggregate over an indexed range: a single query
-    whose cost does not grow with the number of Sales.
+    The units and the amount come from the SaleItems of the valid Sales in the
+    window - ``active`` + ``modified``, cancelled Sales excluded - the same
+    status set as every other sales figure of the screen. The read is one
+    grouped aggregate over an indexed range: a single query whose cost does
+    not grow with the number of Sales, and the status filter is part of that
+    same statement.
 
     No link to a sales list filtered by a product is offered, because the
     system has no such filter; the rows may only point at the catalog, and
@@ -961,6 +978,7 @@ def product_ranking_section(
         Product.objects.filter(
             sale_items__sale__created_at__gte=windows.current.start,
             sale_items__sale__created_at__lt=windows.current.end,
+            sale_items__sale__status__in=VALID_SALE_STATUSES,
         )
         .annotate(
             ranking_units=Sum("sale_items__quantity", default=0),

@@ -24,6 +24,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.accounts.tests.factories import VendorFactory
 from apps.products.tests.factories import ProductFactory
+from apps.sales.models import Sale
 from apps.sales.tests.factories import SaleFactory, SaleItemFactory
 from tests.dates import local_instant
 from tests.permissions import revoke_permission
@@ -33,10 +34,14 @@ pytestmark = pytest.mark.django_db
 
 #: The copy each section owns, written out rather than imported: a renamed or
 #: reworded label must fail here, not pass because both sides moved together.
-VENDOR_RANKING_HEADING = "Top 5 de vendedores por importe de ventas registradas"
-PRODUCT_RANKING_HEADING = "Top 5 de productos por unidades en ventas registradas"
-VENDOR_EMPTY_STATE = "vendedores en el ranking"
-PRODUCT_EMPTY_STATE = "productos en el ranking"
+VENDOR_RANKING_HEADING = "Top 5 de vendedores por importe de ventas vigentes"
+PRODUCT_RANKING_HEADING = "Top 5 de productos por unidades en ventas vigentes"
+VENDOR_EMPTY_STATE = (
+    "No hay ventas vigentes en este período, así que no hay vendedores en el ranking."
+)
+PRODUCT_EMPTY_STATE = (
+    "No hay ventas vigentes en este período, así que no hay productos en el ranking."
+)
 DEACTIVATED_NOTE = "Inactivo"
 
 
@@ -292,6 +297,29 @@ class TestEmptyStates:
         assert VENDOR_EMPTY_STATE in _section(body, "vendor-ranking-section")
         assert PRODUCT_EMPTY_STATE in _section(body, "product-ranking-section")
 
+    def test_when_a_sale_is_cancelled_should_not_rank_its_vendor_or_its_product(
+        self, administrador: User
+    ) -> None:
+        """The exclusion is by current status, on the rendered screen too."""
+        vendor = VendorFactory(first_name="Ana", last_name="Ruiz")
+        product = ProductFactory(name="Gaseosa")
+        sale = SaleFactory(
+            vendor=vendor,
+            total=3000,
+            status=Sale.Status.CANCELLED,
+            created_at=local_instant(timezone.localdate()),
+        )
+        SaleItemFactory(sale=sale, product=product, quantity=3, unit_price=1000)
+
+        body = screen_markup(dashboard_response(administrador))
+
+        vendor_ranking = _section(body, "vendor-ranking-section")
+        product_ranking = _section(body, "product-ranking-section")
+        assert "Ana Ruiz" not in vendor_ranking
+        assert "Gaseosa" not in product_ranking
+        assert VENDOR_EMPTY_STATE in vendor_ranking
+        assert PRODUCT_EMPTY_STATE in product_ranking
+
 
 class TestRankingNumericAlignment:
     """UIX-107: numeric columns read as numbers, rows share soft dividers.
@@ -316,9 +344,7 @@ class TestRankingNumericAlignment:
             "vendor-ranking-section",
         )
 
-        header = re.search(
-            r"<th[^>]*>\s*Importe de ventas registradas\s*</th>", ranking
-        )
+        header = re.search(r"<th[^>]*>\s*Importe de ventas vigentes\s*</th>", ranking)
         cell = re.search(r"<td[^>]*>\s*\$ 1\.500\s*</td>", ranking)
         assert header is not None
         assert cell is not None
@@ -343,7 +369,7 @@ class TestRankingNumericAlignment:
             "product-ranking-section",
         )
 
-        for label in ("Unidades", "Importe de ventas registradas"):
+        for label in ("Unidades", "Importe de ventas vigentes"):
             header = re.search(rf"<th[^>]*>\s*{label}\s*</th>", ranking)
             assert header is not None, f"no {label!r} header"
             assert "text-right" in header.group(0)

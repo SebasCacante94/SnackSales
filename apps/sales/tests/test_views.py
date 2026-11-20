@@ -391,6 +391,28 @@ class TestAdminSalesAggregatedTotals:
         assert totals["total"] == 4500
         assert isinstance(totals["total"], int)
 
+    def test_without_a_status_filter_totals_include_cancelled_sales_as_a_subtotal(
+        self,
+    ) -> None:
+        """The list is a historical record: every status stays in its total.
+
+        The dashboard excludes cancelled Sales from its KPIs, but the
+        Administrator list and its total are a filter subtotal over every
+        lifecycle status - never a KPI (ADR 0021).
+        """
+        vendor = VendorFactory()
+        SaleFactory(vendor=vendor, total=1250, status=Sale.Status.ACTIVE)
+        SaleFactory(vendor=vendor, total=500, status=Sale.Status.MODIFIED)
+        SaleFactory(vendor=vendor, total=700, status=Sale.Status.CANCELLED)
+
+        client = _login_admin()
+        response = client.get(reverse("sales:admin_sales_list"))
+
+        totals = response.context["totals"]
+        assert totals["count"] == 3
+        assert totals["total"] == 2450
+        assert "Cancelada" in page_body(response.content.decode())
+
     def test_totals_zero_when_no_sales_match(self) -> None:
         """Zero matching sales produce integer 0 for total."""
         vendor = VendorFactory()

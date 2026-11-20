@@ -4,11 +4,12 @@
   for one section: the heading, the rows and the empty state live here, and
   the numbers come from the service.
 
-  The rows are the window's vendors by amount, with every lifecycle status
-  included - so the heading says "registradas" and never "ingresos", the same
-  honesty the cards above keep. The cancelled-Sales inclusion is stated once
-  in the page's legend (UIX-105), not repeated in this heading. The amount is
-  the money filter's amount, the application's single format.
+  The rows are the window's vendors by amount over their valid Sales -
+  ``active`` + ``modified`` only, cancelled Sales excluded - so the heading
+  says "ventas vigentes" and never "ingresos", the same honesty the cards
+  above keep. That status rule is stated once in the page's legend (UIX-105),
+  not repeated in this heading. The amount is the money filter's amount, the
+  application's single format.
 
   A row links to the Administrator's sales list, already filtered by that
   vendor and by the very window on screen: the point is to reach the detail
@@ -27,15 +28,15 @@
 {% endcomment %}
 <section id="vendor-ranking-section" aria-labelledby="vendor-ranking-heading"
          class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-  <h2 id="vendor-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de vendedores por importe de ventas registradas</h2>
+  <h2 id="vendor-ranking-heading" class="text-base font-semibold text-gray-900">Top 5 de vendedores por importe de ventas vigentes</h2>
   {% if section.rows %}
-    <p class="mt-1 text-sm text-gray-600">Importe de las ventas registradas por cada vendedor en el período.</p>
+    <p class="mt-1 text-sm text-gray-600">Importe de las ventas vigentes por cada vendedor en el período.</p>
     <div class="mt-2 overflow-x-auto">
       <table class="w-full text-left text-sm">
       <thead>
         <tr class="border-b border-gray-200">
           <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Vendedor</th>
-          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas registradas</th>
+          <th scope="col" class="py-1 text-right font-semibold tabular-nums text-gray-900">Importe de ventas vigentes</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-gray-100">
@@ -55,6 +56,6 @@
       </table>
     </div>
   {% else %}
-    <p class="mt-1 text-sm text-gray-600">No hay ventas registradas en este período, así que no hay vendedores en el ranking.</p>
+    <p class="mt-1 text-sm text-gray-600">No hay ventas vigentes en este período, así que no hay vendedores en el ranking.</p>
   {% endif %}
 </section>

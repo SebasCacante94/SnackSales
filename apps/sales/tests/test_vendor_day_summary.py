@@ -22,12 +22,29 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.accounts.tests.factories import VendorFactory
-from apps.sales.models import Sale
-from apps.sales.services import VendorDaySummary, vendor_day_summary
+from apps.sales.models import VALID_SALE_STATUSES, Sale
+from apps.sales.services import (
+    VENDOR_DAY_STATUSES,
+    VendorDaySummary,
+    vendor_day_summary,
+)
 from apps.sales.tests.factories import SaleFactory
 from tests.dates import local_instant
 
 pytestmark = pytest.mark.django_db
+
+
+def test_valid_sale_statuses_should_share_one_definition() -> None:
+    """The dashboard and the Vendor summary cannot drift onto two status sets.
+
+    ``VALID_SALE_STATUSES`` lives in the model module because it is domain
+    vocabulary, not a reporting detail; ``VENDOR_DAY_STATUSES`` is the
+    compatibility alias the Vendor Home already used.
+    """
+    assert VENDOR_DAY_STATUSES is VALID_SALE_STATUSES
+    # Identity, not merely equality: a second equal tuple would still be two
+    # definitions, which is exactly what the shared constant removes.
+    assert VALID_SALE_STATUSES == (Sale.Status.ACTIVE, Sale.Status.MODIFIED)
 
 
 class TestVendorDaySummary:
