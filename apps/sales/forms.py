@@ -384,6 +384,18 @@ class ModifySaleForm(forms.Form):
         return cleaned
 
 
+#: The cancellation note shares the inventory note's visual language
+#: (UIX-111): a neutral border, comfortable inner padding and a soft focus
+#: ring. The red error state is painted by the shared ``aria-invalid``
+#: contract, so this class never duplicates a second validation rule.
+_CANCEL_NOTE_CLASS = (
+    "block w-full resize-y rounded-lg border border-gray-300 bg-white "
+    "px-3.5 py-2.5 text-base text-gray-900 placeholder:text-gray-400 "
+    "shadow-sm focus:border-blue-500 focus:outline-none "
+    "focus:ring-2 focus:ring-blue-500/20"
+)
+
+
 class CancelSaleForm(forms.Form):
     """Form collecting why a Sale is being cancelled (US 48).
 
@@ -406,6 +418,7 @@ class CancelSaleForm(forms.Form):
         widget=forms.Textarea(
             attrs={
                 "rows": 3,
+                "class": _CANCEL_NOTE_CLASS,
                 "placeholder": "Explique brevemente qué ocurrió...",
             }
         ),

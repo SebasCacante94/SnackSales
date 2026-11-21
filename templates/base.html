@@ -87,6 +87,20 @@
     [x-cloak] {
       display: none !important;
     }
+
+    /* UIX-115: the browser's native select arrow sits against the right
+       border and cannot be moved with padding. Every business select gets
+       the same chevron with a 12 px rail, and the right padding keeps the
+       text clear of it. The #main-content scope outranks the px-3 utility
+       on the filter controls without !important. */
+    #main-content select {
+      appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%236b7280' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+      background-position: right 0.75rem center;
+      background-repeat: no-repeat;
+      background-size: 1rem 1rem;
+      padding-right: 2.5rem;
+    }
     @media print {
       .shell-sidebar,
       .shell-header,

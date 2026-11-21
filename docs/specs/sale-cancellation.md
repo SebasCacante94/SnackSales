@@ -249,7 +249,12 @@ Reducir o eliminar una línea de una venta cuya deducción vive en una generaci�
 - La vista sigue siendo una sola; el contexto de superficie decide navegación y destino de vuelta.
 - Mismos decoradores y mismas reglas de autorización. Sin permisos nuevos.
 - El formulario de anulación declara `hx-boost="false"`.
-- Copia del diálogo y de la pantalla: anulación de la venta completa, irreversible, con restitución al inventario cuando hay control activo, y con la merma como operación posterior para problemas de calidad.
+- Copia del diálogo (UIX-111, 2026-11-20): una frase breve con la consecuencia irreversible y el aviso de que el motivo se elige en el siguiente paso. La pantalla de anulación conserva la explicación completa: anulación de la venta completa, restitución al inventario cuando hay control activo y la merma como operación posterior para problemas de calidad.
+- UIX-111: el banner transitorio que confirma la anulación centra verticalmente el icono y el texto (`flex items-center gap-3`).
+- UIX-111: el campo Nota comparte el lenguaje visual de la nota de Existencias: borde neutro, padding interno `px-3.5 py-2.5`, límite de 500 caracteres con contador alineado a la derecha y limpieza del estado de error al escribir (controlador compartido UIX-088).
+- UIX-112: esta pantalla usa el ancho amplio del shell (`mx-auto w-full max-w-6xl`). Desde `xl`, «Resumen de la venta» ocupa una columna izquierda y el formulario de motivo dos tercios; por debajo de `xl` ambos se apilan en una sola columna fluida para móvil y tablet. El campo Nota y los botones quedan dentro del formulario; desde `lg` las acciones usan ancho natural y se alinean a la derecha, y en móvil/tablet conservan el ancho completo.
+- UIX-114: el error de Nota se anuncia directamente bajo el campo con `role="alert"` y `text-sm font-medium text-red-600`; el textarea conserva `aria-invalid="true"` y un `aria-describedby` que incluye la ayuda y el error. El controlador compartido UIX-088 retira el borde rojo, el atributo y el mensaje al primer input. El valor Total del resumen usa `font-semibold text-gray-900` con `tabular-nums`.
+- UIX-115: la etiqueta «Total:» comparte `font-semibold text-gray-900` con su importe; Cliente y Fecha siguen como metadatos secundarios. Los controles `<select>` de la aplicación usan la flecha propia del shell (`appearance: none`, chevron a 12 px del borde y `padding-right: 2.5rem`), definida una sola vez en `templates/base.html`.
 - `400` y `409` se renderizan como páginas completas con sus mensajes visibles. No se introduce un `responseHandling` global.
 - El `409` usa el mensaje «No se pudo anular la venta porque el inventario está siendo modificado. Intenta de nuevo.».
 - La venta permanece sin cambios y el reintento es seguro.

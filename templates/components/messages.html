@@ -26,12 +26,12 @@
                @mouseenter="stop()" @mouseleave="start()"
                @focusin="stop()" @focusout="start()"
              {% endif %}
-             class="mb-3 flex items-start gap-3 rounded border px-4 py-3 text-sm
+             class="mb-3 flex items-center gap-3 rounded border px-4 py-3 text-sm
                {% if message.tags == 'error' %}bg-red-50 border-red-300 text-red-700
                {% elif message.tags == 'warning' %}bg-amber-50 border-amber-300 text-amber-700
                {% elif message.tags == 'success' %}bg-green-50 border-green-300 text-green-700
                {% else %}bg-blue-50 border-blue-300 text-blue-700{% endif %}">
-          <span class="mt-0.5 shrink-0" aria-hidden="true">
+          <span class="shrink-0" aria-hidden="true">
             {% if message.tags == "success" %}
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="h-5 w-5">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>

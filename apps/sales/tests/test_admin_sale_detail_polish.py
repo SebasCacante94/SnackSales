@@ -135,6 +135,19 @@ class TestModificationFeedback:
         assert '@focusin="stop()"' in body
         assert SUCCESS_ICON_PATH in body
 
+    def test_transient_banner_when_rendered_should_center_its_icon_and_text(
+        self,
+    ) -> None:
+        """UIX-111: the alert icon and the sentence share one vertical center."""
+        scenario = _admin_sale()
+
+        response = self._post_modification(scenario)
+        body = screen_markup(response)
+
+        assert "mb-3 flex items-center gap-3 rounded border" in body
+        assert "mb-3 flex items-start" not in body
+        assert '<span class="shrink-0" aria-hidden="true">' in body
+
     def test_modified_sale_when_get_again_should_not_repeat_the_banner(self) -> None:
         """The acknowledgement belongs to the redirect, not to the Sale."""
         scenario = _admin_sale()

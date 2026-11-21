@@ -22,7 +22,10 @@
 {% block content %}
   {# UIX-093: the whole administrative layout is screen-only. The receipt the #}
   {# Administrator prints lives in the sibling print block below.             #}
-  <div data-sale-detail-screen class="max-w-4xl mx-auto space-y-4 print:hidden">
+  {# UIX-112: the detail is read on desktop, so it uses the shell's wide      #}
+  {# content width instead of the old narrow column. On mobile the container  #}
+  {# is fluid; ``max-w-6xl`` only caps it once the viewport is wide enough.   #}
+  <div data-sale-detail-screen class="mx-auto w-full max-w-6xl space-y-4 print:hidden">
     {# UIX-072: the way back carries the same interactive blue language as     #}
     {# the modify screen and the list's "Ver" action, so it reads as a control  #}
     {# and not as passive secondary text.                                      #}
@@ -37,7 +40,11 @@
             <h1 class="text-xl font-semibold text-gray-900">Venta #{{ sale.receipt.number }}</h1>
             {% include "components/sale_status_badge.html" %}
           </div>
-          <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-500"
+          {# UIX-112: the technical ID and its action are two elements of one  #}
+          {# secondary line. The row keeps a clear horizontal gap and the      #}
+          {# button keeps its label on one line, so neither reads as cramped.  #}
+          <div data-sale-detail-identifier
+               class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-gray-500"
                x-data="{
                  copied: false,
                  copyFailed: false,
@@ -74,7 +81,7 @@
             <span class="font-mono" x-ref="saleId">{{ sale.pk }}</span>
             <button type="button"
                     @click="copyId()"
-                    class="rounded border border-gray-300 px-2 py-0.5 font-medium text-gray-600 hover:bg-gray-50">
+                    class="shrink-0 whitespace-nowrap rounded border border-gray-300 px-2.5 py-1 font-medium text-gray-600 transition-colors hover:border-gray-400 hover:bg-gray-50">
               Copiar ID
             </button>
             <span role="status"
@@ -119,9 +126,9 @@
                  data-confirm-open
                  data-confirm-title="Anular venta"
                  data-confirm-entity="Venta {{ sale.receipt.number }}"
-                 data-confirm-body="Se anulará la venta completa y no podrás deshacerlo. Las unidades con control de inventario activo vuelven a las existencias; si luego detectas un problema de calidad, regístralo como merma. En el siguiente paso indicarás el motivo."
+                 data-confirm-body="La venta completa quedará anulada y no se puede deshacer. En el siguiente paso indicarás el motivo."
                  data-confirm-label="Continuar"
-                 data-confirm-cancel="Volver"
+                 data-confirm-cancel="Cancelar"
                  data-confirm-url="{% url 'sales:admin_cancel' sale.pk %}"
                  data-confirm-method="GET"
                  data-confirm-mode="form"
@@ -222,8 +229,8 @@
 
     <div class="bg-white rounded-lg shadow overflow-hidden">
       <h2 class="px-6 py-4 font-semibold border-b">Detalle de productos</h2>
-      <table class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
+      <table class="min-w-full">
+        <thead class="border-b border-gray-200 bg-gray-50">
           <tr>
             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Producto</th>
             <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Cantidad</th>
@@ -244,10 +251,13 @@
           </tr>
           {% endfor %}
         </tbody>
-        <tfoot class="bg-gray-50">
+        {# UIX-112: the sale total is the table's conclusion, not one more     #}
+        {# line: a stronger rule and one step more type weight separate it     #}
+        {# from the item subtotals above.                                      #}
+        <tfoot data-sale-total class="border-t-2 border-gray-300 bg-gray-50">
           <tr>
-            <td colspan="3" class="px-6 py-3 text-sm font-semibold text-right">Total</td>
-            <td class="px-6 py-3 text-sm font-semibold text-right">{{ sale.total|money }}</td>
+            <td colspan="3" class="px-6 py-4 align-middle text-right text-sm font-semibold text-gray-900">Total</td>
+            <td class="whitespace-nowrap px-6 py-4 align-middle text-right text-base font-semibold tabular-nums text-gray-900">{{ sale.total|money }}</td>
           </tr>
         </tfoot>
       </table>

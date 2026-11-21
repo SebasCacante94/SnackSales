@@ -2668,6 +2668,14 @@ separate static-compression task, not to the chart capability.
   duplicates a live rule (Alpine's inventory quantity validation stays
   authoritative). A new form field must ship this markup; do not add a second
   modal, toast-only error or per-screen clearing script.
+- **Every business `<select>` shares one chevron and one right rail
+  (UIX-115).** `templates/base.html` styles `#main-content select` with
+  `appearance: none`, the same inline SVG arrow at `right 0.75rem center`,
+  `background-size: 1rem` and `padding-right: 2.5rem`. The `#main-content`
+  scope outranks the `px-3` utility without `!important`; a new filter select
+  composes the usual classes and inherits the arrow. Do not re-add a native
+  arrow or a per-screen `pr-*` workaround. The contract is pinned by
+  `tests/test_select_standard.py`.
 - No client-side state management library. If a screen feels like it needs
   one, that is a signal to reconsider the interaction, not to add React.
 
