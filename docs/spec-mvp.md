@@ -105,6 +105,8 @@ Sistema web con Django backend y Django Templates + HTMX + Tailwind CSS frontend
 
 **Dated amendment 2026-11-20 (UIX-115).** The cancellation summary's Total label joins its amount in `font-semibold text-gray-900`, leaving Cliente and Fecha as secondary metadata. Every business `<select>` inside `#main-content` uses the shell's single custom chevron: `appearance: none`, the same SVG arrow at `right 0.75rem center`, and `padding-right: 2.5rem`, so the native arrow no longer sits against the right border on the product, price-list, client, user, sales and inventory filters. The rule lives in `templates/base.html`; screens do not repeat the arrow classes.
 
+**Dated amendment 2026-11-21 (UIX-120).** The Vendor's sale detail (`/mis-ventas/<uuid>/`) adopts the same transient message lifecycle as the Administrator detail (UIX-072): the screen sets `messages_auto_dismiss_ms`, so after a cancellation the "La venta fue anulada." acknowledgement renders through `templates/components/messages.html` with the success icon, the close control labelled "Cerrar aviso", the four-second fade that pauses on hover/focus, and the centered icon/text row (`items-center`, a `min-w-0 flex-1` sentence and an `h-11 w-11 shrink-0` close target that keeps the × tappable without compressing the text on a narrow phone). Errors and warnings remain until dismissed. The Administrator and Vendor detail now render identical banners.
+
 ### Gestión de permisos
 
 59. As an Administrator, I want to view a user's effective permissions (inherited from Groups + direct permissions), so that I understand what they can do

@@ -35,6 +35,7 @@ from typing import ClassVar, cast
 
 import pytest
 from django.db import connection
+from django.http import HttpResponseBase
 from django.test import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -244,6 +245,82 @@ class TestActionSet:
         assert "Ver comprobante" in body
         assert reverse("sales:modify", args=[sale.pk]) not in body
         assert "Anular venta" not in body
+
+
+class TestCancellationFeedback:
+    """The Vendor's cancellation banner matches the Administrator's (UIX-120).
+
+    Both sale details render the same shell message component in its transient
+    variant: a success acknowledgement gains a close control and a four-second
+    fade that pauses while it is read, and its icon, sentence and control share
+    one vertical center so the close target never squeezes the text on a narrow
+    phone. This suite drives the real cancellation POST and reads the banner on
+    the page the Vendor lands on.
+    """
+
+    #: The success icon the shared component renders, as a path fragment: the
+    #: acknowledgement must read as a success, not as info or a warning.
+    SUCCESS_ICON_PATH = "M9 12.75 11.25 15 15 9.75"
+
+    def _cancel_and_follow(self, vendor: User, sale: Sale) -> HttpResponseBase:
+        """Cancel through the real route and return the followed detail page."""
+        return signed_in_as(vendor).post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.VENTA_DUPLICADA},
+            follow=True,
+        )
+
+    def test_cancelling_when_landing_back_should_show_the_transient_banner(
+        self,
+    ) -> None:
+        """Success is closable, fades, and pauses while hovered or focused."""
+        vendor = _vendor()
+        sale = _register(vendor)
+
+        response = self._cancel_and_follow(vendor, sale)
+        body = screen_markup(response)
+
+        assert response.redirect_chain[-1][0] == reverse("sales:detail", args=[sale.pk])
+        assert body.count("La venta fue anulada.") == 1
+        assert "data-messages" in body
+        assert 'data-auto-dismiss="4000"' in body
+        assert 'aria-label="Cerrar aviso"' in body
+        assert 'role="status"' in body
+        assert '@mouseenter="stop()"' in body
+        assert '@focusin="stop()"' in body
+        assert self.SUCCESS_ICON_PATH in body
+
+    def test_banner_when_rendered_should_center_its_content_and_keep_the_target(
+        self,
+    ) -> None:
+        """The close target stays 44px and the sentence keeps the free width."""
+        vendor = _vendor()
+        sale = _register(vendor)
+
+        body = screen_markup(self._cancel_and_follow(vendor, sale))
+
+        assert "mb-3 flex items-center gap-3 rounded border" in body
+        assert "mb-3 flex items-start" not in body
+        assert '<span class="shrink-0" aria-hidden="true">' in body
+        assert '<p class="min-w-0 flex-1">La venta fue anulada.</p>' in body
+        assert "h-11 w-11 shrink-0" in body
+
+    def test_reopening_the_detail_when_consumed_should_not_repeat_the_banner(
+        self,
+    ) -> None:
+        """The acknowledgement belongs to the redirect, not to the Sale."""
+        vendor = _vendor()
+        sale = _register(vendor)
+        http = signed_in_as(vendor)
+
+        http.post(
+            reverse("sales:cancel", args=[sale.pk]),
+            {"reason": Sale.CancellationReason.VENTA_DUPLICADA},
+            follow=True,
+        )
+        body = screen_markup(http.get(reverse("sales:detail", args=[sale.pk])))
+
+        assert "La venta fue anulada." not in body
 
 
 class TestAuditHistory:

@@ -295,8 +295,8 @@ SALE_REGISTERED_MESSAGE = "Venta registrada correctamente."
 SALE_MODIFIED_MESSAGE = "La venta fue modificada."
 
 #: How long a screen's success banner stays before it fades out (UIX-069 /
-#: UIX-072). Screens that own a transient acknowledgement - the receipt and the
-#: Administrator's sale detail - set this in their context: success fades,
+#: UIX-072 / UIX-120). Screens that own a transient acknowledgement - the
+#: receipt and both sale details - set this in their context: success fades,
 #: errors and warnings stay, and every message is closable immediately.
 SCREEN_MESSAGE_AUTO_DISMISS_MS = 4000
 
@@ -3659,6 +3659,13 @@ class VendorSaleDetailView(View):
             ),
             "can_update": can_update,
             "can_cancel": can_cancel,
+            # UIX-120: the cancellation POST redirects here with its success
+            # message. This screen owns the same transient acknowledgement as
+            # the Administrator detail (UIX-072), so the Vendor's "La venta fue
+            # anulada." banner gains the close control and the four-second fade
+            # instead of the historical static block. Errors and warnings still
+            # wait to be dismissed.
+            "messages_auto_dismiss_ms": SCREEN_MESSAGE_AUTO_DISMISS_MS,
         }
         ctx.update(_shell_context(request, "sales:my_sales", "Detalle de venta"))
         return render(request, "sales/detail.html", ctx)

@@ -2040,10 +2040,13 @@ separate static-compression task, not to the chart capability.
   and `workspace.html` includes the component after the greeting with
   `auto_dismiss_ms=4000`: every message gets a close button, success messages
   fade and pause on hover/focus, and errors/warnings stay. The receipt is the
-  other screen that opts into the same block (UIX-069), and the Administrator
+  other screen that opts into the same block (UIX-069), the Administrator
   sale detail is the third (UIX-072): its post-modification success banner is
-  transient in exactly the same way. Every other screen keeps the historical
-  top message block. The messages use
+  transient in exactly the same way, and the Vendor sale detail is the fourth
+  (UIX-120): its cancellation acknowledgement now renders the same transient
+  banner as the Administrator surface, with the close control, the four-second
+  fade for success and the same centered icon/text row. Every other screen
+  keeps the historical top message block. The messages use
   `role="status"`/`role="alert"`. The no-client step renders the Local Cart
   Recovery panel only when `cart_recovery and not cart_recovery_clear`; the
   clear flag still ships so the shell purges `localStorage`, but a discarded
@@ -2053,7 +2056,9 @@ separate static-compression task, not to the chart capability.
   `text-blue-600`, darken to `text-blue-800` and underline on hover. The
   Administrator detail sets `messages_auto_dismiss_ms` so a successful
   modification is acknowledged by the shared transient banner rather than the
-  historical static block.
+  historical static block. The Vendor sale detail sets it too (UIX-120), so
+  its post-cancellation and post-modification acknowledgements are identical
+  on both surfaces.
 - **The Administrator prints the receipt from the sale detail (UIX-093).**
   `/ventas/<uuid>/` renders the shared receipt body in a `hidden print:block`
   region and marks the whole administrative layout `print:hidden`, so paper
