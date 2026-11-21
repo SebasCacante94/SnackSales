@@ -42,6 +42,7 @@ db.sqlite3
 .dmypy.json
 dmypy.json
 .scratch/
+.playwright-mcp/
 
 # =========================
 # UV

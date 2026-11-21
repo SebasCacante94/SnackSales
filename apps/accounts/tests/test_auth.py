@@ -1,5 +1,6 @@
 """Tests for the accounts application: User model, auth, views, and admin."""
 
+import re
 from typing import cast
 
 import pytest
@@ -690,6 +691,55 @@ class TestPasswordFieldComponent:
         assert "@keydown.window" in html
         assert "@keyup.window" in html
         assert "@focusin.window" not in html
+
+    def test_caps_lock_hint_should_belong_to_the_focused_field(self) -> None:
+        """UIX-121: two password fields must never paint the hint at once.
+
+        The state is still read at ``window`` level, because Caps Lock is
+        global, but the badge is gated on this instance's own focus and is
+        hidden again on blur.
+        """
+        html = self._render()
+
+        assert 'x-show="capsLock && focused"' in html
+        assert "focused: false" in html
+        assert '@focus="focused = true"' in html
+        assert '@blur="focused = false"' in html
+        # An autofocused input was focused before Alpine booted, so the
+        # starting state cannot rely on the focus event alone.
+        assert (
+            "x-init=\"focused = $el.querySelector('input') "
+            '=== document.activeElement"' in html
+        )
+
+    def test_client_validation_should_render_a_hidden_shared_slot(self) -> None:
+        """The reset confirmation writes its client message into the server slot."""
+        html = self._render(id="id_new1", client_validation=True)
+
+        assert 'id="id_new1-error"' in html
+        assert 'aria-describedby="id_new1-error"' in html
+        assert 'aria-invalid="true"' not in html
+        assert 'role="alert"' in html
+        assert re.search(
+            r'<p\b[^>]*\bid="id_new1-error"[^>]*\bhidden\b', html, re.DOTALL
+        )
+
+    def test_mismatch_should_paint_the_field_without_a_second_message(self) -> None:
+        """UIX-122: the pair state is red on both fields, one sentence only."""
+        html = self._render(id="id_new1", client_validation=True, mismatch=True)
+
+        input_tag = re.search(r'<input\b[^>]*\bid="id_new1"[^>]*>', html, re.DOTALL)
+        assert input_tag is not None
+        tag = input_tag.group(0)
+        assert 'aria-invalid="true"' in tag
+        assert 'data-password-mismatch="true"' in tag
+        assert "border-red-500" in tag
+        assert 'aria-describedby="id_new1-error"' in tag
+        assert re.search(
+            r'<p\b[^>]*\bid="id_new1-error"[^>]*\bhidden\b[^>]*>.*?</p>',
+            html,
+            re.DOTALL,
+        )
 
     def test_required_is_on_by_default(self) -> None:
         """An omitted ``required`` must not silently drop the attribute.

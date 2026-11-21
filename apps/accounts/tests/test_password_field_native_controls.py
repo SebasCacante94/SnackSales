@@ -63,6 +63,25 @@ class TestNativePasswordControlSuppression:
 
         _assert_native_suppression(html)
 
+    def test_stylesheet_should_hide_x_cloak_until_alpine_boots(self) -> None:
+        """UIX-121: the standalone pages do not include the shell's rule.
+
+        Without it the hidden eye and the Caps Lock hint paint for one frame
+        before Alpine initializes, which is the visible flash the reset screen
+        is meant to avoid.
+        """
+        html = render_to_string("components/password_field_styles.html")
+
+        assert "[x-cloak]" in html
+        assert "display: none !important;" in html
+
+    def test_stylesheet_should_make_the_focus_ring_red_while_invalid(self) -> None:
+        """UIX-122: the error state owns one halo, never red plus blue."""
+        html = render_to_string("components/password_field_styles.html")
+
+        assert '[data-password-field]:has(input[aria-invalid="true"])' in html
+        assert "--tw-ring-color: rgb(239 68 68 / 0.25);" in html
+
     def test_login_page_should_ship_the_suppression_in_head(self) -> None:
         html = Client().get(reverse("accounts:login")).content.decode()
 
@@ -129,6 +148,7 @@ class TestPasswordFieldFocusRing:
         assert "rounded-md" in wrapper
         assert "focus-within:ring-2" in wrapper
         assert "focus-within:ring-blue-500" in wrapper
+        assert "data-password-field" in wrapper
 
     def test_input_should_not_draw_a_second_ring(self) -> None:
         """The input keeps the wrapper's ring as its only focus outline."""

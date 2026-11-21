@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.forms import AuthenticationForm, PasswordResetForm
 
 INPUT_CLASS = (
     "w-full rounded border border-gray-300 px-3 py-2 text-sm "
@@ -30,6 +30,26 @@ class LoginForm(AuthenticationForm):
                 "placeholder": "correo@ejemplo.com",
             }
         ),
+    )
+
+
+class PasswordResetRequestForm(PasswordResetForm):
+    """Reset request form with the project's field-specific email copy.
+
+    Django's stock field renders the generic required sentence and its own
+    format wording. UIX-090 established the field-specific microcopy every
+    user-facing form uses, and this standalone screen is not an exception.
+    Validation remains Django's; only the two visible sentences change.
+    """
+
+    email = forms.EmailField(
+        label="Correo electrónico",
+        max_length=254,
+        error_messages={
+            "required": "El correo electrónico es obligatorio.",
+            "invalid": "Ingresa un correo electrónico válido.",
+        },
+        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
     )
 
 

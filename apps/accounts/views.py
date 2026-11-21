@@ -54,6 +54,7 @@ from apps.accounts.exceptions import (
 from apps.accounts.forms import (
     INPUT_CLASS,
     LoginForm,
+    PasswordResetRequestForm,
     PermissionActionForm,
     ProfileIdentityForm,
 )
@@ -1004,6 +1005,7 @@ class PasswordResetView(auth_views.PasswordResetView):
     template_name = "accounts/password_reset.html"
     email_template_name = "accounts/password_reset_email.html"
     subject_template_name = "accounts/password_reset_subject.txt"
+    form_class = PasswordResetRequestForm
     success_url = reverse_lazy("accounts:password_reset_done")
 
     def form_valid(self, form: PasswordResetForm) -> HttpResponse:
@@ -1017,6 +1019,22 @@ class PasswordResetView(auth_views.PasswordResetView):
         """
         self.extra_email_context = {"company": company_identity()}
         return super().form_valid(form)
+
+
+def _has_password_mismatch(form: SetPasswordForm[User] | None) -> bool:
+    """Return whether a bound set-password form rejected the pair as unequal.
+
+    Django attaches the ``password_mismatch`` error to ``new_password2`` only.
+    The screen paints both fields red (UIX-122), so the template needs the
+    decision rather than matching the localized sentence; the error code is
+    the language-independent signal.
+    """
+    if form is None or not form.is_bound:
+        return False
+    return any(
+        error.code == "password_mismatch"
+        for error in form["new_password2"].errors.as_data()
+    )
 
 
 class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
@@ -1047,6 +1065,17 @@ class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
         if user is not None and not user.is_active:
             return None
         return user
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Expose whether the password pair failed on inequality (UIX-122).
+
+        The confirmation field owns Django's mismatch message; the template
+        uses this flag to paint the new-password field red as well, without
+        duplicating the sentence.
+        """
+        context = super().get_context_data(**kwargs)
+        context["password_mismatch"] = _has_password_mismatch(context.get("form"))
+        return context
 
     def form_valid(self, form: SetPasswordForm[User]) -> HttpResponse:
         """Persist the new password and audit it atomically."""
