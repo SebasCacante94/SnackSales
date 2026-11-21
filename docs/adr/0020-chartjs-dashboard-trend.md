@@ -163,6 +163,26 @@ and accessible table - is unchanged.
   to load, the helper is missing or the load times out, the bootstrap shows the
   fallback message and leaves the table usable. The information never depends
   on the library.
+  *Dated amendment 2026-11-20 (BUG-110/UIX-116, BUG-111/UIX-117):* the outcome
+  is unchanged, but the chart's space is reserved from the first paint. The
+  region still ships hidden; an empty placeholder of the same height stands in
+  its place and the readout invitation is in the flow, so mounting the chart
+  no longer grows the card. The shell's `html:not(.js)` rule hides the
+  placeholder and the readout; a failed load hides them and shows the fallback.
+  That hiding must never be a `<noscript><style>`: htmx parses a swapped
+  response inside a scripting-disabled `<template>`, where the style becomes a
+  real stylesheet and hides the surfaces on a live page. The runtime load also
+  starts while the page is parsed rather than at `DOMContentLoaded`, sharing
+  the helper's memoized request.
+  *Dated amendment 2026-11-20 (BUG-112/UIX-118):* a period change no longer
+  swaps the chart's card. `accounts:dashboard_periods` (Administrator-only,
+  GET-only) renders OOB blocks for the period summary, the two rankings and
+  the trend data; the chart card and its canvas are static and the same
+  Chart.js instance is updated in place. `hx-preserve` is no longer used for
+  the chart; a page without a chart receives the whole trend slot (or loses
+  it for Hoy), so the chart is created once at that boundary. The
+  no-JavaScript path remains a full-page navigation through each chip's
+  `href`.
 - **The old test contract is replaced, not weakened.**
   `apps/accounts/tests/test_dashboard_trend.py` currently asserts that the
   dashboard contains no `<canvas>`, no `<script>`, no `chart.js` and no

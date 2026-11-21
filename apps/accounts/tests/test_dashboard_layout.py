@@ -41,6 +41,21 @@ class TestDashboardDesktopGrid:
         assert re.search(r'<div class="max-w-6xl mx-auto"[^>]*>', body)
         assert "max-w-4xl" not in body
 
+    def test_the_dashboard_should_opt_out_of_scroll_anchoring(self) -> None:
+        """BUG-113/UIX-119: a period change must not land the page scrolled.
+
+        The period fragment replaces blocks whose height follows the data.
+        Browser scroll anchoring used to keep a lower element fixed and leave
+        the view displaced after the first period click; the dashboard root
+        opts out so the top stays where the reader left it.
+        """
+        body = _dashboard_body(AdministratorFactory())
+
+        assert (
+            'class="max-w-6xl mx-auto" hx-history="false" '
+            'style="overflow-anchor: none"' in body
+        )
+
     def test_when_rendered_should_build_one_grid_that_pairs_from_lg(self) -> None:
         body = _dashboard_body(AdministratorFactory())
 
@@ -59,7 +74,8 @@ class TestDashboardDesktopGrid:
         body = _dashboard_body(AdministratorFactory(), "?periodo=7dias")
 
         assert re.search(
-            r'<div class="lg:col-span-full">\s*<section id="trend-section"',
+            r'<div id="dashboard-trend-slot" class="lg:col-span-full">\s*'
+            r'<section id="trend-section"',
             body,
         )
 

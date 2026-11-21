@@ -1,0 +1,86 @@
+{% load money indicators %}
+{% comment %}
+  The dashboard's period selector and sales cards, shared by the full page and
+  the period fragment (BUG-112/UIX-118).
+
+  The selector's inactive chips are explicit HTMX period requests now. They
+  fetch the fragment endpoint with the current chart state, answer with OOB
+  replacements for the summary, rankings and trend data, and never swap
+  ``#main-content``: the chart card and its canvas stay in the document, so a
+  period change cannot move or repaint the chart. ``hx-select="unset"`` opts
+  out of the shell's page select because the fragment has no ``#main-content``;
+  ``hx-boost="false"`` keeps the explicit request out of the shell's boosted
+  navigation. ``href`` is the full dashboard URL, so the no-JavaScript path
+  still performs a normal full-page navigation. ``chart_state`` tells the
+  endpoint whether the page currently has a chart: with a chart, only the
+  trend data is replaced; without one, the whole trend card (or the empty
+  slot) is replaced.
+
+  The copy and classes are the same as the historical full-page screen: every
+  card is white, the comparison note lives once beside the chips, and the
+  empty window renders $ 0 and 0 rather than a blank card.
+{% endcomment %}
+{% if sections.sales %}
+  <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between lg:col-span-full">
+    <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
+      {% for choice in period_choices %}
+        {% if choice.slug == period %}
+          <span aria-current="true"
+                class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
+            {{ choice.label }}
+          </span>
+        {% else %}
+          <a href="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
+             hx-get="{% url 'accounts:dashboard_periods' %}?periodo={{ choice.slug }}&amp;chart={% if chart_state %}1{% else %}0{% endif %}"
+             hx-target="#main-content"
+             hx-select="unset"
+             hx-swap="none"
+             hx-push-url="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
+             hx-boost="false"
+             class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+            {{ choice.label }}
+          </a>
+        {% endif %}
+      {% endfor %}
+    </nav>
+    <p class="text-xs leading-relaxed text-gray-500">
+      No incluye ventas anuladas · Variación vs. período anterior equivalente
+    </p>
+  </div>
+
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 lg:col-span-full">
+    <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
+      <p class="text-sm text-gray-500">Importe de ventas vigentes</p>
+      <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
+      <p class="mt-1 text-sm {{ sections.sales.total_change|change_tone }}">
+        {% if sections.sales.total_change.has_comparison %}
+          {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent_label }}
+        {% else %}
+          {{ sections.sales.total_change.percent_label }}
+        {% endif %}
+      </p>
+    </div>
+    <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
+      <p class="text-sm text-gray-500">Ventas vigentes</p>
+      <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
+      <p class="mt-1 text-sm {{ sections.sales.count_change|change_tone }}">
+        {% if sections.sales.count_change.has_comparison %}
+          {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
+        {% else %}
+          {{ sections.sales.count_change.percent_label }}
+        {% endif %}
+      </p>
+    </div>
+    <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
+      <p class="text-sm text-gray-500">Valor promedio por venta vigente</p>
+      <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
+      <p class="mt-1 text-sm {{ sections.sales.average_change|change_tone }}">
+        {% if sections.sales.average_change.has_comparison %}
+          {% if sections.sales.average_change.delta > 0 %}+{% endif %}{{ sections.sales.average_change.delta|money }} · {{ sections.sales.average_change.percent_label }}
+        {% else %}
+          {{ sections.sales.average_change.percent_label }}
+        {% endif %}
+      </p>
+    </div>
+  </div>
+{% endif %}

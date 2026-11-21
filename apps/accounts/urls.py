@@ -15,6 +15,11 @@ urlpatterns = [
     path("login/", views.LoginView.as_view(), name="login"),
     path("cerrar-sesion/", views.LogoutView.as_view(), name="logout"),
     path("panel/", views.DashboardView.as_view(), name="dashboard"),
+    path(
+        "panel/periodos/",
+        views.DashboardPeriodsView.as_view(),
+        name="dashboard_periods",
+    ),
     # Mi perfil (self-service identity + password, ADR 0013). A capability of
     # every authenticated User, not a catalog-permission-gated surface.
     path("mi-perfil/", views.MyProfileView.as_view(), name="my_profile"),

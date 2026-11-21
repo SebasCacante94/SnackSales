@@ -5,12 +5,14 @@
   composed rather than written: the tag formats the same buckets the table
   below lists, and every word lives here.
 
-  The chart is an interactive Chart.js bar chart, loaded only by the chart
-  partial itself. It sits in the same white card as every other dashboard
-  surface (UIX-105); the heading and the image label still say what the bars
-  actually are - the amount associated with the valid Sales registered on each
-  day - and the exclusion of cancelled Sales is stated once in the page's
-  legend above the cards, never repeated here.
+  BUG-112/UIX-118 splits the card into a **static** chart shell
+  (``_trend_chart.html``: the region, canvas and readout in ``#trend-live``)
+  and a **swappable** data block (``_trend_data.html``: the summary, payload,
+  table and bootstrap in ``#trend-data``). A period change replaces only the
+  data block through the fragment endpoint; the chart card and its canvas are
+  never moved, so the same Chart.js instance can be updated in place with
+  ``chart.update('none')``. The heading and description are static; the
+  no-data branch is the card's own empty state.
 
   The equivalent table ships behind a native ``<details>``: the same numbers
   stay in the page for a screen reader and for anyone who wants the exact day
@@ -37,36 +39,9 @@
   {% if trend.has_sales %}
     <p id="trend-description" class="mt-1 text-sm text-gray-600">Cada barra es el importe de las ventas vigentes en un día del período.</p>
     {% include "reports/_trend_chart.html" %}
-    <details class="mt-4 border-t border-gray-200 pt-3">
-      <summary class="cursor-pointer text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver los valores por día</summary>
-      <div class="mt-2 overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead>
-            <tr class="border-b border-gray-200">
-              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Día</th>
-              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Importe de ventas vigentes</th>
-              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Ventas vigentes</th>
-              <th scope="col" class="py-1 font-semibold text-gray-900">Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for bucket in trend.buckets %}
-            <tr data-trend-day="{{ bucket.day|date:'Y-m-d' }}" class="border-b border-gray-100">
-              <th scope="row" class="py-1 pr-4 font-normal text-gray-700">{{ bucket.day|date:"d/m/Y" }}</th>
-              <td class="py-1 pr-4 text-gray-900">{{ bucket.total|money }}</td>
-              <td class="py-1 pr-4 text-gray-900">{{ bucket.count }}</td>
-              <td class="py-1">
-                <a href="{% url 'sales:admin_sales_list' %}?date_from={{ bucket.day|date:'Y-m-d' }}&amp;date_to={{ bucket.day|date:'Y-m-d' }}"
-                   data-trend-day-link
-                   aria-label="Ver ventas del día {{ bucket.day|date:'d/m/Y' }}"
-                   class="text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver ventas del día</a>
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </details>
+    <div id="trend-data">
+      {% include "reports/_trend_data.html" %}
+    </div>
   {% else %}
     <p class="mt-1 text-sm text-gray-600">No hay ventas vigentes en este período, así que no hay tendencia que mostrar.</p>
   {% endif %}

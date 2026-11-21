@@ -1,0 +1,644 @@
+{% load money %}
+<p data-trend-summary class="sr-only">
+  <span class="whitespace-nowrap">Máximo: <span class="font-semibold text-gray-900">{{ trend.peak_bucket.total|money }}</span> el {{ trend.peak_bucket.day|date:"d/m/Y" }}</span>
+  <span aria-hidden="true">·</span>
+  <span class="whitespace-nowrap">Último: <span class="font-semibold text-gray-900">{{ trend.last_bucket.total|money }}</span> el {{ trend.last_bucket.day|date:"d/m/Y" }}</span>
+</p>
+{{ chart_payload|json_script:"trend-chart-data" }}
+    <details class="mt-4 border-t border-gray-200 pt-3">
+      <summary class="cursor-pointer text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver los valores por día</summary>
+      <div class="mt-2 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead>
+            <tr class="border-b border-gray-200">
+              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Día</th>
+              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Importe de ventas vigentes</th>
+              <th scope="col" class="py-1 pr-4 font-semibold text-gray-900">Ventas vigentes</th>
+              <th scope="col" class="py-1 font-semibold text-gray-900">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for bucket in trend.buckets %}
+            <tr data-trend-day="{{ bucket.day|date:'Y-m-d' }}" class="border-b border-gray-100">
+              <th scope="row" class="py-1 pr-4 font-normal text-gray-700">{{ bucket.day|date:"d/m/Y" }}</th>
+              <td class="py-1 pr-4 text-gray-900">{{ bucket.total|money }}</td>
+              <td class="py-1 pr-4 text-gray-900">{{ bucket.count }}</td>
+              <td class="py-1">
+                <a href="{% url 'sales:admin_sales_list' %}?date_from={{ bucket.day|date:'Y-m-d' }}&amp;date_to={{ bucket.day|date:'Y-m-d' }}"
+                   data-trend-day-link
+                   aria-label="Ver ventas del día {{ bucket.day|date:'d/m/Y' }}"
+                   class="text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline">Ver ventas del día</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+<script>
+  (function () {
+    'use strict';
+    var section = document.getElementById('trend-section');
+    if (!section) return;
+    var dataElement = section.querySelector('script[id="trend-chart-data"]');
+    if (!dataElement) {
+      showStaticFallback(section);
+      return;
+    }
+
+    var payload;
+    try {
+      payload = JSON.parse(dataElement.textContent);
+    } catch (error) {
+      showStaticFallback(section);
+      return;
+    }
+    if (!payload || !payload.days || !payload.y_ticks) {
+      showStaticFallback(section);
+      return;
+    }
+
+    // BUG-110/UIX-116: start the runtime while the parser is still walking the
+    // page. The helper memoizes the request, so the controller's later call
+    // shares it; the reserved chart area therefore waits as little as possible
+    // before it can receive the canvas. A failure is handled once, by the
+    // controller that consumes the same promise and shows the fallback.
+    var runtimeCanvas = section.querySelector('canvas[data-trend-chart]');
+    var bootHelper = window.SnacksalesCharts;
+    if (runtimeCanvas && bootHelper && typeof bootHelper.load === 'function') {
+      bootHelper.load(runtimeCanvas.getAttribute('data-chart-src')).catch(function () {
+        // The controller's load() call reports the failure to the reader.
+      });
+    }
+
+    /**
+     * BUG-112/UIX-118: boot in the same task as the data replacement.
+     *
+     * A period change replaces only ``#trend-data``: the static section and
+     * the canvas are already in their final document position, so the chart
+     * update starts while the new KPIs, rankings and table are being
+     * inserted. The browser paints once, with every surface on the new
+     * period. On a full page the script is parsed during load and waits for
+     * ``DOMContentLoaded``; on an htmx navigation or an OOB data swap the
+     * document is already complete and booting now is the same frame as the
+     * swap.
+     */
+    /**
+     * BUG-112/UIX-118: boot in the same task as the data replacement.
+     *
+     * A period change replaces only ``#trend-data``: the static section and
+     * the canvas are already in their final document position, so the chart
+     * update starts while the new KPIs, rankings and table are being
+     * inserted. The browser paints once, with every surface on the new
+     * period. On a full page the script is parsed during load and waits for
+     * ``DOMContentLoaded``; on an htmx navigation or an OOB data swap the
+     * document is already complete and booting now is the same frame as the
+     * swap.
+     */
+    function boot() {
+      if (!section.isConnected) return;
+      var canvas = section.querySelector('canvas[data-trend-chart]');
+      if (!canvas) {
+        showStaticFallback(section);
+        return;
+      }
+      var current = window.SnacksalesTrend;
+      if (current && current.canvas === canvas && canvas.isConnected) {
+        current.update(payload, section);
+        return;
+      }
+      if (current) current.destroy();
+      window.SnacksalesTrend = createController(section, canvas, payload);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+
+    /**
+     * Reveal the fallback when the server payload or the region is unusable.
+     * Kept outside the controller because it also covers the bootstrap's own
+     * early exits.
+     */
+    function showStaticFallback(scope) {
+      var placeholder = scope.querySelector('[data-trend-chart-placeholder]');
+      var region = scope.querySelector('[data-trend-chart-region]');
+      var fallback = scope.querySelector('[data-trend-chart-fallback]');
+      var readout = scope.querySelector('[data-trend-readout]');
+      if (placeholder) placeholder.hidden = true;
+      if (region) region.hidden = true;
+      if (fallback) fallback.hidden = false;
+      if (readout) readout.hidden = true;
+    }
+
+    /**
+     * Build the one chart that owns this canvas.
+     *
+     * The controller keeps its data in mutable variables so an in-place
+     * update can replace the labels, dataset, y-axis marks and peak anchor
+     * without touching the canvas or the listeners. ``section`` is the card
+     * the chart belongs to: it changes only on a full page/navigation, while
+     * a period fragment keeps the same section and canvas in place.
+     */
+    function createController(section, canvas, initialPayload) {
+      var placeholder = section.querySelector('[data-trend-chart-placeholder]');
+      var region = section.querySelector('[data-trend-chart-region]');
+      var fallback = section.querySelector('[data-trend-chart-fallback]');
+      var readout = section.querySelector('[data-trend-readout]');
+      var readoutEmpty = section.querySelector('[data-trend-readout-empty]');
+      var readoutDetail = section.querySelector('[data-trend-readout-detail]');
+      var readoutDate = section.querySelector('[data-trend-readout-date]');
+      var readoutAmount = section.querySelector('[data-trend-readout-amount]');
+      var readoutCount = section.querySelector('[data-trend-readout-count]');
+      var readoutLinkWrapper = section.querySelector(
+        '[data-trend-readout-link-wrapper]'
+      );
+      var readoutLink = section.querySelector('[data-trend-readout-link]');
+      var tooltip = section.querySelector('[data-trend-tooltip]');
+      var tooltipTitle = section.querySelector('[data-trend-tooltip-title]');
+      var tooltipAmount = section.querySelector('[data-trend-tooltip-amount]');
+      var tooltipCount = section.querySelector('[data-trend-tooltip-count]');
+
+      // The mutable data the chart and its callbacks read. ``update`` replaces
+      // these values; every callback below closes over the same variables.
+      var days = [];
+      var ticks = [];
+      var tickLabels = {};
+      var axisMax = 0;
+      var axisStep = 0;
+      var peakIndex = null;
+      var chart = null;
+      var selectedIndex = -1;
+
+      // The chart's three bar colours, named once: a hovered bar lightens, and
+      // the selected bar is the darker echo of a selection whose authority is
+      // the text readout below.
+      var BAR_COLOR = '#2563eb';
+      var HOVER_BAR_COLOR = '#1d4ed8';
+      var SELECTED_BAR_COLOR = '#1e40af';
+
+      // A preference, not a decoration: the bars still draw and the selection
+      // still repaints without animation when the reader asks for less motion.
+      var reduceMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      var LABEL_FONT =
+        '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+      var LABEL_HEIGHT = 18;
+      var LABEL_PADDING_X = 5;
+      var LABEL_GAP = 4;
+
+      function applyPayload(nextPayload) {
+        days = Array.isArray(nextPayload.days) ? nextPayload.days : [];
+        ticks = Array.isArray(nextPayload.y_ticks) ? nextPayload.y_ticks : [];
+        tickLabels = {};
+        for (var index = 0; index < ticks.length; index += 1) {
+          tickLabels[ticks[index].value] = ticks[index].label;
+        }
+        axisMax = ticks.length ? ticks[ticks.length - 1].value : 0;
+        axisStep = ticks.length > 1 ? ticks[1].value - ticks[0].value : axisMax;
+        peakIndex = nextPayload.peak_index;
+      }
+
+      applyPayload(initialPayload);
+
+      function showFallback() {
+        if (placeholder) placeholder.hidden = true;
+        if (region) region.hidden = true;
+        if (fallback) fallback.hidden = false;
+        if (readout) readout.hidden = true;
+      }
+
+      function barColors() {
+        return days.map(function (_, position) {
+          return position === selectedIndex ? SELECTED_BAR_COLOR : BAR_COLOR;
+        });
+      }
+
+      function labelCandidates() {
+        // Priority order: selection, maximum, last. The first label to claim a
+        // spot keeps it, so a tied day never receives two stacked labels.
+        var candidates = [];
+        if (selectedIndex >= 0) {
+          candidates.push({
+            index: selectedIndex,
+            text: 'Sel. ' + days[selectedIndex].amount_label,
+          });
+        }
+        if (
+          typeof peakIndex === 'number' &&
+          peakIndex >= 0 &&
+          peakIndex < days.length
+        ) {
+          candidates.push({
+            index: peakIndex,
+            text: 'Máx. ' + days[peakIndex].amount_label,
+          });
+        }
+        candidates.push({
+          index: days.length - 1,
+          text: 'Últ. ' + days[days.length - 1].amount_label,
+        });
+        return candidates;
+      }
+
+      function labelRect(ctx, candidate, bar, area) {
+        var width = ctx.measureText(candidate.text).width + LABEL_PADDING_X * 2;
+        // A label wider than the plot cannot be drawn without covering the
+        // axis: the summary line below still carries its value.
+        if (width > area.right - area.left) return null;
+        // Keep the label inside the plot on both axes: a first-bar label
+        // shifts right instead of painting over the Y-axis money labels, and a
+        // tallest bar pushes its label down over the bar instead of over the
+        // top gridline.
+        var centerX = Math.min(
+          Math.max(bar.x, area.left + width / 2),
+          area.right - width / 2
+        );
+        var centerY = bar.y - LABEL_GAP - LABEL_HEIGHT / 2;
+        var minCenterY = area.top + LABEL_HEIGHT / 2;
+        var maxCenterY = area.bottom - LABEL_HEIGHT / 2;
+        if (centerY < minCenterY) centerY = minCenterY;
+        if (centerY > maxCenterY) centerY = maxCenterY;
+        return {
+          left: centerX - width / 2,
+          right: centerX + width / 2,
+          top: centerY - LABEL_HEIGHT / 2,
+          bottom: centerY + LABEL_HEIGHT / 2,
+          centerX: centerX,
+          centerY: centerY,
+          width: width,
+        };
+      }
+
+      function overlaps(rect, placed) {
+        for (var index = 0; index < placed.length; index += 1) {
+          var other = placed[index];
+          if (
+            rect.left < other.right &&
+            rect.right > other.left &&
+            rect.top < other.bottom &&
+            rect.bottom > other.top
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function drawLabel(ctx, candidate, rect) {
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(rect.left, rect.top, rect.width, LABEL_HEIGHT, 4);
+        } else {
+          ctx.rect(rect.left, rect.top, rect.width, LABEL_HEIGHT);
+        }
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = '#d1d5db';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#1f2937';
+        ctx.fillText(candidate.text, rect.centerX, rect.centerY + 0.5);
+      }
+
+      // Permanent labels: maximum, last and selected day. The value is always
+      // the server's money label; the canvas only decides where it fits. UIX-105
+      // keeps all three at every width - the collision rule below yields the
+      // lower-priority label when there is no room, and the table holds every
+      // value, so a narrow chart no longer loses the maximum and last marks.
+      var permanentLabels = {
+        id: 'trendPermanentLabels',
+        afterDatasetsDraw: function (instance) {
+          var meta = instance.getDatasetMeta(0);
+          if (!meta || !meta.data || !meta.data.length || !instance.width) return;
+          var placed = [];
+          var used = [];
+          var ctx = instance.ctx;
+          ctx.save();
+          ctx.font = LABEL_FONT;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          var candidates = labelCandidates();
+          for (var index = 0; index < candidates.length; index += 1) {
+            var candidate = candidates[index];
+            if (used.indexOf(candidate.index) !== -1) continue;
+            var bar = meta.data[candidate.index];
+            if (!bar || typeof bar.x !== 'number' || typeof bar.y !== 'number') {
+              continue;
+            }
+            var rect = labelRect(ctx, candidate, bar, instance.chartArea);
+            if (!rect || overlaps(rect, placed)) continue;
+            used.push(candidate.index);
+            placed.push(rect);
+            drawLabel(ctx, candidate, rect);
+          }
+          ctx.restore();
+        },
+      };
+
+      function rowLinkFor(day) {
+        // The table row is the URL's only author: the payload carries none.
+        // ``section`` is the current wrapper, refreshed by every period swap.
+        var row = section.querySelector('[data-trend-day="' + day.day + '"]');
+        return row ? row.querySelector('[data-trend-day-link]') : null;
+      }
+
+      function externalTooltipHandler(context) {
+        // The tooltip is DOM, not a canvas drawing: Chart.js cannot clip it at
+        // the first or last bar, and the box is clamped inside the chart
+        // region on both axes. Its text comes from the server-formatted
+        // callbacks, so no peso or local day is rebuilt here.
+        if (
+          !region ||
+          !tooltip ||
+          !tooltipTitle ||
+          !tooltipAmount ||
+          !tooltipCount
+        ) {
+          return;
+        }
+        var model = context.tooltip;
+        if (!model || !model.opacity) {
+          tooltip.hidden = true;
+          return;
+        }
+        var lines = [];
+        var body = model.body || [];
+        for (var index = 0; index < body.length; index += 1) {
+          lines = lines.concat(body[index].lines || []);
+        }
+        tooltipTitle.textContent = (model.title || []).join(' ');
+        tooltipAmount.textContent = lines[0] || '';
+        tooltipCount.textContent = lines.slice(1).join(' ');
+        tooltip.hidden = false;
+        // Measure before placing: the clamp needs the rendered box size.
+        tooltip.style.visibility = 'hidden';
+        var regionWidth = region.clientWidth;
+        var regionHeight = region.clientHeight;
+        var width = tooltip.offsetWidth;
+        var height = tooltip.offsetHeight;
+        var minLeft = width / 2 + 4;
+        var maxLeft = Math.max(minLeft, regionWidth - width / 2 - 4);
+        var left = Math.min(Math.max(model.caretX, minLeft), maxLeft);
+        var top = model.caretY - height - 10;
+        if (top < 4) top = model.caretY + 12;
+        if (top + height > regionHeight - 4) {
+          top = Math.max(4, regionHeight - height - 4);
+        }
+        tooltip.style.left = left + 'px';
+        tooltip.style.top = top + 'px';
+        tooltip.style.visibility = 'visible';
+      }
+
+      function resetReadout() {
+        if (readoutEmpty) readoutEmpty.hidden = false;
+        if (readoutDetail) readoutDetail.hidden = true;
+        if (readoutLinkWrapper) readoutLinkWrapper.hidden = true;
+        if (readoutLink) {
+          readoutLink.removeAttribute('href');
+          readoutLink.removeAttribute('aria-label');
+        }
+        if (readoutDate) readoutDate.textContent = '';
+        if (readoutAmount) readoutAmount.textContent = '';
+        if (readoutCount) readoutCount.textContent = '';
+      }
+
+      function selectDay(index) {
+        if (index < 0 || index >= days.length) return;
+        var day = days[index];
+        selectedIndex = index;
+        if (chart) {
+          chart.data.datasets[0].backgroundColor = barColors();
+          chart.update('none');
+        }
+        // The readout carries the selected day as text; the darker bar is only
+        // the visual echo, never the only signal.
+        if (readoutEmpty) readoutEmpty.hidden = true;
+        if (readoutDetail) readoutDetail.hidden = false;
+        if (readoutDate) readoutDate.textContent = day.long_label;
+        if (readoutAmount) readoutAmount.textContent = day.amount_label;
+        if (readoutCount) readoutCount.textContent = day.count_label;
+        if (readoutLinkWrapper && readoutLink) {
+          var rowLink = rowLinkFor(day);
+          var href = rowLink ? rowLink.getAttribute('href') : null;
+          if (href) {
+            readoutLink.href = href;
+            readoutLinkWrapper.hidden = false;
+            readoutLink.setAttribute(
+              'aria-label',
+              'Ver ventas del día ' + day.long_label
+            );
+          } else {
+            // No row link means no action to copy: never invent one.
+            readoutLinkWrapper.hidden = true;
+            readoutLink.removeAttribute('href');
+            readoutLink.removeAttribute('aria-label');
+          }
+        }
+      }
+
+      function update(nextPayload, nextSection) {
+        if (nextSection) section = nextSection;
+        applyPayload(nextPayload);
+        selectedIndex = -1;
+        resetReadout();
+        if (tooltip) tooltip.hidden = true;
+        if (!chart) return;
+        // Reuse the mounted chart and repaint the new window in one frame.
+        // A period change replaces the day set, and Chart.js reuses bar
+        // elements by index: an animated update would slide each bar from the
+        // previous window's position to the new one while the cards beside it
+        // already show the new period (BUG-110/UIX-116). ``update('none')``
+        // keeps the instance, the canvas and the listeners and draws the new
+        // labels, values and axis marks atomically.
+        chart.data.labels = days.map(function (day) {
+          return day.short_label;
+        });
+        chart.data.datasets[0].data = days.map(function (day) {
+          return day.amount;
+        });
+        chart.data.datasets[0].backgroundColor = barColors();
+        chart.options.scales.y.max = axisMax;
+        chart.options.scales.y.ticks.stepSize = axisStep;
+        chart.update('none');
+      }
+
+      function destroy() {
+        if (!chart) return;
+        var live =
+          window.Chart && typeof window.Chart.getChart === 'function'
+            ? window.Chart.getChart(canvas)
+            : null;
+        // ``charts.js`` may already have destroyed the instance when its
+        // section was removed; only release the instance still bound to this
+        // canvas.
+        if (live && live === chart) {
+          try {
+            live.destroy();
+          } catch (error) {
+            // A chart already released by htmx cleanup needs no second pass.
+          }
+        }
+        chart = null;
+      }
+
+      canvas.addEventListener('mouseleave', function () {
+        // Leaving the canvas must not leave a hand cursor behind.
+        canvas.style.cursor = 'default';
+      });
+
+      var helper = window.SnacksalesCharts;
+      if (!helper || typeof helper.load !== 'function') {
+        showFallback();
+        return {
+          canvas: canvas,
+          update: update,
+          destroy: destroy,
+        };
+      }
+
+      helper.load(canvas.getAttribute('data-chart-src')).then(function () {
+        try {
+          // Navigating away before the runtime resolves must not leave a chart
+          // bound to a canvas the shell already removed (ADR 0020).
+          if (!canvas.isConnected) return;
+          var Chart = window.Chart;
+          if (!Chart) {
+            showFallback();
+            return;
+          }
+          // BUG-110/UIX-116: the placeholder has reserved the region's height
+          // since the first paint and the readout is already in the flow, so
+          // hiding the placeholder and revealing the region never moves the
+          // page. Without JavaScript the noscript rule hides both, and a
+          // failed load leaves the fallback message instead of an empty canvas
+          // and an invitation nobody can answer.
+          if (placeholder) placeholder.hidden = true;
+          if (region) region.hidden = false;
+          if (fallback) fallback.hidden = true;
+          // One instance per chart. A canvas that somehow still carries an
+          // instance is released before the new one is built.
+          var existing = Chart.getChart(canvas);
+          if (existing) existing.destroy();
+
+          chart = new Chart(canvas, {
+            type: 'bar',
+            plugins: [permanentLabels],
+            data: {
+              labels: days.map(function (day) {
+                return day.short_label;
+              }),
+              datasets: [
+                {
+                  label: 'Importe de ventas vigentes',
+                  data: days.map(function (day) {
+                    return day.amount;
+                  }),
+                  backgroundColor: barColors(),
+                  hoverBackgroundColor: HOVER_BAR_COLOR,
+                  borderRadius: 3,
+                  maxBarThickness: 28,
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              // A short arrival animation, or none at all when the reader
+              // prefers reduced motion. Selection always repaints without it.
+              animation: reduceMotion ? false : { duration: 180, easing: 'easeOutQuart' },
+              // The whole column is the hit area (UIX-105): selecting by index
+              // on the X axis means a tap between two short bars still lands on
+              // its day, and the hover highlight follows the same column.
+              interaction: { mode: 'index', intersect: false, axis: 'x' },
+              onHover: function (event, elements, instance) {
+                // The plot answers with a hand cursor, including the empty
+                // space above a short bar: every column is clickable.
+                var area = instance.chartArea;
+                var inPlot =
+                  event.x >= area.left &&
+                  event.x <= area.right &&
+                  event.y >= area.top &&
+                  event.y <= area.bottom;
+                canvas.style.cursor =
+                  inPlot && elements && elements.length ? 'pointer' : 'default';
+              },
+              onClick: function (event, elements, instance) {
+                if (!elements || !elements.length) return;
+                // Chart.js falls back to the last hovered elements when the
+                // click lands outside the plot; only a click/tap inside the
+                // plot may fix a selection.
+                var area = instance.chartArea;
+                if (
+                  event.x < area.left ||
+                  event.x > area.right ||
+                  event.y < area.top ||
+                  event.y > area.bottom
+                ) {
+                  return;
+                }
+                selectDay(elements[0].index);
+              },
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  // Chart.js must not paint its canvas tooltip: the external
+                  // handler renders the same server-formatted lines as DOM, so
+                  // the first and last bar can never be cut by the canvas edge.
+                  enabled: false,
+                  external: externalTooltipHandler,
+                  callbacks: {
+                    title: function (items) {
+                      var day = days[items[0].dataIndex];
+                      return day ? day.long_label : '';
+                    },
+                    label: function (item) {
+                      var day = days[item.dataIndex];
+                      return day ? [day.amount_label, day.count_label] : '';
+                    },
+                  },
+                },
+              },
+              scales: {
+                x: {
+                  grid: { display: false },
+                  ticks: {
+                    autoSkip: true,
+                    maxRotation: 0,
+                    autoSkipPadding: 8,
+                    color: '#4b5563',
+                  },
+                },
+                y: {
+                  beginAtZero: true,
+                  max: axisMax,
+                  grid: { color: '#e5e7eb' },
+                  ticks: {
+                    stepSize: axisStep,
+                    color: '#4b5563',
+                    callback: function (value) {
+                      return tickLabels[value] || '';
+                    },
+                  },
+                },
+              },
+            },
+          });
+        } catch (error) {
+          if (chart) chart.destroy();
+          showFallback();
+        }
+      }, showFallback);
+
+      return {
+        canvas: canvas,
+        update: update,
+        destroy: destroy,
+      };
+    }
+  })();
+</script>

@@ -33,3 +33,16 @@ def trend_section(trend: TrendSection) -> dict[str, object]:
         state check, plus the server-formatted chart payload.
     """
     return {"trend": trend, "chart_payload": trend_chart_payload(trend)}
+
+
+@register.inclusion_tag("reports/_trend_data.html")
+def trend_data(trend: TrendSection) -> dict[str, object]:
+    """Render only the period-dependent half of the trend card.
+
+    The period fragment (BUG-112/UIX-118) replaces ``#trend-data`` inside the
+    static chart card, so it needs the summary, payload, table and bootstrap
+    without a second copy of the card or its canvas. The data always comes
+    from the same :class:`TrendSection` and the same payload builder as the
+    full section, so the two rendering doors cannot disagree.
+    """
+    return {"trend": trend, "chart_payload": trend_chart_payload(trend)}

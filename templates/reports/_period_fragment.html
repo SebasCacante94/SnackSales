@@ -1,0 +1,48 @@
+{% load trend %}
+{% comment %}
+  The period fragment (BUG-112/UIX-118): the only response a period chip gets.
+
+  It is not a page: every top-level element is an htmx out-of-band swap, so
+  the shell and ``#main-content`` are never replaced. The summary (selector
+  and sales cards) and the two rankings are replaced in place; the trend area
+  has three shapes:
+
+  * a charted window and a page that already has a chart: replace only
+    ``#trend-data`` inside the static card, so the canvas and the Chart.js
+    instance never move;
+  * a charted window and a page without a chart (the previous period was Hoy
+    or had no data): replace the whole slot with the card, creating the chart
+    once;
+  * no trend (Hoy): replace the slot with an empty hidden element, removing
+    the card.
+
+  ``chart`` comes from the chip's URL and describes the **current** page, not
+  the destination; the destination's ``chart_state`` is recomputed here for
+  the next chip URLs. The endpoint has no shell, so the shell's boosted
+  ``hx-select="#main-content"`` must be unset by the trigger; the view only
+  answers an Administrator, and every section still goes through the same
+  ``dashboard_sections`` permission gate as the full page.
+{% endcomment %}
+<div id="dashboard-period-summary" class="contents" hx-swap-oob="true">
+  {% if sections.sales %}
+    {% include "reports/_period_summary.html" %}
+  {% endif %}
+</div>
+
+<div id="dashboard-period-rankings" class="contents" hx-swap-oob="true">
+  {% if sections.sales %}
+    {% include "reports/_period_rankings.html" %}
+  {% endif %}
+</div>
+
+{% if sections.trend and sections.trend.has_sales and chart_before %}
+  <div id="trend-data" hx-swap-oob="true">
+    {% trend_data sections.trend %}
+  </div>
+{% elif sections.trend %}
+  <div id="dashboard-trend-slot" class="lg:col-span-full" hx-swap-oob="true">
+    {% trend_section sections.trend %}
+  </div>
+{% else %}
+  <div id="dashboard-trend-slot" class="hidden" hx-swap-oob="true"></div>
+{% endif %}

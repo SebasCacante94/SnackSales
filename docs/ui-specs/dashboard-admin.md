@@ -18,8 +18,21 @@ columns and made Back/Forward re-render the dashboard instead of restoring a
 stale chart snapshot. BUG-109/UIX-109 (2026-11-19) closed the history migration
 gap and synchronized the shell on a cache miss; UIX-110 (2026-11-19) keeps the
 chart mounted across a period change, updates it in place, and raises the card
-border to `gray-300`. This
-specification is its authority. The rest of the screen is
+border to `gray-300`; BUG-110/UIX-116 (2026-11-20) makes that in-place update
+atomic and animation-free so the chips, the cards and the bars change in the
+same frame, and reserves the chart's height from the first paint so the card
+does not grow while the runtime loads; BUG-111/UIX-117 (2026-11-20) moves the
+no-JavaScript hiding from a `<noscript><style>` - which htmx's template
+parsing turned into a real stylesheet on a live page - to the shell's
+`html:not(.js)` rule, so the reserved height also holds when the dashboard is
+reached through an htmx navigation; BUG-112/UIX-118 (2026-11-20) replaces the
+whole-content period swap (and its `hx-preserve` canvas move) with an
+Administrator-only fragment that swaps only the summary, rankings and trend
+data through OOB elements, keeping the chart card and its instance static;
+BUG-113/UIX-119 (2026-11-20) opts the dashboard root out of browser scroll
+anchoring, so the first period change after arriving from another section
+keeps the page at the top instead of landing it scrolled down.
+This specification is its authority. The rest of the screen is
 the 2026-10 extension approved by the product owner (see `docs/spec-mvp.md` ->
 "Dashboard del administrador" -> "Dashboard scope extension", and
 `docs/PRD.md` -> "Alcance" for the dated amendment). It does not rewrite the
@@ -47,13 +60,17 @@ this capability, and its 2026-11-18 dated note preserves the 2026-10 text.
   **effective permissions** (see "Section authorization"). The sidebar
   "Dashboard" entry is role-gated (`NavItem.codename = None`) and survives any
   permission revoke (dashboard extension US 13).
-- Rendering is **one synchronous GET**: no HTMX fragment endpoint of its own
-  (the period chips are plain GET links), no auto-refresh, no per-widget
-  requests, no refresh button, no cache. The shell's boosted navigation swaps
-  the screen when a chip is clicked; since UIX-110 the chart region and
-  readout are preserved (`hx-preserve`) and updated in place with
-  `chart.update()`, while the cards, rankings, summary and table come from the
-  fresh server render.
+- Rendering is a **synchronous full GET** plus an **Administrator-only period
+  fragment**: the page itself is one server render (no auto-refresh, no
+  per-widget requests, no refresh button, no cache), while a period chip
+  requests `/panel/periodos/` (`accounts:dashboard_periods`) and applies its
+  out-of-band swaps. The fragment never renders the shell, never swaps
+  `#main-content` and never writes. Since BUG-112/UIX-118 the chart card is
+  static across period changes: only the summary (selector + sales cards), the
+  rankings and the trend data are replaced, so the same canvas and Chart.js
+  instance update in place with `chart.update('none')`. When the page has no
+  chart yet, the fragment replaces the whole trend slot (or removes it for
+  Hoy) instead.
 - **Back/Forward re-renders, never revives markup** (BUG-107/UIX-107,
   BUG-109/UIX-109). The dashboard root carries `hx-history="false"`, so htmx
   does not store a history snapshot of this page: a snapshot would restore the
@@ -270,7 +287,10 @@ chart region and the readout appear only with a working runtime, the
 `<noscript>` message explains the JavaScript-disabled state and points at the
 data disclosure, a failed load shows the fallback message instead of an empty
 canvas, and the browser acceptance checklist was executed with evidence (see
-"Browser acceptance checklist (ticket 05)" below). UIX-105 (2026-11-18) later
+"Browser acceptance checklist (ticket 05)" below). BUG-110/UIX-116 keeps that
+outcome but stops the card from growing when the runtime resolves: the readout
+is in the flow from the first paint and an empty placeholder reserves the
+region's height until the chart replaces it. UIX-105 (2026-11-18) later
 retired the selected-only rule below 480 px, made the maximum/last summary
 visually hidden instead of a duplicate line, and added the hover/cursor
 affordance; the current contract is described in the bullets below.
@@ -314,20 +334,39 @@ affordance; the current contract is described in the bullets below.
   itself opts out of the snapshot (BUG-107/UIX-107, `hx-history="false"`), so
   its history navigation is a cache miss: the fresh response re-runs this
   bootstrap and the shell does not reload a second time.
-- **A period change updates the mounted chart (UIX-110).** The chart region
-  and the readout live in `#trend-live` with `hx-preserve`, so the boosted
-  period navigation replaces the cards, the ranking rows, the summary and the
-  table while htmx moves the chart region into the new section. The bootstrap
-  runs again with the new payload and, finding the same living canvas, calls
-  `SnacksalesTrend.update(...)` instead of constructing a second Chart. The
-  update replaces labels, values, y-axis marks and the peak anchor, resets the
-  readout/selection, and calls `chart.update()`; the bars animate from the old
-  window to the new one and the canvas never leaves the document. The table
-  and summary are outside the preserved region and are re-rendered by the
-  server for the new period. The bootstrap defers its check by one task on a
-  swap because htmx restores the preserved region after the new content is
-  inserted; without that, it would find the response's own (discarded) canvas
-  and destroy the living chart.
+- **A period change updates only the data, never the chart card
+  (BUG-112/UIX-118).** The period chips request
+  `/panel/periodos/?periodo=...&chart=0|1` instead of navigating the shell.
+  The response is a fragment made only of out-of-band swaps:
+  `#dashboard-period-summary` (selector + sales cards),
+  `#dashboard-period-rankings` and, inside the static trend card,
+  `#trend-data` (summary, payload, table and bootstrap). The chart region and
+  the readout live outside the swapped blocks, so the canvas and the Chart.js
+  instance never move and the bootstrap calls `chart.update('none')` in the
+  same task as the OOB insertion: a period change replaces the whole day set
+  and Chart.js reuses bar elements by index, so an animated update would slide
+  bars from one day's column to another while the cards already show the new
+  window. The old `hx-preserve` move (and its pantry) is gone; the chart card
+  is not part of any swap.
+  `chart=1` means the current page already has a chart, so only
+  `#trend-data` is replaced. `chart=0` (the previous period was Hoy or had no
+  data) replaces `#dashboard-trend-slot` with the whole card, creating the
+  chart once; Hoy replaces the slot with an empty hidden element, and a
+  windowed period without sales replaces it with the card's empty state.
+  The fragment's summary links recompute the next `chart` value from the
+  destination, so the sequence survives Hoy in either direction.
+  The trigger sets `hx-select="unset"` (the fragment has no `#main-content`
+  to select), `hx-swap="none"` (the OOB elements do the work) and
+  `hx-boost="false"` (the explicit request is not the shell's boosted
+  navigation); `hx-push-url` records the clean period URL, and `href` stays
+  the full dashboard URL for the no-JavaScript path. The fragment endpoint is
+  Administrator-only and runs the same `dashboard_sections` permission matrix
+  as the page. The controller's arrival animation still applies to the first
+  chart of the document and to a chart created by a whole-slot replacement.
+  The dashboard root declares `overflow-anchor: none` (BUG-113/UIX-119): the
+  summary and ranking heights follow the data, and browser scroll anchoring
+  would otherwise keep a lower element fixed and land the view down after the
+  first period click following an arrival from another section.
 - **Data and formatting.** The payload comes from the same `TrendSection` as
   the table: ISO day, long and short labels, integer amount, amount label
   (`money`), integer count, count label, the index of the maximum day and the
@@ -407,16 +446,21 @@ affordance; the current contract is described in the bullets below.
   disclosure inside one white card, the same surface as the KPI and ranking
   cards. The disclosure sits below the panel behind a divider, so it reads as
   part of the chart rather than as an unrelated line.
-- **No JavaScript and failures.** The chart region and the readout ship `hidden`
-  and are revealed only once the bootstrap has a runtime to draw with, so no
-  script-less page shows an empty canvas or an invitation nobody can answer.
-  Without JavaScript a `<noscript>` message states that the interactive chart
-  needs JavaScript and points at the "Ver los valores por día" disclosure,
-  which keeps its values and links. If the helper is missing, Chart.js fails
-  to load or the load times out (the helper gives up after 10 seconds), the
-  bootstrap hides both surfaces again and shows the fallback message in their
-  place, leaving the table usable. The information never depends on the
-  library.
+- **No JavaScript and failures.** The period chips keep a full-page `href`,
+  so a page without JavaScript navigates the whole dashboard as before; the
+  `hx-get` fragment is simply ignored. The chart region ships `hidden` and is
+  revealed only once the bootstrap has a runtime to draw with. BUG-110/UIX-116
+  reserves its space from the first paint: an empty placeholder of the same
+  height stands in for the region and the readout invitation is already in the
+  flow, so mounting the chart never moves the cards below. The shell's
+  `html:not(.js)` rule hides the placeholder and the readout, and the
+  `<noscript>` message states
+  that the interactive chart needs JavaScript and points at the "Ver los
+  valores por día" disclosure, which keeps its values and links. If the helper
+  is missing, Chart.js fails to load or the load times out (the helper gives up
+  after 10 seconds), the bootstrap hides the placeholder, the region and the
+  readout, and shows the fallback message in their place, leaving the table
+  usable. The information never depends on the library.
 - Heading: "Importe diario de ventas vigentes" (US 44). The status rule is
   stated once in the legend beside the period chips, not in the heading, the
   description or a second note under the chart (UIX-105).
@@ -701,11 +745,15 @@ the PR.
 | Chart.js blocked | Pass: fallback message shown, region and readout hidden, 31 table rows and 31 day links still present |
 | Stalled Chart.js request | Pass: the helper's 10-second timeout rejected, the fallback replaced the chart surfaces, and the 31-row table stayed available |
 
-Historical note (UIX-110, 2026-11-19): the period-change rows above describe
-the pre-UIX-110 behavior, when the boosted swap rebuilt the chart with the new
-bucket count. Since UIX-110 the chart and readout are preserved and updated in
-place; Back/Forward still land on a fresh server render and rebuild the chart
-when no preserved region exists.
+Historical note (UIX-110, 2026-11-19; BUG-110/UIX-116, 2026-11-20;
+BUG-112/UIX-118, 2026-11-20): the period-change rows above describe the
+pre-UIX-110 behavior, when the boosted swap rebuilt the chart with the new
+bucket count. UIX-110 preserved the chart and readout and updated them in
+place; BUG-110/UIX-116 then removed the animated interpolation and the
+one-frame gap between the new cards and the new bars. BUG-112/UIX-118 replaced
+the preserve move with an in-place fragment: the chart card is static and only
+the summary, rankings and trend data are swapped. Back/Forward still land on a
+fresh server render and rebuild the chart when no card survives.
 
 Known presentation caveat: in development the page's styling comes from the
 Tailwind Play CDN, which is a script (see `AGENTS.md` §21), so a
@@ -860,7 +908,10 @@ días" and "Este mes", and a slightly stronger card border. This pass shipped:
   `update(payload, section)` replaces labels, dataset, y-axis marks and the
   peak anchor, resets the selection/readout and calls `chart.update()`. The
   bootstrap defers its check by one task because htmx restores the preserved
-  region after inserting the new content.
+  region after inserting the new content (superseded by BUG-110/UIX-116,
+  which moved the boot to `htmx:afterSwap` and `chart.update('none')`, and by
+  BUG-112/UIX-118, which removed the preserve move entirely: the chart card is
+  static and the period fragment swaps only the data block).
 - `templates/reports/dashboard.html`, `_trend_section.html`,
   `_vendor_ranking_section.html`, `_product_ranking_section.html`: the card
   border moved from `border-gray-200` to `border-gray-300` (the inner
@@ -882,3 +933,209 @@ readout reset. Selecting the peak bar then produced `12/11/2026` and the
 `/ventas/?date_from=2026-11-12&date_to=2026-11-12` link from the refreshed
 table. Returning to `7dias` kept the same instance and 7 labels, again with no
 reload. The card border computed as `rgb(209, 213, 219)` (gray-300).
+
+### BUG-110 / UIX-116 (2026-11-20)
+
+The report described a flicker when alternating between "Este mes" and
+"Últimos 7 días" after arriving at the dashboard from another section, absent
+after reloading `/panel/`. The probe reproduced the two visible causes and the
+same canvas/instance in both paths:
+
+- **The new cards painted before the new bars.** The bootstrap deferred its
+  check by one task (`setTimeout(boot, 0)`), so the server-rendered cards
+  showed the new period for one frame while the canvas still held the previous
+  window. The chart now boots on `htmx:afterSwap`: htmx has restored the
+  preserved `#trend-live` by then and the browser has not painted yet, so both
+  surfaces change together. The one-task timeout remains only as a defensive
+  fallback for a script inserted outside an htmx swap, and `bootOnce` makes
+  the two doors harmless to each other.
+- **The animated update moved the bars between windows.** A period change
+  replaces the day set, and Chart.js reuses bar elements by index, so the
+  default animation slid old bars from one day's column to another (and
+  through a blank frame when the count grew). The update now calls
+  `chart.update('none')`: the same instance, canvas and listeners replace
+  labels, values and axis marks and draw the new window in one frame. The
+  first chart of the document keeps its 180 ms arrival animation, and a
+  selection still repaints with `'none'`.
+- **The chart card grew while the runtime loaded.** On a full load or reload
+  the region and the readout were both hidden until Chart.js resolved, so the
+  card painted short and then grew by roughly 300 px, pushing the rankings and
+  the operational cards down. An empty placeholder now reserves the region's
+  height and the readout invitation is in the flow from the first paint; the
+  bootstrap swaps the placeholder for the region before the chart is built.
+  The runtime is also requested while the page is parsed (the helper memoizes
+  it) instead of waiting for `DOMContentLoaded`. The shell's `html:not(.js)`
+  rule hides the placeholder and the readout, so the JavaScript-disabled page
+  keeps the message and the table without an empty box or a dead invitation.
+
+Files: `templates/reports/_trend_chart.html`. Tests:
+`apps/accounts/tests/test_dashboard_trend.py::TestInPlacePeriodUpdate`
+(preserved region, the mounted-instance update, `chart.update('none')` in the
+period path and the `afterSwap`/fallback order),
+`TestTrendDegradesWithoutScripting` (placeholder, readout and the no-JS
+contract) and `tests/test_vendored_chart_runtime.py::TestTrendBootstrap` (the
+same lifecycle seams read from the shipped partial, including the early runtime
+request).
+
+Verification (one-off Edge over CDP, no repository harness): from `/ventas/`,
+the boosted Dashboard navigation rendered the 20-label "mes" chart; clicking
+"Últimos 7 días" reported the same canvas and the **same Chart.js instance**
+(id 0), `chart.update` with mode `none` in the same task as `htmx:afterSwap`,
+and no frame with the new cards beside the old labels. After a reload,
+"Este mes" behaved identically (7 -> 20 labels, same instance). The reload
+screencast shows the full-height card from the first paint (placeholder plus
+readout), the chart appearing inside it without moving the rankings, and no
+intermediate slide or blank frame. With scripting disabled, the placeholder
+and readout computed `display: none`, the region stayed hidden, the noscript
+message was present and the table rows remained. The run used the local
+development database and a temporary Administrator account, removed
+afterwards.
+
+### BUG-111 / UIX-117 (2026-11-20)
+
+The follow-up report showed that the flash still appeared when arriving from
+Ventas, while the same alternation after a reload looked clean. The cause was
+not the chart instance or the update path (both were already the same); it was
+the no-JavaScript rule itself:
+
+- The partial hid the placeholder and the readout with a `<style>` inside
+  `<noscript>`. On a **full document load** the browser treats the content of
+  `<noscript>` as text when scripting is enabled, so the rule was inert and the
+  reserved height worked.
+- On an **htmx navigation** the response is parsed inside a `<template>`, whose
+  owner document has scripting disabled. The `<style>` therefore became a real
+  stylesheet when the fragment was inserted, hiding the placeholder and the
+  readout **on a live page**. The card lost its reserved height and grew when
+  Chart.js mounted: the flash the report kept seeing.
+- A full reload did not go through the template, which is why it looked fixed.
+
+The fix is the standard `html:not(.js)` pattern: the shell's synchronous head
+script adds `js` to `<html>` before the body paints, the base stylesheet hides
+the placeholder and the readout only when that class is absent, and the
+`<noscript>` keeps only the message. The class survives every htmx swap because
+it lives on the document element, not in the swapped content. The partial no
+longer contains a `<style>` at all.
+
+Verification (Playwright, the user's browser): with a 1.2 s delay on Chart.js,
+an htmx arrival from `/ventas/` measured the placeholder at 224 px and the
+readout at 46 px (`display: block`) while `chartReady` was false; after the
+runtime resolved, the placeholder was hidden, the region visible and
+`#trend-live` stayed at 282 px. A full load measured the same 282 px. A
+110-frame audit across two period changes found no frame with the new KPI text
+beside the old chart labels, no duplicate `#main-content`, and a stable
+`#trend-section` height (429 px) and ranking top (745 px). The only document
+height difference (1215 vs 1186 px) comes from the product ranking having three
+rows in "mes" and two in "7 días", which is real data, not a repaint. With
+scripting disabled, `<html>` had no `js` class, both surfaces computed
+`display: none`, the noscript message was present and the seven table rows
+remained.
+
+### BUG-112 / UIX-118 (2026-11-20)
+
+The follow-up report showed the same flash surviving the reserved-height and
+`chart.update('none')` passes when the alternation happened after arriving
+from Ventas. The DOM audit kept finding the same chart instance and stable
+geometry, so the remaining difference was structural: every period change
+still swapped the whole `#main-content`, and htmx's `hx-preserve` moved the
+chart canvas through its pantry. The quiet path after a reload was the one
+without that move.
+
+This pass replaces the whole-content period navigation with an in-place
+fragment:
+
+- **New endpoint.** `accounts:dashboard_periods` (`/panel/periodos/`) is an
+  Administrator-only, GET-only fragment. It resolves the same period and runs
+  the same `dashboard_sections` permission matrix, then renders only OOB
+  blocks. A Vendor or any non-Administrator gets `403`; it never writes.
+- **Static chart card.** `_trend_chart.html` is now only the chart shell
+  (`#trend-live`: placeholder, region, canvas, fallback and readout).
+  `_trend_data.html` holds the summary, payload, table and bootstrap inside
+  `#trend-data`. `_trend_section.html` composes both and keeps the heading,
+  description and empty state. `#trend-live` no longer declares
+  `hx-preserve`, so the canvas is never moved.
+- **OOB period swap.** `_period_summary.html` (selector + sales cards) and
+  `_period_rankings.html` are shared by the page and the fragment. The period
+  chips carry `hx-get` to the fragment, `hx-target="#main-content"`,
+  `hx-select="unset"` (the fragment has no main), `hx-swap="none"`,
+  `hx-push-url` (clean period URL) and `hx-boost="false"`; `href` remains the
+  full page for no-JavaScript.
+- **Chart state hand-off.** `chart=1` means the current page already has a
+  chart, so the fragment swaps only `#trend-data`. `chart=0` (previous period
+  was Hoy or had no data) replaces `#dashboard-trend-slot` with the whole card,
+  creating the chart once. Hoy replaces the slot with an empty hidden element;
+  a windowed period with no sales renders the card's empty state. The
+  fragment's summary links recompute the next `chart` value from the
+  destination, so Hoy can be crossed in either direction.
+- **Boot in the swap task.** The data block's bootstrap now waits for
+  `DOMContentLoaded` only while the document is loading; on an htmx/OOB swap
+  (`readyState === "complete"`) it boots immediately. The chart update and the
+  OOB insertions happen in one task, so the KPIs, rankings, table and bars
+  paint together. The controller still reuses the same canvas and instance and
+  calls `chart.update('none')`.
+
+Verification (headful Edge over CDP, local development data):
+
+- Arrival from Ventas through the boosted Dashboard link: the dashboard
+  rendered with a chart, the fragment chip attributes and the KPI on the
+  current period. Clicking "Últimos 7 días" then "Este mes" kept the **same
+  document marker, `#main-content`, canvas and Chart.js instance** across both
+  requests; labels went 20 -> 7 -> 20, the KPI followed each period and the
+  only htmx events were the OOB swaps plus the non-swapping main request
+  (`hx-swap="none"`). No navigation or reload occurred.
+- From `/panel/?periodo=7dias`, clicking "Este mes" fetched
+  `/panel/periodos/?periodo=mes&chart=1`; the result kept the **same
+  `#main-content`, the same canvas and the same Chart.js instance**
+  (`sameMain`, `sameCanvas`, `sameChart` all true), changed the KPI to
+  `$ 510.500` and the labels to 20, and kept `scrollY = 0` and
+  `#trend-section` at 429 px. The grid geometry (selector top 89, KPI top 147,
+  trend top 293, rankings top 746) was unchanged.
+- Clicking "Hoy" fetched `chart=1`, removed the card (`#trend-live` absent,
+  `#dashboard-trend-slot` hidden) and left the summary/rankings in place.
+  Clicking "Últimos 7 días" then fetched `chart=0`, rebuilt the slot and
+  created one new chart (instance id 1) with 7 labels.
+- The fragment response contains no shell, no `#main-content` and no
+  non-OOB page content.
+- The full page and the fragment share the same partials; the full dashboard
+  query budget is unchanged (the fragment is a separate request).
+
+Tests: `TestDashboardPeriodFragment` in
+`apps/accounts/tests/test_dashboard_period.py` (Administrator gate, OOB-only
+response, `chart=1` vs `chart=0`, Hoy/empty-state, next-link chart state and
+the sales permission gate); `TestInPlacePeriodUpdate` and the shell/no-JS
+tests in `apps/accounts/tests/test_dashboard_trend.py`; and
+`tests/test_vendored_chart_runtime.py` (the static shell carries no
+`hx-preserve`, the data block boots with the fragment, and the period chips
+opt out of the shell select).
+
+### BUG-113 / UIX-119 (2026-11-20)
+
+The closing report described a different residual: after arriving at the
+dashboard from Ventas and changing from "Este mes" to "Últimos 7 días", the
+view landed scrolled down, while a manual scroll to the top made the following
+alternations stable. The period update was already in place and the chart
+instance was preserved; the remaining movement was the browser's **scroll
+anchoring**.
+
+The period fragment replaces blocks whose height follows the data: the
+product ranking gains or loses rows between periods and the document height
+changes. With `overflow-anchor` at its default (`auto`), the browser tried to
+keep a lower visible element fixed and adjusted `window.scrollY` after the
+first real chip click (measured 205 px at a 1900 x 900 viewport). A full reload
+had no preceding arrival/scroll state, which is why it looked clean.
+
+The dashboard root now declares `style="overflow-anchor: none"`. The page keeps
+the reader's clean position; the period update, the static chart card, the
+`chart.update('none')` call, the card borders and the semantic KPI colours are
+unchanged. This is a dashboard-local rule, not a global scroll policy for the
+shell.
+
+Verification (Playwright, real mouse click, 1900 x 900):
+
+- Arrival from Ventas via the sidebar Dashboard link: `scrollY = 1`. A real
+  click on "Últimos 7 días" measured `scrollY = 205` before the fix and
+  `scrollY = 1` with the root rule; "Este mes" after that also stayed at 1,
+  with the KPI and URL changing and the chart still mounted.
+- The same click with a synthetic `element.click()` had not reproduced the
+  move (no focus/real-click path), which is why the earlier probes missed it;
+  the regression is pinned at the DOM contract by
+  `test_the_dashboard_should_opt_out_of_scroll_anchoring`.

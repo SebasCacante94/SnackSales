@@ -1,10 +1,18 @@
 {% extends "base.html" %}
-{% load money trend units indicators %}
+{% load trend units %}
 
 {% block title %}Panel de administración{% endblock %}
 
 {% block content %}
-  <div class="max-w-6xl mx-auto" hx-history="false">
+  {% comment %}
+    BUG-113/UIX-119: the period fragment replaces blocks whose height follows
+    the data (the product ranking gains or loses a row). With the browser's
+    default scroll anchoring, clicking a period chip after arriving from
+    another screen could keep a lower element fixed and leave the dashboard
+    scrolled down. The dashboard opts out of anchoring; the period view keeps
+    the reader's clean position at the top.
+  {% endcomment %}
+  <div class="max-w-6xl mx-auto" hx-history="false" style="overflow-anchor: none">
     {% comment %}
       The whole data area is gated by section: absent (no permission) means the
       markup is never rendered, while authorized-with-no-data renders its zeroes
@@ -41,143 +49,42 @@
       row, and the operational row pairs Existencias with the catalog counts.
       The module grid moved to mobile only because from ``lg`` the permanent
       sidebar already offers exactly the same destinations.
+
+      BUG-112/UIX-118 replaces the period swap with an in-place update. The
+      period chips request the fragment endpoint; the response swaps the
+      summary (selector + sales cards), the rankings and the trend data
+      through OOB elements. The chart card and its canvas are static, so the
+      same Chart.js instance is updated with ``chart.update('none')`` and is
+      never moved through htmx's preserve pantry. The trend slot exists even
+      when there is no card (hidden) so a later period can insert it.
     {% endcomment %}
     {% if sections.sales or sections.clients or sections.products or sections.inventory %}
       <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {% if sections.sales %}
-          {% comment %}
-            Period selector (dashboard extension US 16-19). Plain GET links with
-            no HTMX of their own: the window lives in ?periodo=, which is exactly
-            what a reload, the back button and a shared URL read back, so nothing
-            here can drift away from the address bar. The active period is a span
-            rather than a link - there is nowhere left to go - and it carries
-            aria-current so the reader never has to guess which window they are
-            looking at.
+        {% comment %}
+          BUG-112/UIX-118: a period change replaces only these three blocks
+          through the fragment endpoint. The summary (selector + sales cards)
+          and the two rankings are normal OOB swaps; the trend slot hosts the
+          static trend card, while a period change inside a charted window
+          swaps only ``#trend-data`` inside it. The chart canvas is never
+          moved, so the same Chart.js instance is updated in place.
+        {% endcomment %}
+        <div id="dashboard-period-summary" class="contents">
+          {% if sections.sales %}
+            {% include "reports/_period_summary.html" %}
+          {% endif %}
+        </div>
 
-            The one legend beside the chips (UIX-105) states both readings that
-            used to be repeated on every card: every sales figure covers valid
-            Sales only - cancelled Sales are excluded - and each KPI's movement
-            compares against the equivalent previous window. One sentence for
-            the whole surface is enough - repeating it in each heading was the
-            noise, not the fact.
-          {% endcomment %}
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between lg:col-span-full">
-            <nav aria-label="Período de las métricas" class="flex flex-wrap gap-2">
-              {% for choice in period_choices %}
-                {% if choice.slug == period %}
-                  <span aria-current="true"
-                        class="rounded-full bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white">
-                    {{ choice.label }}
-                  </span>
-                {% else %}
-                  <a href="{% url 'accounts:dashboard' %}?periodo={{ choice.slug }}"
-                     class="rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                    {{ choice.label }}
-                  </a>
-                {% endif %}
-              {% endfor %}
-            </nav>
-            <p class="text-xs leading-relaxed text-gray-500">
-              No incluye ventas anuladas · Variación vs. período anterior equivalente
-            </p>
-          </div>
-
-          {% comment %}
-            The sales figures answer to the selected window and cover the valid
-            Sales only - ``active`` + ``modified``; cancelled Sales are
-            excluded by their current status, retroactively for the period in
-            which they were registered. That rule now lives once in the legend
-            above, so the cards keep short labels; none may still be read as
-            revenue actually collected. The money filter is the application's
-            single amount format ($ 1.250); an empty window renders $ 0 and 0,
-            never a blank card.
-
-            Each figure also carries its movement against the equivalent
-            previous window (dashboard extension US 32-37; UIX-107 for the
-            average and the no-base state): when a comparison exists, the
-            absolute delta, then the signed percentage. Colour is a second
-            reading, never the only one: a rise is emerald, a fall is red, and
-            a real zero movement is neutral gray. When the previous window
-            holds no figure at all, there is no movement to state, so the card
-            prints only "Sin datos del período anterior" in gray - never a
-            "+$ 0 · …" paired with it.
-            The plus sign is written out here because nothing else prints one,
-            while the minus already comes from the figure (and, for the amount,
-            from the money filter). The average is a figure of its own: rounded
-            for display, and a dash rather than a zero when the window has no
-            Sales; its comparison uses the same previous-window average, so the
-            third card keeps the same height as the other two in every period.
-          {% endcomment %}
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 lg:col-span-full">
-            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Importe de ventas vigentes</p>
-              <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.total|money }}</p>
-              <p class="mt-1 text-sm {{ sections.sales.total_change|change_tone }}">
-                {% if sections.sales.total_change.has_comparison %}
-                  {% if sections.sales.total_change.delta > 0 %}+{% endif %}{{ sections.sales.total_change.delta|money }} · {{ sections.sales.total_change.percent_label }}
-                {% else %}
-                  {{ sections.sales.total_change.percent_label }}
-                {% endif %}
-              </p>
-            </div>
-            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Ventas vigentes</p>
-              <p class="mt-1 text-2xl font-bold text-gray-900">{{ sections.sales.count }}</p>
-              <p class="mt-1 text-sm {{ sections.sales.count_change|change_tone }}">
-                {% if sections.sales.count_change.has_comparison %}
-                  {% if sections.sales.count_change.delta > 0 %}+{% endif %}{{ sections.sales.count_change.delta }} · {{ sections.sales.count_change.percent_label }}
-                {% else %}
-                  {{ sections.sales.count_change.percent_label }}
-                {% endif %}
-              </p>
-            </div>
-            <div class="bg-white border border-gray-300 rounded-xl p-5 shadow-sm">
-              <p class="text-sm text-gray-500">Valor promedio por venta vigente</p>
-              <p class="mt-1 text-2xl font-bold text-gray-900">{% if sections.sales.average is not None %}{{ sections.sales.average|money }}{% else %}—{% endif %}</p>
-              <p class="mt-1 text-sm {{ sections.sales.average_change|change_tone }}">
-                {% if sections.sales.average_change.has_comparison %}
-                  {% if sections.sales.average_change.delta > 0 %}+{% endif %}{{ sections.sales.average_change.delta|money }} · {{ sections.sales.average_change.percent_label }}
-                {% else %}
-                  {{ sections.sales.average_change.percent_label }}
-                {% endif %}
-              </p>
-            </div>
-          </div>
-
-          {% comment %}
-            The daily trend (dashboard extension US 40-49) renders only for the
-            windowed periods, never for "hoy" - the service returns None there,
-            so the whole section disappears instead of drawing a single day. It
-            sits under the sales cards because it shares their permission gate
-            and their window: same section, same periodo, same valid-Sale status
-            set (cancelled Sales excluded) stated once in the legend above. The
-            section renders its own white card (UIX-105) and takes the full row
-            (UIX-106).
-          {% endcomment %}
+        <div id="dashboard-trend-slot" class="{% if sections.trend %}lg:col-span-full{% else %}hidden{% endif %}">
           {% if sections.trend %}
-            <div class="lg:col-span-full">
-              {% trend_section sections.trend %}
-            </div>
+            {% trend_section sections.trend %}
           {% endif %}
+        </div>
 
-          {% comment %}
-            The two rankings (dashboard extension US 45-50) are sales figures
-            wearing an order, so they sit under the cards with the same gate,
-            the same window and the same valid-Sale status set (cancelled Sales
-            excluded) stated once above. Each one is a fragment of its own,
-            included with its section: the service decides whether the section
-            exists at all, so a viewer without ``sales.view_all`` never sees a
-            heading either. Each fragment renders its own white card (UIX-105)
-            and the outer two-column grid pairs them side by side on desktop
-            (UIX-106).
-          {% endcomment %}
-          {% if sections.vendor_ranking %}
-            {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}
+        <div id="dashboard-period-rankings" class="contents">
+          {% if sections.sales %}
+            {% include "reports/_period_rankings.html" %}
           {% endif %}
-          {% if sections.product_ranking %}
-            {% include "reports/_product_ranking_section.html" with section=sections.product_ranking %}
-          {% endif %}
-        {% endif %}
+        </div>
 
         {% if sections.inventory %}
           {% comment %}

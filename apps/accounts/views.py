@@ -1126,6 +1126,12 @@ class DashboardView(LoginRequiredMixin, View):
             context["period_choices"] = PERIOD_CHOICES
             sections = dashboard_sections(user, period, effective=effective)
             context["sections"] = sections
+            # The period chips tell the fragment endpoint whether this page
+            # already has a chart (BUG-112/UIX-118): with one, only the trend
+            # data is replaced; without one, the whole trend card is inserted.
+            context["chart_state"] = bool(
+                sections.trend is not None and sections.trend.has_sales
+            )
             # The sidebar badge reuses the section's two alert counters when
             # this page computed them, so the shell does not pay a second
             # inventory read on the full GET. Handing the number over is safe
@@ -1185,6 +1191,51 @@ class DashboardView(LoginRequiredMixin, View):
         context["messages_below_greeting"] = True
         context["page_title"] = "Inicio"
         return render(request, "accounts/workspace.html", context)
+
+
+class DashboardPeriodsView(LoginRequiredMixin, View):
+    """Return the in-place fragments for a dashboard period change.
+
+    BUG-112/UIX-118: a period chip no longer swaps ``#main-content``. It asks
+    for this endpoint, which renders the period summary (selector + sales
+    cards), the two rankings and the trend data (or the whole trend slot when
+    the page has no chart yet) as out-of-band swaps. The chart card and its
+    canvas stay in the document, so the same Chart.js instance is updated in
+    place by the data block's bootstrap.
+
+    The endpoint is an Administrator-only fragment: it answers ``403`` for a
+    Vendor or any account outside the dashboard role, and every section still
+    goes through ``dashboard_sections`` so the effective-permission matrix is
+    the same one the full page uses. It is a GET-only, read-only render; it
+    never writes and carries no shell.
+
+    ``chart=1`` describes the **current** page (a chart is already mounted)
+    and chooses between the data-only trend swap and replacing the whole
+    trend slot. The destination's own chart presence is recomputed here for
+    the next chip URLs; a period without a trend (Hoy) replaces the slot with
+    an empty hidden element.
+    """
+
+    login_url = "accounts:login"
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        """Render the period fragment for an authenticated Administrator."""
+        user = cast(User, request.user)
+        if not can_access_admin_dashboard(user):
+            return HttpResponseForbidden()
+        effective = get_effective_permissions(user)
+        period = resolve_period(request.GET.get("periodo"))
+        sections = dashboard_sections(user, period, effective=effective)
+        context: dict[str, Any] = {
+            "period": period,
+            "period_choices": PERIOD_CHOICES,
+            "sections": sections,
+            "chart_before": request.GET.get("chart") == "1",
+            "chart_state": bool(
+                sections.trend is not None and sections.trend.has_sales
+            ),
+        }
+        return render(request, "reports/_period_fragment.html", context)
 
 
 MY_PROFILE_ACTIVE_NAV = "accounts:my_profile"

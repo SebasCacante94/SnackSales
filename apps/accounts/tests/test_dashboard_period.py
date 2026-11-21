@@ -14,11 +14,12 @@ from typing import cast
 from unittest import mock
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.accounts.models import User
+from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.tests.factories import AdministratorFactory, VendorFactory
 from apps.customers.tests.factories import ClientFactory
 from apps.products.tests.factories import ProductFactory
@@ -156,18 +157,29 @@ class TestPeriodSelector:
         assert _active_period_label(body) == LABEL_BY_PERIOD[period]
         assert body.count('aria-current="true"') == 1
 
-    def test_selector_should_offer_the_other_periods_as_plain_get_links(self) -> None:
-        """Full-page GET navigation, so the address bar always tells the truth.
+    def test_selector_should_request_the_period_fragment_with_a_full_page_fallback(
+        self,
+    ) -> None:
+        """The chip is an in-place OOB request with a plain GET fallback.
 
-        The chips carry their period in the query string and add no HTMX of
-        their own: what changes is the URL, which is exactly what a reload,
-        the back button and a shared link read back.
+        ``href`` keeps the whole screen usable without JavaScript; the
+        explicit ``hx-get`` targets the fragment endpoint, opts out of the
+        shell's ``#main-content`` select with ``hx-select="unset"`` and lets
+        only the OOB blocks swap. ``hx-push-url`` still records the clean
+        period URL, so a reload, the back button and a shared link read back
+        the same window.
         """
         nav = _period_nav(screen_markup(_dashboard("?periodo=hoy")))
 
         assert 'href="/panel/?periodo=7dias"' in nav
         assert 'href="/panel/?periodo=mes"' in nav
-        assert "hx-get" not in nav
+        assert 'hx-get="/panel/periodos/?periodo=7dias&amp;chart=0"' in nav
+        assert 'hx-get="/panel/periodos/?periodo=mes&amp;chart=0"' in nav
+        assert 'hx-target="#main-content"' in nav
+        assert 'hx-select="unset"' in nav
+        assert 'hx-swap="none"' in nav
+        assert 'hx-boost="false"' in nav
+        assert 'hx-push-url="/panel/?periodo=7dias"' in nav
         assert "hx-post" not in nav
 
     def test_selector_when_the_same_url_is_reloaded_should_mark_the_same_period(
@@ -574,3 +586,109 @@ class TestPeriodDoesNotBreachTheRoleGate:
         # reach a screen that computes no sales figures at all.
         assert AVERAGE_LABEL not in body
         assert COMPARISON_NOTE not in body
+
+
+class TestDashboardPeriodFragment:
+    """BUG-112/UIX-118: the period fragment and its out-of-band blocks."""
+
+    def _fragment(
+        self, query: str = "?periodo=mes&chart=1", *, user: User | None = None
+    ) -> HttpResponse:
+        viewer = user if user is not None else cast(User, AdministratorFactory())
+        http = signed_in_as(viewer)
+        return cast(
+            "HttpResponse",
+            http.get(f"{reverse('accounts:dashboard_periods')}{query}"),
+        )
+
+    def test_the_fragment_should_require_an_administrator(self) -> None:
+        http = signed_in_as(cast(User, VendorFactory()))
+
+        response = http.get(f"{reverse('accounts:dashboard_periods')}?periodo=mes")
+
+        assert response.status_code == 403
+
+    def test_the_fragment_should_carry_only_the_period_blocks(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        response = self._fragment("?periodo=7dias&chart=1")
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert "dashboard-period-summary" in body
+        assert "dashboard-period-rankings" in body
+        assert 'id="trend-data" hx-swap-oob="true"' in body
+        assert "trend-chart-data" in body
+        # It is a fragment, not a page: no shell and no second chart card.
+        assert "<html" not in body
+        assert "shell-sidebar" not in body
+        assert 'id="dashboard-trend-slot"' not in body
+
+    def test_chart_one_should_replace_only_the_trend_data(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        body = self._fragment("?periodo=mes&chart=1").content.decode()
+
+        assert 'id="trend-data" hx-swap-oob="true"' in body
+        assert 'id="dashboard-trend-slot"' not in body
+        assert "trend-chart-data" in body
+
+    def test_chart_zero_should_replace_the_whole_trend_slot(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        body = self._fragment("?periodo=mes&chart=0").content.decode()
+
+        assert (
+            'id="dashboard-trend-slot" class="lg:col-span-full" hx-swap-oob="true"'
+            in body
+        )
+        assert 'id="trend-data" hx-swap-oob="true"' not in body
+        assert "trend-chart-data" in body
+
+    def test_hoy_should_remove_the_trend_slot(self) -> None:
+        body = self._fragment("?periodo=hoy&chart=1").content.decode()
+
+        assert 'id="dashboard-trend-slot" class="hidden" hx-swap-oob="true"' in body
+        assert "trend-chart-data" not in body
+        assert "trend-section" not in body
+
+    def test_a_window_without_sales_should_render_the_empty_state_card(self) -> None:
+        body = self._fragment("?periodo=7dias&chart=0").content.decode()
+
+        assert (
+            'id="dashboard-trend-slot" class="lg:col-span-full" hx-swap-oob="true"'
+            in body
+        )
+        assert "No hay ventas vigentes en este período" in body
+        assert "trend-chart-data" not in body
+
+    def test_the_next_chips_should_carry_the_destination_chart_state(self) -> None:
+        today = timezone.localdate()
+        SaleFactory(created_at=local_instant(today), total=1250)
+
+        with_chart = self._fragment("?periodo=mes&chart=1").content.decode()
+        assert "?periodo=7dias&amp;chart=1" in with_chart
+        assert "?periodo=hoy&amp;chart=1" in with_chart
+
+        without_chart = self._fragment("?periodo=hoy&chart=0").content.decode()
+        assert "?periodo=7dias&amp;chart=0" in without_chart
+        assert "?periodo=mes&amp;chart=0" in without_chart
+
+    def test_the_fragment_should_keep_the_sales_permission_gate(self) -> None:
+        administrator = cast(User, AdministratorFactory())
+        UserPermissionOverride.objects.create(
+            user=administrator,
+            permission=Permission.objects.get(codename="sales.view_all"),
+        )
+        SaleFactory(total=1250)
+
+        response = self._fragment("?periodo=mes&chart=1", user=administrator)
+
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert "Importe de ventas vigentes" not in body
+        assert "trend-chart-data" not in body
+        assert 'id="dashboard-trend-slot" class="hidden"' in body

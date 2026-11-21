@@ -193,9 +193,19 @@ explains how to build the system correctly.
   snapshot; BUG-109/UIX-109 then purged the dashboard's legacy history entries
   and adopted the fresh response's page/nav attributes on a cache miss, so
   Back never wears the previous section's header; UIX-110 (2026-11-19) keeps
-  the chart and readout mounted across a period change (`#trend-live` with
-  `hx-preserve`, `SnacksalesTrend.update(...)` and `chart.update()`) and raises
-  the dashboard card border to `gray-300`; the browser acceptance pass
+  the chart and readout mounted across a period change and raises the dashboard
+  card border to `gray-300`; BUG-110/UIX-116 (2026-11-20) makes that in-place
+  update atomic and animation-free (`chart.update('none')`) and reserves the
+  chart's height while the runtime loads; BUG-111/UIX-117 moves the
+  no-JavaScript hiding to the shell's `html:not(.js)` rule because an htmx
+  template parse turned a `<noscript><style>` into a live stylesheet;
+  BUG-112/UIX-118 (2026-11-20) replaces the whole-content period swap and its
+  `hx-preserve` canvas move with an Administrator-only period fragment that
+  swaps only the summary, rankings and trend data, keeping the chart card and
+  its instance static; BUG-113/UIX-119 opts the dashboard root out of browser
+  scroll anchoring so the first period change after an arrival keeps the page
+  at the top; the
+  browser acceptance pass
   ran on 2026-11-18 and its evidence is recorded in
   `docs/ui-specs/dashboard-admin.md`);
   the rest of the screen remains server-rendered.
@@ -392,12 +402,12 @@ layer first. This is the symmetric cost the team accepted deliberately.
 
 | App | Owns | Key rules enforced here |
 |---|---|---|
-| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`), **the self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013), **and the technical-superuser boundary** (the superuser-only `SnackSalesAdminSite` and the business-route middleware, ADR 0014) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), self-service own-profile editing (name/last name + in-session password rotation - a capability of every active account, not a catalogued permission), role-gated Dashboard-vs-Workspace navigation, superuser-only Django Admin and fail-closed denial of the business routes for the superuser |
+| `accounts` | `User` (custom, `AbstractUser`), Groups (`Administrador`, `Usuario general`), Permission catalog (`permissions.py`), `UserPermissionOverride`, **the post-login role-aware hub** (`DashboardView`, `navigation.py`), **the Administrator-only dashboard period fragment** (`DashboardPeriodsView`, `accounts:dashboard_periods`, BUG-112/UIX-118), **the self-service "Mi perfil" screen** (`accounts:my_profile`, ADR 0013), **and the technical-superuser boundary** (the superuser-only `SnackSalesAdminSite` and the business-route middleware, ADR 0014) | Email login, mandatory name for Vendors, account activation/deactivation, base + individual permissions (effective = group union direct minus revokes), self-service own-profile editing (name/last name + in-session password rotation - a capability of every active account, not a catalogued permission), role-gated Dashboard-vs-Workspace navigation, the in-place period fragment that renders only the OOB summary/rankings/trend data (GET-only, never writes), superuser-only Django Admin and fail-closed denial of the business routes for the superuser |
 | `customers` | `Client`, **and the Administrator "Gestión de clientes" screens** (admin list/detail/create/update + the `customers:toggle_status` state-change modal, ADR 0007) | Mandatory `PriceList` assignment, soft deactivation, custom CRUD inside the Application Shell |
 | `products` | `Product` | Soft deactivation, no categories/variants, optional photo via `ImageField` |
 | `pricing` | `PriceList`, `PriceListItem` (explicit model, not a raw M2M), **and the Administrator "Gestión de listas de precios" screens** (admin list/detail/create/update/price grid + the `pricing:toggle_status` and `pricing:set_default` endpoints, ADR 0009) | One default (fallback) list; unique `(price_list, product)`; soft deactivation + 5-active quota; integer-COP prices; price resolution logic; custom CRUD inside the Application Shell |
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only, cancellation restitution of the current-generation pending (`sale_cancellation`), atomic and idempotent cancellation |
-| `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings; the sales projections use `active` + `modified` only, so cancelled Sales are excluded) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), which owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency. The dashboard's daily trend draws with the vendored Chart.js 4.6.1 (ADR 0020; tickets 02-05 shipped 2026-11-18 - selection, readout, day links, permanent maximum/last/selected labels, the visually hidden maximum/last summary, the mobile/reduced-motion refinements and the no-JavaScript/failed-load degradation; UIX-105 added the homologous white cards, the single "No incluye ventas anuladas" legend and the chart's hover/cursor affordance; BUG-107/UIX-107 gave the KPI variations semantic colours and a single no-previous-data sentence, added the average's own comparison, aligned the rankings' numeric columns and made Back/Forward re-render the screen instead of restoring a stale chart snapshot; UIX-110 keeps the chart mounted across a period change with `hx-preserve` and an in-place `chart.update()`, and raises the card border to `gray-300`; browser acceptance executed 2026-11-18) from a server-built payload (`apps/reports/chart.py`); `reports` still owns its daily aggregation and the server still owns money/date formatting |
+| `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings; the sales projections use `active` + `modified` only, so cancelled Sales are excluded) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), and a period change is served by `DashboardPeriodsView` (`accounts:dashboard_periods`), which renders only the OOB summary/rankings/trend data from the same `dashboard_sections` composition point; `accounts` owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency. The dashboard's daily trend draws with the vendored Chart.js 4.6.1 (ADR 0020; tickets 02-05 shipped 2026-11-18 - selection, readout, day links, permanent maximum/last/selected labels, the visually hidden maximum/last summary, the mobile/reduced-motion refinements and the no-JavaScript/failed-load degradation; UIX-105 added the homologous white cards, the single "No incluye ventas anuladas" legend and the chart's hover/cursor affordance; BUG-107/UIX-107 gave the KPI variations semantic colours and a single no-previous-data sentence, added the average's own comparison, aligned the rankings' numeric columns and made Back/Forward re-render the screen instead of restoring a stale chart snapshot; UIX-110/UIX-116 keep the chart mounted across a period change and update it in place with `chart.update('none')`, and raise the card border to `gray-300`; BUG-112/UIX-118 replaces the whole-content period swap with the OOB period fragment (`DashboardPeriodsView`), so the chart card and its instance stay static; browser acceptance executed 2026-11-18) from a server-built payload (`apps/reports/chart.py`); `reports` still owns its daily aggregation and the server still owns money/date formatting |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions; the module filter's sixth surface "Empresa" resolves the company identity's `company.companylogo` rows to "Identidad de la empresa" with a `company.manage_logo`-gated link and states the logo change safely |
 | `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews, local Cropper raster editor and browser-only SVG inspection/rasterization, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module (ADR 0019; tickets 01-08 shipped, the "Empresa" audit module included) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows; the browser inspects SVG structurally, serializes the validated DOM and rasterizes it to a 1024 square PNG with honest quality copy while the server only validates and re-encodes that PNG; the Auditoría module resolves the identity to "Identidad de la empresa" and states logo changes without internal tokens or file names |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment with the `max(0, min(R, P))` cap and the cancellation restitution (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the nine-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
@@ -833,7 +843,9 @@ the `customers:toggle_status` endpoint, the product management screens
   plus the row-expansion fragment endpoints (entry, loss,
   configure, deactivate control, integrity verdict), the company identity page
   `company:identity` (tickets 03-04) plus the public `company:logo`, protected
-  `company:logo_master` and the POST `company:remove_logo` endpoint, and the
+  `company:logo_master` and the POST `company:remove_logo` endpoint, the
+  Administrator-only `accounts:dashboard_periods` period fragment (OOB
+  summary/rankings/trend data; GET-only), and the
   `reports` dashboard). The business roles never reach Django Admin (ADR
 0014): the custom screens are their only CRUD surface, and the Admin
 registrations are retained solely as the technical-superuser console - do not
@@ -1651,20 +1663,27 @@ treat these as non-negotiable coverage, not aspirational:
     before `hx-history="false"`), and a cache-miss restore adopts the response
     main's `data-page-title`/`data-active-nav`/cart flags before `syncUI`, so
     the header and sidebar never keep the previous page. UIX-110 (2026-11-19)
-    keeps the chart mounted across a period change: the chart region and
-    readout sit in `#trend-live` with `hx-preserve`, the bootstrap reuses the
-    same canvas and controller (`SnacksalesTrend.update(...)` updates labels,
-    data, axis and peak before `chart.update()`), the table/summary refresh
-    outside the preserved region, and the deferred boot waits for htmx to
-    restore the preserved region. The dashboard card border moved to
-    `border-gray-300`. Ticket 05 shipped
-    the degradation path: the chart region and the readout carry `hidden` and
-    are revealed only by a bootstrap that has a runtime (so a no-JavaScript
-    page shows neither an empty canvas nor an unanswerable invitation), a
+    first kept the chart mounted across a period change; BUG-110/UIX-116
+    (2026-11-20) removed its two visible seams (`chart.update('none')` and the
+    reserved height), and BUG-112/UIX-118 (2026-11-20) replaced the
+    whole-content period swap and its `hx-preserve` move with the
+    Administrator-only `accounts:dashboard_periods` fragment: the summary,
+    rankings and trend data are OOB-swapped, the chart card/canvas are static,
+    and the data bootstrap boots in the swap task when the document is already
+    complete (DOMContentLoaded only on a full page). The dashboard card border
+    moved to `border-gray-300`. Ticket 05 shipped
+    the degradation path: the chart region carries `hidden` and is revealed
+    only by a bootstrap that has a runtime, while since BUG-110/UIX-116 an
+    empty placeholder reserves its height and the readout is already in the
+    flow (so a no-JavaScript page still shows neither an empty canvas nor an
+    unanswerable invitation, and mounting the chart does not grow the card), a
     `<noscript>` message states that the chart needs JavaScript and points at
-    the "Ver los valores por día" disclosure, a missing helper or a failed,
+    the "Ver los valores por día" disclosure, the shell's `html:not(.js)` rule
+    hides the placeholder/readout (BUG-111/UIX-117: a `<noscript><style>`
+    became a real stylesheet when htmx parsed the swapped response inside its
+    scripting-disabled template), a missing helper or a failed,
     timed-out runtime (`SnacksalesCharts.load()` gives up after 10 seconds)
-    shows `[data-trend-chart-fallback]` and hides both surfaces again, and the
+    shows `[data-trend-chart-fallback]` and hides the chart surfaces again, and the
     executed browser checklist (Chrome over CDP, no repository harness) covered
     direct load, hover on the first/middle/last bar, touch and click selection,
     the readout and its copied day link, selected = maximum with one `Sel.`
@@ -2386,10 +2405,16 @@ separate static-compression task, not to the chart capability.
   the Django-rendered table row - and hides its link when that row has none.
   The table is an independent accessible representation (row clicks do not
   update the readout and rows carry no selected state); the canvas is
-  `role="img"` and not a tab stop. The chart region and the readout ship
-  `hidden`: the bootstrap reveals them only with a runtime and hides them again
-  on failure, a `<noscript>` message points at the "Ver los valores por día"
-  disclosure, and a failed helper or library shows the fallback message. Do
+  `role="img"` and not a tab stop. The chart region ships `hidden`; since
+  BUG-110/UIX-116 an empty placeholder reserves its height and the readout is
+  already in the flow, so mounting the chart does not grow the card. The
+  bootstrap reveals the region only with a runtime and hides the placeholder,
+  region and readout on failure, a `<noscript>` message points at the "Ver los
+  valores por día" disclosure, the shell's `html:not(.js)` rule hides the
+  placeholder/readout (BUG-111/UIX-117; never a `<noscript><style>`, which htmx
+  turns into a real stylesheet when it parses a swap inside its
+  scripting-disabled template), and a failed
+  helper or library shows the fallback message. Do
   not render an empty canvas or a dead "select a day" invitation for a page
   without JavaScript. **Back/Forward is a fresh render, not a revived
   snapshot (BUG-107/UIX-107, BUG-109/UIX-109):** the dashboard root declares
@@ -2404,17 +2429,24 @@ separate static-compression task, not to the chart capability.
   `data-active-nav`/cart flags (htmx copies only its children) and runs
   `syncUI()`; a cache miss already carries a fresh server response and is not
   reloaded again, while a real snapshot restore and a bfcache `pageshow` stay
-  revalidated by the shell's reload. **A period change updates the mounted
-  chart (UIX-110):** the chart region and readout live in `#trend-live` with
-  `hx-preserve`, so a boosted period navigation replaces the cards, ranking
-  rows, summary and table while htmx moves the chart into the new section.
-  The bootstrap waits one task for that restore, then reuses the same canvas
-  and controller: `SnacksalesTrend.update(...)` replaces labels, data, y-axis
-  marks and the peak anchor, resets the readout and calls `chart.update()`.
-  The table/summary sit outside the preserved region and refresh from the
-  server. The dashboard card border is `border-gray-300` (UIX-110) for a clear
-  edge on the `bg-gray-100` shell. The exact screen contract lives in
-  `docs/ui-specs/dashboard-admin.md`.
+  revalidated by the shell's reload. **A period change swaps only the data
+  (BUG-112/UIX-118):** the period chips request `accounts:dashboard_periods`
+  with `hx-select="unset"`, `hx-swap="none"`, `hx-push-url` and
+  `hx-boost="false"`. The fragment returns OOB blocks for
+  `#dashboard-period-summary`, `#dashboard-period-rankings` and
+  `#trend-data`; the chart card and canvas stay static, so the bootstrap
+  reuses the same canvas and controller and calls `chart.update('none')` in
+  the swap task (a new window reuses bar elements by index, so an animated
+  update would slide bars between columns). When the previous page has no
+  chart (`chart=0`), the fragment replaces `#dashboard-trend-slot` with the
+  whole card instead; Hoy removes it. The old `hx-preserve` move is gone.
+  The dashboard root declares `overflow-anchor: none` (BUG-113/UIX-119):
+  the summary/ranking heights follow the data and browser scroll anchoring
+  would otherwise land the page scrolled down after the first real period
+  click following an arrival. `href` remains the full page for no-JavaScript.
+  The dashboard card border
+  is `border-gray-300` (UIX-110) for a clear edge on the `bg-gray-100` shell.
+  The exact screen contract lives in `docs/ui-specs/dashboard-admin.md`.
 - **Mobile-first for Vendor-facing screens** (sale registration, workspace/
   Inicio, cartera de clientes, product catalog): large touch targets, minimal
   steps, usable one-handed where reasonable (`docs/PRD.md` Section 12; Vendor

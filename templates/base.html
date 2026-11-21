@@ -22,6 +22,13 @@
       }
       root.setAttribute('data-sidebar-collapsed', collapsed ? 'true' : 'false');
       root.setAttribute('data-sidebar-drawer', 'closed');
+      // BUG-111/UIX-117: the shell marks a scripting-enabled document before
+      // the body is parsed. The stylesheet uses `html:not(.js)` for the
+      // no-JavaScript rules, so a `<noscript><style>` is never needed: htmx
+      // parses swapped responses inside a `<template>`, where scripting is off
+      // and such a `<style>` becomes a real stylesheet, hiding content on a
+      // JavaScript-enabled page.
+      root.classList.add('js');
     })();
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
@@ -85,6 +92,18 @@
        require the rule; it is declared here because the CDN Tailwind build
        has no equivalent utility. */
     [x-cloak] {
+      display: none !important;
+    }
+
+    /* BUG-111/UIX-117: the dashboard's chart placeholder and readout reserve
+       their space while Chart.js loads, but a page without JavaScript must
+       show neither an empty box nor an invitation nobody can answer. The
+       `js` class is set on <html> by the head script, before the body paints,
+       and survives every htmx swap; the previous `<noscript><style>` became a
+       real stylesheet when htmx parsed a swapped response inside its
+       scripting-disabled <template>, which hid both on a live page. */
+    html:not(.js) [data-trend-chart-placeholder],
+    html:not(.js) [data-trend-readout] {
       display: none !important;
     }
 

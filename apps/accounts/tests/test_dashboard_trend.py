@@ -831,17 +831,32 @@ class TestTrendDegradesWithoutScripting:
         noscript = _noscript_block(region)
 
         assert NO_JAVASCRIPT_NOTICE in noscript
-        # The chart region and the readout ship hidden and are only revealed
-        # once a runtime exists: without JavaScript nothing waits for a script
-        # that will never run.
+        # The chart region ships hidden, but an empty placeholder reserves the
+        # same height from the first paint and the readout invitation is
+        # already in the flow: mounting the chart cannot grow the card
+        # (BUG-110/UIX-116). Without JavaScript the noscript block hides the
+        # placeholder and the readout, so nothing waits for a script that will
+        # never run.
         assert re.search(
             r"<div\b[^>]*\bdata-trend-chart-region\b[^>]*\bhidden\b[^>]*>",
             region,
         ), "the chart region must start hidden"
-        assert re.search(
-            r"<div\b[^>]*\bdata-trend-readout\b[^>]*\bhidden\b[^>]*>",
+        placeholder = re.search(
+            r"<div\b[^>]*\bdata-trend-chart-placeholder\b[^>]*>",
             region,
-        ), "the readout must start hidden"
+        )
+        assert placeholder is not None, "the chart area must reserve its height"
+        assert " hidden" not in placeholder.group(0)
+        assert 'aria-hidden="true"' in placeholder.group(0)
+        assert re.search(
+            r"<div\b[^>]*\bdata-trend-readout\b[^>]*>",
+            region,
+        ), "the readout must be in the flow while the runtime loads"
+        # The JavaScript-disabled hiding lives in the shell's `html:not(.js)`
+        # rule, not in a `<noscript><style>`: htmx parses swapped responses
+        # inside a scripting-disabled <template>, where such a style would
+        # become a real stylesheet on a live page (BUG-111/UIX-117).
+        assert "<style>" not in noscript
         # The table and its links are server-rendered and stay reachable.
         assert "<details" in region
         assert TABLE_SUMMARY in region
@@ -1003,36 +1018,56 @@ class TestChartRuntimeContract:
 
         assert f'<script src="{CHART_HELPER_SOURCE}"></script>' in page_head(full_page)
         assert "vendor/chart.js" not in full_page
-        assert "data-trend-chart" not in full_page
+        # The shell stylesheet mentions the dashboard's selectors in its
+        # no-JavaScript rule, so the assertion targets the chart itself: no
+        # region, payload or canvas is rendered on a Vendor screen.
+        assert "data-trend-chart-region" not in full_page
+        assert "trend-chart-data" not in full_page
+        assert "<canvas" not in full_page
 
 
 class TestInPlacePeriodUpdate:
-    """UIX-110: a period change updates the mounted chart, never rebuilds it.
+    """UIX-110 + BUG-112/UIX-118: a period change updates the mounted chart.
 
-    The section wrapper, its table and its summary are replaced by the normal
-    boosted swap; the chart region and the readout live inside
-    ``#trend-live`` with ``hx-preserve``, so htmx moves them into the new
-    section. The bootstrap runs again, finds the same living canvas and calls
-    the controller's ``update``; no second Chart is created and the canvas
-    never leaves the document.
+    The period chips request the fragment endpoint; the response carries OOB
+    swaps for the summary, the rankings and the trend data (or the whole trend
+    slot when the previous page had no chart). The chart card and its canvas
+    are static, so the same Chart.js instance is updated in place with
+    ``chart.update('none')``: no full ``#main-content`` swap, no preserved
+    region and no canvas move.
     """
 
-    def test_the_mounted_region_should_be_preserved(self) -> None:
+    def test_the_chart_shell_should_not_be_swapped(self) -> None:
         SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
 
         region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
 
-        assert '<div id="trend-live" hx-preserve="true">' in region
-        live = region.index('<div id="trend-live" hx-preserve="true">')
+        assert '<div id="trend-live">' in region
+        assert "hx-preserve" not in region
+        live = region.index('<div id="trend-live">')
         chat_region = region.index("data-trend-chart-region")
-        readout = region.index("data-trend-readout")
+        readout = region.index("<div data-trend-readout")
         summary = region.index("data-trend-summary")
         payload = region.index('id="trend-chart-data"')
         bootstrap = region.index("window.SnacksalesTrend")
         assert live < chat_region < readout < summary < payload < bootstrap, (
-            "the chart region and readout must be preserved, while the summary "
-            "and payload refresh with the server section"
+            "the static shell holds the chart and readout; the data block "
+            "carries the summary, payload and bootstrap"
         )
+
+    def test_the_period_chips_should_request_the_fragment(self) -> None:
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        body = screen_markup(_dashboard("?periodo=7dias"))
+
+        assert 'hx-get="/panel/periodos/?periodo=mes&amp;chart=1"' in body
+        assert 'hx-select="unset"' in body
+        assert 'hx-swap="none"' in body
+        assert 'hx-boost="false"' in body
+        assert 'id="dashboard-period-summary"' in body
+        assert 'id="dashboard-trend-slot"' in body
+        assert 'id="dashboard-period-rankings"' in body
+        assert 'id="trend-data"' in body
 
     def test_the_bootstrap_should_reuse_the_mounted_chart(self) -> None:
         SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
@@ -1049,7 +1084,43 @@ class TestInPlacePeriodUpdate:
         assert "chart.options.scales.y.max = axisMax" in region
         assert "chart.options.scales.y.ticks.stepSize = axisStep" in region
         assert "resetReadout();" in region
-        assert "chart.update();" in region
+
+    def test_a_period_change_should_repaint_without_animation(self) -> None:
+        """BUG-110/UIX-116: no bar may slide while the cards already changed.
+
+        ``chart.update('none')`` is the period path: the mounted instance
+        replaces labels, values and axis marks and draws the new window in one
+        frame. The selection repaint uses the same mode on purpose; what must
+        never come back is the animated period update.
+        """
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+        update_block = region[
+            region.index("function update(nextPayload, nextSection)") : region.index(
+                "function destroy()"
+            )
+        ]
+
+        assert "chart.update('none');" in update_block
+        assert "chart.update();" not in update_block
+
+    def test_the_bootstrap_should_boot_with_the_fragment_swap(self) -> None:
+        """The data block boots in the same task as its replacement.
+
+        The chart card is static (BUG-112/UIX-118), so the script does not
+        wait for an htmx after-swap or a preserved region: on a complete
+        document it updates the mounted chart immediately. On a full page it
+        waits for ``DOMContentLoaded``.
+        """
+        SaleFactory(created_at=local_instant(timezone.localdate()), total=1250)
+
+        region = _trend_region(screen_markup(_dashboard("?periodo=7dias")))
+
+        assert "document.addEventListener('DOMContentLoaded', boot);" in region
+        assert "boot();" in region
+        assert "htmx:afterSwap" not in region
+        assert "setTimeout(boot" not in region
 
     def test_a_period_change_should_not_remount_the_canvas(self) -> None:
         """The preserved canvas is the one the chart is bound to.

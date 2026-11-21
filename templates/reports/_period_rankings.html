@@ -1,0 +1,12 @@
+{% comment %}
+  The two period rankings, shared by the full dashboard and the period
+  fragment (BUG-112/UIX-118). They are sales figures, so they render only
+  when the sales section exists; each ranking has its own permission gate in
+  ``dashboard_sections`` and the wrapper is replaced as one OOB block.
+{% endcomment %}
+{% if sections.vendor_ranking %}
+  {% include "reports/_vendor_ranking_section.html" with section=sections.vendor_ranking %}
+{% endif %}
+{% if sections.product_ranking %}
+  {% include "reports/_product_ranking_section.html" with section=sections.product_ranking %}
+{% endif %}
