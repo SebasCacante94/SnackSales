@@ -896,6 +896,30 @@ For the custom (non-Admin) views, keep them disciplined:
   core identity fields.
 - Session-based authentication (Django's default), not JWT - there is no
   API to authenticate against in the MVP.
+- **Password policy (BUG-114 / SEC-001, 2026-11-21).** The effective
+  `AUTH_PASSWORD_VALIDATORS` follows NIST SP 800-63B-4 / OWASP for a
+  deployment without mandatory MFA: a 15-character minimum, Django's
+  common-password blocklist, an email/first-name/last-name similarity check,
+  and a lightweight repetition/sequence check (including reversed keyboard
+  rows and runs of four or more equal characters). There is deliberately no
+  `NumericPasswordValidator` (a long, unpredictable numeric password is
+  valid), no composition rule, no periodic expiration, no maximum length, no
+  stripping, no lowercasing and no paste block. The constants and validator
+  paths live in `apps/accounts/password_policy.py`; the classes live in
+  `apps/accounts/password_validation.py`; `config/settings/base.py` is their
+  only wiring point, and `dev`/`test` no longer disable the policy. The reset
+  and activation set-password screen uses `AccountSetPasswordForm`, which
+  attaches policy errors to the new-password field while the mismatch stays
+  on the confirmation field. The server validates the new password before
+  the confirmation: while it is empty or fails policy, Confirmar does not
+  report its own required or mismatch error. The client checks empty and
+  length first and blocks a server-rendered New policy error; the server
+  owns the blocklist, similarity and repetition rules.
+  Its help line is the runtime constant, hidden while the new password has
+  any own error (required, length, common, similarity or repetition) and
+  restored on the first edit; a pure mismatch leaves it visible because the
+  new password itself is valid. The consolidated screen contract, message
+  table and acceptance evidence live in `docs/ui-specs/password-reset.md`.
 - **Roles map to Django's built-in `Group` model** (`CONTEXT.md`: "Group" -
   avoid inventing a custom `Role` model; Django's `Group` + `Permission`
   system already provides exactly the base-permissions-plus-individual-
@@ -2705,6 +2729,29 @@ separate static-compression task, not to the chart capability.
   duplicates a live rule (Alpine's inventory quantity validation stays
   authoritative). A new form field must ship this markup; do not add a second
   modal, toast-only error or per-screen clearing script.
+- **Password reset guidance and policy feedback (BUG-114 / SEC-001,
+  2026-11-21).** The set-password card renders exactly one grey help line
+  under Nueva contraseña (`text-xs text-gray-500 leading-relaxed mt-1.5`)
+  from the runtime constant, not a second hardcoded rule: "Usa al menos 15
+  caracteres. Evita contraseñas comunes o datos de tu cuenta." It lives in
+  `components/password_field.html` through the optional `help_text`/
+  `hide_help` parameters, shares `aria-describedby` with the error slot, and
+  is hidden while Nueva contraseña has any own error (server flag plus
+  `components/reset_password_inline_validation.html`); the first edit
+  restores it. A pure mismatch leaves the help visible because the new
+  password is valid and the sentence belongs to Confirmar. Policy errors
+  render under Nueva contraseña with the compact `text-xs text-red-600`
+  contract, the mismatch stays under Confirmar contraseña, and the first
+  edit clears the field's red state. Server-side, Nueva contraseña is
+  validated before Confirmar: empty or policy-invalid New does not surface
+  Confirmar's required/mismatch. The client checks empty/length first,
+  blocks a server-rendered New policy error, and only then inspects
+  Confirmar. The client counts Unicode code points with `Array.from` and
+  reads the minimum from the server-provided `data-password-min-length`; it
+  never reimplements the blocklist or similarity rules. Do not add a
+  maxlength, an `onpaste` block, a composition requirement or a second help
+  paragraph. The full screen contract lives in
+  `docs/ui-specs/password-reset.md`.
 - **Every business `<select>` shares one chevron and one right rail
   (UIX-115).** `templates/base.html` styles `#main-content select` with
   `appearance: none`, the same inline SVG arrow at `right 0.75rem center`,

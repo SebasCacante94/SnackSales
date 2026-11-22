@@ -217,7 +217,10 @@ class TestConfirmRejectsInactive:
 
         response = http.post(
             _activation_url(vendor),
-            {"new_password1": "NuevaClave1!", "new_password2": "NuevaClave1!"},
+            {
+                "new_password1": "NuevaClaveSegura2026!",
+                "new_password2": "NuevaClaveSegura2026!",
+            },
         )
 
         assert response.status_code == 200
@@ -238,7 +241,7 @@ class TestConfirmCompleteFlow:
     def test_full_flow_resets_password_and_audits_once(self) -> None:
         vendor = _pending_invitation_user()
         http = Client()
-        new_password = "NuevaClave1!"
+        new_password = "NuevaClaveSegura2026!"
 
         confirm = http.get(_activation_url(vendor))
         assert confirm.status_code == 302
@@ -283,7 +286,7 @@ class TestConfirmCompleteFlow:
     def test_audit_records_never_contain_the_hash(self) -> None:
         vendor = _pending_invitation_user()
         http = Client()
-        new_password = "NuevaClave1!"
+        new_password = "NuevaClaveSegura2026!"
 
         confirm = http.get(_activation_url(vendor))
         http.post(
@@ -306,10 +309,37 @@ class TestConfirmCompleteFlow:
         confirm = http.get(_activation_url(vendor))
         response = http.post(
             confirm["Location"],
-            {"new_password1": "NuevaClave1!", "new_password2": "DistintaClave2!"},
+            {
+                "new_password1": "NuevaClaveSegura2026!",
+                "new_password2": "OtraClaveSegura2026!",
+            },
         )
 
         assert response.status_code == 200
+        vendor.refresh_from_db()
+        assert not vendor.has_usable_password()
+        assert (
+            AuditLog.objects.filter(
+                action=AuditLog.Action.USER_UPDATED, entity_type="accounts.user"
+            ).count()
+            == 0
+        )
+
+    def test_short_password_is_refused_before_activation(self) -> None:
+        """The activation link shares the reset form and its policy."""
+        vendor = _pending_invitation_user()
+        http = Client()
+
+        confirm = http.get(_activation_url(vendor))
+        response = http.post(
+            confirm["Location"],
+            {"new_password1": "Corta1", "new_password2": "Corta1"},
+        )
+
+        assert response.status_code == 200
+        assert "La contraseña debe tener al menos 15 caracteres." in (
+            response.content.decode()
+        )
         vendor.refresh_from_db()
         assert not vendor.has_usable_password()
         assert (
@@ -331,7 +361,10 @@ class TestConfirmSingleUse:
         confirm = http.get(original)
         http.post(
             confirm["Location"],
-            {"new_password1": "NuevaClave1!", "new_password2": "NuevaClave1!"},
+            {
+                "new_password1": "NuevaClaveSegura2026!",
+                "new_password2": "NuevaClaveSegura2026!",
+            },
         )
 
         again = http.get(original)

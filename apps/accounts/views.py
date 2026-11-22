@@ -53,6 +53,7 @@ from apps.accounts.exceptions import (
 )
 from apps.accounts.forms import (
     INPUT_CLASS,
+    AccountSetPasswordForm,
     LoginForm,
     PasswordResetRequestForm,
     PermissionActionForm,
@@ -67,6 +68,11 @@ from apps.accounts.navigation import (
     login_destination,
     nav_items_for,
     sidebar_groups_for,
+)
+from apps.accounts.password_policy import (
+    MIN_PASSWORD_LENGTH,
+    PASSWORD_HELP_TEXT,
+    minimum_length_message,
 )
 from apps.accounts.permissions import (
     CATALOG_PERMISSION_NAMES,
@@ -1021,20 +1027,37 @@ class PasswordResetView(auth_views.PasswordResetView):
         return super().form_valid(form)
 
 
-def _has_password_mismatch(form: SetPasswordForm[User] | None) -> bool:
-    """Return whether a bound set-password form rejected the pair as unequal.
+def _has_field_error(
+    form: SetPasswordForm[User] | None,
+    field_name: str,
+    code: str,
+) -> bool:
+    """Return whether a bound field carries the requested error code.
 
-    Django attaches the ``password_mismatch`` error to ``new_password2`` only.
-    The screen paints both fields red (UIX-122), so the template needs the
-    decision rather than matching the localized sentence; the error code is
-    the language-independent signal.
+    The code, never the localized sentence, is the language-independent
+    signal the templates need.
     """
     if form is None or not form.is_bound:
         return False
-    return any(
-        error.code == "password_mismatch"
-        for error in form["new_password2"].errors.as_data()
-    )
+    return any(error.code == code for error in form[field_name].errors.as_data())
+
+
+def _has_password_mismatch(form: SetPasswordForm[User] | None) -> bool:
+    """Return whether a bound set-password form rejected the pair as unequal."""
+    return _has_field_error(form, "new_password2", "password_mismatch")
+
+
+def _has_password_error(form: SetPasswordForm[User] | None) -> bool:
+    """Return whether the new password field has any own error.
+
+    The reset help line is replaced by the field's error message for every
+    rule, not only the minimum length (BUG-115 / UIX-123). A mismatch is
+    deliberately not included: it belongs to the confirmation field and the
+    new password itself is valid.
+    """
+    if form is None or not form.is_bound:
+        return False
+    return bool(form["new_password1"].errors)
 
 
 class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
@@ -1057,6 +1080,7 @@ class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
     """
 
     template_name = "accounts/password_reset_confirm.html"
+    form_class = AccountSetPasswordForm
     success_url = reverse_lazy("accounts:password_reset_complete")
 
     def get_user(self, uidb64: str) -> User | None:
@@ -1067,14 +1091,23 @@ class PasswordResetConfirmView(auth_views.PasswordResetConfirmView):
         return user
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
-        """Expose whether the password pair failed on inequality (UIX-122).
+        """Expose the pair flag, the policy help line and its suppression.
 
-        The confirmation field owns Django's mismatch message; the template
-        uses this flag to paint the new-password field red as well, without
-        duplicating the sentence.
+        The confirmation field owns the mismatch message; the template uses
+        ``password_mismatch`` to paint the new-password field red as well,
+        without duplicating the sentence. The one-line policy help is hidden
+        while the new password has any own error, so the error message
+        replaces the guidance instead of coexisting with it (BUG-115 /
+        UIX-123). A mismatch is not one of those errors: the new password is
+        valid and the sentence belongs to the confirmation field.
         """
         context = super().get_context_data(**kwargs)
-        context["password_mismatch"] = _has_password_mismatch(context.get("form"))
+        form = context.get("form")
+        context["password_mismatch"] = _has_password_mismatch(form)
+        context["password_help_text"] = PASSWORD_HELP_TEXT
+        context["password_min_length"] = MIN_PASSWORD_LENGTH
+        context["password_min_length_message"] = minimum_length_message()
+        context["hide_password_help"] = _has_password_error(form)
         return context
 
     def form_valid(self, form: SetPasswordForm[User]) -> HttpResponse:

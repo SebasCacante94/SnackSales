@@ -16,10 +16,13 @@ DATABASES = {
     },
 }
 
-# Password validation disabled for faster test setup
-AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []  # type: ignore[no-redef]
-
-# Faster password hashing for tests
+# Tests run the real password policy. Skipping validation here would let the
+# reset and profile forms pass with a password the production deployment
+# rejects; the per-test override pattern remains available for a test that
+# needs to isolate one validator.
+#
+# Faster password hashing for tests. This is a test-only speed choice; the
+# production settings use Django's default strong hashers.
 PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.MD5PasswordHasher",
 ]

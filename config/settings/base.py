@@ -8,6 +8,7 @@ from pathlib import Path
 
 import environ
 
+from apps.accounts.password_policy import PASSWORD_VALIDATORS
 from apps.company.naming import DEFAULT_COMPANY_NAME, normalize_company_name
 
 env = environ.Env()
@@ -98,15 +99,12 @@ else:
         ),
     }
 
-# Password validation
-AUTH_PASSWORD_VALIDATORS = [
-    {
-        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"
-    },
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
-    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
-    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
-]
+# Password validation (NIST SP 800-63B-4 / OWASP)
+# The policy lives in one leaf module so settings and the tests that exercise
+# the reset screen cannot drift. NumericPasswordValidator is deliberately
+# absent: a long, unpredictable numeric password is valid under NIST, while
+# the repetition validator still rejects obvious numeric sequences.
+AUTH_PASSWORD_VALIDATORS = PASSWORD_VALIDATORS
 
 # Company identity (ADR 0019)
 # The commercial name is deployment configuration, not Sale data. It is

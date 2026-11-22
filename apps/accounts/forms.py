@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm, PasswordResetForm
+from django.contrib.auth.forms import (
+    AuthenticationForm,
+    PasswordResetForm,
+    SetPasswordForm,
+)
+from django.core.exceptions import ValidationError
+
+from apps.accounts.models import User
 
 INPUT_CLASS = (
     "w-full rounded border border-gray-300 px-3 py-2 text-sm "
@@ -51,6 +60,48 @@ class PasswordResetRequestForm(PasswordResetForm):
         },
         widget=forms.EmailInput(attrs={"autocomplete": "email"}),
     )
+
+
+class AccountSetPasswordForm(SetPasswordForm[User]):
+    """Set-password form for the reset and activation link.
+
+    Django attaches every policy failure to ``new_password2`` because its
+    stock form validates the second field after checking equality. The reset
+    screen follows the agreed UX instead: the policy belongs to the new
+    password field, while only the mismatch belongs to the confirmation
+    field. Moving the call here also keeps a weak, mismatched pair from
+    showing two different complaints at once: the policy error is added
+    first, and the equality check then sees no cleaned first password and
+    stays silent until the policy is satisfied.
+
+    The confirmation field's native ``required`` flag is relaxed for the
+    same reason. Django checks it before form-level ``clean``, which would
+    report an empty confirmation even when the new password is empty or
+    invalid. The form-level check below adds the same Spanish sentence only
+    after ``new_password1`` is valid.
+    """
+
+    def __init__(self, user: User, *args: Any, **kwargs: Any) -> None:
+        """Keep confirmation optional until the new password is valid."""
+        super().__init__(user, *args, **kwargs)
+        self.fields["new_password2"].required = False
+
+    def clean(self) -> dict[str, Any]:
+        """Validate the new password first, then the confirmation."""
+        self.validate_password_for_user(self.user, "new_password1")
+        if "new_password1" not in self.cleaned_data:
+            return self.cleaned_data
+        if not self.cleaned_data.get("new_password2"):
+            self.add_error(
+                "new_password2",
+                ValidationError(
+                    str(self.fields["new_password2"].error_messages["required"]),
+                    code="required",
+                ),
+            )
+            return self.cleaned_data
+        self.validate_passwords("new_password1", "new_password2")
+        return self.cleaned_data
 
 
 class ProfileIdentityForm(forms.Form):

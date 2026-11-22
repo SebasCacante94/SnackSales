@@ -724,6 +724,45 @@ class TestPasswordFieldComponent:
             r'<p\b[^>]*\bid="id_new1-error"[^>]*\bhidden\b', html, re.DOTALL
         )
 
+    def test_help_text_should_render_under_the_field(self) -> None:
+        """BUG-114 / SEC-001: one plain-text guidance line, not a list."""
+        html = self._render(id="id_new1", help_text="Usa al menos 15 caracteres.")
+
+        assert 'id="id_new1-help"' in html
+        assert "data-password-help" in html
+        assert "text-xs text-gray-500 leading-relaxed" in html
+        assert 'aria-describedby="id_new1-help"' in html
+        assert "Usa al menos 15 caracteres." in html
+
+    def test_hide_help_should_mark_the_help_line_hidden(self) -> None:
+        """The reset screen hides it only for the length error."""
+        html = self._render(
+            id="id_new1",
+            help_text="Usa al menos 15 caracteres.",
+            hide_help=True,
+        )
+
+        assert re.search(
+            r'<p\b[^>]*\bid="id_new1-help"[^>]*\bhidden\b',
+            html,
+            re.DOTALL,
+        )
+
+    def test_help_and_error_should_share_the_describedby_attribute(self) -> None:
+        html = self._render(
+            id="id_new1",
+            client_validation=True,
+            help_text="Usa al menos 15 caracteres.",
+        )
+
+        assert 'aria-describedby="id_new1-help id_new1-error"' in html
+        assert 'id="id_new1-error"' in html
+
+    def test_error_should_use_the_compact_transversal_type_scale(self) -> None:
+        html = self._render(id="id_new1", errors=["Este campo es obligatorio."])
+
+        assert "text-xs text-red-600 mt-1.5" in html
+
     def test_mismatch_should_paint_the_field_without_a_second_message(self) -> None:
         """UIX-122: the pair state is red on both fields, one sentence only."""
         html = self._render(id="id_new1", client_validation=True, mismatch=True)
@@ -1120,8 +1159,8 @@ class TestUserAdmin:
                 "email": "newvendor@example.com",
                 "first_name": "New",
                 "last_name": "Vendor",
-                "password1": "securepass123!",
-                "password2": "securepass123!",
+                "password1": "ClaveSegura2026!",
+                "password2": "ClaveSegura2026!",
                 "is_active": True,
                 "is_staff": False,
             },
