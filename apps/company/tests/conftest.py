@@ -76,3 +76,15 @@ def failing_storage(media_root: Path) -> Iterator[Path]:
         ),
     ):
         yield media_root
+
+
+@pytest.fixture
+def failing_site_icon_storage(media_root: Path) -> Iterator[Path]:
+    """Use a backend that fails on the last derived Site icon file."""
+    with override_settings(
+        STORAGES=_storages(
+            "apps.company.tests.storage.FailingSiteIconStorage",
+            media_root,
+        ),
+    ):
+        yield media_root

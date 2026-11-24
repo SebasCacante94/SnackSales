@@ -40,6 +40,9 @@ class TestCompanyIdentityWithoutLogo:
             version=0,
             logo_url=None,
             logo_small_url=None,
+            site_icon_32_url=None,
+            site_icon_ico_url=None,
+            apple_touch_icon_url=None,
             updated_at=None,
         )
         assert identity.shape == "circle"
@@ -71,12 +74,16 @@ class TestCompanyIdentityWithLogo:
         identity = company_identity()
 
         assert identity.has_logo is True
+        assert identity.has_site_icons is True
         assert identity.shape == "rounded"
         assert identity.version == logo.version == 1
         assert identity.logo_url is not None
         assert identity.logo_small_url is not None
         assert identity.logo_url.endswith("/empresa/logo/1/display/")
         assert identity.logo_small_url.endswith("/empresa/logo/1/small/")
+        assert identity.site_icon_32_url == "/empresa/icono/1/32/"
+        assert identity.site_icon_ico_url == "/empresa/icono/1/ico/"
+        assert identity.apple_touch_icon_url == "/empresa/icono/1/apple/"
         assert identity.updated_at is not None
         assert identity.fallback_shape_class == "rounded-[22%]"
 

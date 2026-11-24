@@ -34,4 +34,13 @@ class CompanyLogoVersionFactory(DjangoModelFactory):
     small_name = factory.LazyAttribute(
         lambda version: f"company/logo/{version.token}/small.png"
     )
+    site_icon_32_name = factory.LazyAttribute(
+        lambda version: f"company/logo/{version.token}/site_icon_32.png"
+    )
+    site_icon_ico_name = factory.LazyAttribute(
+        lambda version: f"company/logo/{version.token}/site_icon.ico"
+    )
+    apple_touch_icon_name = factory.LazyAttribute(
+        lambda version: f"company/logo/{version.token}/apple_touch_icon.png"
+    )
     created_at = factory.LazyFunction(timezone.now)

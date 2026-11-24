@@ -12,8 +12,9 @@ The contract is progressive but single: ticket 01 returned name, initial, no
 logo, the circular shape, version zero and null URLs without touching the
 database; the logo ticket extends this same :class:`CompanyIdentity` and
 :func:`company_identity` - there is no second function, context variable or
-context processor. A full page now pays exactly one database read for the
-singleton.
+context processor. The Site icon extension (ADR 0022) adds the three versioned
+icon URLs to the same object and the same singleton read. A full page pays
+exactly one database read for the identity.
 """
 
 from __future__ import annotations
@@ -71,11 +72,15 @@ class CompanyIdentity:
     Attributes:
         name: The normalized commercial company name.
         initial: The display initial used by the logo fallback.
-        has_logo: Whether a complete logo (all three variants) is configured.
+        has_logo: Whether a complete logo (the three core variants) is configured.
         shape: The logo shape; circular while no logo exists.
         version: The logo version, starting at zero and never reset.
         logo_url: The public display logo URL, or ``None`` without a logo.
         logo_small_url: The public small logo URL, or ``None`` without a logo.
+        site_icon_32_url: The public versioned 32 PNG URL, or ``None`` when the
+            current logo has no Site icons yet (a legacy row).
+        site_icon_ico_url: The public versioned ICO URL, or ``None``.
+        apple_touch_icon_url: The public versioned Apple Touch URL, or ``None``.
         updated_at: When the logo last changed, or ``None`` without a logo.
     """
 
@@ -86,7 +91,24 @@ class CompanyIdentity:
     version: int
     logo_url: str | None
     logo_small_url: str | None
+    site_icon_32_url: str | None
+    site_icon_ico_url: str | None
+    apple_touch_icon_url: str | None
     updated_at: datetime | None
+
+    @property
+    def has_site_icons(self) -> bool:
+        """Return whether the three versioned Site icon URLs are available.
+
+        A legacy logo keeps ``has_logo`` true while this is false: the tab
+        icon waits for the backfill and, until then, the stable route (ticket
+        03) will serve the monogram (ADR 0022).
+        """
+        return (
+            self.site_icon_32_url is not None
+            and self.site_icon_ico_url is not None
+            and self.apple_touch_icon_url is not None
+        )
 
     @property
     def fallback_shape_class(self) -> str:
@@ -123,7 +145,17 @@ def company_identity() -> CompanyIdentity:
     name = normalize_company_name(settings.COMPANY_NAME)
     logo = (
         CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
-        .only("shape", "version", "master", "display", "small", "updated_at")
+        .only(
+            "shape",
+            "version",
+            "master",
+            "display",
+            "small",
+            "site_icon_32",
+            "site_icon_ico",
+            "apple_touch_icon",
+            "updated_at",
+        )
         .first()
     )
     version = logo.version if logo is not None else 0
@@ -137,8 +169,12 @@ def company_identity() -> CompanyIdentity:
             version=version,
             logo_url=None,
             logo_small_url=None,
+            site_icon_32_url=None,
+            site_icon_ico_url=None,
+            apple_touch_icon_url=None,
             updated_at=None,
         )
+    has_site_icons = logo.has_site_icons
     return CompanyIdentity(
         name=name,
         initial=company_initial(name),
@@ -147,5 +183,20 @@ def company_identity() -> CompanyIdentity:
         version=version,
         logo_url=reverse("company:logo", args=[version, "display"]),
         logo_small_url=reverse("company:logo", args=[version, "small"]),
+        site_icon_32_url=(
+            reverse("company:site_icon", args=[version, "32"])
+            if has_site_icons
+            else None
+        ),
+        site_icon_ico_url=(
+            reverse("company:site_icon", args=[version, "ico"])
+            if has_site_icons
+            else None
+        ),
+        apple_touch_icon_url=(
+            reverse("company:site_icon", args=[version, "apple"])
+            if has_site_icons
+            else None
+        ),
         updated_at=logo.updated_at,
     )

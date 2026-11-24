@@ -21,10 +21,11 @@ to re-derive that decision from a version comparison or a second read.
 The PostgreSQL transaction is deliberately not presented as atomic with
 storage. Two failure paths are explicit:
 
-- a failure while writing any of the three variants deletes the names already
-  written and raises :class:`CompanyLogoStorageError`; the existing singleton,
-  its version and its audit history remain untouched;
-- a database failure after the three files were written rolls the transaction
+- a failure while writing any of the six files (the three logo variants and the
+  three derived Site icons) deletes the names already written and raises
+  :class:`CompanyLogoStorageError`; the existing singleton, its version and its
+  audit history remain untouched;
+- a database failure after the six files were written rolls the transaction
   back and leaves the files as unreferenced orphans under a token no version
   row points at. A retry uses a fresh token, so it can never collide with the
   orphan, and the manual orphan-cleanup command can remove it.
@@ -87,8 +88,18 @@ COMPANY_LOGO_ENTITY_TYPE = "company.companylogo"
 #: The codename that gates every logo write (ADR 0019).
 COMPANY_LOGO_PERMISSION = "company.manage_logo"
 
-#: The real storage name keys, in the order the three variants are written.
-_VARIANT_KEYS: tuple[str, ...] = ("master", "display", "small")
+#: The requested file name of each payload, in write order. The first three
+#: are the logo variants; the last three are the Site icons derived from the
+#: same master (ADR 0022) and are committed as one version. The service still
+#: stores whatever real name the backend returns, never these names.
+_VARIANT_FILENAMES: dict[str, str] = {
+    "master": "master.png",
+    "display": "display.png",
+    "small": "small.png",
+    "site_icon_32": "site_icon_32.png",
+    "site_icon_ico": "site_icon.ico",
+    "apple_touch_icon": "apple_touch_icon.png",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +275,9 @@ def remove_company_logo(*, actor: User | None = None) -> LogoChange:
         logo.master = ""
         logo.display = ""
         logo.small = ""
+        logo.site_icon_32 = ""
+        logo.site_icon_ico = ""
+        logo.apple_touch_icon = ""
         logo.updated_at = None
         logo.save(
             update_fields=[
@@ -272,6 +286,9 @@ def remove_company_logo(*, actor: User | None = None) -> LogoChange:
                 "master",
                 "display",
                 "small",
+                "site_icon_32",
+                "site_icon_ico",
+                "apple_touch_icon",
                 "updated_at",
             ]
         )
@@ -358,7 +375,7 @@ def _store_processed_version(
 
     Args:
         logo: The locked singleton row.
-        processed: The three encoded variants to store.
+        processed: The six encoded payloads to store.
         actor: The authorized Administrator.
         shape: The shape the variants carry.
         audit_logo: Whether the image itself changed (a new upload).
@@ -380,6 +397,9 @@ def _store_processed_version(
         master_name=names["master"],
         display_name=names["display"],
         small_name=names["small"],
+        site_icon_32_name=names["site_icon_32"],
+        site_icon_ico_name=names["site_icon_ico"],
+        apple_touch_icon_name=names["apple_touch_icon"],
         created_at=now,
     )
 
@@ -388,6 +408,9 @@ def _store_processed_version(
     logo.master = names["master"]
     logo.display = names["display"]
     logo.small = names["small"]
+    logo.site_icon_32 = names["site_icon_32"]
+    logo.site_icon_ico = names["site_icon_ico"]
+    logo.apple_touch_icon = names["apple_touch_icon"]
     logo.updated_at = now
     logo.save(
         update_fields=[
@@ -396,6 +419,9 @@ def _store_processed_version(
             "master",
             "display",
             "small",
+            "site_icon_32",
+            "site_icon_ico",
+            "apple_touch_icon",
             "updated_at",
         ]
     )
@@ -447,36 +473,39 @@ def _write_variants(
     processed: ProcessedLogo,
     token: UUID,
 ) -> dict[str, str]:
-    """Write the three variants under ``token`` and return their real names.
+    """Write the six files under ``token`` and return their real names.
 
     The names are exactly what ``storage.save()`` returns, which may differ
-    from the requested ``master.png``/``display.png``/``small.png`` if the
+    from the requested names (``master.png``, ``site_icon.ico``, ...) if the
     backend resolves a collision. No caller may reconstruct a path from the
     requested name.
 
-    On any write failure the variants already written are deleted before the
-    error is translated, so a storage failure never leaves the live identity
-    pointing at a half-written attempt.
+    On any write failure every file already written by this attempt is deleted
+    before the error is translated, so a storage failure never leaves the live
+    identity pointing at a half-written attempt.
 
     Args:
-        processed: The three encoded PNG payloads.
+        processed: The six encoded payloads.
         token: The UUID directory of this attempt.
 
     Returns:
-        A mapping from ``master``/``display``/``small`` to the real names.
+        A mapping from each variant key to its real storage name.
 
     Raises:
-        CompanyLogoStorageError: If any variant cannot be written.
+        CompanyLogoStorageError: If any file cannot be written.
     """
     payloads = {
         "master": processed.master,
         "display": processed.display,
         "small": processed.small,
+        "site_icon_32": processed.site_icon_32,
+        "site_icon_ico": processed.site_icon_ico,
+        "apple_touch_icon": processed.apple_touch_icon,
     }
     names: dict[str, str] = {}
     try:
-        for key in _VARIANT_KEYS:
-            requested = f"{LOGO_STORAGE_ROOT}/{token}/{key}.png"
+        for key, filename in _VARIANT_FILENAMES.items():
+            requested = f"{LOGO_STORAGE_ROOT}/{token}/{filename}"
             names[key] = default_storage.save(requested, ContentFile(payloads[key]))
     except Exception as exc:
         # Storage backends signal failures with their own exception types

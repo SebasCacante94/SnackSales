@@ -1854,6 +1854,9 @@ class TestRemoval:
             version.master_name,
             version.display_name,
             version.small_name,
+            version.site_icon_32_name,
+            version.site_icon_ico_name,
+            version.apple_touch_icon_name,
         ):
             assert default_storage.exists(name)
 

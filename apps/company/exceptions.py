@@ -72,9 +72,9 @@ class InvalidCompanyLogoShapeError(SnackSalesError):
 
 
 class CompanyLogoStorageError(SnackSalesError):
-    """Raised when writing one of the three variants to storage fails.
+    """Raised when writing one of the six stored files fails.
 
-    The service deletes the variants it already wrote before raising, so the
+    The service deletes every file it already wrote before raising, so the
     existing logo stays intact and no version row or audit row is created. The
     original storage exception is preserved as the cause for the logs.
     """

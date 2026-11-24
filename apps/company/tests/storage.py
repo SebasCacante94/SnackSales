@@ -50,3 +50,24 @@ class FailingVariantStorage(FileSystemStorage):
         if name.endswith("/display.png"):
             raise OSError("the storage backend is unavailable")
         return super().save(name, content, max_length)
+
+
+class FailingSiteIconStorage(FileSystemStorage):
+    """A filesystem backend whose Apple Touch write always fails.
+
+    The five files written before it must be removed too, so a partial attempt
+    cannot leave a half-stored version when the failure lands on a derived
+    Site icon instead of a core logo variant.
+    """
+
+    def save(
+        self,
+        name: str | None,
+        content: IO[Any],
+        max_length: int | None = None,
+    ) -> str:
+        """Fail on the Apple Touch icon, write every other requested name."""
+        assert name is not None
+        if name.endswith("/apple_touch_icon.png"):
+            raise OSError("the storage backend is unavailable")
+        return super().save(name, content, max_length)

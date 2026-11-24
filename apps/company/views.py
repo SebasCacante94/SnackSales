@@ -1,11 +1,16 @@
 """Public, protected and administration views for the company identity.
 
-Four surfaces, three audiences:
+Five surfaces, three audiences:
 
 - the public, versioned display/small image the shell, the login page and the
   receipt render (``company:logo``). It needs no session because the anonymous
   login page shows the brand; its URL identifies the stored version, so an
   open page keeps loading after a replacement;
+- the public, versioned Site icon the browser tab and the home screen consume
+  (``company:site_icon``, ADR 0022). It serves only a stored PNG 32, ICO or
+  Apple Touch variant; a legacy version without the derived names is the
+  documented ``no-store`` 404, never a fallback, and the master is never
+  exposed;
 - the protected master the Empresa editor and its previews read
   (``company:logo_master``). It requires a session and ``company.manage_logo``,
   and it is never cached;
@@ -45,10 +50,12 @@ from django.http import (
     HttpResponseBase,
     HttpResponseForbidden,
     HttpResponseNotFound,
+    HttpResponseNotModified,
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import parse_etags
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.accounts.models import User
@@ -76,7 +83,7 @@ from apps.company.images import (
     MIN_COMPANY_LOGO_SOURCE_SIDE,
 )
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
-from apps.company.retention import public_logo_max_age
+from apps.company.retention import public_asset_cache_control
 from apps.company.services import (
     COMPANY_LOGO_PERMISSION,
     change_company_logo_shape,
@@ -87,6 +94,14 @@ from apps.company.shapes import (
     COMPANY_LOGO_SHAPE_LABELS,
     COMPANY_LOGO_SHAPES,
     LogoShape,
+)
+from apps.company.site_icons import (
+    SITE_ICON_CONTENT_TYPES,
+    SITE_ICON_NAME_FIELD_BY_VARIANT,
+    SITE_ICON_STATE_LOGO,
+    SiteIconVariant,
+    is_site_icon_variant,
+    site_icon_etag,
 )
 
 #: The two public variants the versioned URL serves. The master is a separate
@@ -166,11 +181,119 @@ def public_logo(
     if not name:
         return _not_found()
 
-    max_age = public_logo_max_age(stored_version.created_at, now=timezone.now())
-    cache_control = (
-        f"public, max-age={max_age}, immutable" if max_age > 0 else "no-store"
+    cache_control = public_asset_cache_control(
+        stored_version.created_at,
+        now=timezone.now(),
     )
     return _serve_stored_file(name, cache_control=cache_control)
+
+
+def _read_stored_file(name: str) -> bytes | None:
+    """Read one stored asset, translating a missing file or read error to ``None``.
+
+    The Site icon responses are tiny, so they are read once to compute the
+    content ETag; an absent name, a missing file and a backend read error are
+    all the documented ``no-store`` 404, never a 500 or a cacheable error.
+    """
+    if not name:
+        return None
+    try:
+        with default_storage.open(name, "rb") as stored:
+            return cast(bytes, stored.read())
+    except OSError:
+        return None
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Return whether an ``If-None-Match`` header names ``etag``.
+
+    ``If-None-Match`` uses the weak comparison, so a client that sends the
+    strong tag or its ``W/`` variant is answered the same. ``*`` matches any
+    current representation, as the HTTP contract states.
+    """
+    candidates = parse_etags(if_none_match or "")
+    if "*" in candidates:
+        return True
+    return any(candidate.removeprefix("W/") == etag for candidate in candidates)
+
+
+def _serve_site_icon(
+    request: HttpRequest,
+    content: bytes,
+    *,
+    variant: SiteIconVariant,
+    cache_control: str,
+) -> HttpResponseBase:
+    """Serve one Site icon payload with its content ETag and cache policy.
+
+    The versioned route is immutable for a stored version, so the ETag is the
+    state plus the full SHA-256 of the exact bytes; a conditional request only
+    receives ``304`` while that same representation is current.
+    """
+    etag = site_icon_etag(SITE_ICON_STATE_LOGO, content)
+    headers = {
+        "Cache-Control": cache_control,
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+    }
+    if _etag_matches(request.headers.get("If-None-Match"), etag):
+        return HttpResponseNotModified(headers=headers)
+    return HttpResponse(
+        content,
+        content_type=SITE_ICON_CONTENT_TYPES[variant],
+        headers=headers,
+    )
+
+
+@require_GET
+def site_icon(
+    request: HttpRequest,
+    version: int,
+    variant: str,
+) -> HttpResponseBase:
+    """Serve one stored Site icon variant of ``version``.
+
+    This route is the versioned, normal-page source. It serves only an asset
+    the version row names: an unknown variant, a missing version, a legacy row
+    without the derived Site icons and a missing file all answer the same
+    uncacheable 404. A fallback or monogram is the stable route's job (ticket
+    03), never this one, and the master is not part of the vocabulary.
+
+    Args:
+        request: The conditional request; only ``If-None-Match`` is read.
+        version: The stored version number from the URL.
+        variant: ``32``, ``ico`` or ``apple``.
+
+    Returns:
+        The image with its retention-bounded cache policy and content ETag, a
+        ``304`` when the client already holds this representation, or the
+        ``no-store`` 404.
+    """
+    if not is_site_icon_variant(variant):
+        return _not_found()
+    name_field = SITE_ICON_NAME_FIELD_BY_VARIANT[variant]
+    stored_version = (
+        CompanyLogoVersion.objects.filter(version=version)
+        .only(name_field, "created_at")
+        .first()
+    )
+    if stored_version is None:
+        return _not_found()
+    name = cast(str, getattr(stored_version, name_field))
+    content = _read_stored_file(name)
+    if content is None:
+        return _not_found()
+
+    cache_control = public_asset_cache_control(
+        stored_version.created_at,
+        now=timezone.now(),
+    )
+    return _serve_site_icon(
+        request,
+        content,
+        variant=variant,
+        cache_control=cache_control,
+    )
 
 
 @login_required

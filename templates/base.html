@@ -6,6 +6,7 @@
   {# The page label lives in each screen's title block; the shell composes the #}
   {# commercial identity once, so no screen repeats the brand suffix.         #}
   <title>{% block title %}Inicio{% endblock %} - {{ company.name }}</title>
+  {% include "components/site_icons.html" %}
   {# BUG-058: the sidebar preference lives in localStorage, which the server #}
   {# cannot read. Resolve it synchronously here, before the body is parsed,  #}
   {# so the first painted frame already has the stored width, content offset #}

@@ -1,15 +1,19 @@
-"""Pillow-backed logo uploads for the company identity tests.
+"""Pillow-backed image helpers for the company identity tests.
 
-One builder replaces the hand-rolled image setup that would otherwise be
+One builder replaces the hand-rolled upload setup that would otherwise be
 copied across the service and view suites. Tests choose the format, side and
 transparency explicitly; the default is the normal 1024 square PNG the Empresa
-editor exports.
+editor exports. The stored-file readers and the alpha probe live here too, so
+the service, Site icon and pruning suites share one definition instead of
+copying the same three helpers.
 """
 
 from __future__ import annotations
 
 from io import BytesIO
+from typing import cast
 
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 
@@ -19,6 +23,26 @@ _CONTENT_TYPES = {
     "JPEG": "image/jpeg",
     "WEBP": "image/webp",
 }
+
+
+def stored_bytes(name: str) -> bytes:
+    """Read one stored file."""
+    with default_storage.open(name, "rb") as stored:
+        return cast(bytes, stored.read())
+
+
+def stored_image(name: str) -> Image.Image:
+    """Open one stored image and return its loaded pixels."""
+    image = Image.open(BytesIO(stored_bytes(name)))
+    image.load()
+    return image
+
+
+def alpha_at(image: Image.Image, position: tuple[int, int]) -> int:
+    """Return the alpha byte at ``position`` of an RGBA image."""
+    pixel = image.getpixel(position)
+    assert isinstance(pixel, tuple)
+    return int(pixel[-1])
 
 
 def logo_bytes(

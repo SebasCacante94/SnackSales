@@ -1898,6 +1898,30 @@ treat these as non-negotiable coverage, not aspirational:
     principals, the real resolution of the login destination and the unchanged
     native `next` parameter are pinned in
     `apps/accounts/tests/test_auth_routing.py`.
+    **Ticket 02 shipped (2026-11-24):** `CompanyLogo` and `CompanyLogoVersion`
+    carry the three Site icon names (migration `company.0003`, empty for
+    existing rows); the existing logo write path generates the 32 PNG with the
+    current shape, the 16/32/48 ICO with each frame masked at its own size and
+    the 180 Apple Touch icon from the unshaped master at 80% over opaque white,
+    then writes the six files under a fresh token and captures their real
+    names. A storage failure deletes every file the attempt wrote and leaves
+    the previous identity intact; a database failure leaves an unreferenced
+    token the orphan command can remove. The prune knows all six names, and the
+    reference check requires all six to be non-empty exactly as
+    `docs/ui-specs/company-identity.md` section 8.6 states: a pre-ADR-0022 row
+    without Site icon names keeps the manual orphan cleanup closed until it is
+    backfilled or pruned. `company:site_icon`
+    (`/empresa/icono/<version>/<variant>/`) serves only a stored 32/ICO/Apple
+    Touch asset or an uncacheable 404, never the master, a monogram or the
+    static fallback; its cache is bounded by the version's remaining retention
+    and its ETag is the `logo` state plus the full SHA-256 of the exact bytes,
+    so a `304` only matches the current representation. `CompanyIdentity`
+    exposes the three versioned URLs from the same single singleton read, and
+    the shell, login and four reset pages link them through
+    `templates/components/site_icons.html`; a legacy logo exposes no URL until
+    the backfill. The public versioned route joins the superuser exemption.
+    Monogram, stable routes, `/favicon.ico` and the backfill remain tickets
+    03-04.
 
 ---
 

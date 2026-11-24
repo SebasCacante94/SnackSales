@@ -5,11 +5,12 @@ window, so a page already loaded can still fetch the image its HTML points at.
 This module owns the two maintenance doors that end that promise:
 
 - :func:`prune_company_logo_versions` deletes the versions older than the
-  395-day window together with their three files. It runs from a successful
-  save and from a successful removal through ``transaction.on_commit``. The
-  current version is never touched, a missing file counts as already deleted,
-  and a version whose file deletion genuinely fails keeps its row so the next
-  save retries it.
+  395-day window together with their six stored files - the three logo
+  variants and the three derived Site icons. It runs from a successful save and
+  from a successful removal through ``transaction.on_commit``. The current
+  version is never touched, a missing file counts as already deleted, and a
+  version whose file deletion genuinely fails keeps its row so the next save
+  retries it.
 - :func:`cleanup_company_logo_orphans` removes token directories no version row
   references - the residue of a database failure after the files were written.
   It is a manual recovery command, holds the singleton lock, and refuses to
@@ -78,8 +79,8 @@ def prune_company_logo_versions(*, now: datetime | None = None) -> int:
 
     The prune is deliberately conservative. It never touches the singleton's
     current version, it tolerates files that are already gone, and it keeps a
-    version's row and names when any of its three files cannot be deleted, so a
-    later successful save retries the cleanup. Audit rows are never deleted.
+    version's row and names when any of its stored files cannot be deleted, so
+    a later successful save retries the cleanup. Audit rows are never deleted.
 
     Args:
         now: The instant the retention threshold is computed from; defaults to
@@ -190,33 +191,66 @@ def _verify_references(
         CompanyLogoOrphanCleanupError: If any reference cannot be verified.
     """
     for stored in stored_versions:
-        if not _names_live_under(
-            stored.token,
-            stored.master_name,
-            stored.display_name,
-            stored.small_name,
-        ):
+        if not _names_live_under(stored.token, *_version_names(stored)):
             raise CompanyLogoOrphanCleanupError(LOGO_REFERENCES_UNVERIFIABLE_MESSAGE)
 
-    if not any((logo.master.name, logo.display.name, logo.small.name)):
+    current_names = _current_names(logo)
+    if not current_names:
         return
     current = next(
         (stored for stored in stored_versions if stored.version == logo.version),
         None,
     )
-    if current is None or not _names_live_under(
-        current.token,
-        logo.master.name,
-        logo.display.name,
-        logo.small.name,
-    ):
+    if current is None or not _names_live_under(current.token, *current_names):
         raise CompanyLogoOrphanCleanupError(LOGO_REFERENCES_UNVERIFIABLE_MESSAGE)
 
 
-def _names_live_under(token: UUID, *names: str | None) -> bool:
-    """Return whether every name is stored inside ``token``'s directory."""
+def _version_names(stored: CompanyLogoVersion) -> tuple[str, ...]:
+    """Return every stored name of one version, in a stable order.
+
+    The reference check requires all six names (``docs/ui-specs/
+    company-identity.md`` section 8.6): a version written before ADR 0022 has
+    empty Site icon names and is therefore unverifiable for the cleanup. The
+    manual door stays closed for that row until it is backfilled or pruned,
+    instead of guessing that an empty name is safe.
+    """
+    return (
+        stored.master_name,
+        stored.display_name,
+        stored.small_name,
+        stored.site_icon_32_name,
+        stored.site_icon_ico_name,
+        stored.apple_touch_icon_name,
+    )
+
+
+def _current_names(logo: CompanyLogo) -> tuple[str, ...]:
+    """Return every stored name of the current identity, or none if empty.
+
+    An identity with no stored name at all returns an empty tuple (the
+    documented no-logo state). Any other state returns all six names, so a
+    partial identity fails the reference check rather than being treated as
+    safe.
+    """
+    names = (
+        logo.master.name or "",
+        logo.display.name or "",
+        logo.small.name or "",
+        logo.site_icon_32.name or "",
+        logo.site_icon_ico.name or "",
+        logo.apple_touch_icon.name or "",
+    )
+    return names if any(names) else ()
+
+
+def _names_live_under(token: UUID, *names: str) -> bool:
+    """Return whether every given name is stored inside ``token``.
+
+    An empty name never starts with the token prefix, so a row missing any of
+    its six references fails the check.
+    """
     prefix = f"{LOGO_STORAGE_ROOT}/{token}/"
-    return all(name is not None and name.startswith(prefix) for name in names)
+    return all(name.startswith(prefix) for name in names)
 
 
 def _list_logo_directories() -> list[str]:
@@ -270,13 +304,14 @@ def _delete_stored_name(name: str) -> bool:
 
 
 def _delete_version_files(stored: CompanyLogoVersion) -> bool:
-    """Delete a version's three files and report whether all are gone.
+    """Delete a version's six files and report whether all are gone.
 
-    Every name is attempted even after a failure, so a retry only has to
-    remove the files that are actually left.
+    Every non-empty name is attempted even after a failure, so a retry only
+    has to remove the files that are actually left. An empty name references no
+    file and is skipped instead of being passed to the storage backend.
     """
     failed = False
-    for name in (stored.master_name, stored.display_name, stored.small_name):
+    for name in _version_names(stored):
         if name and not _delete_stored_name(name):
             failed = True
     return not failed

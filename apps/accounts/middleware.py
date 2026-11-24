@@ -18,9 +18,10 @@ in the future is denied to the superuser until it is deliberately evaluated.
 The exemptions are deliberately minimal and live in
 :data:`SUPERUSER_EXEMPT_URL_NAMES`: the ``admin`` namespace, the six
 authentication endpoints (login, logout and the four password-reset stages)
-and the public company logo (a brand asset the anonymous login page needs).
-The protected company master logo is deliberately **not** exempt. The
-``MEDIA_URL`` prefix in ``DEBUG`` is exempt too (Django Admin loads uploaded
+and the public company brand assets - the versioned logo and the versioned
+Site icon (ADR 0022), both of which the anonymous login page and the browser
+tab need. The protected company master logo is deliberately **not** exempt.
+The ``MEDIA_URL`` prefix in ``DEBUG`` is exempt too (Django Admin loads uploaded
 product photos through it). Static assets are served by
 ``WhiteNoiseMiddleware`` before URL resolution, so this hook never sees them.
 The media exemption is strictly the media prefix and never grants access to a
@@ -45,8 +46,9 @@ from apps.accounts.models import User
 ADMIN_NAMESPACE = "admin"
 
 #: The routes the superuser may still reach, besides the Admin namespace.
-#: ``company:logo`` is the public versioned brand asset the anonymous login
-#: page renders; the protected ``company:logo_master`` is not here.
+#: ``company:logo`` and ``company:site_icon`` are the public versioned brand
+#: assets the anonymous login page and the browser tab render; the protected
+#: ``company:logo_master`` is not here.
 SUPERUSER_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
     {
         "accounts:login",
@@ -56,6 +58,7 @@ SUPERUSER_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
         "accounts:password_reset_confirm",
         "accounts:password_reset_complete",
         "company:logo",
+        "company:site_icon",
     }
 )
 

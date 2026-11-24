@@ -2,7 +2,7 @@
 
 Two maintenance doors end a stored version's life. The prune runs from a
 successful save and from a successful removal through ``transaction.on_commit``
-and deletes only versions older than the 395-day window whose three files are
+and deletes only versions older than the 395-day window whose six files are
 gone; a failed file deletion keeps the row so a later save retries. The orphan
 command is manual, holds the singleton lock and refuses to delete anything when
 the storage cannot list its contents or the references cannot be verified.
@@ -56,19 +56,35 @@ def _age_version(version: int, *, days: int, now: datetime) -> None:
     )
 
 
-def _version_names(version: int) -> tuple[str, str, str]:
-    """Return the three real storage names of one version row."""
+def _version_names(version: int) -> tuple[str, ...]:
+    """Return the six real storage names of one version row."""
     stored = CompanyLogoVersion.objects.get(version=version)
-    return stored.master_name, stored.display_name, stored.small_name
+    return (
+        stored.master_name,
+        stored.display_name,
+        stored.small_name,
+        stored.site_icon_32_name,
+        stored.site_icon_ico_name,
+        stored.apple_touch_icon_name,
+    )
 
 
 def _orphan_token(token: uuid.UUID) -> tuple[str, ...]:
-    """Write the three variants of an unreferenced token directory."""
+    """Write the six files of an unreferenced token directory."""
+    # The orphan cleanup deletes whole token directories, so the number of
+    # files is illustrative; the six names mirror a real failed attempt.
     names: list[str] = []
-    for variant in ("master", "display", "small"):
+    for variant in (
+        "master.png",
+        "display.png",
+        "small.png",
+        "site_icon_32.png",
+        "site_icon.ico",
+        "apple_touch_icon.png",
+    ):
         names.append(
             default_storage.save(
-                f"{LOGO_STORAGE_ROOT}/{token}/{variant}.png",
+                f"{LOGO_STORAGE_ROOT}/{token}/{variant}",
                 ContentFile(b"unreferenced attempt"),
             )
         )
@@ -104,6 +120,9 @@ class TestPruneCompanyLogoVersions:
             second.master.name,
             second.display.name,
             second.small.name,
+            second.site_icon_32.name,
+            second.site_icon_ico.name,
+            second.apple_touch_icon.name,
         ):
             assert current_name
             assert default_storage.exists(current_name)
@@ -177,6 +196,36 @@ class TestPruneCompanyLogoVersions:
         assert not CompanyLogoVersion.objects.filter(version=1).exists()
         assert not default_storage.exists(stored.display_name)
         assert CompanyLogoVersion.objects.filter(version=2).exists()
+
+    def test_when_a_site_icon_deletion_fails_should_keep_the_row_and_retry(
+        self, media_root: Path
+    ) -> None:
+        set_company_logo(actor=administrator(), image=logo_upload(size=1024))
+        set_company_logo(actor=administrator(), image=logo_upload(size=512))
+        stored = CompanyLogoVersion.objects.get(version=1)
+        now = timezone.now()
+        _age_version(1, days=LOGO_RETENTION_DAYS + 2, now=now)
+        real_delete = default_storage.delete
+        remaining_failures = 1
+
+        def flaky_delete(name: str) -> None:
+            nonlocal remaining_failures
+            if name == stored.site_icon_ico_name and remaining_failures:
+                remaining_failures -= 1
+                raise OSError("the file is locked")
+            real_delete(name)
+
+        with patch.object(default_storage, "delete", side_effect=flaky_delete):
+            assert prune_company_logo_versions(now=now) == 0
+
+        assert CompanyLogoVersion.objects.filter(version=1).exists()
+        assert default_storage.exists(stored.site_icon_ico_name)
+
+        with patch.object(default_storage, "delete", side_effect=flaky_delete):
+            assert prune_company_logo_versions(now=now) == 1
+
+        assert not CompanyLogoVersion.objects.filter(version=1).exists()
+        assert not default_storage.exists(stored.site_icon_ico_name)
 
     def test_when_files_are_already_gone_should_delete_the_row(
         self, media_root: Path
@@ -331,7 +380,14 @@ class TestPruneAfterWrite:
             remove_company_logo(actor=administrator())
 
         stored = CompanyLogoVersion.objects.get(version=1)
-        for name in (stored.master_name, stored.display_name, stored.small_name):
+        for name in (
+            stored.master_name,
+            stored.display_name,
+            stored.small_name,
+            stored.site_icon_32_name,
+            stored.site_icon_ico_name,
+            stored.apple_touch_icon_name,
+        ):
             assert default_storage.exists(name)
         response = Client().get(reverse("company:logo", args=[1, "display"]))
         assert response.status_code == 200
@@ -417,6 +473,33 @@ class TestCleanupCompanyLogoOrphans:
         for name in orphan_names:
             assert not default_storage.exists(name)
         assert _token_path(media_root, referenced.token).is_dir()
+        assert default_storage.exists(referenced.master_name)
+
+    def test_when_version_predates_site_icons_should_refuse_to_clean(
+        self, media_root: Path
+    ) -> None:
+        """Section 8.6 requires all six names; a legacy row is unverifiable."""
+        stored_logo()
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID).update(
+            site_icon_32="",
+            site_icon_ico="",
+            apple_touch_icon="",
+        )
+        CompanyLogoVersion.objects.filter(version=1).update(
+            site_icon_32_name="",
+            site_icon_ico_name="",
+            apple_touch_icon_name="",
+        )
+        referenced = CompanyLogoVersion.objects.get(version=1)
+        orphan = uuid.uuid4()
+        orphan_names = _orphan_token(orphan)
+
+        with pytest.raises(CompanyLogoOrphanCleanupError):
+            cleanup_company_logo_orphans()
+
+        assert _token_path(media_root, orphan).is_dir()
+        for name in orphan_names:
+            assert default_storage.exists(name)
         assert default_storage.exists(referenced.master_name)
 
     def test_when_dry_run_should_report_without_deleting(
@@ -511,6 +594,24 @@ class TestCleanupCompanyLogoOrphans:
         orphan_names = _orphan_token(orphan)
         CompanyLogoVersion.objects.filter(version=1).update(
             master_name=f"{LOGO_STORAGE_ROOT}/another/master.png"
+        )
+
+        with pytest.raises(CompanyLogoOrphanCleanupError):
+            cleanup_company_logo_orphans()
+
+        for name in orphan_names:
+            assert default_storage.exists(name)
+        assert _token_path(media_root, orphan).is_dir()
+
+    def test_when_a_site_icon_reference_is_outside_the_token_should_abort(
+        self, media_root: Path
+    ) -> None:
+        """The derived names are part of the six-reference check."""
+        stored_logo()
+        orphan = uuid.uuid4()
+        orphan_names = _orphan_token(orphan)
+        CompanyLogoVersion.objects.filter(version=1).update(
+            site_icon_ico_name=f"{LOGO_STORAGE_ROOT}/another/icon.ico"
         )
 
         with pytest.raises(CompanyLogoOrphanCleanupError):

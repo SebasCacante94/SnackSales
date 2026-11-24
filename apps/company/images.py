@@ -6,11 +6,14 @@ the real format (PNG, JPEG or WebP), the 5 MB ceiling, the square shape
 between 512 and 1024 pixels, rejects animations and fully transparent images,
 applies the EXIF orientation, normalizes to RGBA and re-encodes PNG.
 
-The three variants are generated here, in memory, before the service touches
-the database or storage (ADR 0019 protocol): a 1024 square master without the
-shape and 512/128 display variants with the shape mask applied. Metadata
-(EXIF, ICC, textual chunks) never reaches the stored bytes: the processed
-images are rebuilt as plain RGBA and saved without the source's ``info``.
+The logo variants and the three derived Site icons are generated here, in
+memory, before the service touches the database or storage (ADR 0019 and ADR
+0022): a 1024 square master without the shape, 512/128 display variants with
+the shape mask applied, a 32 square PNG with the shape and transparency, a
+16/32/48 ICO whose frames are each resized and masked, and a 180 Apple Touch
+icon built from the unshaped master at 80% over opaque white. Metadata (EXIF,
+ICC, textual chunks) never reaches the stored bytes: the processed images are
+rebuilt as plain pixels and saved without the source's ``info``.
 
 The shape mask is applied by the server, not by CSS or a client export, so the
 served asset is the same in print and on screen. ``rounded`` uses a radius of
@@ -37,6 +40,12 @@ from apps.company.exceptions import (
     InvalidCompanyLogoError,
 )
 from apps.company.shapes import ROUNDED_LOGO_RADIUS_RATIO, LogoShape
+from apps.company.site_icons import (
+    APPLE_TOUCH_ICON_CONTENT_RATIO,
+    APPLE_TOUCH_ICON_SIZE,
+    ICO_FRAME_SIZES,
+    SITE_ICON_32_SIZE,
+)
 
 #: The upload ceiling, the same contract Product photos already use.
 MAX_COMPANY_LOGO_BYTES = 5 * 1024 * 1024
@@ -71,28 +80,35 @@ MASK_SUPERSAMPLE = 4
 
 @dataclass(frozen=True, slots=True)
 class ProcessedLogo:
-    """The three PNG payloads ready to be written to storage.
+    """The six payloads one stored version writes to storage.
 
     Attributes:
         master: 1024 square RGBA PNG without the shape.
         display: 512 RGBA PNG with the chosen shape applied.
         small: 128 RGBA PNG with the chosen shape applied.
+        site_icon_32: 32 square RGBA PNG with the chosen shape applied.
+        site_icon_ico: Multi-size ICO with 16, 32 and 48 shaped frames.
+        apple_touch_icon: 180 square opaque PNG with the unshaped master at
+            80% over white.
     """
 
     master: bytes
     display: bytes
     small: bytes
+    site_icon_32: bytes
+    site_icon_ico: bytes
+    apple_touch_icon: bytes
 
 
 def process_logo_image(image: File[Any], *, shape: LogoShape) -> ProcessedLogo:
-    """Validate ``image`` and return the three encoded variants.
+    """Validate ``image`` and return the six encoded payloads.
 
     Args:
         image: The uploaded, already-cropped raster file.
-        shape: The shape to apply to the display and small variants.
+        shape: The shape to apply to the display, small and tab variants.
 
     Returns:
-        The three PNG payloads.
+        The three logo PNGs, the multi-size ICO and the Apple Touch PNG.
 
     Raises:
         InvalidCompanyLogoError: If the upload exceeds 5 MB, is not a
@@ -109,21 +125,25 @@ def process_logo_image(image: File[Any], *, shape: LogoShape) -> ProcessedLogo:
     master = _resize_square(rgba, MASTER_SIZE)
     display = _apply_shape(_resize_square(master, DISPLAY_SIZE), shape)
     small = _apply_shape(_resize_square(master, SMALL_SIZE), shape)
+    site_icon_32, site_icon_ico, apple_touch_icon = _site_icon_payloads(master, shape)
     return ProcessedLogo(
         master=_encode_png(master),
         display=_encode_png(display),
         small=_encode_png(small),
+        site_icon_32=site_icon_32,
+        site_icon_ico=site_icon_ico,
+        apple_touch_icon=apple_touch_icon,
     )
 
 
 def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
-    """Regenerate the three variants from the stored master, without an upload.
+    """Regenerate the six files from the stored master, without an upload.
 
     A shape-only change reads the current 1024 master (which deliberately
     carries no shape mask) and writes the same master bytes back under the new
-    version token, with fresh display/small variants masked with ``shape``.
-    Rewriting the master keeps every version self-contained, so the future
-    retention pruning can delete a version's three names without touching a
+    version token, with fresh display/small variants and Site icons masked with
+    ``shape``. Rewriting the master keeps every version self-contained, so the
+    retention pruning can delete a version's six names without touching a
     master another version still references.
 
     Args:
@@ -131,7 +151,7 @@ def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
         shape: The new shape to apply to the display and small variants.
 
     Returns:
-        The three PNG payloads for the new version.
+        The six payloads for the new version.
 
     Raises:
         InvalidCompanyLogoError: If the stored master is not a clean 1024
@@ -145,10 +165,16 @@ def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
     clean_master = _resize_square(rgba, MASTER_SIZE)
     display = _apply_shape(_resize_square(clean_master, DISPLAY_SIZE), shape)
     small = _apply_shape(_resize_square(clean_master, SMALL_SIZE), shape)
+    site_icon_32, site_icon_ico, apple_touch_icon = _site_icon_payloads(
+        clean_master, shape
+    )
     return ProcessedLogo(
         master=_encode_png(clean_master),
         display=_encode_png(display),
         small=_encode_png(small),
+        site_icon_32=site_icon_32,
+        site_icon_ico=site_icon_ico,
+        apple_touch_icon=apple_touch_icon,
     )
 
 
@@ -233,6 +259,70 @@ def _apply_shape(image: Image.Image, shape: LogoShape) -> Image.Image:
     shaped = image.copy()
     shaped.putalpha(ImageChops.multiply(shaped.getchannel("A"), resized_mask))
     return shaped
+
+
+def _site_icon_payloads(
+    master: Image.Image,
+    shape: LogoShape,
+) -> tuple[bytes, bytes, bytes]:
+    """Build the 32 PNG, the multi-size ICO and the 180 Apple Touch icon.
+
+    The master is the unshaped 1024 square. The two browser-tab variants are
+    generated at their own size and masked there, so the 32 px transparency
+    and the three ICO frames are not a downscale of a single shaped image.
+    The Apple Touch icon deliberately uses the unshaped master: iOS applies its
+    own mask, and the opaque white background prevents transparency from
+    turning black on the home screen.
+
+    Returns:
+        ``(site_icon_32, site_icon_ico, apple_touch_icon)`` as encoded bytes.
+    """
+    site_icon_32 = _apply_shape(_resize_square(master, SITE_ICON_32_SIZE), shape)
+    ico_frames = {
+        size: _apply_shape(_resize_square(master, size), shape)
+        for size in ICO_FRAME_SIZES
+    }
+    return (
+        _encode_png(site_icon_32),
+        _encode_ico(ico_frames),
+        _encode_apple_touch_icon(master),
+    )
+
+
+def _encode_ico(frames: dict[int, Image.Image]) -> bytes:
+    """Encode the already-masked frames as one multi-size ICO.
+
+    Pillow reuses an ``append_images`` entry whose size matches a requested
+    frame exactly, so every frame keeps the mask drawn at its own resolution
+    instead of being resampled from the largest one.
+    """
+    sizes = sorted(frames)
+    largest = frames[sizes[-1]]
+    buffer = io.BytesIO()
+    largest.save(
+        buffer,
+        format="ICO",
+        sizes=[(size, size) for size in sizes],
+        append_images=[frames[size] for size in sizes[:-1]],
+    )
+    return buffer.getvalue()
+
+
+def _encode_apple_touch_icon(master: Image.Image) -> bytes:
+    """Encode the opaque 180 Apple Touch icon from the unshaped master.
+
+    The master is centered at 80% of the side over opaque white. The content is
+    composited over white before pasting so a transparent source cannot turn
+    black in the final RGB image.
+    """
+    canvas = Image.new("RGB", (APPLE_TOUCH_ICON_SIZE, APPLE_TOUCH_ICON_SIZE), "white")
+    content_side = round(APPLE_TOUCH_ICON_SIZE * APPLE_TOUCH_ICON_CONTENT_RATIO)
+    content = _resize_square(master, content_side)
+    white = Image.new("RGBA", (content_side, content_side), (255, 255, 255, 255))
+    white.alpha_composite(content)
+    offset = (APPLE_TOUCH_ICON_SIZE - content_side) // 2
+    canvas.paste(white.convert("RGB"), (offset, offset))
+    return _encode_png(canvas)
 
 
 def _encode_png(image: Image.Image) -> bytes:

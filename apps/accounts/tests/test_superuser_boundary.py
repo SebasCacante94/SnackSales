@@ -85,11 +85,14 @@ AUTH_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
     }
 )
 
-#: The one public brand asset the boundary must also let through: the
-#: versioned display/small logo the anonymous login page renders. Pinned
-#: separately from the authentication endpoints so adding a business route to
-#: either group still fails the equality test.
-PUBLIC_BRAND_EXEMPT_URL_NAMES: frozenset[str] = frozenset({"company:logo"})
+#: The public brand assets the boundary must also let through: the versioned
+#: display/small logo and the versioned Site icon (ADR 0022) the anonymous
+#: login page and the browser tab render. Pinned separately from the
+#: authentication endpoints so adding a business route to either group still
+#: fails the equality test.
+PUBLIC_BRAND_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
+    {"company:logo", "company:site_icon"}
+)
 
 
 def _superuser_client() -> HttpClient:
@@ -269,18 +272,25 @@ class TestProcessViewSeam:
             assert middleware.process_view(request, self._sentinel_view, [], {}) is None
 
     def test_process_view_when_public_brand_should_delegate(self) -> None:
-        """The public logo is exempt; its protected master sibling is not."""
+        """The public logo and Site icon are exempt; the master is not."""
         middleware = self._middleware()
         superuser = AdminFactory()
-        public_url = reverse("company:logo", args=[1, "display"])
+        public_urls = (
+            reverse("company:logo", args=[1, "display"]),
+            reverse("company:site_icon", args=[1, "32"]),
+            reverse("company:site_icon", args=[1, "ico"]),
+            reverse("company:site_icon", args=[1, "apple"]),
+        )
         master_url = reverse("company:logo_master")
 
-        public_request = self._request("GET", public_url, superuser)
-        master_request = self._request("GET", master_url, superuser)
+        for public_url in public_urls:
+            public_request = self._request("GET", public_url, superuser)
+            assert (
+                middleware.process_view(public_request, self._sentinel_view, [], {})
+                is None
+            )
 
-        assert (
-            middleware.process_view(public_request, self._sentinel_view, [], {}) is None
-        )
+        master_request = self._request("GET", master_url, superuser)
         master_response = middleware.process_view(
             master_request, self._sentinel_view, [], {}
         )

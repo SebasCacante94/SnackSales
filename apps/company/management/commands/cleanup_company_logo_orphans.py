@@ -1,6 +1,6 @@
 """Delete token directories no stored logo version references (ADR 0019).
 
-A database failure after the three variants were written leaves their token
+A database failure after the six files were written leaves their token
 directory orphaned: no version row points at it, so its files are invisible to
 the application. This manual recovery command is the only door that removes
 them. It is not scheduled, it never prunes a version inside its retention
