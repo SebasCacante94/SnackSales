@@ -206,13 +206,18 @@ explains how to build the system correctly.
   the generated monogram when there is no logo or only a legacy logo, and the
   committed static fallback (`static/company/site-icon/`) on a database,
   storage or FreeType/Pillow failure; `company:favicon_ico` (`/favicon.ico`)
-  serves the current ICO directly with no redirect. The stable route reads the
-  singleton once, never the master and never the logo storage for the
-  fallback; a missing static asset answers `404 no-store`. `logo` and
+  serves the current ICO directly with no redirect. The precedence
+  (logo → monogram → fallback) lives in `apps/company/site_icon_serving.py`;
+  the stable route reads the singleton once, never the master and never the
+  logo storage for the fallback; a missing static asset answers `404
+  no-store`. `logo` and
   `monogram` use `no-cache` and may answer `304`; the error fallback uses
-  `no-store` and never answers `304`. `templates/components/site_icons.html`
-  prefers the versioned URLs and falls back to the stable route so the tab is
-  never blank. The error capability adds
+  `no-store` and never answers `304`. Both routes join the superuser
+  exemption; the HTMX session middleware does not exist yet (ticket 09) and
+  must add these names to its exemption set when it lands. The error template
+  that links the stable route is ticket 06. `templates/components/site_icons.html`
+  composes its hrefs from `CompanyIdentity` (versioned URLs or the stable
+  route) so the tab is never blank. The error capability adds
   custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
   without `request` so the company context processor and the ORM never run,
   a stable favicon for those pages, and a minimal HTMX last-resort layer. It
@@ -1944,10 +1949,12 @@ treat these as non-negotiable coverage, not aspirational:
     the static finders, never the logo storage; a missing one answers `404
     no-store`. The ETag is the full SHA-256 plus `logo`/`monogram`/`fallback`;
     logo and monogram use `no-cache` and may answer `304`, the error fallback
-    uses `no-store` and never does. Both routes join the superuser exemption.
-    `templates/components/site_icons.html` prefers versioned URLs and falls
-    back to the stable route, so the tab shows the monogram before the
-    backfill. The backfill remains ticket 04.
+    uses `no-store` and never does. Both routes join the superuser exemption;
+    the HTMX session middleware lands in ticket 09 and must exempt them then.
+    `templates/components/site_icons.html` composes its hrefs from
+    `CompanyIdentity` (versioned URLs or the stable route), so the tab shows
+    the monogram before the backfill. The error template is ticket 06; the
+    backfill remains ticket 04.
 
 ---
 

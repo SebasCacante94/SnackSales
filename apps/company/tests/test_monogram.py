@@ -121,3 +121,13 @@ class TestMonogramDependencies:
             pytest.raises(MonogramUnavailableError),
         ):
             render_monogram("32")
+
+    def test_when_the_drawing_stack_fails_should_translate_the_error(self) -> None:
+        with (
+            patch(
+                "apps.company.monogram._frame",
+                side_effect=RuntimeError("Pillow could not draw the frame"),
+            ),
+            pytest.raises(MonogramUnavailableError),
+        ):
+            render_monogram("32")

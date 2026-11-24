@@ -29,6 +29,11 @@ SiteIconVariant = Literal["32", "ico", "apple"]
 SITE_ICON_32_SIZE = 32
 ICO_FRAME_SIZES: tuple[int, ...] = (16, 32, 48)
 
+#: The variant names, shared by the stable links and ``/favicon.ico``.
+SITE_ICON_32_VARIANT: SiteIconVariant = "32"
+SITE_ICON_ICO_VARIANT: SiteIconVariant = "ico"
+APPLE_TOUCH_ICON_VARIANT: SiteIconVariant = "apple"
+
 #: The Apple Touch icon side and how much of it the unshaped master fills.
 APPLE_TOUCH_ICON_SIZE = 180
 APPLE_TOUCH_ICON_CONTENT_RATIO = 0.8

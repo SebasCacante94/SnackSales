@@ -127,17 +127,22 @@ def denies_superuser(request: HttpRequest, resolver_match: Any | None = None) ->
     a test can pass a synthetic match to exercise the seam in isolation. When
     the route cannot be resolved the boundary denies too: fail-closed means an
     unknown route is never granted merely because it cannot be evaluated.
+
+    Exempt routes are decided before ``request.user`` is touched. The public
+    brand assets must keep answering while the session or the database cannot
+    load the user (the stable Site icon serves its static fallback in that
+    outage), and an anonymous `/favicon.ico` request must not pay a session
+    query merely to be told it is allowed. A non-exempt route still evaluates
+    the principal exactly as before.
     """
-    if not is_technical_superuser(request.user):
-        return False
     match = resolver_match if resolver_match is not None else request.resolver_match
-    if match is None:
-        return True
-    return not superuser_route_is_exempt(
+    if match is not None and superuser_route_is_exempt(
         namespace=match.namespace or "",
         view_name=match.view_name or "",
         path=request.path,
-    )
+    ):
+        return False
+    return is_technical_superuser(request.user)
 
 
 class SuperuserBusinessRouteMiddleware:

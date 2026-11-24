@@ -52,6 +52,10 @@ def _read_from_staticfiles_storage(name: str) -> bytes | None:
         with staticfiles_storage.open(name, "rb") as stored:
             return cast(bytes, stored.read())
     except (OSError, ValueError):
+        # A missing file is OSError; a manifest-backed storage can raise
+        # ValueError for a name the manifest does not contain. Both mean the
+        # fallback is not in the staticfiles storage and the finder path is
+        # the next (and last) chance.
         return None
 
 

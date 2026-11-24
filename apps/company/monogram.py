@@ -63,16 +63,26 @@ def render_monogram(variant: SiteIconVariant) -> bytes:
         The encoded bytes of the requested variant.
 
     Raises:
-        MonogramUnavailableError: If FreeType is unavailable and the initial
-            cannot be drawn.
+        MonogramUnavailableError: If FreeType is unavailable or any other
+            renderer failure prevents drawing the initial. The caller serves
+            the static fallback instead of answering a 500.
     """
     initial = company_initial(settings.COMPANY_NAME)
-    if variant == "32":
-        return _encode_png(_frame(initial, SITE_ICON_32_SIZE, opaque=False))
-    if variant == "apple":
-        return _encode_png(_frame(initial, APPLE_TOUCH_ICON_SIZE, opaque=True))
-    frames = {size: _frame(initial, size, opaque=False) for size in ICO_FRAME_SIZES}
-    return _encode_ico(frames)
+    try:
+        if variant == "32":
+            return _encode_png(_frame(initial, SITE_ICON_32_SIZE, opaque=False))
+        if variant == "apple":
+            return _encode_png(_frame(initial, APPLE_TOUCH_ICON_SIZE, opaque=True))
+        frames = {size: _frame(initial, size, opaque=False) for size in ICO_FRAME_SIZES}
+        return _encode_ico(frames)
+    except MonogramUnavailableError:
+        raise
+    except Exception as exc:
+        # The renderer's failure is still one failure from the caller's point
+        # of view: the stable route serves the static fallback, never a 500.
+        raise MonogramUnavailableError(
+            "The Site icon monogram could not be rendered."
+        ) from exc
 
 
 def _frame(initial: str, size: int, *, opaque: bool) -> Image.Image:

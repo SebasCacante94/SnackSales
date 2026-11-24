@@ -34,6 +34,12 @@ from apps.company.shapes import (
     ROUNDED_LOGO_RADIUS_RATIO,
     LogoShape,
 )
+from apps.company.site_icons import (
+    APPLE_TOUCH_ICON_VARIANT,
+    SITE_ICON_32_VARIANT,
+    SITE_ICON_ICO_VARIANT,
+    SiteIconVariant,
+)
 
 __all__ = [
     "DEFAULT_LOGO_SHAPE",
@@ -129,6 +135,34 @@ class CompanyIdentity:
         the Empresa page and the future shape selector read the same source.
         """
         return COMPANY_LOGO_SHAPE_LABELS[self.shape]
+
+    def _site_icon_href(
+        self, versioned_url: str | None, variant: SiteIconVariant
+    ) -> str:
+        """Return the immutable URL, or the stable monogram route as fallback."""
+        return (
+            versioned_url
+            if versioned_url is not None
+            else reverse("company:site_icon_current", args=[variant])
+        )
+
+    @property
+    def site_icon_32_href(self) -> str:
+        """Return the 32 px versioned URL or the stable monogram route."""
+        return self._site_icon_href(self.site_icon_32_url, SITE_ICON_32_VARIANT)
+
+    @property
+    def site_icon_ico_href(self) -> str:
+        """Return the ICO versioned URL or the stable monogram route."""
+        return self._site_icon_href(self.site_icon_ico_url, SITE_ICON_ICO_VARIANT)
+
+    @property
+    def apple_touch_icon_href(self) -> str:
+        """Return the Apple Touch versioned URL or the stable monogram route."""
+        return self._site_icon_href(
+            self.apple_touch_icon_url,
+            APPLE_TOUCH_ICON_VARIANT,
+        )
 
 
 def company_identity() -> CompanyIdentity:

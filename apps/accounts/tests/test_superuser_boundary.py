@@ -26,11 +26,13 @@ from typing import cast
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
+from django.db import DatabaseError
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import Client as HttpClient
 from django.test import RequestFactory, override_settings
 from django.urls import get_resolver, resolve, reverse
 from django.urls.resolvers import URLPattern, URLResolver
+from django.utils.functional import SimpleLazyObject
 
 from apps.accounts.middleware import (
     ADMIN_NAMESPACE,
@@ -305,6 +307,25 @@ class TestProcessViewSeam:
         )
         assert master_response is not None
         assert master_response.status_code == 302
+
+    def test_exempt_route_when_principal_cannot_load_should_delegate(self) -> None:
+        """A public asset must survive a database outage before the user loads.
+
+        The stable Site icon is the favicon of the error pages; evaluating the
+        session-backed principal first would turn that request into a second
+        failure instead of serving its static fallback.
+        """
+        middleware = self._middleware()
+        url = reverse("company:favicon_ico")
+        request = RequestFactory().get(url)
+        request.resolver_match = resolve(url)
+
+        def _unloadable_user() -> User:
+            raise DatabaseError("session database is unavailable")
+
+        request.user = cast(User, SimpleLazyObject(_unloadable_user))
+
+        assert middleware.process_view(request, self._sentinel_view, [], {}) is None
 
     def test_process_view_when_business_actor_should_delegate(self) -> None:
         middleware = self._middleware()

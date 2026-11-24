@@ -138,9 +138,10 @@ vigente sin redirección. Ambas rutas son públicas, están exentas de la fronte
 del Superusuario técnico y usan ETag de SHA-256 completo: `no-cache` para logo
 y monograma, `no-store` para el fallback por error, y `304` solo para la
 representación que el servidor serviría en ese momento. Un fallback estático
-ausente responde `404 no-store`; la página de error que lo enlaza se renderiza
-igual. El componente `site_icons.html` usa la ruta estable cuando no hay un
-conjunto versionado, de modo que la pestaña no queda vacía.
+ausente responde `404 no-store`; la plantilla de error que lo enlaza es el
+ticket 06, y el middleware de sesión HTMX que también debe eximir estas rutas
+es el ticket 09. El componente `site_icons.html` usa la ruta estable cuando no
+hay un conjunto versionado, de modo que la pestaña no queda vacía.
 
 ---
 

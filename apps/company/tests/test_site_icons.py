@@ -175,6 +175,9 @@ class TestSiteIconIdentity:
         assert identity.apple_touch_icon_url == reverse(
             "company:site_icon", args=[1, "apple"]
         )
+        assert identity.site_icon_32_href == identity.site_icon_32_url
+        assert identity.site_icon_ico_href == identity.site_icon_ico_url
+        assert identity.apple_touch_icon_href == identity.apple_touch_icon_url
 
     def test_when_logo_predates_site_icons_should_expose_no_urls(self) -> None:
         """A legacy logo keeps rendering; the favicon waits for the backfill."""
@@ -197,6 +200,15 @@ class TestSiteIconIdentity:
         assert identity.site_icon_32_url is None
         assert identity.site_icon_ico_url is None
         assert identity.apple_touch_icon_url is None
+        assert identity.site_icon_32_href == reverse(
+            "company:site_icon_current", args=["32"]
+        )
+        assert identity.site_icon_ico_href == reverse(
+            "company:site_icon_current", args=["ico"]
+        )
+        assert identity.apple_touch_icon_href == reverse(
+            "company:site_icon_current", args=["apple"]
+        )
 
     def test_when_no_logo_should_expose_no_site_icon_urls(self) -> None:
         identity = company_identity()
@@ -205,6 +217,15 @@ class TestSiteIconIdentity:
         assert identity.site_icon_32_url is None
         assert identity.site_icon_ico_url is None
         assert identity.apple_touch_icon_url is None
+        assert identity.site_icon_32_href == reverse(
+            "company:site_icon_current", args=["32"]
+        )
+        assert identity.site_icon_ico_href == reverse(
+            "company:site_icon_current", args=["ico"]
+        )
+        assert identity.apple_touch_icon_href == reverse(
+            "company:site_icon_current", args=["apple"]
+        )
 
     def test_when_site_icons_exist_should_still_read_the_singleton_once(
         self, django_assert_num_queries: Any

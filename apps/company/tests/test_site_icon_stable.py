@@ -30,7 +30,9 @@ from PIL import Image
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo
+from apps.company.monogram import MonogramUnavailableError
 from apps.company.services import remove_company_logo, set_company_logo
+from apps.company.site_icon_assets import read_static_site_icon
 from apps.company.site_icons import (
     SITE_ICON_CONTENT_TYPES,
     SITE_ICON_CURRENT_NAME_FIELD_BY_VARIANT,
@@ -211,7 +213,7 @@ class TestStableSiteIconFailure:
         self,
     ) -> None:
         with patch(
-            "apps.company.views._current_logo_row",
+            "apps.company.site_icon_serving._current_logo_row",
             side_effect=DatabaseError("database is unavailable"),
         ):
             response = Client().get(_stable_url())
@@ -240,7 +242,7 @@ class TestStableSiteIconFailure:
         stored_logo()
 
         with patch(
-            "apps.company.views.default_storage.open",
+            "apps.company.site_icon_serving.default_storage.open",
             side_effect=OSError("storage is unavailable"),
         ):
             response = Client().get(_stable_url())
@@ -253,8 +255,8 @@ class TestStableSiteIconFailure:
         self,
     ) -> None:
         with patch(
-            "apps.company.views.render_monogram",
-            side_effect=RuntimeError("Pillow could not render the initial"),
+            "apps.company.site_icon_serving.render_monogram",
+            side_effect=MonogramUnavailableError("FreeType is unavailable"),
         ):
             response = Client().get(_stable_url())
 
@@ -267,13 +269,12 @@ class TestStableSiteIconFailure:
     ) -> None:
         with (
             patch(
-                "apps.company.site_icon_assets.staticfiles_storage.open",
-                side_effect=OSError("static storage is unavailable"),
+                "apps.company.site_icon_serving.read_static_site_icon",
+                return_value=None,
             ),
-            patch("apps.company.site_icon_assets.finders.find", return_value=None),
             patch(
-                "apps.company.views.render_monogram",
-                side_effect=RuntimeError("Pillow could not render the initial"),
+                "apps.company.site_icon_serving.render_monogram",
+                side_effect=MonogramUnavailableError("FreeType is unavailable"),
             ),
         ):
             response = Client().get(_stable_url())
@@ -285,7 +286,7 @@ class TestStableSiteIconFailure:
         logo = stored_logo()
 
         with patch(
-            "apps.company.views._current_logo_row",
+            "apps.company.site_icon_serving._current_logo_row",
             side_effect=DatabaseError("database is unavailable"),
         ):
             failed = Client().get(_stable_url())
@@ -388,7 +389,7 @@ class TestStableSiteIconETag:
 
     def test_when_the_error_fallback_is_served_should_never_answer_304(self) -> None:
         with patch(
-            "apps.company.views._current_logo_row",
+            "apps.company.site_icon_serving._current_logo_row",
             side_effect=DatabaseError("database is unavailable"),
         ):
             first = Client().get(_stable_url())
@@ -396,14 +397,13 @@ class TestStableSiteIconETag:
 
         assert first["Cache-Control"] == "no-store"
         assert response.status_code == 200
-        assert response.status_code != 304
         assert response.content == first.content
         assert response["Cache-Control"] == "no-store"
         assert response["ETag"] == first["ETag"]
         assert response["ETag"].startswith('"fallback-')
         assert (
             site_icon_etag(SITE_ICON_STATE_FALLBACK, response.content)
-            == (response["ETag"])
+            == response["ETag"]
         )
 
 
@@ -431,7 +431,7 @@ class TestFaviconIco:
 
     def test_when_database_is_unavailable_should_serve_the_static_ico(self) -> None:
         with patch(
-            "apps.company.views._current_logo_row",
+            "apps.company.site_icon_serving._current_logo_row",
             side_effect=DatabaseError("database is unavailable"),
         ):
             response = Client().get(_favicon_url())
@@ -484,11 +484,11 @@ class TestStaticFallbackAssets:
     ) -> None:
         with (
             patch(
-                "apps.company.views._current_logo_row",
+                "apps.company.site_icon_serving._current_logo_row",
                 side_effect=DatabaseError("database is unavailable"),
             ),
             patch(
-                "apps.company.views.default_storage.open",
+                "apps.company.site_icon_serving.default_storage.open",
                 side_effect=OSError("logo storage is unavailable"),
             ),
         ):
@@ -497,3 +497,15 @@ class TestStaticFallbackAssets:
         assert response.status_code == 200
         assert response.content == _static_fallback("32")
         assert response["Cache-Control"] == "no-store"
+
+    def test_when_static_storage_and_finders_miss_should_return_none(self) -> None:
+        with (
+            patch(
+                "apps.company.site_icon_assets.staticfiles_storage.open",
+                side_effect=OSError("static storage is unavailable"),
+            ),
+            patch("apps.company.site_icon_assets.finders.find", return_value=None),
+        ):
+            content = read_static_site_icon("32")
+
+        assert content is None

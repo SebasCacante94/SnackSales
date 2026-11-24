@@ -1,15 +1,9 @@
 {# ── Site icon links for the shell and the public authentication pages ─── #}
 {# ADR 0022: the tab icon is derived from the Company logo, never a second   #}
-{# identity. A stored version exposes its immutable URLs so an open page    #}
-{# keeps its icon after a replacement. Without a stored Site icon (no logo  #}
-{# or a legacy logo awaiting the backfill) the stable route serves the      #}
-{# monogram, so the tab is never blank.                                      #}
-{% if company.has_site_icons %}
-  <link rel="icon" type="image/png" sizes="32x32" href="{{ company.site_icon_32_url }}">
-  <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{{ company.site_icon_ico_url }}">
-  <link rel="apple-touch-icon" sizes="180x180" href="{{ company.apple_touch_icon_url }}">
-{% else %}
-  <link rel="icon" type="image/png" sizes="32x32" href="{% url 'company:site_icon_current' '32' %}">
-  <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{% url 'company:site_icon_current' 'ico' %}">
-  <link rel="apple-touch-icon" sizes="180x180" href="{% url 'company:site_icon_current' 'apple' %}">
-{% endif %}
+{# identity. The identity composes each href: a stored version exposes its   #}
+{# immutable URL so an open page keeps its icon after a replacement, while   #}
+{# no logo or a legacy logo awaiting the backfill falls to the stable route  #}
+{# that serves the monogram. The tab is therefore never blank.              #}
+<link rel="icon" type="image/png" sizes="32x32" href="{{ company.site_icon_32_href }}">
+<link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{{ company.site_icon_ico_href }}">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ company.apple_touch_icon_href }}">

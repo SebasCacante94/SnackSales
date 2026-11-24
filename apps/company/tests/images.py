@@ -3,9 +3,9 @@
 One builder replaces the hand-rolled upload setup that would otherwise be
 copied across the service and view suites. Tests choose the format, side and
 transparency explicitly; the default is the normal 1024 square PNG the Empresa
-editor exports. The stored-file readers and the alpha probe live here too, so
-the service, Site icon and pruning suites share one definition instead of
-copying the same three helpers.
+editor exports. The stored-file readers, the alpha probe, the ICO frame reader
+and the static-asset reader live here too, so the service, Site icon and
+pruning suites share one definition instead of copying the same helpers.
 """
 
 from __future__ import annotations
