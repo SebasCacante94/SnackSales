@@ -86,12 +86,17 @@ AUTH_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
 )
 
 #: The public brand assets the boundary must also let through: the versioned
-#: display/small logo and the versioned Site icon (ADR 0022) the anonymous
-#: login page and the browser tab render. Pinned separately from the
-#: authentication endpoints so adding a business route to either group still
-#: fails the equality test.
+#: display/small logo, the versioned Site icon and the stable favicon routes
+#: (ADR 0022) the anonymous login page, the browser tab and the error pages
+#: render. Pinned separately from the authentication endpoints so adding a
+#: business route to either group still fails the equality test.
 PUBLIC_BRAND_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
-    {"company:logo", "company:site_icon"}
+    {
+        "company:logo",
+        "company:site_icon",
+        "company:site_icon_current",
+        "company:favicon_ico",
+    }
 )
 
 
@@ -280,6 +285,10 @@ class TestProcessViewSeam:
             reverse("company:site_icon", args=[1, "32"]),
             reverse("company:site_icon", args=[1, "ico"]),
             reverse("company:site_icon", args=[1, "apple"]),
+            reverse("company:site_icon_current", args=["32"]),
+            reverse("company:site_icon_current", args=["ico"]),
+            reverse("company:site_icon_current", args=["apple"]),
+            reverse("company:favicon_ico"),
         )
         master_url = reverse("company:logo_master")
 

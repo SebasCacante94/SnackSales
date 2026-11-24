@@ -1061,6 +1061,27 @@ No se generan 192/512, manifest ni `mask-icon`.
   independiente y su fallo no impide renderizar la página.
 - Detalle funcional de las páginas: `docs/ui-specs/error-pages.md`.
 
+**Implementado en el ticket 03 (2026-11-24):** `company:site_icon_current`
+(`/empresa/icono/actual/<variante>/`) lee el singleton una sola vez y sirve el
+activo almacenado de la versión vigente, el monograma sin logo o con un logo
+heredado sin Site icons, o el fallback estático ante un `DatabaseError`, un
+archivo ausente o un fallo de lectura del almacenamiento. `company:favicon_ico`
+(`/favicon.ico`) resuelve la misma representación para el ICO y responde `200`
+directo, sin redirección. El monograma vive en `apps/company/monogram.py`, usa
+la inicial de `COMPANY_NAME`, la paleta azul `#2563eb`/blanco y la forma
+circular, y no consulta la base; si FreeType no está disponible o la generación
+falla, la ruta sirve el fallback. Los tres activos estáticos están en
+`static/company/site-icon/` y se leen con `staticfiles_storage` y los finders,
+nunca con el almacenamiento del logo; si faltan, la ruta responde `404
+no-store`. Los ETags son `logo`, `monogram` o `fallback` con el SHA-256 completo
+de los bytes exactos; `logo` y `monogram` usan `no-cache` y admiten `304` solo
+con la misma representación, y el fallback por error usa `no-store` y nunca
+responde `304`. Las dos rutas son públicas y quedan exentas de la frontera del
+Superusuario técnico; el middleware de sesión HTMX del ticket 09 las exime por
+el mismo nombre. El componente `site_icons.html` prefiere las URLs versionadas
+cuando existen y cae a la ruta estable cuando no, para que la pestaña muestre
+el monograma antes del backfill.
+
 ---
 
 ## 9. Superficies

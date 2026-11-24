@@ -131,6 +131,17 @@ middleware, plantilla ni handler.
 El detalle de variantes, composición, backfill y caché está en
 `docs/ui-specs/company-identity.md` y ADR 0022.
 
+**Implementado en el ticket 03 (2026-11-24):** `company:site_icon_current`
+sirve el logo vigente, el monograma sin logo y el fallback estático ante un
+fallo de base, almacenamiento o generación; `company:favicon_ico` sirve el ICO
+vigente sin redirección. Ambas rutas son públicas, están exentas de la frontera
+del Superusuario técnico y usan ETag de SHA-256 completo: `no-cache` para logo
+y monograma, `no-store` para el fallback por error, y `304` solo para la
+representación que el servidor serviría en ese momento. Un fallback estático
+ausente responde `404 no-store`; la página de error que lo enlaza se renderiza
+igual. El componente `site_icons.html` usa la ruta estable cuando no hay un
+conjunto versionado, de modo que la pestaña no queda vacía.
+
 ---
 
 ## 5. Raíz `/`

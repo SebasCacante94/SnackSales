@@ -24,21 +24,18 @@ from apps.company.identity import company_identity
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
 from apps.company.services import change_company_logo_shape, remove_company_logo
 from apps.company.shapes import LogoShape
-from apps.company.tests.images import alpha_at, stored_bytes, stored_image
+from apps.company.tests.images import (
+    alpha_at,
+    ico_frame,
+    stored_bytes,
+    stored_image,
+)
 from apps.company.tests.support import administrator, stored_logo, vendor
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
 
 COMPANY_NAME = "Snacho's"
-
-
-def _ico_frame(data: bytes, size: int) -> Image.Image:
-    """Load one exact-size ICO frame as RGBA."""
-    image = Image.open(BytesIO(data))
-    image.size = (size, size)
-    image.load()
-    return image.convert("RGBA")
 
 
 class TestSiteIconGeneration:
@@ -83,7 +80,7 @@ class TestSiteIconGeneration:
         assert ico.format == "ICO"
         assert ico.info["sizes"] == {(16, 16), (32, 32), (48, 48)}
         for size in (16, 32, 48):
-            frame = _ico_frame(data, size)
+            frame = ico_frame(data, size)
             assert frame.size == (size, size)
             assert alpha_at(frame, (0, 0)) == 0
             assert alpha_at(frame, (size // 2, size // 2)) == 255
@@ -93,7 +90,7 @@ class TestSiteIconGeneration:
         data = stored_bytes(logo.site_icon_ico.name)
 
         for size in (16, 32, 48):
-            frame = _ico_frame(data, size)
+            frame = ico_frame(data, size)
             assert alpha_at(frame, (0, 0)) == 255
 
     def test_apple_touch_should_use_the_unshaped_master_at_80_on_white(
@@ -238,6 +235,24 @@ def _site_icon_link_markup() -> tuple[str, str, str]:
     )
 
 
+def _stable_site_icon_link_markup() -> tuple[str, str, str]:
+    """Return the three stable links used while no versioned icon exists."""
+    return (
+        (
+            '<link rel="icon" type="image/png" sizes="32x32" '
+            f'href="{reverse("company:site_icon_current", args=["32"])}">'
+        ),
+        (
+            '<link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" '
+            f'href="{reverse("company:site_icon_current", args=["ico"])}">'
+        ),
+        (
+            '<link rel="apple-touch-icon" sizes="180x180" '
+            f'href="{reverse("company:site_icon_current", args=["apple"])}">'
+        ),
+    )
+
+
 def _standalone_pages() -> list[str]:
     """Return the login and the four password-reset screens."""
     return [
@@ -311,16 +326,16 @@ class TestSiteIconLinkTags:
 
         assert with_icons == without_icons
 
-    def test_when_no_logo_should_render_no_site_icon_links(self) -> None:
+    def test_when_no_logo_should_render_the_stable_monogram_links(self) -> None:
         with override_settings(COMPANY_NAME=COMPANY_NAME):
             response = Client().get(reverse("accounts:login"))
 
         html = response.content.decode()
-        assert "/empresa/icono/" not in html
-        assert 'rel="apple-touch-icon"' not in html
-        assert 'rel="icon"' not in html
+        for link in _stable_site_icon_link_markup():
+            assert link in html
+        assert reverse("company:site_icon", args=[1, "32"]) not in html
 
-    def test_when_logo_predates_site_icons_should_render_no_site_icon_links(
+    def test_when_logo_predates_site_icons_should_render_the_stable_links(
         self,
     ) -> None:
         stored_logo()
@@ -334,6 +349,19 @@ class TestSiteIconLinkTags:
             response = Client().get(reverse("accounts:login"))
 
         html = response.content.decode()
-        assert 'rel="icon"' not in html
-        assert 'rel="apple-touch-icon"' not in html
-        assert "/empresa/icono/" not in html
+        for link in _stable_site_icon_link_markup():
+            assert link in html
+        assert reverse("company:site_icon", args=[1, "32"]) not in html
+
+    def test_when_versioned_icons_exist_should_prefer_them_over_the_stable_route(
+        self,
+    ) -> None:
+        stored_logo()
+
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = Client().get(reverse("accounts:login"))
+
+        html = response.content.decode()
+        for link in _site_icon_link_markup():
+            assert link in html
+        assert reverse("company:site_icon_current", args=["32"]) not in html

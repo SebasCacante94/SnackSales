@@ -11,8 +11,10 @@ copying the same three helpers.
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 from typing import cast
 
+from django.contrib.staticfiles import finders
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
@@ -36,6 +38,31 @@ def stored_image(name: str) -> Image.Image:
     image = Image.open(BytesIO(stored_bytes(name)))
     image.load()
     return image
+
+
+def ico_frame(data: bytes, size: int) -> Image.Image:
+    """Load one exact-size ICO frame as RGBA.
+
+    Pillow exposes every ICO frame only through the ``sizes``/``size``
+    selection, so the caller names the frame it wants instead of relying on
+    the container's current frame.
+    """
+    image = Image.open(BytesIO(data))
+    image.size = (size, size)
+    image.load()
+    return image.convert("RGBA")
+
+
+def static_asset_bytes(name: str) -> bytes:
+    """Read one static asset through Django's configured static finders.
+
+    The Site icon static fallbacks are read by the stable route outside the
+    logo storage; the test reads the same source file so an assertion compares
+    the served bytes with the committed asset, not with a second render.
+    """
+    found = finders.find(name)
+    assert found is not None, f"static asset {name!r} is not findable"
+    return Path(found).read_bytes()
 
 
 def alpha_at(image: Image.Image, position: tuple[int, int]) -> int:

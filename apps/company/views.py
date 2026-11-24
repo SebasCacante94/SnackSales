@@ -43,6 +43,7 @@ from typing import Any, Literal, cast
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.files.storage import default_storage
+from django.db import DatabaseError
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -83,6 +84,7 @@ from apps.company.images import (
     MIN_COMPANY_LOGO_SOURCE_SIDE,
 )
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo, CompanyLogoVersion
+from apps.company.monogram import render_monogram
 from apps.company.retention import public_asset_cache_control
 from apps.company.services import (
     COMPANY_LOGO_PERMISSION,
@@ -95,10 +97,17 @@ from apps.company.shapes import (
     COMPANY_LOGO_SHAPES,
     LogoShape,
 )
+from apps.company.site_icon_assets import read_static_site_icon
 from apps.company.site_icons import (
     SITE_ICON_CONTENT_TYPES,
+    SITE_ICON_CURRENT_NAME_FIELD_BY_VARIANT,
+    SITE_ICON_FALLBACK_CACHE_CONTROL,
     SITE_ICON_NAME_FIELD_BY_VARIANT,
+    SITE_ICON_STABLE_CACHE_CONTROL,
+    SITE_ICON_STATE_FALLBACK,
     SITE_ICON_STATE_LOGO,
+    SITE_ICON_STATE_MONOGRAM,
+    SiteIconState,
     SiteIconVariant,
     is_site_icon_variant,
     site_icon_etag,
@@ -200,7 +209,10 @@ def _read_stored_file(name: str) -> bytes | None:
     try:
         with default_storage.open(name, "rb") as stored:
             return cast(bytes, stored.read())
-    except OSError:
+    except Exception:
+        # Storage backends signal failures with their own exception types
+        # (OSError locally, provider exceptions elsewhere). For a public
+        # asset every one of them is the documented no-store 404, never a 500.
         return None
 
 
@@ -222,15 +234,19 @@ def _serve_site_icon(
     content: bytes,
     *,
     variant: SiteIconVariant,
+    state: SiteIconState,
     cache_control: str,
 ) -> HttpResponseBase:
     """Serve one Site icon payload with its content ETag and cache policy.
 
-    The versioned route is immutable for a stored version, so the ETag is the
-    state plus the full SHA-256 of the exact bytes; a conditional request only
-    receives ``304`` while that same representation is current.
+    The versioned route is immutable for a stored version and the stable route
+    revalidates a logo or monogram on every request, so the ETag is always the
+    representation state plus the full SHA-256 of the exact bytes. A
+    conditional request only receives ``304`` while that same representation
+    is current; an error fallback is never handled here because it is
+    ``no-store`` and must never be confirmed as fresh.
     """
-    etag = site_icon_etag(SITE_ICON_STATE_LOGO, content)
+    etag = site_icon_etag(state, content)
     headers = {
         "Cache-Control": cache_control,
         "ETag": etag,
@@ -292,8 +308,137 @@ def site_icon(
         request,
         content,
         variant=variant,
+        state=SITE_ICON_STATE_LOGO,
         cache_control=cache_control,
     )
+
+
+def _current_logo_row() -> CompanyLogo | None:
+    """Read the current singleton fields the stable route needs.
+
+    The stable route reads the singleton once. The ``only`` list deliberately
+    excludes the master, the version and the updated timestamp: this route can
+    never expose or depend on the master, and the error pages ask only for a
+    compact representation.
+    """
+    return (
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
+        .only("site_icon_32", "site_icon_ico", "apple_touch_icon")
+        .first()
+    )
+
+
+def _serve_site_icon_fallback(variant: SiteIconVariant) -> HttpResponseBase:
+    """Serve the committed static fallback with ``no-store``.
+
+    A fallback represents a database, storage or renderer failure, so it must
+    never be stored as if it were the current logo and it is never confirmed by
+    a conditional request: even a matching ``If-None-Match`` is answered with
+    the asset and ``no-store``. A missing asset is the documented ``404
+    no-store``; the error page that links it still renders independently.
+    """
+    content = read_static_site_icon(variant)
+    if content is None:
+        return _not_found()
+    return HttpResponse(
+        content,
+        content_type=SITE_ICON_CONTENT_TYPES[variant],
+        headers={
+            "Cache-Control": SITE_ICON_FALLBACK_CACHE_CONTROL,
+            "ETag": site_icon_etag(SITE_ICON_STATE_FALLBACK, content),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _serve_monogram(request: HttpRequest, variant: SiteIconVariant) -> HttpResponseBase:
+    """Serve the configured company's monogram with ``no-cache``.
+
+    Any renderer failure (FreeType unavailable, a font or Pillow error) is
+    translated into the static fallback so a tab request never answers a 500.
+    The broad catch is deliberate and confined to this generated asset.
+    """
+    try:
+        content = render_monogram(variant)
+    except Exception:
+        # A favicon must never break the page that requested it; the
+        # documented degradation is the committed static asset.
+        return _serve_site_icon_fallback(variant)
+    return _serve_site_icon(
+        request,
+        content,
+        variant=variant,
+        state=SITE_ICON_STATE_MONOGRAM,
+        cache_control=SITE_ICON_STABLE_CACHE_CONTROL,
+    )
+
+
+def _serve_current_site_icon(
+    request: HttpRequest,
+    variant: SiteIconVariant,
+) -> HttpResponseBase:
+    """Resolve the representation current at request time.
+
+    A complete stored set wins and is served with ``no-cache``. No logo, a
+    missing singleton and a legacy logo without the derived names all fall to
+    the monogram; only a database read failure, a stored-file read failure or
+    a monogram rendering failure falls all the way to the static asset, and
+    that response is ``no-store``.
+    """
+    try:
+        logo = _current_logo_row()
+    except DatabaseError:
+        return _serve_site_icon_fallback(variant)
+
+    if logo is None or not logo.has_site_icons:
+        return _serve_monogram(request, variant)
+
+    field = getattr(logo, SITE_ICON_CURRENT_NAME_FIELD_BY_VARIANT[variant])
+    name = cast(str, field.name)
+    content = _read_stored_file(name)
+    if content is None:
+        return _serve_site_icon_fallback(variant)
+    return _serve_site_icon(
+        request,
+        content,
+        variant=variant,
+        state=SITE_ICON_STATE_LOGO,
+        cache_control=SITE_ICON_STABLE_CACHE_CONTROL,
+    )
+
+
+@require_GET
+def site_icon_current(request: HttpRequest, variant: str) -> HttpResponseBase:
+    """Serve the current Site icon, monogram or static fallback.
+
+    This is the stable public route error pages and ``/favicon.ico`` consume:
+    it is not versioned, so it always resolves the representation current at
+    request time. It never serves the master and never borrows the logo
+    storage for the fallback.
+
+    Args:
+        request: The conditional request; only ``If-None-Match`` is read.
+        variant: ``32``, ``ico`` or ``apple``.
+
+    Returns:
+        The current representation, a ``304`` when a logo or monogram is
+        unchanged, or the uncacheable 404 when even the static fallback is
+        missing.
+    """
+    if not is_site_icon_variant(variant):
+        return _not_found()
+    return _serve_current_site_icon(request, variant)
+
+
+@require_GET
+def favicon_ico(request: HttpRequest) -> HttpResponseBase:
+    """Serve the current ICO directly at ``/favicon.ico``.
+
+    The browser's automatic request must not redirect: it receives the same
+    representation and ETag policy as the stable ICO route, with the logo, the
+    monogram or the static fallback current at request time.
+    """
+    return _serve_current_site_icon(request, "ico")
 
 
 @login_required

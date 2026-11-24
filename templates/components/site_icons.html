@@ -1,11 +1,15 @@
 {# ── Site icon links for the shell and the public authentication pages ─── #}
 {# ADR 0022: the tab icon is derived from the Company logo, never a second   #}
-{# identity. The URLs identify the stored version, so an open page keeps    #}
-{# its icon after a replacement; a legacy logo without the derived variants #}
-{# renders no link here until the stable route and backfill (tickets 03-04) #}
-{# provide the monogram.                                                     #}
+{# identity. A stored version exposes its immutable URLs so an open page    #}
+{# keeps its icon after a replacement. Without a stored Site icon (no logo  #}
+{# or a legacy logo awaiting the backfill) the stable route serves the      #}
+{# monogram, so the tab is never blank.                                      #}
 {% if company.has_site_icons %}
   <link rel="icon" type="image/png" sizes="32x32" href="{{ company.site_icon_32_url }}">
   <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{{ company.site_icon_ico_url }}">
   <link rel="apple-touch-icon" sizes="180x180" href="{{ company.apple_touch_icon_url }}">
+{% else %}
+  <link rel="icon" type="image/png" sizes="32x32" href="{% url 'company:site_icon_current' '32' %}">
+  <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{% url 'company:site_icon_current' 'ico' %}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{% url 'company:site_icon_current' 'apple' %}">
 {% endif %}

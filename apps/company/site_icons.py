@@ -11,6 +11,10 @@ The ETag is deliberately content based. It carries the representation state
 the server is about to serve, so a conditional request can only receive a
 ``304`` when that same representation is still current. The digest is never
 truncated: the state prefix already says which representation it belongs to.
+
+The static fallback names and the stable route's cache headers live here too,
+so the view, the asset reader and the tests share one definition without
+importing Django or Pillow.
 """
 
 from __future__ import annotations
@@ -39,6 +43,14 @@ SITE_ICON_NAME_FIELD_BY_VARIANT: dict[SiteIconVariant, str] = {
     "apple": "apple_touch_icon_name",
 }
 
+#: The current-name fields on the CompanyLogo singleton, by variant. The
+#: stable route reads the current identity, not a retained version row.
+SITE_ICON_CURRENT_NAME_FIELD_BY_VARIANT: dict[SiteIconVariant, str] = {
+    "32": "site_icon_32",
+    "ico": "site_icon_ico",
+    "apple": "apple_touch_icon",
+}
+
 #: The response content type of each variant.
 SITE_ICON_CONTENT_TYPES: dict[SiteIconVariant, str] = {
     "32": "image/png",
@@ -52,6 +64,20 @@ SiteIconState = Literal["logo", "monogram", "fallback"]
 SITE_ICON_STATE_LOGO: SiteIconState = "logo"
 SITE_ICON_STATE_MONOGRAM: SiteIconState = "monogram"
 SITE_ICON_STATE_FALLBACK: SiteIconState = "fallback"
+
+#: The stable route's cache policy. The logo and the monogram are revalidated
+#: on every request; an error fallback is never stored (ADR 0022).
+SITE_ICON_STABLE_CACHE_CONTROL = "no-cache"
+SITE_ICON_FALLBACK_CACHE_CONTROL = "no-store"
+
+#: The committed static assets that stand in when the database, the logo
+#: storage or the monogram renderer fails. They live outside the logo storage
+#: and are read with Django's static asset resolution, never the ORM.
+SITE_ICON_FALLBACK_STATIC_NAMES: dict[SiteIconVariant, str] = {
+    "32": "company/site-icon/fallback-32.png",
+    "ico": "company/site-icon/fallback.ico",
+    "apple": "company/site-icon/fallback-180.png",
+}
 
 
 def is_site_icon_variant(value: object) -> TypeGuard[SiteIconVariant]:
