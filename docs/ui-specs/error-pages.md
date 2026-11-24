@@ -276,7 +276,7 @@ diálogo y la recarga segura se comprueban con checklist manual de navegador.
   `render(request, ...)` reintroduciría la consulta.
 - La página 500 depende de una plantilla y un fallback mínimo; un fallo de
   ambos deja la respuesta de Django.
-- `LOGIN_URL` debe resolver a `accounts:login`; los tres decoradores sin
+- `LOGIN_URL` debe resolver a `accounts:login`; los trece decoradores sin
   `login_url` dependen de la corrección central.
 - El middleware HTMX no se ejecuta para URLs no resueltas; un 404 HTMX anónimo
   sigue siendo 404.

@@ -1,11 +1,12 @@
-"""HTTP-seam authentication helpers for the accounts admin tests.
+"""HTTP-seam authentication helpers for the accounts tests.
 
 The Usuarios management screens (tickets 02, 04, 05 and 06) are exercised
 over the HTTP seam with a non-superuser Administrator holding an exact set
-of catalog codenames and an authenticated test client. These two builders
-are shared by every accounts admin view test module (list, create, detail,
-update), so a single definition here prevents the copy-pasted
-``_admin_with()``/``_login()`` helpers that AGENTS.md section 11 rejects.
+of catalog codenames and an authenticated test client. The authentication
+routing baseline (ADR 0022, ticket 01) authenticates the five principals the
+same way. These builders are shared by every module that needs them, so a
+single definition here prevents the copy-pasted ``_admin_with()``/``_login()``
+helpers that AGENTS.md section 11 rejects.
 They are parameterized creators, not verbatim shared fixtures, so they live
 in a plain helper module - not ``conftest.py``, which is reserved for
 genuinely-shared unmodified objects (see ``apps/accounts/tests/conftest.py``).

@@ -117,6 +117,15 @@ COMPANY_NAME = normalize_company_name(
 # Custom User model
 AUTH_USER_MODEL = "accounts.User"
 
+# Authentication entry point (ADR 0022)
+# The central destination for every native ``login_required`` and
+# ``LoginRequiredMixin`` redirect that does not set ``login_url`` itself - the
+# thirteen protected views that relied on Django's default. The custom login
+# view is the only real login route; without this setting Django's default
+# ``/accounts/login/`` is unrouted and those views would send the principal to
+# a 404.
+LOGIN_URL = "accounts:login"
+
 # Internationalization
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

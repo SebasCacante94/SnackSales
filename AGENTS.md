@@ -1890,6 +1890,14 @@ treat these as non-negotiable coverage, not aspirational:
     direct-response normalization, 405 page, proxy pages, media view and Group
     3 gaps are **not** covered because they are out of scope. Browser-only
     behavior uses the manual checklist; no Playwright/Selenium harness is added.
+    **Ticket 01 shipped (2026-11-24):** `LOGIN_URL = "accounts:login"` is the
+    single correction for the thirteen protected views that used Django's
+    default login path, and `/` is a non-permanent `root` redirect to
+    `accounts:dashboard` - resolvable, so the technical-superuser boundary
+    answers `/admin/` instead of the resolver answering 404. The five
+    principals, the real resolution of the login destination and the unchanged
+    native `next` parameter are pinned in
+    `apps/accounts/tests/test_auth_routing.py`.
 
 ---
 

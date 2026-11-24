@@ -19,9 +19,19 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
+from django.views.generic import RedirectView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # The root is one non-permanent redirect to the role-aware hub, never a
+    # second role dispatcher (ADR 0022). Routing it also means the technical
+    # superuser boundary sees a resolved route and answers ``/admin/`` instead
+    # of the URL resolver answering 404.
+    path(
+        "",
+        RedirectView.as_view(pattern_name="accounts:dashboard", permanent=False),
+        name="root",
+    ),
     path("", include("apps.accounts.urls")),
     path("", include("apps.sales.urls")),
     path("", include("apps.customers.urls")),
@@ -34,4 +44,4 @@ urlpatterns = [
 
 if settings.DEBUG:
     # Serving media files (uploaded images) in a local development environment
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)  # type: ignore[arg-type]
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
