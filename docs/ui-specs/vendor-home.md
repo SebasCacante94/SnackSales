@@ -75,7 +75,7 @@ Fuera de alcance:
 | Q5 | Métricas | Solo cantidad de ventas válidas y monto total vendido. Sin clientes distintos ni productos vendidos. |
 | Q6 | Carrito | Tarjeta contextual condicional «Venta en curso» (enmienda 2026-11-12, BUG-041 / UIX-041). Nueva venta sigue retomando el comportamiento existente del carrito del servidor. |
 | Q7 | Intento de confirmación | Sin tarjeta local. `SaleConfirmationAttempt` y la ruta de recuperación existentes siguen siendo el único mecanismo. |
-| Q8 | Conectividad | Diferida. Sin banner global en esta pantalla. |
+| Q8 | Conectividad | La pantalla no añade un banner propio. La capa global mínima de ADR 0022 muestra un aviso no bloqueante en una acción HTMX sin respuesta; la confirmación de venta conserva su fallback nativo. |
 | Q9 | Permisos faltantes | Ocultar el acceso. Sin enlaces atenuados ni modal de permisos. |
 | Q10 | Navegación | Añadir Inicio a la navegación del Vendedor. La marca de la sidebar enlaza a `/panel/`. |
 | Q11 | Header | Conservar el header global. El nombre de escritorio sigue enlazando a Mi perfil; en móvil no hay nombre en el header. Mi perfil sigue en la navegación. |
@@ -286,10 +286,18 @@ con la primaria. No se introduce un sistema de diseño nuevo.
 | Carrito vencido | El servidor lo descarta al leer Inicio; no se renderiza la tarjeta. |
 | Carrito de otro usuario | Se invalida, se explica con el mensaje de carrito ajeno y no se renderiza la tarjeta. |
 | Copia local de recuperación disponible | No se muestra en Inicio; se ofrece en el paso sin cliente de `sales:create`. |
-| Sin conexión | Sin banner; la acción fallida muestra su propio error. |
-| Sesión expirada | Login; la copia local sobrevive si no hubo logout. |
+| Sin conexión | En una acción HTMX, aviso no bloqueante de red con Recargar/Cerrar (ADR 0022); el flujo de confirmación conserva su fallback nativo. Los errores de dominio siguen mostrando su propio mensaje. |
+| Sesión expirada | Navegación nativa al login; en HTMX, `200 + HX-Redirect` al login (ADR 0022). La copia local sobrevive si no hubo logout. |
 | Administrador | Dashboard del Administrador, no esta pantalla. |
 | Superusuario técnico | `/admin/` o 403. |
+
+**Nota datada 2026-11-23 (ADR 0022).** La sesión expirada en una petición HTMX
+ya no vacía `#main-content` ni inserta el login dentro de un fragmento: el
+middleware responde `200 + HX-Redirect` al login. El comportamiento nativo
+sigue siendo el `302` de `login_required`. La capa global mínima añade un aviso
+de red para una acción HTMX que no llega al servidor; no sustituye el error
+propio de un flujo de dominio. La copia local de recuperación y su TTL no
+cambian. Detalle: `docs/ui-specs/error-pages.md`.
 
 ### 8.1 Cuentas inactivas: nota precisa de autorización
 
@@ -641,7 +649,7 @@ Lógica sugerida en la plantilla:
 13. Múltiples pestañas: el carrito del servidor es la autoridad; la copia local
     converge al último snapshot del servidor. Una pestaña puede descartar el
     carrito mientras otra lo muestra; al recargar Inicio, la tarjeta desaparece.
-14. Sesión expirada: login; la copia local sobrevive si no hubo logout.
+14. Sesión expirada: login; en HTMX, navegación completa al login (ADR 0022); la copia local sobrevive si no hubo logout.
 15. Administrador: dashboard, no esta pantalla.
 16. Superusuario técnico: `/admin/` o 403.
 17. Permiso revocado a mitad de sesión: la siguiente carga de Inicio oculta la

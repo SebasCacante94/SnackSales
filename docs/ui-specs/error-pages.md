@@ -1,0 +1,302 @@
+# Páginas de error, sesión expirada y contratos HTMX
+
+**Estado:** aprobada 2026-11-23.
+**Autoridad:** este documento y ADR 0022. Para las superficies de identidad
+relacionadas, `docs/ui-specs/company-identity.md` conserva su autoridad.
+**Referencias:** ADR 0006 (Application Shell), ADR 0014 (frontera del
+Superusuario técnico y despacho de login), ADR 0019 (Company identity),
+ADR 0017 (contratos de confirmación y recuperación que no se sustituyen).
+
+---
+
+## 1. Alcance
+
+**Incluido**
+
+- Páginas propias para 400, 403, 404 y 500.
+- Página propia para el fallo de CSRF.
+- Favicon de las páginas de error desde una ruta pública estable.
+- Redirección de `/` a `accounts:dashboard`.
+- Middleware de sesión expirada para HTMX.
+- Capa global mínima de errores HTMX.
+- Corrección de `LOGIN_URL` a `accounts:login`.
+- Mensaje de sesión expirada en el login.
+
+**Fuera de alcance**
+
+- Página personalizada de 405: se conserva el framework.
+- 502/503/504/413: dependen de un proxy que no existe.
+- Normalización de los 403 directos que hoy devuelven texto plano.
+- 4xx silenciosos de flujos concretos.
+- `StockContentionError`, timeout del `fetch` terminal y vista de media.
+- Cambios en reglas de ventas, precios, inventario, autorización o auditoría.
+
+---
+
+## 2. Superficies
+
+Las páginas de error son documentos completos, independientes del Application
+Shell:
+
+- Sin sidebar, header ni `#main-content`.
+- Sin Tailwind, Flowbite, Alpine, HTMX ni CDN.
+- CSS propio e inline, tipografía del sistema.
+- Nombre comercial desde `COMPANY_NAME`; sin logo dentro de la tarjeta.
+- Un único `h1`, código HTTP como etiqueta secundaria, una sola acción
+  **Ir al inicio** a `/`.
+- `lang="es"`, `meta robots noindex`.
+- Contraste AA, foco visible, objetivos de 44 px, sin animaciones.
+- Sin rutas internas, excepciones, identificadores ni `reason`.
+
+La página de error no consulta la base de datos para generar su HTML. El
+favicon se referencia por una ruta estable y su fallo no impide renderizar la
+página.
+
+---
+
+## 3. Copy y estados
+
+| Caso | H1 | Cuerpo | Etiqueta |
+|---|---|---|---|
+| 400 | No pudimos procesar la solicitud | Revisa el enlace o vuelve a intentarlo desde el inicio. | Error 400 |
+| 403 | No tienes acceso a esta página | Tu cuenta no tiene permiso para ver este contenido. Si crees que es un error, contacta a un administrador. | Error 403 |
+| 404 | No encontramos esta página | El enlace puede estar roto o el contenido ya no está disponible. | Error 404 |
+| 500 | No pudimos completar la solicitud | Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos. | Error 500 |
+| CSRF | Tu sesión o el formulario venció | Recarga la página e intenta de nuevo. | Error 403 |
+| Sesión expirada | - | Tu sesión expiró. Inicia sesión de nuevo. | - |
+| Aviso HTMX 5xx | - | No se pudo completar la acción. Inténtalo de nuevo. | - |
+| Aviso de red | - | Sin conexión. Revisa tu red e inténtalo de nuevo. | - |
+
+El cuerpo del 500 es una precisión de copy de la revisión final de 2026-11-23,
+no una decisión anterior: evita repetir el H1. Sustituye al cuerpo anterior,
+"No pudimos completar la solicitud. Inténtalo de nuevo en unos minutos.".
+
+### 3.1. 400
+
+La solicitud no es válida. No se muestra el motivo técnico. Los formularios
+nativos siguen renderizando sus propios errores inline; esta página es para el
+400 del framework o una solicitud malformada, no para una validación de dominio.
+
+### 3.2. 403
+
+Se muestra cuando el flujo produce el 403 mediante `PermissionDenied` o el
+mecanismo de Django. No se convierte un 403 en 404. Los `HttpResponseForbidden`
+directos existentes conservan su respuesta actual; su uniformidad es una mejora
+independiente, fuera de esta iniciativa.
+
+El 403 del middleware del Superusuario técnico conserva su mensaje técnico: es
+una frontera operativa, no una pantalla de negocio.
+
+### 3.3. 404
+
+Es neutral para cualquier 404 que el flujo decida, incluido un recurso que se
+oculta con 404 por política de privacidad. No se convierte un 403 en 404 ni al
+revés. El código HTTP sigue siendo el que decidió el flujo.
+
+### 3.4. 500
+
+Se renderiza aunque la base de datos no esté disponible. Si la propia plantilla
+falla, el handler devuelve un HTML mínimo sin ORM ni resolver. Django sigue
+registrando la excepción original. No se muestra traza, ruta, excepción,
+identificador ni detalle del servidor.
+
+### 3.5. CSRF
+
+Vista propia con estado 403, sin `reason`. En una petición HTMX añade
+`X-CSRF-Failed: 1`; la capa global recarga la página para renovar el token. En
+una petición nativa muestra la página.
+
+### 3.6. 405
+
+Sin cambios: cuerpo vacío y cabecera `Allow` del framework. No se añade
+middleware, plantilla ni handler.
+
+---
+
+## 4. Favicon de las páginas de error
+
+- Las páginas enlazan la ruta pública estable del Site icon
+  (`company:site_icon_current`) y `/favicon.ico`.
+- La ruta estable resuelve la versión vigente; sin logo sirve el monograma; si
+  la base, el almacenamiento o Pillow fallan, sirve el fallback estático de la
+  variante.
+- El ETag es el SHA-256 completo de los bytes y el estado de la representación.
+  Un 304 solo se devuelve si la representación actual es idéntica.
+- `logo` y `monograma` usan `no-cache` + ETag; el fallback por error usa
+  `no-store`.
+- La ruta es pública y está exenta del middleware del Superusuario y del
+  middleware de sesión HTMX.
+- No se sirve el maestro del logo ni una ruta genérica de media de empresa.
+
+El detalle de variantes, composición, backfill y caché está en
+`docs/ui-specs/company-identity.md` y ADR 0022.
+
+---
+
+## 5. Raíz `/`
+
+`GET /` responde con una redirección no permanente a `accounts:dashboard`:
+
+| Principal | Resultado |
+|---|---|
+| Anónimo | `/` → `/panel/` → login |
+| Vendor | `/` → `/panel/` → Inicio |
+| Administrator | `/` → `/panel/` → dashboard |
+| Sin rol | `/` → `/panel/` → workspace vacío |
+| Superusuario técnico | `/` → `/admin/`, por el middleware existente |
+
+No se crea un segundo despacho por rol: la ruta reutiliza `accounts:dashboard`
+y el middleware del Superusuario sigue viendo una ruta resuelta.
+
+---
+
+## 6. Sesión expirada en HTMX
+
+Un middleware específico, después de `AuthenticationMiddleware` y
+`MessageMiddleware`, responde a una petición HTMX anónima a una vista protegida:
+
+```text
+HTTP 200
+HX-Redirect: /login/
+Cache-Control: no-store
+```
+
+- El destino se construye con `reverse("accounts:login")`.
+- Si la sesión conserva `_auth_user_id`, se encola "Tu sesión expiró. Inicia
+  sesión de nuevo." y la página de login lo muestra.
+- Las solicitudes nativas no cambian: `login_required` sigue respondiendo 302.
+- El `HX-Redirect` evita tanto el vaciado de `#main-content` como la inserción
+  del login dentro de un fragmento.
+
+### 6.1. Exenciones
+
+Autenticación, por nombre de ruta y URL real:
+
+| Nombre de ruta | URL real |
+|---|---|
+| `accounts:login` | `/login/` |
+| `accounts:logout` | `/cerrar-sesion/` |
+| `accounts:password_reset` | `/restablecer-contrasena/` |
+| `accounts:password_reset_done` | `/restablecer-contrasena/enviado/` |
+| `accounts:password_reset_confirm` | `/restablecer-contrasena/<uidb64>/<token>/` |
+| `accounts:password_reset_complete` | `/restablecer-contrasena/completado/` |
+
+Identidad y favicon:
+
+| Nombre de ruta | URL real |
+|---|---|
+| `company:logo` | `/empresa/logo/<int:version>/<str:variant>/` |
+| `company:site_icon` | `/empresa/icono/<int:version>/<str:variant>/` |
+| `company:site_icon_current` | `/empresa/icono/actual/<str:variant>/` |
+| `company:favicon_ico` | `/favicon.ico` |
+
+También se eximen el namespace `admin`, los estáticos y, en `DEBUG`, el prefijo
+de media. No se eximen `company:logo_master`, `company:identity`,
+`accounts:my_profile`, `accounts:dashboard` ni `sales:create`.
+
+---
+
+## 7. Capa global mínima de errores HTMX
+
+| Situación | Comportamiento |
+|---|---|
+| GET de página (`#main-content`) con 4xx | Navegación completa a `xhr.responseURL`; el navegador muestra la página de error. |
+| GET de página con 500 y respuesta HTML | Navegación completa a `xhr.responseURL`; se muestra la página 500 personalizada. |
+| GET de página con error de transporte | No hay respuesta a la que navegar; se muestra el aviso de red. |
+| Fragmento con 4xx | Sin intervención global; el flujo conserva su contrato. |
+| Fragmento con 5xx | Un aviso no bloqueante con "Recargar" y "Cerrar". |
+| `sendError` de red | Un aviso no bloqueante con "Recargar" y "Cerrar". |
+| CSRF (`X-CSRF-Failed: 1`) | Recarga completa. |
+| 200, 204, `HX-Redirect`, `HX-Retarget` | Sin intervención. |
+
+- No se modifica `htmx.config.responseHandling`.
+- No se convierte todo 4xx en un modal.
+- Un solo aviso; no se apilan. Un `htmx:afterRequest` exitoso oculta el aviso de
+  red.
+- El aviso de página vive fuera de `#main-content`. Si el diálogo de
+  confirmación está abierto, el aviso se monta dentro de su panel para que
+  `x-trap` no lo haga inerte.
+- "Recargar" ejecuta `window.location.reload()` de forma explícita; nunca repite
+  el POST fallido. "Cerrar" es un botón real.
+- El aviso usa `role="alert"`, `aria-live="assertive"` y foco visible.
+- La barra de carga existente escucha `beforeRequest` y `afterRequest` en
+  `body`; htmx dispara `afterRequest` en load, error, abort y timeout. No se
+  añade una segunda barra.
+
+---
+
+## 8. Accesibilidad
+
+- Un `h1` por página.
+- Contraste AA; foco visible; objetivos de 44 px.
+- Sin dependencia exclusiva del color.
+- Sin animaciones innecesarias.
+- `lang="es"` y `noindex`.
+- El aviso HTMX es legible y operable con teclado, incluido dentro del diálogo.
+
+---
+
+## 9. Pruebas y criterios de aceptación
+
+La tabla siguiente es el mínimo de aceptación de esta pantalla; la cobertura
+detallada se define en los tickets de implementación:
+
+| ID | Escenario | Resultado esperado |
+|---|---|---|
+| EP-01 | 400 | Página española, sin shell, nombre y favicon; una acción a `/`. |
+| EP-02 | 403 por `PermissionDenied` | Página 403; sin `exception`, ruta ni identificadores. |
+| EP-03 | 404 | Página neutral para cualquier 404; el código sigue siendo 404; un 403 no se convierte. |
+| EP-04 | 500 | Página 500; sin traza ni excepción. |
+| EP-05 | CSRF nativo | 403 con página CSRF; sin `reason`. |
+| EP-06 | CSRF HTMX | 403 + `X-CSRF-Failed: 1`; recarga. |
+| EP-07 | 405 | Cuerpo vacío y `Allow`; sin página propia. |
+| EP-08 | 500 con base caída | 0 consultas en el handler; plantilla renderiza. |
+| EP-09 | 400/403/404 a nivel de handler | 0 consultas. |
+| EP-10 | Fuga de datos | Sin `request_path`, `exception`, `reason`, rutas ni identificadores. |
+| EP-11 | Independencia del shell | Sin Tailwind, Flowbite, Alpine, HTMX ni CDN. |
+| EP-12 | Identidad | Nombre desde configuración; sin logo en la tarjeta; favicon estable. |
+| EP-13 | Accesibilidad | Un `h1`, AA, foco, 44 px, sin animación, `lang="es"`, `noindex`. |
+| EP-14 | 403 directos existentes | No se modifican; la uniformidad es mejora independiente. |
+| EP-15 | Fallback del handler | HTML mínimo sin ORM ni resolver. |
+| EP-16 | `DEBUG=True` | Se conservan las páginas técnicas. |
+| EP-17 | Copy del 500 | H1 "No pudimos completar la solicitud"; cuerpo "Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos.", identificado como precisión de copy de la revisión final. |
+| AU-03..AU-07 | Raíz `/` | Anónimo → login; Vendor/Admin/sin rol → `/panel/`; superusuario → `/admin/`. |
+| HX-01..HX-05 | Sesión HTMX | `200 + HX-Redirect`; sin efecto secundario; nativo 302; rutas públicas exentas. |
+| HX-06..HX-13 | Capa global | GET de página navega; fragmento 4xx no; 5xx/red avisa; CSRF recarga; diálogo accesible; recarga sin POST. |
+| HX-17 | Barra de carga | Se oculta tras éxito, error, aborto y timeout con los listeners existentes. |
+
+No se añade Playwright ni Selenium. La navegación completa, el aviso dentro del
+diálogo y la recarga segura se comprueban con checklist manual de navegador.
+
+---
+
+## 10. Riesgos y dependencias
+
+- Los handlers deben usar `render_to_string` sin `request`; un futuro
+  `render(request, ...)` reintroduciría la consulta.
+- La página 500 depende de una plantilla y un fallback mínimo; un fallo de
+  ambos deja la respuesta de Django.
+- `LOGIN_URL` debe resolver a `accounts:login`; los tres decoradores sin
+  `login_url` dependen de la corrección central.
+- El middleware HTMX no se ejecuta para URLs no resueltas; un 404 HTMX anónimo
+  sigue siendo 404.
+- El aviso del diálogo debe estar dentro del panel para no quedar inerte.
+- La recarga de CSRF pierde el borrador del formulario; el usuario reintenta.
+- La barra de carga no se duplica: se apoya en `afterRequest`.
+- Las páginas 502/503/504/413 y la media de producto quedan fuera; no se afirma
+  que estén configuradas.
+
+---
+
+## 11. Impacto documental
+
+- `CONTEXT.md`: término Site icon.
+- `docs/PRD.md`: UC-010, FR-045, BR-035, modelo conceptual, UX de identidad,
+  UX/seguridad de error y criterios de aceptación.
+- `docs/spec-mvp.md`: nota datada, sin reescribir el histórico.
+- `AGENTS.md`: identidad, rutas, autenticación, pruebas, frontend y pendientes.
+- `README.md`: características, raíz, comando de backfill y documentación.
+- `docs/adr/0019`: extensión datada del Site icon; `docs/adr/0014`: nota sobre
+  la suposición de media/proxy; `docs/adr/0022`: decisión vinculante.
+- `docs/ui-specs/company-identity.md`: sección 8.6 y criterios; `vendor-home.md`:
+  nota de sesión/red; `error-pages.md`: este documento.

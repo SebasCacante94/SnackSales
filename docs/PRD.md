@@ -73,6 +73,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Registro de auditoría de operaciones sensibles (quién, cuándo, qué cambió).
 - Control de existencias central por producto (saldo + libro de movimientos inmutable), activable por el Administrador, con descuento al confirmar ventas, devoluciones explícitas, entradas/mermas/ajustes manuales auditados, mínimo de existencias por producto y disponibilidad informativa para el Vendedor. *(Enmienda datada 2026-10, ADR 0016: aprobada por el propietario del producto y parte del alcance del MVP. Enmienda datada 2026-11: se aprueban el mínimo por producto y la clasificación centralizada de estados, y se registra la especificación de interfaz `docs/ui-specs/inventory-admin.md`, **pendiente de revisión final del responsable del producto**; los servicios, migraciones y pantallas fueron autorizados e implementados por tickets. Actualización datada 2026-11: la implementación está completada; la revisión final del responsable del producto sigue pendiente.)*
 - Identidad de la empresa: nombre comercial configurable por despliegue y logo global opcional administrado por el Administrador autorizado, con recorte cuadrado, formas cuadrada/redondeada/circular, fallback de inicial en pantalla y nombre en documentos. Se muestra en la navegación, el inicio de sesión, las pantallas de restablecimiento y los comprobantes. *(Enmienda datada 2026-11-15, ADR 0019; especificación en `docs/ui-specs/company-identity.md`.)*
+- Site icon derivado del logo (PNG 32, ICO 16/32/48 y Apple Touch 180), con monograma/fallback, backfill para logos existentes y caché por versión; y páginas de error propias 400/403/404/500 y CSRF, sesión expirada en HTMX, raíz `/` con despacho por rol y `LOGIN_URL` corregido. *(Enmienda datada 2026-11-23, ADR 0022; especificaciones en `docs/ui-specs/company-identity.md` y `docs/ui-specs/error-pages.md`.)*
 - Interfaz responsive: optimizada para celular (vendedores) y para escritorio (administrador).
 - Pantalla de inicio del Vendedor con tres accesos principales (Nueva venta, Mis ventas y Resumen de hoy), una tarjeta contextual «Venta en curso» cuando existe un Sale Cart del servidor con cliente seleccionado, y un resumen personal del día (cantidad y monto de ventas válidas; las canceladas no suman). *(Enmienda datada 2026-11; especificación en `docs/ui-specs/vendor-home.md`. Enmienda datada 2026-11-12, BUG-041 / UIX-041: se incorpora la tarjeta «Venta en curso» con continuar/descartar.)*
 
@@ -96,6 +97,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - Impresión física de comprobantes (impresoras portátiles/bluetooth).
 - Sistema de categorías o variantes jerárquicas de productos.
 - Integraciones con pasarelas de pago, bancos o sistemas contables externos.
+- Servicio de media para fotos de producto en producción, páginas de error 502/503/504/413 y páginas personalizadas de 405. El diseño de partida de media/proxy está documentado en ADR 0022; no forma parte de la iniciativa de Site icon/páginas de error.
 
 ---
 
@@ -306,7 +308,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
 - **Errores:** Un producto sin control activo no admite mínimo, conteo, entrada, merma ni verificación de integridad. Una cantidad inválida o un permiso insuficiente rechazan la operación sin escribir movimientos ni auditoría. El intento de reparar una cadena corrupta se informa como incidente y no se ejecuta.
 - **Postcondiciones:** Cada operación aceptada queda registrada como movimiento inmutable con su auditoría asociada, y el saldo coincide con la suma del libro.
 
-### UC-010 — Administrar la identidad de la empresa *(Enmienda datada 2026-11-15, ADR 0019)*
+### UC-010 — Administrar la identidad de la empresa *(Enmienda datada 2026-11-15, ADR 0019; extensión Site icon 2026-11-23, ADR 0022)*
 
 - **Actor:** Administrador con `company.manage_logo` para el logo. El nombre comercial es configuración de despliegue.
 - **Precondiciones:** El Administrador está autenticado y posee el permiso. La aplicación tiene un nombre comercial válido configurado.
@@ -314,7 +316,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
   1. El Administrador abre **Empresa** y ve el nombre comercial vigente en solo lectura.
   2. Selecciona una imagen, la recorta en un marco cuadrado fijo y elige una forma: cuadrada, redondeada o circular.
   3. Revisa la vista previa en la barra lateral desplegada, la contraída y el comprobante.
-  4. Guarda. El servidor valida, normaliza y genera el maestro y las versiones display/small; la identidad vigente se actualiza en la navegación, el login, el restablecimiento y los comprobantes.
+  4. Guarda. El servidor valida, normaliza y genera el maestro, las versiones display/small y el Site icon (PNG 32, ICO 16/32/48 y Apple Touch 180); la identidad vigente se actualiza en la navegación, el login, el restablecimiento, los comprobantes y la pestaña del navegador.
   5. Puede cambiar la forma sin volver a subir la imagen, o quitar el logo.
 - **Flujos alternativos:**
   2a. El archivo es SVG: el navegador lo inspecciona estructuralmente y lo rasteriza; el servidor solo recibe el PNG.
@@ -323,7 +325,7 @@ Actualmente la escala es pequeña (bajos cientos de clientes y ventas, menos de 
   4a. Se quita el logo: la identidad vigente queda sin logo y vuelve la inicial; las versiones anteriores se conservan hasta cumplir la retención.
   5a. Otro Administrador reemplazó el logo antes de un cambio de forma: se rechaza la operación obsoleta y se muestra la identidad vigente.
 - **Errores:** Un permiso insuficiente responde 403. Un nombre de empresa vacío, con saltos, control o más de 60 caracteres impide el arranque. Los errores de validación o almacenamiento no modifican la identidad vigente ni escriben auditoría.
-- **Postcondiciones:** La identidad es global para el despliegue. Cada cambio real del logo sube la versión y se audita como `COMPANY_LOGO_UPDATED`; el nombre no se audita. La identidad no se congela por venta: los comprobantes muestran la vigente.
+- **Postcondiciones:** La identidad es global para el despliegue. Cada cambio real del logo sube la versión y se audita como `COMPANY_LOGO_UPDATED`; el nombre no se audita. La identidad no se congela por venta: los comprobantes muestran la vigente. El logo también se refleja en el Site icon; sin logo se muestra un monograma de la inicial, y los logos existentes se completan con un backfill idempotente sin volver a subir la imagen. *(Enmienda datada 2026-11-23, ADR 0022; detalle en `docs/ui-specs/company-identity.md`.)*
 
 ---
 
@@ -374,7 +376,7 @@ FR-041  Una entrada física asociada a una venta anterior a la generación actua
 FR-042  El Administrador puede ejecutar una comprobación de consistencia entre el saldo y el libro de movimientos; la comprobación es de solo lectura y auditable, y la reparación del saldo es una acción explícita y auditada, nunca automática, procediendo únicamente cuando la cadena de movimientos es coherente. *(Enmienda datada 2026-10, ADR 0016.)*
 FR-043  El Administrador puede definir, por producto con control de existencias activo, un nivel mínimo entero (≥ 0) que clasifica la existencia en cuatro estados: sin control (control inactivo), agotado (control activo y existencia 0), existencia baja (control activo, existencia mayor que 0 y menor o igual al mínimo) y normal (control activo y existencia mayor que el mínimo). Un mínimo de 0 desactiva el aviso de existencia baja. El mínimo solo puede establecerse mientras el control está activo, se conserva al desactivarlo y se mantiene al reactivarlo; el sistema nunca crea un saldo únicamente para almacenar un mínimo. La clasificación se define una sola vez en el dominio y la reutilizan todas las superficies. *(Enmienda datada 2026-11, ADR 0016.)*
 FR-044  El Administrador dispone de un módulo de inventario en la interfaz de negocio: listado de existencias por producto con estado, filtros, búsqueda y acciones; historial de movimientos de solo lectura; entradas, mermas, correcciones y conteos (individuales y por lote); configuración del mínimo y del control; y comprobación y reparación de integridad. Las operaciones manuales requieren los permisos de inventario del catálogo. La disponibilidad que ve el Vendedor en el flujo de venta es informativa, no reserva unidades y se valida definitivamente en el servidor al confirmar la venta. *(Enmienda datada 2026-11, ADR 0016; especificación de interfaz en `docs/ui-specs/inventory-admin.md`.)*
-FR-045  El sistema debe mostrar la identidad vigente de la empresa (nombre comercial configurable y logo opcional) en la barra lateral/drawer, el inicio de sesión, las pantallas de restablecimiento y los comprobantes. El Administrador con `company.manage_logo` puede cargar, recortar, cambiar la forma y quitar el logo; sin logo, las pantallas muestran la inicial y los documentos solo el nombre. La identidad no se congela por venta. *(Enmienda datada 2026-11-15, ADR 0019; especificación en `docs/ui-specs/company-identity.md`.)*
+FR-045  El sistema debe mostrar la identidad vigente de la empresa (nombre comercial configurable y logo opcional) en la barra lateral/drawer, el inicio de sesión, las pantallas de restablecimiento y los comprobantes. El Administrador con `company.manage_logo` puede cargar, recortar, cambiar la forma y quitar el logo; sin logo, las pantallas muestran la inicial y los documentos solo el nombre. La identidad no se congela por venta. El logo también se usa como Site icon de la pestaña; sin logo se muestra un monograma de la inicial, y los logos existentes se completan con un backfill idempotente. *(Enmienda datada 2026-11-15, ADR 0019; enmienda datada 2026-11-23, ADR 0022; especificación en `docs/ui-specs/company-identity.md`.)*
 ```
 
 ---
@@ -416,7 +418,7 @@ BR-031  Una entrada física asociada a una venta registrada antes de la activaci
 BR-032  Los conteos por lote se procesan producto por producto con transacciones independientes; el resultado distingue productos aplicados, ya aplicados (idempotentes), en conflicto y con error, y el conflicto de un producto no revierte los ya aplicados. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-033  La disponibilidad mostrada al Vendedor es informativa; la validación definitiva de existencias ocurre en el servidor al confirmar la venta. Los movimientos derivados de ventas se registran con los permisos de venta existentes; las operaciones manuales de inventario requieren los permisos de inventario del catálogo, sin un sistema de permisos paralelo. *(Enmienda datada 2026-10, ADR 0016.)*
 BR-034  El mínimo de existencias es configuración del producto, no parte del saldo físico ni de la generación de control: solo se define con el control activo, se conserva al desactivarlo y se mantiene al reactivarlo, y un mínimo de 0 nunca produce existencia baja. La clasificación de estados (sin control / agotado / existencia baja / normal) se define una sola vez en el dominio; un producto sin control nunca se considera agotado. Cambiar el mínimo se audita como una operación propia, nunca como una edición genérica del producto ni como un ajuste de existencias. La disponibilidad del Vendedor no reserva unidades: el saldo puede cambiar después de mostrarse y el servidor revalida al confirmar. *(Enmienda datada 2026-11, ADR 0016.)*
-BR-035  La identidad de la empresa es global y vigente: el nombre comercial es configuración de despliegue y el logo es un único activo administrado con `company.manage_logo`. El comprobante muestra la identidad vigente, no una copia por venta; los datos congelados de Cliente, Vendedor y Producto de BR-019 no cambian. El logo almacenado y servido es siempre una imagen rasterizada y re-codificada por el servidor; el SVG original no se almacena ni se sirve. Las versiones se conservan durante la retención definida y la caché anunciada nunca excede esa retención. *(Enmienda datada 2026-11-15, ADR 0019.)*
+BR-035  La identidad de la empresa es global y vigente: el nombre comercial es configuración de despliegue y el logo es un único activo administrado con `company.manage_logo`. El comprobante muestra la identidad vigente, no una copia por venta; los datos congelados de Cliente, Vendedor y Producto de BR-019 no cambian. El logo almacenado y servido es siempre una imagen rasterizada y re-codificada por el servidor; el SVG original no se almacena ni se sirve. Las versiones se conservan durante la retención definida y la caché anunciada nunca excede esa retención. El Site icon se deriva del logo y no es un segundo logo; su caché versionada tampoco supera la retención y una respuesta de fallback no se cachea como si fuera el logo vigente. *(Enmienda datada 2026-11-15, ADR 0019; enmienda datada 2026-11-23, ADR 0022.)*
 ```
 
 ---
@@ -452,7 +454,7 @@ NFR-010  [Recomendado] Los tiempos de respuesta en el flujo de registro de venta
 - **Venta**: transacción registrada por un vendedor para un cliente. Atributos: id, cliente, vendedor (usuario que la registró), fecha/hora, estado (activa/modificada/anulada), total (pesos enteros), versión (control de cambios concurrentes), clave de idempotencia, modalidad de pago y motivo/nota de anulación. Además congela los datos del cliente y del vendedor que el comprobante muestra (FR-033).
 - **Detalle de venta**: línea de producto dentro de una venta. Atributos: producto, cantidad, precio unitario aplicado (congelado al momento de la venta), subtotal, y una copia congelada del nombre y código del producto.
 - **Comprobante**: documento digital interno generado automáticamente al confirmar una venta. Relación uno-a-uno con Venta.
-- **Identidad de la empresa** *(Enmienda datada 2026-11-15, ADR 0019)*: identidad visible global del negocio que opera el sistema. Atributos: nombre comercial configurable por despliegue (`COMPANY_NAME`, por defecto `Snacksales`; el negocio actual usa `Snacho's`), logo opcional, forma del logo (cuadrada, redondeada o circular), versión vigente y fecha de actualización. El logo se almacena como un recorte cuadrado definitivo y tres resoluciones; la forma se aplica en el servidor. No pertenece a una Venta ni a un Usuario.
+- **Identidad de la empresa** *(Enmienda datada 2026-11-15, ADR 0019; extensión Site icon 2026-11-23, ADR 0022)*: identidad visible global del negocio que opera el sistema. Atributos: nombre comercial configurable por despliegue (`COMPANY_NAME`, por defecto `Snacksales`; el negocio actual usa `Snacho's`), logo opcional, forma del logo (cuadrada, redondeada o circular), Site icon derivado, versión vigente y fecha de actualización. El logo se almacena como un recorte cuadrado definitivo y tres resoluciones; la forma se aplica en el servidor. El Site icon se genera en tres variantes (PNG 32, ICO 16/32/48 y Apple Touch 180) y no es un segundo logo. No pertenece a una Venta ni a un Usuario.
 - **Registro de auditoría**: entrada de log de una operación sensible. Atributos: usuario que ejecutó la acción, fecha/hora, entidad afectada, valores anterior y nuevo.
 - **Saldo de existencias** *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11)*: existencias físicas de un Producto en el almacén central. Atributos: producto (relación uno a uno), saldo (entero de unidades, mínimo 0), nivel mínimo (entero, por defecto 0: configuración del producto que clasifica la existencia baja, no forma parte del saldo ni de la generación y solo se define con el control activo) y generación de control. Solo existe para productos con el control activado; desactivar no lo borra y conserva el nivel mínimo para una reactivación posterior.
 - **Movimiento de existencias** *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11-19, ADR 0021)*: entrada inmutable del libro de existencias. Atributos: producto, tipo (venta, modificación de venta, anulación de venta, devolución de venta, entrada física, merma, corrección, inicial, ajuste por conteo), delta con signo físico (positivo = entrada, negativo = salida), saldo resultante, secuencia, generación de control, venta (opcional), operación de lote (opcional), autor, nota y fecha/hora. Solo inserciones: nunca se edita ni se borra. La anulación de venta exige una venta referenciada y es única por venta y producto.
@@ -573,6 +575,19 @@ Al confirmarse una venta, el sistema genera automáticamente un comprobante digi
 - Sin logo, la barra lateral muestra la inicial en un círculo y los documentos solo el nombre; el espacio reservado no cambia de dimensiones.
 - La edición es mobile-friendly, con botones táctiles, teclado y controles alternativos al gesto. Los errores se muestran junto al editor sin perder el recorte.
 - El nombre visible `SnackSales` se sustituye por el nombre comercial configurado en todas las superficies de identidad; los identificadores técnicos del proyecto no se renombran.
+- *(Enmienda datada 2026-11-23, ADR 0022)* El logo guardado se usa también como favicon de la pestaña: PNG 32, ICO 16/32/48 y Apple Touch 180 generados en el servidor. La página Empresa muestra una vista previa de 16/32 px. Sin logo se muestra un monograma de la inicial; si la generación falla, un activo estático. El favicon se actualiza en la siguiente carga de página tras un cambio de logo o forma; una pestaña abierta conserva el icono anterior hasta recargarse. Detalle: `docs/ui-specs/company-identity.md`.
+
+### Páginas de error y sesión *(Enmienda datada 2026-11-23, ADR 0022)*
+
+- Los errores 400, 403, 404 y 500 tienen páginas propias en español, independientes del Application Shell, con el nombre comercial y el favicon, un único titular y una acción **Ir al inicio**. No muestran rutas, excepciones, identificadores ni razones técnicas.
+- La página 404 es neutral para cualquier 404 que el flujo decida; un 403 sigue siendo 403. La iniciativa no convierte códigos ni cambia la política de privacidad.
+- La página 500 se renderiza aunque la base de datos no esté disponible. Las páginas de error no dependen del shell, de Tailwind, de Alpine, de HTMX ni de un CDN.
+- El fallo de CSRF tiene una página propia que explica que la sesión o el formulario venció, sin detalle técnico.
+- El 405 conserva el comportamiento del framework; no se personaliza.
+- Una sesión expirada en una acción HTMX redirige al login con una navegación completa, sin vaciar el contenido ni insertar el login dentro de un fragmento. La página de login explica que la sesión expiró cuando el servidor puede determinarlo.
+- Un 5xx en un fragmento muestra un aviso no bloqueante; un 5xx en una navegación de página muestra la página 500. Los 4xx de fragmentos conservan el contrato propio de su flujo. “Recargar” recarga la página sin repetir el POST.
+- La raíz `/` redirige a `accounts:dashboard`, que conserva el despacho por rol: anónimo al login, Vendedor y Administrador a `/panel/`, superusuario técnico a `/admin/`.
+- Especificación de interfaz: `docs/ui-specs/error-pages.md`.
 
 ---
 
@@ -598,6 +613,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Dado que el sistema maneja datos de contacto de negocios (clientes), se recomienda limitar el acceso de lectura/escritura de esta información según el sistema de permisos ya definido.
 - La copia local de recuperación del carrito no almacena credenciales, tokens, nombres, NIT, teléfonos, direcciones ni otros datos personales; solo identificadores, cantidades, clave de idempotencia, precios de referencia y marcas de tiempo. Todos esos valores son manipulables por el cliente y el servidor los revalida.
 - La carga del logo valida el contenido real, el tamaño, las dimensiones, la animación y la transparencia; el SVG se inspecciona estructuralmente en el navegador y nunca se almacena ni se sirve. El servidor re-codifica el PNG recibido. Solo `company.manage_logo` permite escribir; la vista pública sirve versiones sin sesión y el maestro exige permiso. *(Enmienda datada 2026-11-15, ADR 0019.)*
+- Las páginas de error no revelan rutas internas, excepciones, identificadores ni razones técnicas de CSRF. Se renderizan sin consultar la base de datos, para que una caída de base no sustituya el error por un segundo fallo. El Site icon de error se sirve por una ruta pública estable que no expone el maestro del logo ni una ruta genérica de media de empresa. *(Enmienda datada 2026-11-23, ADR 0022.)*
 
 ---
 
@@ -607,7 +623,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Cada registro de auditoría debe incluir: usuario que ejecutó la acción, fecha/hora, entidad y campo afectado, valor anterior y valor nuevo.
 - El registro de auditoría debe ser de solo lectura para los usuarios de la aplicación (no editable ni eliminable desde la interfaz).
 - Los intentos de confirmación son estado operativo de recuperación, no eventos de negocio: no generan filas de auditoría. La venta y sus eventos semánticos (`SALE_REGISTERED`, `SALE_MODIFIED`, `SALE_CANCELLED`) siguen siendo la fuente de trazabilidad.
-- La identidad de la empresa se audita en sus cambios reales de logo y forma como `COMPANY_LOGO_UPDATED`, con el actor y una fila por campo (`logo`, `shape`); no se almacenan imágenes en la auditoría. El nombre comercial es configuración de despliegue y no se audita. *(Enmienda datada 2026-11-15, ADR 0019.)*
+- La identidad de la empresa se audita en sus cambios reales de logo y forma como `COMPANY_LOGO_UPDATED`, con el actor y una fila por campo (`logo`, `shape`); no se almacenan imágenes en la auditoría. El nombre comercial es configuración de despliegue y no se audita. El Site icon no genera una fila propia: se deriva del cambio de logo/forma ya auditado; el backfill de mantenimiento no escribe auditoría ni sube la versión. *(Enmienda datada 2026-11-15, ADR 0019; precisión datada 2026-11-23, ADR 0022.)*
 - El nivel de detalle exacto de qué constituye "operación sensible" en cada módulo es una decisión pendiente a refinar durante el diseño técnico.
 
 ---
@@ -648,6 +664,7 @@ No se identificaron integraciones externas requeridas para el MVP. Específicame
 - Formato definitivo del campo "código" (prefijos) para clientes, productos y listas de precios.
 - Proveedor de correo saliente para recuperación de contraseña y futuras notificaciones.
 - Presupuesto e infraestructura de despliegue (aún no definidos por el negocio).
+- Servicio de media para fotos de producto en producción y páginas de error 502/503/504/413 del futuro proxy. El diseño de partida está documentado en ADR 0022; no están implementados y no forman parte de la iniciativa de Site icon/páginas de error.
 - Política de backups (no solicitada explícitamente, pero recomendada dado el riesgo).
 - Alcance exacto de "operación sensible" para fines de auditoría en cada módulo.
 
@@ -1046,6 +1063,35 @@ sin imágenes ni bytes en la auditoría
 Given una exportación CSV o XLSX
 When se genera
 Then el encabezado sigue en la primera fila y no se añade logo ni título
+
+Given un logo guardado
+When se abre una página normal o una página de error
+Then la pestaña muestra el Site icon vigente (o el monograma si no hay logo),
+con la variante y la caché acotada por la retención
+
+Given un logo heredado sin Site icon
+When se ejecuta el backfill
+Then se generan las tres variantes sin volver a subir la imagen, sin subir la versión
+y sin cambiar la fecha de actualización
+
+Given una solicitud inválida, un permiso insuficiente gestionado por el mecanismo de error, un recurso inexistente o un fallo del servidor
+When el flujo responde 400, 403, 404 o 500
+Then se muestra una página propia en español, sin shell y sin datos técnicos,
+con el nombre comercial y una acción para volver al inicio;
+los 403 directos que hoy devuelven texto plano no se normalizan en esta iniciativa
+
+Given una caída de la base de datos
+When se produce un error 404 o 500
+Then la página de error se renderiza sin consultar la base y el favicon usa su fallback
+
+Given una sesión expirada o un fallo de CSRF
+When la acción viaja por HTMX
+Then el usuario termina en una navegación completa al login o en una recarga segura,
+sin vaciar el contenido ni insertar el login dentro de un fragmento
+
+Given un usuario que abre `/`
+When no hay sesión, o es Vendedor, Administrador, sin rol o superusuario técnico
+Then el despacho existente lo lleva al login, `/panel/` o `/admin/` según corresponda
 ```
 
 ---
@@ -1059,7 +1105,8 @@ El MVP debe permitir que el negocio opere completamente su ciclo de venta digita
 - Ventas pueden consultarse, filtrarse y (según el rol) modificarse o anularse, quedando todo respaldado por auditoría.
 - Con el control de existencias activo en un producto, registrar o modificar una venta descuenta o acredita existencias en la misma operación, anular restituye el pendiente de la generación vigente, y el Administrador puede activar/desactivar el control, contar, registrar entradas/mermas/devoluciones, definir mínimos, consultar la disponibilidad y comprobar la consistencia del libro. *(Enmienda datada 2026-10, ADR 0016; precisión datada 2026-11; enmienda datada 2026-11-19, ADR 0021; implementado; pendiente de revisión final del responsable del producto.)*
 - La interfaz es utilizable cómodamente tanto en celular como en escritorio.
-- La identidad de la empresa (nombre comercial configurable y logo opcional) se muestra de forma consistente en la navegación, el inicio de sesión, el restablecimiento y los comprobantes, con fallback de inicial cuando no hay logo. *(Enmienda datada 2026-11-15, ADR 0019.)*
+- La identidad de la empresa (nombre comercial configurable y logo opcional) se muestra de forma consistente en la navegación, el inicio de sesión, el restablecimiento y los comprobantes, con fallback de inicial cuando no hay logo; el logo también se usa como Site icon de la pestaña, con monograma/fallback y backfill para logos existentes. *(Enmienda datada 2026-11-15, ADR 0019; enmienda datada 2026-11-23, ADR 0022.)*
+- El sistema presenta páginas propias 400/403/404/500 y CSRF, resuelve la sesión expirada en HTMX sin romper el contenido y redirige `/` según el rol. *(Enmienda datada 2026-11-23, ADR 0022.)*
 
 No se considera completo el MVP si falta cualquiera de los elementos marcados como "Incluido en MVP" en la sección 4.
 

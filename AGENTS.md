@@ -24,6 +24,14 @@
 > that capability, and later decisions are appended as dated notes. The
 > library-free statements in the 2026-10 dashboard extension are historical and
 > do not govern this screen.
+>
+> **Approved exception (2026-11-23):** for the Site icon and the error/session
+> surfaces, ADR 0022 and `docs/ui-specs/error-pages.md` are the authority, with
+> `docs/ui-specs/company-identity.md` governing the site-icon extension.
+> `docs/spec-mvp.md` is kept as the historical record and only receives dated
+> notes. The 403/404 policy, the 405 framework response, the media/proxy
+> exclusions and the Group 3 gaps remain as decided there and are not reopened
+> by this file.
 
 ---
 
@@ -182,6 +190,29 @@ explains how to build the system correctly.
   eliminado" without tokens, paths or file names, and keeps the readable
   before/after shape names and one row per changed field. Specification:
   `docs/ui-specs/company-identity.md`.
+- **Site icon and error surfaces** (ADR 0022, approved 2026-11-23) extend the
+  identity and the shell without creating a second logo or a second
+  architecture. The **Site icon** is derived from the stored logo master as a
+  32 PNG, a 16/32/48 ICO and a 180 Apple Touch icon; without a logo it is a
+  monogram of the Company name, with a static fallback per variant. It is
+  written by the logo's existing write path, versioned for normal pages,
+  served by a stable public route for error pages and `/favicon.ico`, and
+  completed for existing logos by an idempotent backfill. Its ETag is the full
+  SHA-256 of the exact bytes plus the representation state; a 304 is only
+  returned when the current representation is identical, and a fallback caused
+  by a database or storage error is `no-store`. The error capability adds
+  custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
+  without `request` so the company context processor and the ORM never run,
+  a stable favicon for those pages, and a minimal HTMX last-resort layer. It
+  also adds the `/` redirect to `accounts:dashboard`, the
+  `HtmxLoginRedirectMiddleware` (`200 + HX-Redirect` to the login), and
+  `LOGIN_URL = "accounts:login"`. The 403/404 policy is unchanged: direct
+  `HttpResponseForbidden` responses are not normalized, 404 remains neutral
+  and 403 remains 403. The 405 keeps the framework response. The authority is
+  ADR 0022, `docs/ui-specs/error-pages.md` and
+  `docs/ui-specs/company-identity.md`. Product media serving, proxy
+  502/503/504/413 pages and the Group 3 gaps (silent 4xx flows,
+  `StockContentionError`, terminal fetch timeout) remain separate work.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -421,8 +452,16 @@ layer first. This is the symmetric cost the team accepted deliberately.
 | `sales` | `Sale`, `SaleItem`, `Receipt`, `ReceiptSequence`, `SaleConfirmationAttempt`, **the confirmation-attempt flow and its local-recovery integration** (ADR 0017), **and the Administrator's sale list/detail views** (filters by date/client/vendor, per `docs/PRD.md` Section 16) | Sale lifecycle, frozen unit price (including every unit added by a quantity increase), correction-versus-new-unit modification rules (active Product, current price and active Client for increases/additions), atomic receipt generation, modified-receipt indication, Client re-validated at confirmation, confirmation attempt/replay/recovery, cancelled sales read-only, cancellation restitution of the current-generation pending (`sale_cancellation`), atomic and idempotent cancellation |
 | `reports` | **Only** the Administrator dashboard **read-only aggregation** - the figures the dashboard renders: cross-domain counts, the dashboard's own sales projections (period summaries, comparison, daily trend, rankings; the sales projections use `active` + `modified` only, so cancelled Sales are excluded) and the inventory stock-health counters | Read-only aggregation across `sales`/`customers`/`products`/`inventory`; no writes; loads once per page view, no auto-refresh. Read queries that exist solely to serve this one transversal view may live here **even when some of their tables belong to a single domain** - that does not authorize `reports` as a generic query repository for screens that have an owning app. The dashboard **page** itself is served by `accounts` (`DashboardView` renders `reports/dashboard.html`), and a period change is served by `DashboardPeriodsView` (`accounts:dashboard_periods`), which renders only the OOB summary/rankings/trend data from the same `dashboard_sections` composition point; `accounts` owns the page's role gate (dashboard vs. workspace) and navigation; `reports` owns the numbers **and** the dashboard's section-authorization composition point (`dashboard_sections(user, period)`): one place that reads the User's effective permissions a single time and decides which section aggregations run at all. That is not a general authorization service - it is the read-side gate of the one view `reports` exists to serve, and it reads the catalog permissions through `apps/accounts/permissions.py` as its only `accounts` dependency. The dashboard's daily trend draws with the vendored Chart.js 4.6.1 (ADR 0020; tickets 02-05 shipped 2026-11-18 - selection, readout, day links, permanent maximum/last/selected labels, the visually hidden maximum/last summary, the mobile/reduced-motion refinements and the no-JavaScript/failed-load degradation; UIX-105 added the homologous white cards, the single "No incluye ventas anuladas" legend and the chart's hover/cursor affordance; BUG-107/UIX-107 gave the KPI variations semantic colours and a single no-previous-data sentence, added the average's own comparison, aligned the rankings' numeric columns and made Back/Forward re-render the screen instead of restoring a stale chart snapshot; UIX-110/UIX-116 keep the chart mounted across a period change and update it in place with `chart.update('none')`, and raise the card border to `gray-300`; BUG-112/UIX-118 replaces the whole-content period swap with the OOB period fragment (`DashboardPeriodsView`), so the chart card and its instance stay static; browser acceptance executed 2026-11-18) from a server-built payload (`apps/reports/chart.py`); `reports` still owns its daily aggregation and the server still owns money/date formatting |
 | `audit` | `AuditLog`, **and the read-only "Auditoría" query screen** (`audit:list`, ADR 0012) | Immutable audit trail for sensitive operations, granular per field, plus semantic actions; the module filter's sixth surface "Empresa" resolves the company identity's `company.companylogo` rows to "Identidad de la empresa" with a `company.manage_logo`-gated link and states the logo change safely |
-| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews, local Cropper raster editor and browser-only SVG inspection/rasterization, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module (ADR 0019; tickets 01-08 shipped, the "Empresa" audit module included) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows; the browser inspects SVG structurally, serializes the validated DOM and rasterizes it to a 1024 square PNG with honest quality copy while the server only validates and re-encodes that PNG; the Auditoría module resolves the identity to "Identidad de la empresa" and states logo changes without internal tokens or file names |
+| `company` | `CompanyLogo` (fixed-UUID singleton), `CompanyLogoVersion` (version/token/real file names/`created_at` retention metadata), the `company_identity()` composition point and context processor, the public/master logo views, the in-shell Empresa page with its shape selector, live previews, local Cropper raster editor and browser-only SVG inspection/rasterization, the removal endpoint, the shared receipt identity header, the logo image-processing/retention services and the prune/orphan-cleanup maintenance module, and the derived Site icon variants, public routes, ETag/fallback contract and backfill (ADR 0019; tickets 01-08 shipped, the "Empresa" audit module included; ADR 0022 extension) | One global company identity; name deployment configuration with `COMPANY_NAME`; logo singleton with one write path and no Admin; server-side shape generation and re-encoding; real storage names captured; versioned public URLs with retention-bounded cache; no per-Sale snapshot; one full Empresa page whose editor keeps the cropper and file on a rejected HTMX save; shape-only changes regenerate from the stored master under a locked `expected_version`; removal clears the current fields but never deletes retained versions or files before retention; the 395-day prune runs on commit after a save or removal and keeps a version when a file deletion fails; orphan cleanup is manual, dry-run capable, singleton-locked and refuses unverifiable backends/references; every receipt surface renders the current identity with the logo at 24 mm print / 64 px screen and no duplicate number/date rows; the browser inspects SVG structurally, serializes the validated DOM and rasterizes it to a 1024 square PNG with honest quality copy while the server only validates and re-encodes that PNG; the Auditoría module resolves the identity to "Identidad de la empresa" and states logo changes without internal tokens or file names |
 | `inventory` | `StockLevel`, `StockMovement` (the balance + immutable movement ledger of ADR 0016 - **approved 2026-10; models, schema, the activation/deactivation/reactivation cycle, the `inventory.*` catalog permissions, the manual physical operations (`register_entry`, `register_loss`, `register_correction`), the sale-registration stock deduction (`register_sale`), the modification adjustment with the `max(0, min(R, P))` cap and the cancellation restitution (`modify_sale`, `cancel_sale`) and the current-generation sale return (`record_sale_return`, capped by the Sale's pending deduction), the prior-generation return as a commercial-reference entry (`register_entry(origin="sale_return")`, mandatory Sale reference and note, real historical deduction, prior-generation quota) and the counting door (`register_count` individually, `register_batch_counts` as a shelf walk: one transaction per Product, tagged with one operation id, every row classified `applied`/`already_applied`/`conflict`/`error`) and the consistency door (`check_stock_consistency` classifying the balance against the ledger in one lock-free statement, `repair_stock_balance` as the only balance-rewrite path) shipped, ticket 08 being the last of the series**; the single `stock_state`/`with_stock_state` predicate, the Existencias list (`inventory:stocks`) and the `Inventario` sidebar entry shipped with ticket 01 of the inventory-admin UI tracker (2026-11), and the per-product minimum (`set_minimum_level`, its own `STOCK_MINIMUM_LEVEL_CHANGED` audit row and the Configurar row expansion, `inventory:configure`) shipped with ticket 02 of that tracker, and the Entrada and Merma row expansions (`inventory:entry` | `loss`, recording through `register_entry(origin="general")` and `register_loss`) shipped with ticket 03, with UIX-073 retiring the redundant Corrección action while `register_correction` and historical `correction` movements remain in the domain and the read-only ledger, and the individual count page (`inventory:count`: the server balance read at open, the absolute count through `register_count`, the signed previous/count/difference result over a product-bound redirect token, and the per-user, per-product `sessionStorage` draft carrying only the typed quantity and the operation key) shipped with ticket 04, and the Conteo masivo shelf walk (`inventory:batch_count`: one field per Product, one operation key per submission, one transaction per submitted Product through `register_batch_counts`, every row classified, and its Post/Redirect/Get result handoff: a successful POST redirects, the one-shot session result renders the summary and per-row badges, and no browser draft exists) shipped with ticket 05, and the control lifecycle (`inventory:activate` as the page that opens a generation from a physical count, and `inventory:deactivate` as the endpoint the shared confirmation dialog posts to from the Configurar expansion, freezing the balance without deleting the row, its ledger or its minimum and explaining an already-active Product instead of failing) shipped with ticket 06, and integrity (`inventory:integrity` classifying one Product's balance against its ledger inline in the Configurar expansion with exactly one verdict and its two numbers, and `inventory:repair` recomputing a `balance_divergence` from the ledger behind the shared dialog, both per product and never bulk, with the incident verdicts offering no action) shipped with ticket 07, and the read-only ledger (`inventory:movements` for the nine-kind list with its shared date filters and per-Sale link rule, and `inventory:history` for the same columns restricted to one Product and ordered by its own `seq`) shipped with ticket 08, the sidebar alert badge shipped with ticket 09, the dashboard Existencias section (Agotados, Existencia baja and the note of Products with active control, each counter linking to filtered Existencias, one grouped query gated by `inventory.view`, and its two alert counters handed to the sidebar badge so the page pays one inventory read) shipped with ticket 10 of that tracker, and Vendor availability in the sale flow (`available_balances` as the one whole-set read, "Disponible: N" / "Agotado" in the product row, the cart line's physical existence and units still addable, and the confirmation's shortfall rejection) shipped with ticket 11 (`docs/ui-specs/inventory-admin.md`)) | One StockLevel per Product while control is active; balance always equals the sum of movement deltas; append-only ledger (sign = physical change), with the immutability enforced at the model layer like `AuditLog`; control generations (no retroactive movements, reactivation requires a fresh count that bridges the frozen balance); activation/deactivation emit `STOCK_CONTROL_*` audit rows in the same transaction, and entries/losses/corrections emit `STOCK_ENTRY_*`/`STOCK_LOSS_*`/`STOCK_ADJUSTMENT_*` the same way; a current-generation sale return consumes only the Sale's pending deduction, refuses a prior-generation Sale with `PriorGenerationReturnError`, and emits `STOCK_ENTRY_REGISTERED` as its `sale_return` movement; a prior-generation Sale re-enters only through the `sale_return` origin of `register_entry`, as a `receipt` of the current generation carrying the Sale as commercial origin - it never counts as a return, never alters that Sale's pending, and the prior-generation quota (bounded by what the Sale still owes physically) makes double counting impossible; a count (`register_count` individually, `register_batch_counts` per Product) sets the balance to the counted units through a `count_adjustment` movement with the physical sign - a zero delta kept as evidence - and the `(operation_id, product)` uniqueness makes a replay `already_applied` (identical content) or `conflict` (different content) instead of a second movement, one Product's failure classified without rolling back the rows that applied; manual writes Administrator-only via the `inventory.*` catalog permissions; **shipped with ticket 02 (2026-11):** the minimum is product configuration only settable with active control (preserved by deactivation, kept by reactivation, `0` never low, never creates a `StockLevel`) and a minimum change emits `STOCK_MINIMUM_LEVEL_CHANGED` in the same transaction and only on a real change; **shipped with ticket 03 (2026-11):** the Entrada and Merma row expansions call the shipped services (the entry's `general` origin and the dictated negative loss), collapse with the new balance/state/last movement and announce that result, while the Corrección action was retired by UIX-073 (its movement kind and historical rows remain readable); **shipped with ticket 01 (2026-11):** one `stock_state`/`with_stock_state` predicate classifies `uncontrolled`/`out_of_stock`/`low`/`normal` for every surface (templates never compute it) |
+
+**ADR 0022 extension (2026-11-23).** The `company` module also owns the
+derived Site icon: its three variants, the versioned and stable public routes,
+the full-SHA-256 ETag/fallback contract and the idempotent backfill. The
+`accounts` module owns the HTMX login-redirect middleware and the `/` root
+redirect; the root URLconf owns the DB-free error handlers and the CSRF failure
+view. This is an extension of the existing Company identity and Application
+Shell, not a second identity, a second shell or a second permission system.
 
 **Why `reports` shrank:** the original scope ("all read-only sale queries")
 put a single-domain concern (filtering `Sale`s) in a separate app purely in
@@ -867,6 +906,13 @@ custom templates (ADR 0007); Product management is the second (ADR 0008);
 price list management is the third (ADR 0009); User management is the fourth;
 the read-only audit query is the fifth and last (ADR 0012).
 
+ADR 0022 adds `root` (`/`), the public site-icon routes
+(`company:site_icon`, `company:site_icon_current`, `company:favicon_ico`) and
+the 400/403/404/500/CSRF handlers. The handlers are not custom page views and
+do not extend the shell; the public icon routes are assets, not business
+screens. `/media/` is not served in production and no generic media route is
+authorized.
+
 For the custom (non-Admin) views, keep them disciplined:
 
 - URL names are resource-oriented and namespaced per app:
@@ -1091,9 +1137,11 @@ For the custom (non-Admin) views, keep them disciplined:
   renders `photo.url`); the exemption is strictly the media prefix and never
   grants access to a business view. The public company logo route
   `company:logo` is also exempt: it is a brand asset needed by the anonymous
-  login page and exposes no business data. The protected
-  `company:logo_master` route is **not** exempt. The general permission-catalog
-  bypass in `has_permission`/`get_effective_permissions` is **not** touched.
+  login page and exposes no business data. ADR 0022 adds the public
+  `company:site_icon`, `company:site_icon_current` and `company:favicon_ico`
+  routes to the same asset exemption. The protected `company:logo_master`
+  route is **not** exempt. The general permission-catalog bypass in
+  `has_permission`/`get_effective_permissions` is **not** touched.
 - **Login dispatch by account state (ADR 0014).** After authentication the
   destination is: superuser → `/admin/`; member of `Administrador` → `/panel/`
   (administrative dashboard); member of `Usuario general` → `/panel/` (vendor
@@ -1105,6 +1153,20 @@ For the custom (non-Admin) views, keep them disciplined:
   screen is introduced. The target `is_staff` state matches the boundary:
   technical superuser `True`; `Administrador`, `Usuario general` and no-role
   `False`.
+- **`LOGIN_URL` is `accounts:login`.** The setting is the single correction
+  for the protected views that used Django's default `/accounts/login/` path;
+  the existing native `login_required` redirects remain native. The `/` root
+  route is a non-permanent redirect to `accounts:dashboard`, so the superuser
+  boundary sees a resolved route and sends the technical superuser to
+  `/admin/`, the anonymous user to the login, and every business principal to
+  the role-aware hub. `HtmxLoginRedirectMiddleware` is the transport adaptation
+  for an unauthenticated HTMX request: it returns `200 + HX-Redirect` to
+  `reverse("accounts:login")`, avoiding both the empty `#main-content` swap and
+  the login page inserted into a fragment. Its exemptions are the six
+  authentication routes, the public identity/site-icon routes, the `admin`
+  namespace, static assets and the media prefix in `DEBUG`; it never replaces
+  `login_required` for native requests. See ADR 0022 and
+  `docs/ui-specs/error-pages.md`.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders exactly
   the six `Usuario general` baseline permissions
@@ -1810,6 +1872,24 @@ treat these as non-negotiable coverage, not aspirational:
     WhiteNoise without a static volume; `check --deploy` local HTTP warnings
     documented separately from production-HTTPS errors; development and test
     settings unchanged.
+16. Site icon and error surfaces (ADR 0022, approved 2026-11-23; authority
+    `docs/ui-specs/error-pages.md` and `docs/ui-specs/company-identity.md`):
+    the site-icon three-variant
+    generation (32 PNG, 16/32/48 ICO, 180 Apple Touch), real storage names,
+    six-file write, prune/orphan reference coverage, idempotent backfill with
+    full-SHA-256 deterministic names, collision integrity error, rollback +
+    failed-cleanup retry, full-SHA-256 ETag with `304` only on identical
+    representation, remaining-retention `max-age`, near-expiry and expired
+    versions, stable `/favicon.ico`, monogram and static fallbacks for all three
+    variants, and no per-page additional query. The error side covers 400/403/
+    404/500 and CSRF, zero-query rendering (including a simulated database
+    outage), no shell/Tailwind/Alpine/HTMX/CDN, no technical leakage, the
+    neutral 404 without converting 403, `DEBUG=True` technical pages, the `/`
+    dispatch matrix, `LOGIN_URL` resolution, the HTMX login-redirect middleware
+    and its exact exemptions, and the minimal global error layer. The 403
+    direct-response normalization, 405 page, proxy pages, media view and Group
+    3 gaps are **not** covered because they are out of scope. Browser-only
+    behavior uses the manual checklist; no Playwright/Selenium harness is added.
 
 ---
 
@@ -2588,6 +2668,21 @@ separate static-compression task, not to the chart capability.
 - The `Receipt` template needs a `@media print` stylesheet in addition to
   its normal responsive layout, since it must render usably both on screen
   and via browser print (`docs/spec-mvp.md` user story 52).
+- **Site icon and standalone error pages (ADR 0022).** The site-icon `<link>`
+  tags are rendered from the same `company` context as the rest of the
+  identity; the shell, login and reset pages use the versioned URLs, while the
+  error pages use the stable public route. The error templates are standalone
+  documents: no `base.html`, no Tailwind/Flowbite/Alpine/HTMX/CDN, inline CSS,
+  one `h1`, one "Ir al inicio" link to `/`, `lang="es"` and `noindex`. They
+  render with a plain context (no `request`) so the company context processor
+  and the ORM never run; a 500 has a minimal inline fallback. The minimal HTMX
+  error layer lives in the shell: page-level GET errors navigate to the error
+  page, fragment 4xx is left to the flow, fragment 5xx and network errors show
+  one non-blocking notice, and a CSRF marker reloads. The notice must be inside
+  the confirmation dialog panel when that dialog is open so `x-trap` does not
+  make it inert. "Recargar" is an explicit `window.location.reload()` and never
+  repeats a POST. Do not add a second loading bar; the existing one hides on
+  `htmx:afterRequest` for success, HTTP errors, aborts and timeouts.
 - **Company identity surfaces (ADR 0019).** The identity page is
   `company:identity` (`/empresa/`), a full in-shell page, not a modal; the
   sidebar entry is "Empresa" in ADMINISTRACIÓN, gated by
@@ -2946,6 +3041,34 @@ auto-refresh and advanced analytics remain out of scope - see
 `docs/ui-specs/dashboard-admin.md` and ADR 0020. The historical
 `docs/spec-mvp.md` retains the 2026-10 boundary and is superseded for this
 capability by those two documents and its own dated note.)
+
+**Product media serving in production (documented 2026-11-23, not
+implemented).**
+- *Problem:* product photos live under `MEDIA_ROOT/products/` and `/media/` has
+  no production route; WhiteNoise serves static assets, not runtime uploads.
+- *Proposed design:* a Django view restricted to `products/`, authenticated and
+  gated by the existing catalog union (`products.view`, `products.update`,
+  `sales.create`, `sales.update_own`, `sales.update_all`), with safe path
+  resolution and `Cache-Control: private`; no generic `/media/` route and no
+  exposure of `company/logo/`. The superuser needs an asset exemption for Admin
+  thumbnails.
+- *Trade-off:* Gunicorn serves the file and occupies a worker; a future proxy
+  can take over `/media/products/` or use `X-Accel-Redirect`.
+- *Status:* ADR 0022 and the implementation spec document the starting point;
+  no view, permission change, test, `MEDIA_ROOT`/`STORAGES` change or ticket is
+  created by the site-icon/error initiative.
+
+**Proxy error pages (502/503/504/413) and known flow gaps (documented
+2026-11-23, not implemented).**
+- 502/503/504/413 depend on a proxy that does not exist; they are not Django
+  pages. When a proxy is added, its static error pages and
+  `client_max_body_size` must be configured alongside the Django 5 MB upload
+  ceiling.
+- The Group 3 gaps (silent 4xx in cart/export/toggles/permissions/price grid,
+  `StockContentionError` in sales/inventory, and the terminal fetch timeout)
+  remain independent work with their own transaction and retry analysis. They
+  are not part of the error-page implementation and no tickets are created
+  here.
 
 **Outbound email provider (password recovery, and later notifications).**
 - *Problem:* FR-002 requires password recovery by email; no provider is

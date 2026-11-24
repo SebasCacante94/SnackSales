@@ -1,23 +1,28 @@
 # Company Identity (nombre y logo de la empresa)
 
-**Estado:** aprobada 2026-11-15. Tickets 01 (nombre comercial y superficies
-visibles), 02 (singleton, permiso, servicio de escritura, vistas pública y
-maestra, caché y auditoría), 03 (página Empresa y editor raster con Cropper),
-04 (forma, conflicto de versión y eliminación), 05 (encabezado de identidad
-del comprobante), 06 (retención, poda y limpieza de huérfanos), 07 (inspección
-estructural de SVG y calidad honesta), 08 (módulo «Empresa» en Auditoría) y las
-correcciones BUG-101 / UIX-101 (arrastre en el recortador, validación temprana de
-5 MB / 256 × 256 px / `.svgz`, SVG rasterizado sin deformación y vistas
-previas en vivo) y UIX-102 (slot único de errores de archivo, transición sin
-parpadeo, guard de cambios y banner estándar de éxito) y UIX-103 (reposo limpio
-tras guardar, espaciado del error y eliminación junto al resumen) y UIX-104
-(miniaturas de Forma del logo sincronizadas con el recorte en vivo)
-implementados.
-**Autoridad:** este documento y ADR 0019. Para esta capacidad, `docs/spec-mvp.md`
-se conserva como historial y no es la fuente de implementación.
+**Estado:** aprobada 2026-11-15; extensión Site icon aprobada 2026-11-23
+(ADR 0022). Tickets 01 (nombre comercial y superficies visibles), 02 (singleton,
+permiso, servicio de escritura, vistas pública y maestra, caché y auditoría),
+03 (página Empresa y editor raster con Cropper), 04 (forma, conflicto de versión
+y eliminación), 05 (encabezado de identidad del comprobante), 06 (retención,
+poda y limpieza de huérfanos), 07 (inspección estructural de SVG y calidad
+honesta), 08 (módulo «Empresa» en Auditoría) y las correcciones BUG-101 /
+UIX-101 (arrastre en el recortador, validación temprana de 5 MB / 256 × 256 px
+/ `.svgz`, SVG rasterizado sin deformación y vistas previas en vivo) y UIX-102
+(slot único de errores de archivo, transición sin parpadeo, guard de cambios y
+banner estándar de éxito) y UIX-103 (reposo limpio tras guardar, espaciado del
+error y eliminación junto al resumen) y UIX-104 (miniaturas de Forma del logo
+sincronizadas con el recorte en vivo) implementados. La extensión Site icon
+(sección 8.6) queda especificada; su implementación se rige por ADR 0022 y
+`docs/ui-specs/error-pages.md`.
+**Autoridad:** este documento y ADR 0019 para la identidad; ADR 0022 y
+`docs/ui-specs/error-pages.md` para el Site icon y las páginas de error. Para
+esta capacidad, `docs/spec-mvp.md` se conserva como historial y no es la fuente
+de implementación.
 **Referencias:** ADR 0010 (datos congelados de Venta), ADR 0014 (Admin
 exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
-(componente compartido de confirmación), `docs/PRD.md` (FR-045 / BR-035).
+(componente compartido de confirmación), ADR 0022 (Site icon y páginas de
+error), `docs/PRD.md` (FR-045 / BR-035).
 
 ---
 
@@ -28,6 +33,9 @@ exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
 - Nombre comercial configurable por despliegue mediante `COMPANY_NAME`.
 - Logo global único, con recorte cuadrado definitivo, tres formas y tres
   resoluciones.
+- Site icon derivado del logo: PNG 32, ICO 16/32/48 y Apple Touch 180, con
+  monograma y fallback estático, backfill para logos existentes y rutas
+  versionada/estable.
 - Página de administración del logo para un Administrador con
   `company.manage_logo`.
 - Identidad en sidebar/drawer, login, cuatro pantallas de restablecimiento y
@@ -53,13 +61,17 @@ exclusivo del superusuario), ADR 0006 (Application Shell), ADR 0009
 ## 2. Términos
 
 - **Company identity**: identidad visible de la empresa que opera el sistema,
-  formada por el nombre comercial y un logo opcional. Global para el
-  despliegue, no por usuario, sucursal ni venta.
+  formada por el nombre comercial, un logo opcional y un Site icon derivado.
+  Global para el despliegue, no por usuario, sucursal ni venta.
 - **Company name**: nombre comercial visible. Por defecto `Snacksales`; el
   negocio actual usa `Snacho's`. Distinto de `SnackSales`, nombre técnico del
   proyecto. No se congela en los comprobantes.
 - **Company logo**: imagen opcional, recortada a un cuadrado definitivo y
   almacenada en tres resoluciones. La forma se aplica en el servidor.
+- **Site icon**: icono de pestaña y de pantalla de inicio derivado del logo.
+  Tres variantes generadas por el servidor (PNG 32, ICO 16/32/48 y Apple Touch
+  180); sin logo, monograma de la inicial; fallback estático si la generación
+  falla. No es un segundo logo ni se edita por separado.
 - **Logo shape**: cuadrada, redondeada o circular. Propiedad del logo; sin
   logo, circular.
 - **Logo fallback**: inicial del nombre dentro de la forma, solo en pantalla;
@@ -970,6 +982,85 @@ barra lateral, barra contraída, comprobante y las tres formas son texto más
 imagen, no solo color. El aviso de conflicto y el enlace de recarga viven dentro
 de la región `role="alert"`; el enlace fuerza navegación completa.
 
+### 8.6 Site icon (favicon)
+
+**Aprobado 2026-11-23 (ADR 0022).** El logo guardado se usa también como icono
+de pestaña, sin una segunda carga. La página Empresa muestra una vista previa de
+16/32 px, actualizada con el mismo `dataURL` del recorte; sin logo muestra el
+monograma.
+
+**Variantes**
+
+| Variante | Composición |
+|---|---|
+| PNG 32×32 | Maestro redimensionado, forma actual, transparencia. |
+| ICO 16/32/48 | Cada frame redimensionado y enmascarado a su tamaño. |
+| Apple Touch 180×180 | Maestro sin forma al 80 %, centrado sobre blanco opaco. |
+
+No se generan 192/512, manifest ni `mask-icon`.
+
+**Persistencia y escritura**
+
+- El singleton y la fila de versión guardan los nombres reales de las tres
+  variantes. La migración posterior a la identidad de empresa añade los campos
+  vacíos para las filas existentes.
+- La generación ocurre en el mismo flujo de escritura del logo, antes de tocar
+  la base. El guardado normal escribe seis archivos bajo un token nuevo y
+  captura los nombres reales; un fallo de escritura borra lo escrito y deja la
+  identidad anterior intacta.
+- La poda borra los seis nombres; `_verify_references` comprueba los seis no
+  vacíos. La limpieza de huérfanos sigue siendo por token.
+
+**Backfill**
+
+- `python manage.py backfill_company_logo_site_icons [--dry-run]` reutiliza el
+  maestro y la forma de la versión vigente, sin subir `version`, sin cambiar
+  `created_at` ni `updated_at` y sin auditoría.
+- Los nombres son deterministas con el SHA-256 completo del contenido. Antes de
+  escribir, comprueba los tres: si existe uno con bytes distintos, falla con un
+  error de integridad; si coincide, lo reutiliza. No hay sobrescritura ni
+  nombres alternativos.
+- La actualización de los tres nombres en la base es una sola transacción. Si
+  la base falla, intenta borrar solo lo escrito por esa ejecución; si la
+  limpieza falla, un reintento reutiliza los mismos nombres.
+- Un fallo de base deja la identidad anterior y el favicon en el monograma; no
+  hay referencias parciales.
+
+**Rutas y caché**
+
+- `company:site_icon` (`/empresa/icono/<version>/<variante>/`) sirve un activo
+  almacenado o 404 `no-store`; nunca un fallback.
+- `company:site_icon_current` (`/empresa/icono/actual/<variante>/`) sirve la
+  versión vigente; sin logo, el monograma; ante error, el fallback estático.
+- `company:favicon_ico` (`/favicon.ico`) sirve el ICO vigente sin redirección.
+- Las rutas son públicas y están exentas del middleware del Superusuario.
+- ETag = SHA-256 completo de los bytes + estado (`logo`, `monograma`,
+  `fallback`). `logo` y `monograma`: `no-cache` + ETag; fallback por error:
+  `no-store`. Un `304` solo si la representación actual coincide.
+- La ruta versionada anuncia el tiempo restante de retención menos 60 s, nunca
+  395 días; una versión vencida responde `no-store` (o 404 si el archivo ya no
+  está). Una URL versionada no cambia de contenido; un reemplazo crea versión
+  nueva.
+- El backfill añade nombres a la versión vigente; su URL versionada pasa de 404
+  `no-store` a 200, sin un 200 previo que quede obsoleto.
+
+**Sin logo y fallback**
+
+- Monograma de la inicial de `COMPANY_NAME`, azul `#2563eb`, texto blanco,
+  circular; 180 opaco. `ImageFont.load_default(size=...)` con comprobación de
+  FreeType.
+- Fallback estático por variante: PNG 32, ICO 16/32/48 y PNG 180. No depende de
+  Pillow, de la base ni del almacenamiento de logos. Si falta el activo, la ruta
+  responde 404 `no-store`; la página de error sigue funcionando.
+- Es un favicon de respaldo, no un segundo logo.
+
+**Páginas de error**
+
+- Las páginas de error enlazan la ruta estable y `/favicon.ico`.
+- El HTML de error no consulta la base; el favicon es una petición
+  independiente y su fallo no impide renderizar la página.
+- Detalle funcional de las páginas: `docs/ui-specs/error-pages.md`.
+
 ---
 
 ## 9. Superficies
@@ -1067,6 +1158,10 @@ superficies.
 - Entrada de sidebar filtrada por `sidebar_groups_for`.
 - Vista, maestro, eliminación y servicios comprueban el permiso.
 - Vendedor: no ve la entrada; 403 en página, maestro y endpoints.
+- El Site icon usa el mismo `company.manage_logo` y no añade codename. El
+  backfill es una operación de mantenimiento, no una escritura de UI: no pide un
+  actor, no sube la versión y no escribe auditoría; su salida es el registro de
+  la ejecución.
 - La pantalla de permisos de Usuario general no muestra el codename.
 - `AuditLog.Action` pasa de 30 a 31: `COMPANY_LOGO_UPDATED`, «Logo de la empresa
   actualizado».
@@ -1184,6 +1279,21 @@ y de las páginas independientes.
   posterior; auditoría.
 - Cambio de forma; no-op; conflicto `expected_version` dentro de la
   transacción.
+
+**Site icon**
+- Generación de 32 PNG, ICO 16/32/48 y Apple Touch 180 con la composición
+  acordada; nombres reales; seis archivos y seis nombres.
+- Fallo de escritura y de base; identidad anterior intacta; huérfanos bajo el
+  token nuevo.
+- Poda y verificación de referencias con los seis nombres.
+- Backfill: mismo maestro/forma, sin subir versión ni cambiar fechas; no-op si
+  ya está completo; nombres deterministas; colisión con bytes distintos falla
+  sin sobrescribir; rollback de base + fallo de limpieza + reintento reutiliza
+  los mismos archivos; `--dry-run`.
+- ETag SHA-256 completo; `304` solo con la representación idéntica; versión
+  próxima a vencer con `max-age` restante; versión vencida `no-store`.
+- Monograma, fallback 32/ICO/180 y ruta estable con base/almacenamiento caídos.
+- Favicon en páginas normales y de error; sin consulta adicional por página.
 
 **Auditoría**
 - El filtro Módulo incluye «Empresa» y solo devuelve filas
@@ -1645,6 +1755,34 @@ Then se ven las filas COMPANY_LOGO_UPDATED como «Identidad de la empresa»,
 el campo logo como «Logo actualizado» o «Logo eliminado», el campo forma con
 sus nombres anterior y nuevo, y el autor, sin tokens, rutas, nombres de
 archivo ni bytes de imagen
+
+Given un logo nuevo o un cambio de forma
+When se guarda
+Then se generan PNG 32, ICO 16/32/48 y Apple Touch 180 bajo el token nuevo,
+con nombres reales y sin una segunda carga
+
+Given un logo heredado sin site icon
+When se ejecuta el backfill
+Then añade las tres variantes a la versión vigente sin subir versión ni cambiar
+created_at/updated_at, y la ruta estable pasa del monograma al logo
+
+Given un nombre determinista existente con bytes distintos
+When se ejecuta el backfill
+Then falla con un error de integridad, no sobrescribe y no genera un nombre
+alternativo
+
+Given un fallo de base después de escribir y un fallo de limpieza
+When se reintenta el backfill
+Then reutiliza los mismos tres archivos deterministas y no acumula huérfanos
+
+Given una versión de site icon próxima a vencer
+When se sirve su URL versionada
+Then el max-age es el tiempo restante menos 60 s, nunca 395 días
+
+Given una página de error
+When se renderiza sin base de datos
+Then muestra el nombre comercial y el favicon estable, sin consultar la base
+para construir el HTML
 ```
 
 ---
@@ -1654,14 +1792,16 @@ archivo ni bytes de imagen
 | Documento | Cambio |
 |---|---|
 | `docs/ui-specs/company-identity.md` | Este documento; autoridad de la capacidad. |
-| `docs/adr/0019-company-identity.md` | Identidad emisora vigente, no Frozen Data; no modifica ADR 0010. |
-| `docs/PRD.md` | §1 nombre comercial; §4 alcance MVP; §6 UC-010; §7 FR-045; §8 BR-035; §10 entidad e invariantes; §12 UX; §14 seguridad de carga; §15 auditoría; §20 criterios. |
-| `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; pruebas; nota de autoridad y conservación histórica de `spec-mvp.md`. |
-| `CONTEXT.md` | Términos Company identity, Company name, Company logo, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente y fallback. |
+| `docs/adr/0019-company-identity.md` | Identidad emisora vigente, no Frozen Data; no modifica ADR 0010. La extensión datada 2026-11-23 remite el Site icon a ADR 0022. |
+| `docs/adr/0022-error-pages-and-site-icon.md` | Site icon, páginas de error, sesión HTMX, raíz y `LOGIN_URL`. |
+| `docs/PRD.md` | §1 nombre comercial; §4 alcance MVP; §6 UC-010; §7 FR-045; §8 BR-035; §10 entidad e invariantes; §12 UX; §14 seguridad de carga; §15 auditoría; §18 pendientes de media/proxy; §20 criterios. |
+| `AGENTS.md` | Superficie y app `company`; permisos 32/28; acción 31; rutas; almacenamiento; Cropper; Site icon; pruebas; nota de autoridad y conservación histórica de `spec-mvp.md`. |
+| `CONTEXT.md` | Términos Company identity, Company name, Company logo, Site icon, Logo shape y Logo fallback; Permission 31→32; reglas de identidad vigente, fallback y Site icon. |
 | `.env.example` | `COMPANY_NAME=Snacksales`, comentario y ejemplo `Snacho's`. |
-| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, documentos y estado de implementación (tickets 01-08). |
-| `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente. |
+| `README.md` | Variable, app, áreas, estructura, permisos 32/28, Cropper vendored, Site icon, páginas de error, documentos y estado de implementación (tickets 01-08 + extensión 2026-11-23). |
+| `docs/ui-specs/vendor-home.md` | §4.3 «Marca» y tabla: la marca pasa a la identidad vigente; nota de sesión/red de ADR 0022. |
 | `docs/ui-specs/dashboard-admin.md` | Nota del presupuesto: la identidad añade una lectura; el GET completo pasa a 14 (ticket 02). |
+| `docs/ui-specs/error-pages.md` | Páginas de error, CSRF, sesión HTMX y capa global mínima. |
 | `docs/spec-mvp.md` | Historial; no se reescribe para esta capacidad. Las decisiones posteriores se añaden como notas datadas. |
 
 ---
@@ -1671,7 +1811,10 @@ archivo ni bytes de imagen
 - *(Nota datada 2026-11-18)* `config.settings.prod` ya existe y los estáticos
   se generan durante el build de la imagen; el stack de producción es
   verificable en local. Siguen abiertos el servicio de media, TLS/dominio, la
-  entrega SMTP real y Tailwind compilado.
+  entrega SMTP real y Tailwind compilado. *(Nota datada 2026-11-23)* ADR 0022
+  documenta una propuesta de vista Django autenticada para `products/`, pero no
+  la implementa ni modifica `MEDIA_ROOT`, `STORAGES` o Docker; las páginas
+  502/503/504/413 dependen de un proxy que tampoco existe.
 - El volumen `prod_media_data` es persistente, pero no hay política de respaldos
   implementada.
 - `MEDIA_URL` no se sirve en producción sin un proxy; el logo evita esa ruta con

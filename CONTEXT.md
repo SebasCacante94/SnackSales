@@ -83,7 +83,7 @@ _Avoid_: precio de lista, entrada de precio
 ### Company Identity
 
 **Company identity**:
-Identidad visible de la empresa que opera el sistema: su nombre comercial y un logo opcional. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento y los comprobantes. Los tickets 01-08 (2026-11-15/16) están implementados: nombre, logo global, página Empresa, forma editable, eliminación, encabezado de identidad de los comprobantes, poda por retención, limpieza manual de huérfanos, inspección y rasterización de SVG en el navegador y módulo «Empresa» en Auditoría.
+Identidad visible de la empresa que opera el sistema: su nombre comercial, un logo opcional y un Site icon derivado. Es global para el despliegue, no por usuario, sucursal ni venta. El nombre se configura al desplegar; el logo lo administra un Administrator autorizado con `company.manage_logo`. Se muestra en la navegación, el inicio de sesión, el restablecimiento, los comprobantes y la pestaña del navegador. Los tickets 01-08 (2026-11-15/16) están implementados: nombre, logo global, página Empresa, forma editable, eliminación, encabezado de identidad de los comprobantes, poda por retención, limpieza manual de huérfanos, inspección y rasterización de SVG en el navegador y módulo «Empresa» en Auditoría.
 _Avoid_: marca, branding, identidad de usuario
 
 **Company name**:
@@ -93,6 +93,10 @@ _Avoid_: nombre del sistema, nombre del proyecto, SnackSales (como identidad com
 **Company logo**:
 Imagen opcional de la empresa, recortada a un cuadrado definitivo y almacenada en tres resoluciones (maestro 1024 sin forma, display 512 y small 128 con la forma aplicada por el servidor), bajo un singleton de UUID fijo con versiones retenidas. La vista pública es versionada y su caché nunca supera la retención; la maestra exige `company.manage_logo`. Si no existe, las pantallas muestran la inicial y los documentos solo el nombre.
 _Avoid_: imagen de marca, avatar, favicon
+
+**Site icon**:
+Icono de pestaña y de pantalla de inicio de la Company identity. Se deriva del Company logo en tres variantes generadas por el servidor (PNG 32, ICO 16/32/48 y Apple Touch 180); sin logo se usa un monograma de la inicial, y si la generación falla un activo estático. Se sirve con URLs versionadas para las páginas normales y una ruta estable para las páginas de error y `/favicon.ico`, con ETag y caché acotada por la retención. No es un segundo logo ni se edita por separado.
+_Avoid_: favicon como sinónimo del logo, segundo logo, icono de marca independiente
 
 **Logo shape**:
 Forma aplicada al logo: cuadrada, redondeada o circular. Es propiedad del logo; sin logo, la forma es circular.
@@ -315,3 +319,4 @@ _Avoid_: listado de productos, gestor de productos
 - The Company name is deployment configuration; the Company logo is a single global asset managed with `company.manage_logo` and no parallel write path. A logo change is audited as `COMPANY_LOGO_UPDATED` per changed field; the name is not audited.
 - Without a Company logo, screen chrome shows the Logo fallback and documents show only the Company name. The Logo shape is a property of the logo and is circular when there is no logo.
 - The Company logo served to users is always a server-re-encoded raster image; an SVG is never stored or served. The cache lifetime announced for a logo version never exceeds its retention.
+- The Site icon is derived from the current Company logo and is not a second identity. Its versioned URLs are immutable; the stable route and `/favicon.ico` use an ETag over the exact representation, and a fallback caused by a database or storage error is never cached as if it were the current logo. Without a logo, the monogram is the intended representation, not a failure.
