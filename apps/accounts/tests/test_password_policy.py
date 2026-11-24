@@ -218,6 +218,12 @@ class TestConfiguredPolicy:
 
         assert not any("NumericPasswordValidator" in name for name in names)
 
+    def test_should_order_length_before_other_rules(self) -> None:
+        """UIX-126: a short password reports its primary correction first."""
+        names = [entry["NAME"] for entry in PASSWORD_VALIDATORS]
+
+        assert names[0].endswith("MinimumLengthValidator")
+
     def test_should_configure_the_minimum_length_option(self) -> None:
         minimum = next(
             entry

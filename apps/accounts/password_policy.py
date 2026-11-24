@@ -36,16 +36,18 @@ PASSWORD_HELP_TEXT = (
     "Evita contraseñas comunes o datos de tu cuenta."
 )
 
-#: The effective policy, in the order Django reports its help texts. Numeric
-#: passwords are intentionally absent: NIST rejects a blanket numeric ban,
-#: and the repetition validator still rejects obvious numeric sequences.
+#: The effective policy, in the order Django reports its help texts. Length is
+#: first so a short password reports its primary correction before the other
+#: checks, and the profile's "Reglas a considerar" list follows the same order.
+#: Numeric passwords are intentionally absent: NIST rejects a blanket numeric
+#: ban, and the repetition validator still rejects obvious numeric sequences.
 _VALIDATION_MODULE = "apps.accounts.password_validation"
 PASSWORD_VALIDATORS: list[dict[str, Any]] = [
-    {"NAME": f"{_VALIDATION_MODULE}.UserAttributeSimilarityValidator"},
     {
         "NAME": f"{_VALIDATION_MODULE}.MinimumLengthValidator",
         "OPTIONS": {"min_length": MIN_PASSWORD_LENGTH},
     },
+    {"NAME": f"{_VALIDATION_MODULE}.UserAttributeSimilarityValidator"},
     {"NAME": f"{_VALIDATION_MODULE}.CommonPasswordValidator"},
     {"NAME": f"{_VALIDATION_MODULE}.RepetitionValidator"},
 ]

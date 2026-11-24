@@ -28,6 +28,7 @@ from tests.sessions import screen_markup, signed_in_as
 pytestmark = pytest.mark.django_db
 
 SUCCESS_MESSAGE = "Datos personales actualizados correctamente."
+UNCHANGED_MESSAGE = "No hubo cambios en tus datos personales."
 
 
 def _url() -> str:
@@ -201,6 +202,29 @@ class TestMyProfilePostValid:
         assert response["Location"] == _url()
         assert SUCCESS_MESSAGE.encode() in http.get(_url()).content
 
+    def test_post_when_valid_should_use_the_transient_banner(self) -> None:
+        """UIX-124: the acknowledgement gains the shared close control."""
+        user = cast(User, VendorFactory(first_name="Antes", last_name="Usuario"))
+        http = signed_in_as(user)
+
+        http.post(
+            _url(),
+            data={
+                "form": "identity",
+                "first_name": "Ana María",
+                "last_name": "Gómez Pérez",
+            },
+        )
+        markup = screen_markup(http.get(_url()))
+
+        assert SUCCESS_MESSAGE in markup
+        assert 'data-auto-dismiss="4000"' in markup
+        assert 'aria-label="Cerrar aviso"' in markup
+        assert (
+            'class="mb-3 flex items-center gap-3 rounded border px-4 py-3 text-sm'
+            in markup
+        )
+
     def test_post_without_real_change_should_confirm_without_writing(self) -> None:
         user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
         http = signed_in_as(user)
@@ -209,8 +233,19 @@ class TestMyProfilePostValid:
             _url(),
             data={"form": "identity", "first_name": "Ana", "last_name": "Gómez"},
         )
+        user.refresh_from_db()
+        markup = screen_markup(http.get(_url()))
 
         assert response.status_code == 302
+        assert user.first_name == "Ana"
+        assert user.last_name == "Gómez"
+        assert UNCHANGED_MESSAGE in markup
+        assert SUCCESS_MESSAGE not in markup
+        assert 'aria-label="Cerrar aviso"' in markup
+        # UIX-127: the blue information banner follows the same transient
+        # lifecycle as the green success banner.
+        assert 'data-auto-dismiss="4000"' in markup
+        assert 'x-init="start()"' in markup
         assert not AuditLog.objects.filter(
             action=AuditLog.Action.USER_UPDATED, entity_id=user.pk
         ).exists()

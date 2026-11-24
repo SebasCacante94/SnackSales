@@ -1,17 +1,18 @@
 # Restablecimiento de contraseña: solicitud, establecimiento y política
 
 **Estado:** implementada y aceptada el 2026-11-21 (UIX-121, UIX-122,
-BUG-114 / SEC-001 y BUG-115 / UIX-123).
+BUG-114 / SEC-001, BUG-115 / UIX-123 y UIX-124).
 **Autoridad:** este documento es la referencia consolidada del flujo de
 restablecimiento y de la política de contraseñas que lo alimenta.
 `docs/spec-mvp.md` conserva las enmiendas fechadas como historial.
-**Origen:** consolida las decisiones de UIX-121, UIX-122, BUG-114 / SEC-001
-y BUG-115 / UIX-123; los tickets locales correspondientes se retiraron al no
-mantenerse como tickets de desarrollo.
+**Origen:** consolida las decisiones de UIX-121, UIX-122, BUG-114 / SEC-001,
+BUG-115 / UIX-123 y la reutilización de UIX-124 en Mi perfil; los tickets
+locales correspondientes se retiraron al no mantenerse como tickets de
+desarrollo.
 **Referencias:** NIST SP 800-63B-4, OWASP, `apps/accounts/password_policy.py`,
 `apps/accounts/password_validation.py`, `apps/accounts/forms.py`,
 `apps/accounts/views.py`, `templates/components/password_field.html`,
-`templates/components/reset_password_inline_validation.html`.
+`templates/components/password_inline_validation.html`.
 
 ## 1. Propósito y alcance
 
@@ -61,6 +62,13 @@ obligatoria:
 | Contraseña repetitiva o predecible | `Esta contraseña es demasiado repetitiva o predecible; elige otra.` |
 | Confirmación distinta | `Los dos campos de contraseña no coinciden.` |
 
+**Un solo mensaje por campo (UIX-126).** `PASSWORD_VALIDATORS` evalúa primero
+la longitud y después similitud, lista de comunes y repetición. Cuando una
+contraseña incumple varias reglas, `components/password_field.html` muestra
+solo `errors.0`, la primera frase de ese orden. Nunca concatena mensajes en un
+mismo campo; corregir la primera regla puede revelar la siguiente en un nuevo
+envío.
+
 ### 2.2 Dónde vive la política
 
 - `apps/accounts/password_policy.py`: mínimo, textos, mensaje de longitud y
@@ -85,7 +93,7 @@ obligatoria:
 - Microcopy de correo:
   - vacío: `El correo electrónico es obligatorio.`;
   - formato inválido: `Ingresa un correo electrónico válido.`
-- `components/reset_password_inline_validation.html` responde sin recarga
+- `components/password_inline_validation.html` responde sin recarga
   los casos de correo vacío o mal formado. El servidor sigue siendo la
   autoridad.
 - Ritmo vertical de la tarjeta: `leading-relaxed mb-6` en la descripción,
@@ -211,9 +219,9 @@ JavaScript tampoco mezcla ambos estados.
 | `apps/accounts/views.py` | `PasswordResetView` y `PasswordResetConfirmView`; contexto de ayuda, mínimo, mensajes de longitud, mismatch y supresión de ayuda. |
 | `templates/accounts/password_reset.html` | Tarjeta de solicitud, `novalidate`, slot de error de correo y microcopy. |
 | `templates/accounts/password_reset_confirm.html` | Tarjeta de establecimiento, atributos de longitud y ayuda. |
-| `templates/components/password_field.html` | Input, toggle, Caps Lock, errores, ayuda y `aria-describedby` combinado. |
+| `templates/components/password_field.html` | Input, toggle, Caps Lock, errores (solo el primero), ayuda y `aria-describedby` combinado, incluido `describedby_extra` para el bloque de reglas de Mi perfil. |
 | `templates/components/password_field_styles.html` | Supresión de adornos nativos, `[x-cloak]` y anillo rojo del estado inválido. |
-| `templates/components/reset_password_inline_validation.html` | Validación de cliente compartida por solicitud y establecimiento. |
+| `templates/components/password_inline_validation.html` | Validación de cliente compartida por solicitud, establecimiento y la tarjeta de contraseña de Mi perfil. |
 | `templates/components/form_validation.html` | Limpieza transversal del estado de error en el primer `input`/`change`. |
 | `templates/components/form_validation_styles.html` | Borde, fondo y foco rojo antes de JavaScript. |
 
@@ -238,7 +246,7 @@ JavaScript tampoco mezcla ambos estados.
   supresión, `aria-describedby` y escala del error.
 - `apps/accounts/tests/test_my_profile_password.py`: el cambio de contraseña
   de Mi perfil sigue usando los validadores efectivos.
-- Suite completa: `5061 passed` con PostgreSQL. `ruff check .`,
+- Suite completa: `5101 passed` con PostgreSQL. `ruff check .`,
   `ruff format --check .` y `mypy .` pasan.
 
 ### 6.2 Pase de navegador (Chromium, stack local)
@@ -325,3 +333,27 @@ JavaScript tampoco mezcla ambos estados.
   `required` de Confirmar se suprime mientras Nueva sea inválida, la
   secuencia inversa de teclado se detecta con `repeated[::-1]` y las
   ráfagas de 4 o más caracteres iguales se rechazan.
+- **UIX-124 (2026-11-21):** el script de validación en cliente se generaliza
+  como `components/password_inline_validation.html` y también sirve la
+  tarjeta de contraseña de Mi perfil; la validación del par y el orden Nueva
+  antes que Confirmar siguen siendo los mismos. La pantalla de Mi perfil
+  añade el chequeo de Contraseña actual antes de Nueva y conserva este flujo
+  para el restablecimiento y la activación.
+- **UIX-126 (2026-11-21):** el componente muestra solo el primer error de un
+  campo y la política ordena la longitud antes que similitud, comunes y
+  repetición, de modo que un password corto y común reporta una sola frase.
+  Mi perfil mueve sus reglas a un bloque independiente siempre visible y
+  conserva el borrador de Nueva/Confirmar en memoria tras un error de
+  validación; el flujo de restablecimiento mantiene su línea de ayuda única y
+  no repuebla contraseñas.
+- **UIX-128 (2026-11-23):** el formulario de Mi perfil deja de validar
+  Confirmar en cliente y delega obligatoriedad/coincidencia al servidor,
+  porque solo el servidor conoce las reglas de política; así Nueva contraseña
+  produce su error en el primer estado visible y el restablecimiento conserva
+  su validación local de confirmación. Mi perfil conserva Nueva/Confirmar,
+  vacía siempre Contraseña actual y restaura de forma efímera el estado de los
+  ojos solo durante el error.
+- **UIX-130 (2026-11-23):** Mi perfil deja de bloquear también el envío por
+  Nueva vacía o corta: una sola petición devuelve juntos el error de
+  Contraseña actual y el de Nueva, y el campo actual se limpia y vuelve a
+  `type="password"` en ese mismo render. El restablecimiento no cambia.

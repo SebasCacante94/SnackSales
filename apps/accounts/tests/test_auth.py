@@ -734,6 +734,52 @@ class TestPasswordFieldComponent:
         assert 'aria-describedby="id_new1-help"' in html
         assert "Usa al menos 15 caracteres." in html
 
+    def test_required_marker_should_be_opt_in(self) -> None:
+        """UIX-124: the profile marks required fields; login keeps its label."""
+        without = self._render(id="id_new1", label="Nueva contraseña")
+        with_marker = self._render(
+            id="id_new1", label="Nueva contraseña", required_marker=True
+        )
+
+        assert 'aria-hidden="true">*</span>' not in without
+        assert (
+            'Nueva contraseña <span class="text-red-500" '
+            'aria-hidden="true">*</span>' in with_marker
+        )
+
+    def test_help_items_should_render_a_bullet_list(self) -> None:
+        """The profile passes validator texts as items, not one HTML string."""
+        html = self._render(
+            id="id_new1",
+            help_items=[
+                "No uses tu nombre como contraseña.",
+                "La contraseña debe tener al menos 15 caracteres.",
+            ],
+        )
+
+        assert 'id="id_new1-help"' in html
+        assert "data-password-help" in html
+        assert (
+            'class="list-disc pl-4 space-y-0.5 text-xs text-gray-500 '
+            'leading-relaxed mt-1.5"' in html
+        )
+        assert "<li>No uses tu nombre como contraseña.</li>" in html
+        assert "<li>La contraseña debe tener al menos 15 caracteres.</li>" in html
+        assert 'aria-describedby="id_new1-help"' in html
+
+    def test_help_items_should_share_the_hidden_flag(self) -> None:
+        html = self._render(
+            id="id_new1",
+            help_items=["La contraseña debe tener al menos 15 caracteres."],
+            hide_help=True,
+        )
+
+        assert re.search(
+            r'<ul\b[^>]*\bid="id_new1-help"[^>]*\bhidden\b',
+            html,
+            re.DOTALL,
+        )
+
     def test_hide_help_should_mark_the_help_line_hidden(self) -> None:
         """The reset screen hides it only for the length error."""
         html = self._render(
@@ -843,11 +889,12 @@ class TestPasswordFieldComponent:
         assert 'aria-describedby="id_new1-error"' in html
         assert "border-red-500" in html
 
-    def test_each_error_message_renders(self) -> None:
+    def test_only_the_first_error_message_renders(self) -> None:
+        """UIX-126: one sentence per field, never a concatenation."""
         html = self._render(errors=["Un error.", "Otro error."])
 
         assert "Un error." in html
-        assert "Otro error." in html
+        assert "Otro error." not in html
 
     def test_errors_never_synthesize_a_value(self) -> None:
         """An error render must not put a value in the field by itself.

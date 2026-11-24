@@ -1,0 +1,193 @@
+{% comment %}
+  UIX-125 / UIX-127: keep the profile's vertical position across its own form
+  submissions, except on success.
+
+  Both cards live on one long page. A boosted form submission normally lets
+  htmx scroll the swap target (``#main-content``) to the top, which hides the
+  card the user was editing and its inline validation. The two profile forms
+  therefore declare ``hx-swap="outerHTML show:none"``: the swap keeps the page
+  region, htmx does not force its own top scroll, and this script decides where
+  the page lands:
+
+  - validation error: restore the exact position the user had before sending;
+  - successful result with a feedback banner: scroll to the top so the
+    confirmation is visible;
+  - anything else: restore the stored position as the safe fallback.
+
+  The key is scoped to this screen and consumed exactly once. It is cleared on
+  a request error as well, so a failed request cannot affect a later, clean
+  visit. The script is a singleton on ``window`` because the inline script
+  travels with the swapped content: the document-level listeners are installed
+  once and survive htmx navigation.
+
+  There is no JavaScript harness in this project. The contract pinned by the
+  tests is the rendered attributes plus the explicit save/restore/clear calls.
+{% endcomment %}
+<script>
+  (function () {
+    'use strict';
+
+    var STORAGE_KEY = 'profile_scroll_y';
+    var PROFILE_SELECTOR = '[data-profile-page]';
+    var FORM_SELECTOR = '[data-profile-form]';
+
+    function readStoredPosition() {
+      try {
+        return window.sessionStorage.getItem(STORAGE_KEY);
+      } catch (error) {
+        // Storage can be unavailable (private mode); the screen still works.
+        return null;
+      }
+    }
+
+    function storePosition(value) {
+      try {
+        window.sessionStorage.setItem(STORAGE_KEY, String(value));
+      } catch (error) {
+        // Storage can be unavailable; losing the restore is safer than
+        // breaking the submission.
+      }
+    }
+
+    function clearStoredPosition() {
+      try {
+        window.sessionStorage.removeItem(STORAGE_KEY);
+      } catch (error) {
+        // Nothing to clear when storage is unavailable.
+      }
+    }
+
+    function savePosition() {
+      storePosition(window.scrollY || window.pageYOffset || 0);
+    }
+
+    function hasValidationError() {
+      return document.querySelector(
+        PROFILE_SELECTOR + ' input[aria-invalid="true"], '
+        + PROFILE_SELECTOR + ' [data-field-error]:not([hidden])'
+      ) !== null;
+    }
+
+    function hasFeedbackBanner() {
+      return document.querySelector('[data-messages]') !== null;
+    }
+
+    function scrollToPosition(top) {
+      try {
+        window.scrollTo({ top: top, left: 0, behavior: 'instant' });
+      } catch (error) {
+        // Older engines reject the options object; the positional form is
+        // still instantaneous.
+        window.scrollTo(0, top);
+      }
+    }
+
+    function settlePosition() {
+      var raw = readStoredPosition();
+      if (raw === null) {
+        return;
+      }
+      // Clear before scrolling: the position is consumed exactly once, even
+      // if the browser refuses the scroll call.
+      clearStoredPosition();
+      if (hasValidationError()) {
+        var top = parseInt(raw, 10);
+        if (!isNaN(top) && top >= 0) {
+          scrollToPosition(top);
+        }
+        return;
+      }
+      if (hasFeedbackBanner()) {
+        // The banner is the result the user must see; the sticky header keeps
+        // it visible from the top of the document.
+        scrollToPosition(0);
+        return;
+      }
+      var fallback = parseInt(raw, 10);
+      if (!isNaN(fallback) && fallback >= 0) {
+        scrollToPosition(fallback);
+      }
+    }
+
+    function isProfileForm(target) {
+      return (
+        target instanceof HTMLFormElement
+        && target.matches(FORM_SELECTOR)
+        && target.closest(PROFILE_SELECTOR) !== null
+      );
+    }
+
+    function isProfileRequest(event) {
+      var element = event.detail && event.detail.elt;
+      return (
+        element instanceof Element
+        && element.closest(FORM_SELECTOR) !== null
+        && element.closest(PROFILE_SELECTOR) !== null
+      );
+    }
+
+    function settlePage() {
+      if (document.querySelector(PROFILE_SELECTOR)) {
+        settlePosition();
+      } else {
+        // A navigation away from the profile must not leave a stale key for a
+        // later, unrelated visit.
+        clearStoredPosition();
+      }
+    }
+
+    function install() {
+      // htmx sends the request only after its own submit handling; a client
+      // validation that cancels the submit therefore cannot leave a stale
+      // key behind. The native branch is the fallback when htmx itself could
+      // not load.
+      document.addEventListener('htmx:beforeRequest', function (event) {
+        if (isProfileRequest(event)) {
+          savePosition();
+        }
+      });
+      document.addEventListener('submit', function (event) {
+        if (!window.htmx && isProfileForm(event.target)) {
+          savePosition();
+        }
+      }, true);
+
+      // afterSwap runs before htmx's own scroll update; with show:none the
+      // update does nothing, so this decision is the first and only jump.
+      document.addEventListener('htmx:afterSwap', function () {
+        settlePage();
+      });
+
+      document.addEventListener('htmx:responseError', function (event) {
+        if (isProfileRequest(event)) {
+          clearStoredPosition();
+        }
+      });
+      document.addEventListener('htmx:sendError', function (event) {
+        if (isProfileRequest(event)) {
+          clearStoredPosition();
+        }
+      });
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', settlePage, { once: true });
+      } else {
+        settlePage();
+      }
+    }
+
+    if (!window.SnacksalesProfileScroll) {
+      window.SnacksalesProfileScroll = {
+        save: savePosition,
+        settle: settlePosition,
+        clear: clearStoredPosition,
+      };
+      install();
+    } else {
+      // The singleton already owns the document listeners. This execution is
+      // the swapped page arriving after an htmx response, which the afterSwap
+      // listener has already handled; a direct load still settles here.
+      settlePage();
+    }
+  })();
+</script>

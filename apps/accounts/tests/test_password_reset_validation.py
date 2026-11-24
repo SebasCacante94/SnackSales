@@ -285,7 +285,9 @@ class TestPasswordResetConfirmInlineErrors:
         client, path = _confirm_path(user)
         html = client.get(path).content.decode()
 
-        assert "confirmForm.addEventListener('submit'" in html
+        assert "function wirePasswordForm(form, oldPasswordName)" in html
+        assert "wirePasswordForm(resetForm);" in html
+        assert "form.addEventListener('submit'" in html
         assert "first.value !== second.value" in html
         assert "markMismatch(first, second)" in html
         assert "first.setAttribute('aria-invalid', 'true')" in html

@@ -15,6 +15,7 @@ still returns normally.
 
 import inspect
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
@@ -168,6 +169,20 @@ class TestUpdateOwnProfileAudit:
         assert not AuditLog.objects.filter(
             action=AuditLog.Action.USER_UPDATED, entity_id=user.pk
         ).exists()
+
+    def test_no_change_should_not_write_the_user_row(self) -> None:
+        """UIX-124: an identical submission is a real no-op, not a redundant save."""
+        user = cast(User, VendorFactory())
+
+        with patch.object(User, "save", autospec=True) as save:
+            update_own_profile(
+                user,
+                first_name=user.first_name,
+                last_name=user.last_name,
+                actor=user,
+            )
+
+        save.assert_not_called()
 
     def test_blank_name_when_submitted_should_raise_and_write_nothing(self) -> None:
         user = cast(User, VendorFactory())

@@ -3,7 +3,7 @@
 {% block title %}Mi perfil{% endblock %}
 
 {% block content %}
-  <div class="max-w-2xl mx-auto space-y-6">
+  <div class="max-w-2xl mx-auto space-y-6" data-profile-page>
     {# ── Read-only identity block ─────────────────────────────────── #}
     <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-6">
       <div>
@@ -46,7 +46,11 @@
         </p>
       </div>
 
-      <form method="post" class="mt-4 space-y-4" novalidate>
+      <form method="post"
+            class="mt-4 space-y-4"
+            novalidate
+            data-profile-form
+            hx-swap="outerHTML show:none">
         {% csrf_token %}
         {# Which card this payload belongs to; missing or unknown is a 400. #}
         <input type="hidden" name="form" value="identity">
@@ -107,6 +111,25 @@
         </p>
       </div>
 
+      {% comment %}
+        UIX-126: the rules are a stable, always-visible block. They are not a
+        help slot of Nueva contraseña and never disappear or move when that
+        field gets an inline error.
+      {% endcomment %}
+      {% if password_requirements %}
+      <div class="mt-4">
+        <h3 id="password-rules-title"
+            class="text-sm font-medium text-gray-700">
+          Reglas a considerar
+        </h3>
+        <ul id="password-rules"
+            aria-labelledby="password-rules-title"
+            class="list-disc pl-4 space-y-0.5 text-xs text-gray-500 mt-1.5">
+          {% for item in password_requirements %}<li>{{ item }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
       {% if password_form.non_field_errors %}
         <ul class="mt-4 rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 space-y-1"
             role="alert">
@@ -114,19 +137,23 @@
         </ul>
       {% endif %}
 
-      <form method="post" class="mt-4 space-y-4" novalidate>
+      <form method="post"
+            class="mt-4 space-y-4"
+            novalidate
+            data-profile-form
+            data-password-change
+            hx-swap="outerHTML show:none"
+            data-password-min-length="{{ password_min_length }}"
+            data-password-length-message="{{ password_min_length_message }}">
         {% csrf_token %}
         <input type="hidden" name="form" value="password">
 
         {# The component never repopulates: ``value`` is never passed. #}
-        {% include "components/password_field.html" with name="old_password" id="id_old_password" label="Contraseña actual" autocomplete="current-password" errors=password_form.old_password.errors %}
+        {% include "components/password_field.html" with name="old_password" id="id_old_password" label="Contraseña actual" autocomplete="current-password" errors=password_form.old_password.errors client_validation=True required_marker=True %}
 
-        {% include "components/password_field.html" with name="new_password1" id="id_new_password1" label="Nueva contraseña" autocomplete="new-password" errors=password_form.new_password1.errors %}
-        {% if password_form.new_password1.help_text %}
-          <div class="text-xs text-gray-500">{{ password_form.new_password1.help_text|safe }}</div>
-        {% endif %}
+        {% include "components/password_field.html" with name="new_password1" id="id_new_password1" label="Nueva contraseña" autocomplete="new-password" errors=password_form.new_password1.errors client_validation=True required_marker=True mismatch=password_mismatch describedby_extra="password-rules" %}
 
-        {% include "components/password_field.html" with name="new_password2" id="id_new_password2" label="Confirmar nueva contraseña" autocomplete="new-password" errors=password_form.new_password2.errors %}
+        {% include "components/password_field.html" with name="new_password2" id="id_new_password2" label="Confirmar nueva contraseña" autocomplete="new-password" errors=password_form.new_password2.errors client_validation=True required_marker=True mismatch=password_mismatch %}
 
         <div class="pt-4 border-t border-gray-200 flex justify-end">
           <button type="submit"
@@ -135,6 +162,10 @@
           </button>
         </div>
       </form>
+      {% include "components/password_inline_validation.html" %}
+      {% include "components/profile_password_draft.html" %}
+      {% include "components/profile_password_visibility.html" %}
     </section>
   </div>
+  {% include "components/profile_scroll.html" %}
 {% endblock %}

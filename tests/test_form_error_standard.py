@@ -53,6 +53,24 @@ def _input_tag(markup: str, name: str) -> str:
     return match.group(0)
 
 
+def _field_error_messages(markup: str) -> list[str]:
+    """Return the text of every rendered field-error node.
+
+    The password card ships a client-validation script that also contains the
+    generic required sentence, so a whole-markup substring search can no longer
+    tell a rendered message from a script constant. Scoping to the nodes keeps
+    the assertion about what the identity form actually rendered.
+    """
+    return [
+        text.strip()
+        for text in re.findall(
+            r"<p\b[^>]*\bdata-field-error\b[^>]*>(.*?)</p>",
+            markup,
+            re.DOTALL,
+        )
+    ]
+
+
 def _assert_server_error_state(
     markup: str, *, field_name: str, field_id: str, message: str
 ) -> None:
@@ -143,7 +161,7 @@ class TestProfileSpecificCopy:
             field_id="id_first_name",
             message="El nombre es obligatorio.",
         )
-        assert "Este campo es obligatorio." not in markup
+        assert "Este campo es obligatorio." not in _field_error_messages(markup)
 
     def test_blank_last_name_should_render_its_own_sentence_and_state(self) -> None:
         user = cast(User, VendorFactory(first_name="Ana", last_name="Gómez"))
@@ -161,7 +179,7 @@ class TestProfileSpecificCopy:
             field_id="id_last_name",
             message="El apellido es obligatorio.",
         )
-        assert "Este campo es obligatorio." not in markup
+        assert "Este campo es obligatorio." not in _field_error_messages(markup)
 
 
 class TestUserCreateSpecificCopy:

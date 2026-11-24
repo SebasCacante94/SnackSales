@@ -7,6 +7,7 @@ from typing import Any
 from django import forms
 from django.contrib.auth.forms import (
     AuthenticationForm,
+    PasswordChangeForm,
     PasswordResetForm,
     SetPasswordForm,
 )
@@ -62,6 +63,36 @@ class PasswordResetRequestForm(PasswordResetForm):
     )
 
 
+def _validate_new_password_before_confirmation(form: SetPasswordForm[User]) -> None:
+    """Validate the policy first and the confirmation second.
+
+    Django's stock ``SetPasswordForm.clean`` checks the pair first and then
+    validates the policy on the confirmation field. Both password surfaces
+    (reset/activation and "Mi perfil") follow the agreed order instead: an
+    empty, weak or policy-invalid new password is reported on
+    ``new_password1`` and the confirmation stays silent until the new password
+    is valid. Only then is the confirmation's own required sentence added or
+    the mismatch checked.
+
+    The helper receives the already-bound form because ``AccountSetPasswordForm``
+    and ``ProfilePasswordChangeForm`` share this one rule while keeping their
+    different field sets.
+    """
+    form.validate_password_for_user(form.user, "new_password1")
+    if "new_password1" not in form.cleaned_data:
+        return
+    if not form.cleaned_data.get("new_password2"):
+        form.add_error(
+            "new_password2",
+            ValidationError(
+                str(form.fields["new_password2"].error_messages["required"]),
+                code="required",
+            ),
+        )
+        return
+    form.validate_passwords("new_password1", "new_password2")
+
+
 class AccountSetPasswordForm(SetPasswordForm[User]):
     """Set-password form for the reset and activation link.
 
@@ -88,19 +119,29 @@ class AccountSetPasswordForm(SetPasswordForm[User]):
 
     def clean(self) -> dict[str, Any]:
         """Validate the new password first, then the confirmation."""
-        self.validate_password_for_user(self.user, "new_password1")
-        if "new_password1" not in self.cleaned_data:
-            return self.cleaned_data
-        if not self.cleaned_data.get("new_password2"):
-            self.add_error(
-                "new_password2",
-                ValidationError(
-                    str(self.fields["new_password2"].error_messages["required"]),
-                    code="required",
-                ),
-            )
-            return self.cleaned_data
-        self.validate_passwords("new_password1", "new_password2")
+        _validate_new_password_before_confirmation(self)
+        return self.cleaned_data
+
+
+class ProfilePasswordChangeForm(PasswordChangeForm):
+    """Password card of "Mi perfil" with the reset screen's validation order.
+
+    ``PasswordChangeForm`` still owns the current-password check, the session
+    rotation and the environment's validators. Only the order and ownership
+    of the complaints differ from Django's stock form: the policy is attached
+    to ``new_password1`` (the field the user must correct) and the confirmation
+    is relaxed until the new password is valid (BUG-115 / UIX-123, extended to
+    this screen by UIX-124).
+    """
+
+    def __init__(self, user: User, *args: Any, **kwargs: Any) -> None:
+        """Keep confirmation optional until the new password is valid."""
+        super().__init__(user, *args, **kwargs)
+        self.fields["new_password2"].required = False
+
+    def clean(self) -> dict[str, Any]:
+        """Validate the new password first, then the confirmation."""
+        _validate_new_password_before_confirmation(self)
         return self.cleaned_data
 
 

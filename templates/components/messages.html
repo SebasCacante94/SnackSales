@@ -2,10 +2,10 @@
   Shell flash messages.
 
   Without ``auto_dismiss_ms`` this is the historical static block every screen
-  uses. On Inicio and on the receipt the caller passes ``auto_dismiss_ms``:
-  every message gains a close action, success messages fade out after the
-  delay (paused while hovered or focused), and errors/warnings stay. The
-  optional parameter is a server integer, never user text. That variant is
+  uses. Screens that pass ``auto_dismiss_ms`` give every message a close
+  action; success and information messages fade out after the delay (paused
+  while hovered or focused), while errors and warnings stay until dismissed.
+  The optional parameter is a server integer, never user text. That variant is
   also screen-only (``no-print``), so a transient acknowledgement or its close
   control never reaches paper.
 {% endcomment %}
@@ -20,7 +20,7 @@
              x-transition:leave="transition ease-in duration-150"
              x-transition:leave-start="opacity-100"
              x-transition:leave-end="opacity-0"
-             {% if message.tags == "success" %}
+             {% if message.tags == "success" or message.tags == "info" %}
                data-auto-dismiss="{{ auto_dismiss_ms }}"
                x-init="start()"
                @mouseenter="stop()" @mouseleave="start()"

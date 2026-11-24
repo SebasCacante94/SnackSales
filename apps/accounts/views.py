@@ -28,6 +28,7 @@ from django.contrib.auth.forms import (
     SetPasswordForm,
 )
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.password_validation import password_validators_help_texts
 from django.contrib.auth.tokens import default_token_generator
 from django.core.paginator import Paginator
 from django.db import transaction
@@ -58,6 +59,7 @@ from apps.accounts.forms import (
     PasswordResetRequestForm,
     PermissionActionForm,
     ProfileIdentityForm,
+    ProfilePasswordChangeForm,
 )
 from apps.accounts.models import User, UserPermissionOverride
 from apps.accounts.navigation import (
@@ -1303,6 +1305,19 @@ class DashboardPeriodsView(LoginRequiredMixin, View):
 MY_PROFILE_ACTIVE_NAV = "accounts:my_profile"
 MY_PROFILE_PAGE_TITLE = "Mi perfil"
 
+#: The profile's acknowledgement block uses the shared transient banner
+#: (UIX-124): it gains the close control, keeps the icon/text row centered and
+#: fades a success after four seconds while an informational no-change notice
+#: stays until dismissed.
+PROFILE_MESSAGE_AUTO_DISMISS_MS = 4000
+
+#: Confirmation for a real identity change and the informative acknowledgement
+#: for a submission identical to the persisted values. The no-op still reaches
+#: ``update_own_profile`` (which writes and audits nothing) but the screen must
+#: not claim an update that did not happen.
+PROFILE_IDENTITY_UPDATED_MESSAGE = "Datos personales actualizados correctamente."
+PROFILE_IDENTITY_UNCHANGED_MESSAGE = "No hubo cambios en tus datos personales."
+
 #: The email-change help text keyed by the account's derived role. Only the two
 #: roles that must ask someone with authority get an instruction: a superuser
 #: can change their own email through Django Admin, and a User with no role has
@@ -1326,7 +1341,7 @@ def _profile_initial(user: User) -> dict[str, str]:
     return {"first_name": user.first_name, "last_name": user.last_name}
 
 
-def _unbound_password_form(user: User) -> PasswordChangeForm:
+def _unbound_password_form(user: User) -> ProfilePasswordChangeForm:
     """Return a fresh, unbound password-change form for ``user``.
 
     Built directly rather than through ``FormView.get_form()``: on an
@@ -1334,7 +1349,7 @@ def _unbound_password_form(user: User) -> PasswordChangeForm:
     password form to it and the card the user never submitted would arrive
     with bogus errors. Only the discriminator decides which form is bound.
     """
-    return PasswordChangeForm(user=user)
+    return ProfilePasswordChangeForm(user=user)
 
 
 class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
@@ -1346,7 +1361,8 @@ class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
     read-only block shows Nombre, Apellido, Correo and Rol (derived through
     ``account_role``); the write paths edit the caller's own Nombre and
     Apellido through ``update_own_profile`` and rotate the caller's own
-    password through Django's native ``PasswordChangeForm``.
+    password through ``ProfilePasswordChangeForm``, a ``PasswordChangeForm``
+    subclass that validates Nueva contraseña before Confirmar (UIX-124).
 
     Reusing ``PasswordChangeView`` buys the native mechanics without its page:
     ``get_form`` supplies the current User and ``form.save()`` plus
@@ -1365,6 +1381,7 @@ class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
     """
 
     template_name = "accounts/my_profile.html"
+    form_class = ProfilePasswordChangeForm
     success_url = reverse_lazy("accounts:my_profile")
     login_url = "accounts:login"
 
@@ -1428,10 +1445,21 @@ class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
         ``form_invalid`` passes the rejected password form the same way.
         Whichever form is not supplied stays unbound, so a single submission
         never shows the other card's phantom errors.
+
+        The password card consumes the same validation order and flags as the
+        reset screen (UIX-124), with the rules in a standalone, always-visible
+        block (UIX-126): the bullet list comes from the environment's effective
+        validators and ``password_mismatch`` paints both fields without
+        duplicating the sentence.
         """
         actor = cast(User, self.request.user)
         role = account_role(actor)
         password_form = kwargs.get("form")
+        resolved_password_form = (
+            password_form
+            if password_form is not None
+            else _unbound_password_form(actor)
+        )
         return {
             **_shell_context(
                 self.request, MY_PROFILE_PAGE_TITLE, active_nav=MY_PROFILE_ACTIVE_NAV
@@ -1444,11 +1472,12 @@ class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
                 if identity_form is not None
                 else ProfileIdentityForm(initial=_profile_initial(actor))
             ),
-            "password_form": (
-                password_form
-                if password_form is not None
-                else _unbound_password_form(actor)
-            ),
+            "password_form": resolved_password_form,
+            "password_mismatch": _has_password_mismatch(resolved_password_form),
+            "password_requirements": password_validators_help_texts(),
+            "password_min_length": MIN_PASSWORD_LENGTH,
+            "password_min_length_message": minimum_length_message(),
+            "messages_auto_dismiss_ms": PROFILE_MESSAGE_AUTO_DISMISS_MS,
         }
 
     def _post_identity(self, request: HttpRequest) -> HttpResponse:
@@ -1457,13 +1486,22 @@ class MyProfileView(LoginRequiredMixin, auth_views.PasswordChangeView):
         form = ProfileIdentityForm(request.POST)
         if not form.is_valid():
             return self.render_to_response(self.get_context_data(identity_form=form))
+        first_name = form.cleaned_data["first_name"]
+        last_name = form.cleaned_data["last_name"]
+        changed = first_name != actor.first_name or last_name != actor.last_name
         update_own_profile(
             actor,
-            first_name=form.cleaned_data["first_name"],
-            last_name=form.cleaned_data["last_name"],
+            first_name=first_name,
+            last_name=last_name,
             actor=actor,
         )
-        messages.success(request, "Datos personales actualizados correctamente.")
+        if changed:
+            messages.success(request, PROFILE_IDENTITY_UPDATED_MESSAGE)
+        else:
+            # The service is already a write-free, audit-free no-op; the
+            # screen still acknowledges the submission, but as information
+            # rather than claiming an update that never happened (UIX-124).
+            messages.info(request, PROFILE_IDENTITY_UNCHANGED_MESSAGE)
         return redirect("accounts:my_profile")
 
 

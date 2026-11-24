@@ -112,7 +112,19 @@ explains how to build the system correctly.
   `is_superuser`, groups or permissions) and rotates their own password in
   session; each real change is audited once under `USER_UPDATED`. `UserAdmin`
   stays registered; its Admin access follows the superuser-only boundary
-  (ADR 0014).
+  (ADR 0014). Since UIX-124 (2026-11-21) the password card uses the shared
+  required marker, bullet-list requirements and Nueva-before-Confirmar order,
+  every acknowledgement renders through the transient banner, and an identity
+  submission with no real change answers an informational message instead of
+  a success. Since UIX-125 (2026-11-21) both cards also preserve the vertical
+  scroll position across their submissions: the forms use
+  `hx-swap="outerHTML show:none"`, and `components/profile_scroll.html` stores
+  `profile_scroll_y` in `sessionStorage`, restores it instantly on
+  `DOMContentLoaded`/`htmx:afterSwap` and removes it immediately. Since UIX-126
+  the password rules are an always-visible independent block, a field shows
+  only its first validator message, and the browser keeps the New/Confirm
+  draft in memory after a validation error. Specification:
+  `docs/ui-specs/my-profile.md`.
 - **Django Admin is a technical-superuser-only surface** (ADR 0014): it
   remains registered for the catalog models (Users, Clients, Products, Price
   lists) and the read-only AuditLog, but only the technical superuser
@@ -1133,8 +1145,55 @@ For the custom (non-Admin) views, keep them disciplined:
   native pattern as the reset flow, with no bespoke session system. Each real
   change is audited once as `USER_UPDATED` (one row per changed identity
   field, `field="password"` with null values for the password) inside one
-  `transaction.atomic()`; no password, hash or token is ever stored or
-  repopulated.
+  `transaction.atomic()`; the server never stores, echoes or audits a
+  password, hash or token. The profile's browser-memory draft is covered by
+  UIX-126 below. **UIX-124 (2026-11-21):** the password card marks all three
+  fields as required, renders the environment's validator help texts as a
+  bullet list, validates Nueva contraseña (required and policy) before
+  Confirmar nueva contraseña (required and equal), and paints both new fields
+  red for a mismatch while showing one sentence under Confirmar. The shared
+  `templates/components/password_inline_validation.html` mirrors only empty,
+  length and mismatch; the blocklist, similarity and repetition rules remain
+  server-owned in `ProfilePasswordChangeForm`. The screen uses the transient
+  message banner (`messages_auto_dismiss_ms=4000`, close control
+  "Cerrar aviso"), and a no-op identity submission reports
+  `messages.info("No hubo cambios en tus datos personales.")` instead of
+  claiming an update. Full screen reference: `docs/ui-specs/my-profile.md`.
+  **UIX-125 (2026-11-21):** both profile forms declare
+  `hx-swap="outerHTML show:none"` to suppress htmx's boosted top scroll, and
+  `templates/components/profile_scroll.html` saves `window.scrollY` as
+  `profile_scroll_y` only when a profile request is really sent, restores it
+  instantly on `DOMContentLoaded`/`htmx:afterSwap`, and clears the key in the
+  same act. Response/transport errors clear it, as does a later page without
+  the `data-profile-page` marker. The standard `current-password` /
+  `new-password` autocomplete attributes are unchanged; the browser's native
+  password-manager dialog is outside web control.
+  **UIX-126 (2026-11-21):** the policy lives in an independent, always-visible
+  "Reglas a considerar" block (`password-rules`) separate from the field's
+  error slot; `PASSWORD_VALIDATORS` orders length first and the component
+  renders only `errors.0`, so a field never concatenates validator messages.
+  `templates/components/profile_password_draft.html` keeps the typed draft in
+  browser memory only and restores New/Confirm after a validation swap
+  (Contraseña actual always stays empty); success and request errors
+  discard it. The server still never echoes or stores a password.
+  **UIX-127 (2026-11-22):** the profile's scroll outcome is conditional: a
+  validation error restores the stored position, while a successful result
+  with a `[data-messages]` banner scrolls to the top so the confirmation is
+  visible. The shared transient banner now auto-hides `success` **and** `info`
+  after its delay, always keeping the manual "Cerrar aviso" control; `error`
+  and `warning` still wait for the user.
+  **UIX-128 (2026-11-23):** the profile client defers Confirmar's
+  required/mismatch check to the server so New's policy error always appears
+  first; New/Confirm remain in the browser draft, Contraseña actual is always
+  empty after a failed send, and the New/Confirm eye state is stored as
+  booleans in `sessionStorage` (`profile_password_visible`) only for the error
+  render, applied through Alpine and consumed immediately. A reload, success
+  or clean visit leaves the inputs hidden. No confirmation modal is added.
+  **UIX-130 (2026-11-23):** the profile no longer blocks an empty/short New
+  either: the client submits once and the server returns Contraseña actual,
+  New and Confirmar errors together, clearing Contraseña actual hidden in the
+  same render. Only New/Confirm keep values and eye state; the reset flow
+  keeps its local checks.
 - **Deactivating a `User` does not invalidate the already-issued session row.**
   This is a confirmed, deliberate scope decision (`docs/spec-mvp.md`, Out
   of Scope: "Session invalidation on user deactivation"), not an oversight
@@ -2062,14 +2121,16 @@ separate static-compression task, not to the chart capability.
   parameters it preserves the historical static markup. On the Vendor Home,
   `DashboardView` sets `messages_below_greeting`, base suppresses its top block,
   and `workspace.html` includes the component after the greeting with
-  `auto_dismiss_ms=4000`: every message gets a close button, success messages
-  fade and pause on hover/focus, and errors/warnings stay. The receipt is the
+  `auto_dismiss_ms=4000`: every message gets a close button, success and
+  information messages fade and pause on hover/focus, and errors/warnings stay.
+  The receipt is the
   other screen that opts into the same block (UIX-069), the Administrator
   sale detail is the third (UIX-072): its post-modification success banner is
   transient in exactly the same way, and the Vendor sale detail is the fourth
   (UIX-120): its cancellation acknowledgement now renders the same transient
   banner as the Administrator surface, with the close control, the four-second
-  fade for success and the same centered icon/text row. Every other screen
+  fade for success/information and the same centered icon/text row. Every
+  other screen
   keeps the historical top message block. The messages use
   `role="status"`/`role="alert"`. The no-client step renders the Local Cart
   Recovery panel only when `cart_recovery and not cart_recovery_clear`; the
@@ -2737,9 +2798,9 @@ separate static-compression task, not to the chart capability.
   `components/password_field.html` through the optional `help_text`/
   `hide_help` parameters, shares `aria-describedby` with the error slot, and
   is hidden while Nueva contraseña has any own error (server flag plus
-  `components/reset_password_inline_validation.html`); the first edit
-  restores it. A pure mismatch leaves the help visible because the new
-  password is valid and the sentence belongs to Confirmar. Policy errors
+  `components/password_inline_validation.html`); the first edit restores it.
+  A pure mismatch leaves the help visible because the new password is valid
+  and the sentence belongs to Confirmar. Policy errors
   render under Nueva contraseña with the compact `text-xs text-red-600`
   contract, the mismatch stays under Confirmar contraseña, and the first
   edit clears the field's red state. Server-side, Nueva contraseña is
@@ -2751,7 +2812,32 @@ separate static-compression task, not to the chart capability.
   never reimplements the blocklist or similarity rules. Do not add a
   maxlength, an `onpaste` block, a composition requirement or a second help
   paragraph. The full screen contract lives in
-  `docs/ui-specs/password-reset.md`.
+  `docs/ui-specs/password-reset.md`. **UIX-124 (2026-11-21)** extends the
+  component with opt-in `required_marker` and `help_items`: the "Mi perfil"
+  card marks its three fields with the same red `*` as Nombre/Apellido and
+  renders the validator texts as `list-disc pl-4 space-y-0.5 text-xs
+  text-gray-500` instead of one line. The same script is shared by both
+  surfaces (`components/password_inline_validation.html`) and the profile
+  adds the current-password empty check before New; the full profile contract
+  lives in `docs/ui-specs/my-profile.md`. **UIX-126 (2026-11-21)** moves the
+  profile's rules out of the component's help slot into an always-visible
+  `password-rules` block referenced through the new `describedby_extra`
+  parameter. The component now renders only `errors.0`, and
+  `PASSWORD_VALIDATORS` orders length first, so a multi-failure password never
+  concatenates sentences. `components/profile_password_draft.html` keeps the
+  typed New/Confirm values in browser memory across an htmx validation swap
+  (current password always stays empty); success and request errors discard
+  the draft. The server still never echoes or stores a password. **UIX-128
+  (2026-11-23)** makes the profile defer Confirmar's required/mismatch check
+  to the server so New's policy error appears first, and adds
+  `components/profile_password_visibility.html`: it stores only the New/Confirm
+  eye booleans in `sessionStorage` (`profile_password_visible`), applies them
+  through Alpine's reactive `show` only for an error render, and consumes the
+  key immediately. Success, reload and clean visits leave the inputs hidden.
+  **UIX-130 (2026-11-23)** makes the profile submit fully server-authoritative:
+  no client blocking check, one POST, both independent errors in the same
+  render, and Contraseña actual cleared and hidden in that render. The reset
+  flow keeps its local empty/length/confirmation checks.
 - **Every business `<select>` shares one chevron and one right rail
   (UIX-115).** `templates/base.html` styles `#main-content select` with
   `appearance: none`, the same inline SVG arrow at `right 0.75rem center`,
