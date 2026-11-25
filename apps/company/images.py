@@ -100,6 +100,20 @@ class ProcessedLogo:
     apple_touch_icon: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class ProcessedSiteIcons:
+    """The three Site icon payloads derived from one stored master.
+
+    The backfill needs exactly these three files and must not rewrite the
+    master, display or small variants, so it shares the composition of the
+    normal write path without paying for the other three encodings.
+    """
+
+    site_icon_32: bytes
+    site_icon_ico: bytes
+    apple_touch_icon: bytes
+
+
 def process_logo_image(image: File[Any], *, shape: LogoShape) -> ProcessedLogo:
     """Validate ``image`` and return the six encoded payloads.
 
@@ -158,11 +172,7 @@ def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
             square PNG. The service translates this into a user-facing
             "upload a new image" failure; it is never an upload rejection.
     """
-    rgba = _load_rgba(io.BytesIO(master))
-    if rgba.size != (MASTER_SIZE, MASTER_SIZE):
-        raise InvalidCompanyLogoError(LOGO_NOT_SQUARE_MESSAGE)
-
-    clean_master = _resize_square(rgba, MASTER_SIZE)
+    clean_master = _load_clean_master(master)
     display = _apply_shape(_resize_square(clean_master, DISPLAY_SIZE), shape)
     small = _apply_shape(_resize_square(clean_master, SMALL_SIZE), shape)
     site_icon_32, site_icon_ico, apple_touch_icon = _site_icon_payloads(
@@ -176,6 +186,45 @@ def process_master_image(master: bytes, *, shape: LogoShape) -> ProcessedLogo:
         site_icon_ico=site_icon_ico,
         apple_touch_icon=apple_touch_icon,
     )
+
+
+def process_site_icons(master: bytes, *, shape: LogoShape) -> ProcessedSiteIcons:
+    """Regenerate only the three Site icons from the stored master.
+
+    The backfill adds the derived variants to a version stored before ADR 0022
+    without touching the master, display or small names. It shares the exact
+    composition and validation of :func:`process_master_image`, so a repaired
+    legacy logo gets the same bytes the normal write path would have stored.
+
+    Args:
+        master: The bytes read from the current master storage name.
+        shape: The shape the version currently carries.
+
+    Returns:
+        The 32 PNG, the multi-size ICO and the Apple Touch PNG.
+
+    Raises:
+        InvalidCompanyLogoError: If the stored master is not a clean 1024
+            square PNG. The backfill translates this into its operator-facing
+            master-unavailable message; it is never an upload rejection.
+    """
+    clean_master = _load_clean_master(master)
+    site_icon_32, site_icon_ico, apple_touch_icon = _site_icon_payloads(
+        clean_master, shape
+    )
+    return ProcessedSiteIcons(
+        site_icon_32=site_icon_32,
+        site_icon_ico=site_icon_ico,
+        apple_touch_icon=apple_touch_icon,
+    )
+
+
+def _load_clean_master(master: bytes) -> Image.Image:
+    """Decode and normalize the stored master, rejecting a non-1024 square."""
+    rgba = _load_rgba(io.BytesIO(master))
+    if rgba.size != (MASTER_SIZE, MASTER_SIZE):
+        raise InvalidCompanyLogoError(LOGO_NOT_SQUARE_MESSAGE)
+    return _resize_square(rgba, MASTER_SIZE)
 
 
 def _load_rgba(source: Any) -> Image.Image:

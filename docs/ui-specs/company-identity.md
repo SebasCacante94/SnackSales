@@ -1086,6 +1086,31 @@ error. El componente `site_icons.html` compone el href desde
 `CompanyIdentity` (URL versionada o ruta estable) para que la pestaña muestre
 el monograma antes del backfill.
 
+**Implementado en el ticket 04 (2026-11-24):**
+`backfill_company_logo_site_icons [--dry-run]` reutiliza el maestro y la forma
+de la versión vigente y escribe las tres variantes bajo el token actual con
+nombres `site_icon_32-<sha256>.png`, `site_icon-<sha256>.ico` y
+`apple_touch_icon-<sha256>.png`, con el SHA-256 completo del contenido. Antes
+de escribir comprueba los tres nombres: un archivo coincidente se reutiliza sin
+volver a guardarlo y uno con bytes distintos aborta con un error de integridad
+sin sobrescribir ni generar un nombre alternativo. La actualización del
+singleton y de la fila de versión ocurre en una sola transacción; se preservan
+`version`, `created_at` y `updated_at` y no se escribe auditoría. Si la base
+falla después de escribir, se borran solo los archivos escritos por esa
+ejecución; si la limpieza falla, el reintento reutiliza los mismos nombres. Una
+identidad sin logo o con los tres Site icons ya presentes es un no-op (no se
+repunta un logo del flujo normal, que dejaría sus archivos anteriores sin
+referencia) y `--dry-run` informa sin escribir. El no-op se decide por los
+nombres y no sondea el almacenamiento: si los tres archivos de una identidad
+completa se perdieron, es un incidente de almacenamiento, no un backfill
+pendiente, y la ruta estable sirve el fallback estático mientras se investiga.
+Los tres campos de Site icon
+del singleton se ampliaron a 255 caracteres
+(`company.0004_extend_site_icon_name_length`) porque el nombre determinista no
+cabe en los 100 por defecto. Antes del comando la
+ruta estable sirve el monograma y la URL versionada responde `404 no-store`;
+después sirven el Site icon real.
+
 ---
 
 ## 9. Superficies

@@ -18,6 +18,11 @@ It stores one row per stored version with the unique storage token, the six
 real names and ``created_at`` - the deterministic date the 395-day retention
 and the public cache are computed from.
 
+The three Site icon name fields accept up to 255 characters. The backfill's
+content-addressed names carry the full SHA-256 under the version token and do
+not fit ``FileField``'s 100-character default; widening only those three keeps
+the real name of every derived variant without changing the core logo fields.
+
 The three Site icon variants (PNG 32, ICO 16/32/48 and Apple Touch 180) are
 derived from the same master (ADR 0022). They are written by the same logo
 write path, so a logo with the three core variants but no Site icons is a
@@ -101,6 +106,7 @@ class CompanyLogo(models.Model):
     site_icon_32 = models.FileField(
         "icono de sitio de 32 px",
         upload_to="company/logo/",
+        max_length=255,
         blank=True,
         default="",
         help_text="Nombre real del PNG de 32 px con la forma aplicada.",
@@ -108,6 +114,7 @@ class CompanyLogo(models.Model):
     site_icon_ico = models.FileField(
         "icono de sitio ICO",
         upload_to="company/logo/",
+        max_length=255,
         blank=True,
         default="",
         help_text="Nombre real del ICO de 16, 32 y 48 px con la forma aplicada.",
@@ -115,6 +122,7 @@ class CompanyLogo(models.Model):
     apple_touch_icon = models.FileField(
         "icono para iOS",
         upload_to="company/logo/",
+        max_length=255,
         blank=True,
         default="",
         help_text="Nombre real del PNG de 180 px, sin forma y sobre blanco.",

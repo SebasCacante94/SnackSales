@@ -95,7 +95,7 @@ Imagen opcional de la empresa, recortada a un cuadrado definitivo y almacenada e
 _Avoid_: imagen de marca, avatar, favicon
 
 **Site icon**:
-Icono de pestaña y de pantalla de inicio de la Company identity. Se deriva del Company logo en tres variantes generadas por el servidor (PNG 32, ICO 16/32/48 y Apple Touch 180); sin logo se usa un monograma de la inicial, y si la generación falla un activo estático. Se sirve con URLs versionadas para las páginas normales y una ruta estable para las páginas de error y `/favicon.ico`, con ETag y caché acotada por la retención. No es un segundo logo ni se edita por separado.
+Icono de pestaña y de pantalla de inicio de la Company identity. Se deriva del Company logo en tres variantes generadas por el servidor (PNG 32, ICO 16/32/48 y Apple Touch 180); sin logo se usa un monograma de la inicial, y si la generación falla un activo estático. Los logos existentes se completan con un backfill idempotente que no sube la versión ni cambia las fechas. Se sirve con URLs versionadas para las páginas normales y una ruta estable para las páginas de error y `/favicon.ico`, con ETag y caché acotada por la retención. No es un segundo logo ni se edita por separado.
 _Avoid_: favicon como sinónimo del logo, segundo logo, icono de marca independiente
 
 **Logo shape**:

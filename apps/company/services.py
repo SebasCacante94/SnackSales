@@ -222,7 +222,7 @@ def change_company_logo_shape(
         if cast(LogoShape, logo.shape) == shape:
             return LogoChange(logo=logo, changed=False)
 
-        master = _read_master(logo)
+        master = read_company_logo_master(logo)
         try:
             processed = process_master_image(master, shape=shape)
         except InvalidCompanyLogoError as exc:
@@ -452,8 +452,12 @@ def _store_processed_version(
     return logo
 
 
-def _read_master(logo: CompanyLogo) -> bytes:
+def read_company_logo_master(logo: CompanyLogo) -> bytes:
     """Read the stored master bytes, translating a storage failure.
+
+    Shared by the shape-only path and the Site icon backfill: both regenerate
+    derived files from the current master and neither may treat a missing or
+    unreadable master as a new upload.
 
     Raises:
         CompanyLogoMasterUnavailableError: If the master has no name or the

@@ -38,6 +38,32 @@ LOGO_REFERENCES_UNVERIFIABLE_MESSAGE = (
     "No se pudieron verificar las referencias de las versiones del logo; "
     "no se eliminó nada."
 )
+SITE_ICON_BACKFILL_IDENTITY_MISSING_MESSAGE = (
+    "No existe la identidad de la empresa; no se escribió ningún Site icon."
+)
+SITE_ICON_BACKFILL_VERSION_MISSING_MESSAGE = (
+    "La versión vigente del logo no tiene fila de retención; "
+    "no se escribió ningún Site icon."
+)
+SITE_ICON_BACKFILL_COLLISION_MESSAGE = (
+    "Ya existe un archivo determinista del Site icon con contenido distinto; "
+    "no se sobrescribió nada."
+)
+SITE_ICON_BACKFILL_ALTERNATIVE_NAME_MESSAGE = (
+    "El almacenamiento devolvió un nombre alternativo para un Site icon; "
+    "no se guardó ningún nombre."
+)
+SITE_ICON_BACKFILL_UNREADABLE_MESSAGE = (
+    "No se pudo leer un archivo determinista del Site icon; no se sobrescribió nada."
+)
+SITE_ICON_BACKFILL_MASTER_UNAVAILABLE_MESSAGE = (
+    "No se pudo leer o decodificar el maestro del logo; "
+    "no se escribió ningún Site icon."
+)
+SITE_ICON_BACKFILL_STORAGE_MESSAGE = (
+    "El almacenamiento del logo falló durante el backfill; "
+    "no se escribió ningún nombre."
+)
 
 
 class CompanyLogoPermissionDeniedError(SnackSalesError):
@@ -134,4 +160,18 @@ class CompanyLogoOrphanCleanupError(SnackSalesError):
     and to verify that every stored version - and the current singleton - point
     inside their own token directory. When either check cannot be completed,
     this error aborts the run with nothing deleted instead of guessing.
+    """
+
+
+class CompanyLogoSiteIconBackfillError(SnackSalesError):
+    """Raised when the Site icon backfill cannot complete safely.
+
+    The backfill writes content-addressed files under the current version token
+    and then updates the singleton and the version row. It refuses to proceed
+    when a deterministic name already carries different bytes, when the
+    singleton or the current version row is missing, when the stored master
+    cannot be read or decoded, when the storage fails, or when the storage
+    returns an alternative name: the operation is maintenance, so an unexpected
+    state must be reported instead of guessed or overwritten. Every message is
+    written for the operator running the command, never for the upload screen.
     """
