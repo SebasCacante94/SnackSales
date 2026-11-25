@@ -371,32 +371,17 @@
           <p class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Pestaña del navegador</p>
           <div class="flex flex-wrap items-center gap-6 rounded border border-gray-200 bg-white p-3">
             <figure class="flex items-center gap-2">
-              <img src="{{ company.site_icon_32_href }}"
-                   alt=""
-                   width="16"
-                   height="16"
-                   data-site-icon-preview
-                   class="h-4 w-4 shrink-0 object-cover"
-                   :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
+              {% include "company/_site_icon_preview_image.html" with src=company.site_icon_ico_href size=16 size_class="h-4 w-4" %}
               <figcaption class="text-xs text-gray-500">16 px</figcaption>
             </figure>
             <figure class="flex items-center gap-2">
-              <img src="{{ company.site_icon_32_href }}"
-                   alt=""
-                   width="32"
-                   height="32"
-                   data-site-icon-preview
-                   class="h-8 w-8 shrink-0 object-cover"
-                   :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
+              {% include "company/_site_icon_preview_image.html" with src=company.site_icon_32_href size=32 size_class="h-8 w-8" %}
               <figcaption class="text-xs text-gray-500">32 px</figcaption>
             </figure>
-            <p class="text-xs text-gray-500">
-              Sigue el recorte; se aplica al guardar el logo.
-            </p>
           </div>
         </div>
         <p class="mt-2 text-xs text-gray-500">
-          La forma se aplica al guardar; estas vistas son orientativas.
+          La forma y el recorte se aplican al guardar; estas vistas son orientativas.
         </p>
       </div>
     </section>
@@ -539,15 +524,6 @@
         var initialSubmitLabel = submit.textContent;
         var currentMasterUrl = source.getAttribute('src') || '';
         var hasStoredLogo = currentMasterUrl !== '';
-        // ADR 0022 ticket 05: the tab previews start from the stored
-        // representation (the versioned Site icon, or the stable route that
-        // serves the monogram). Cancel, a rejected file and a reset restore
-        // this source after an unsaved crop.
-        var storedSiteIconUrl = '';
-        var firstSiteIconPreview = document.querySelector('[data-site-icon-preview]');
-        if (firstSiteIconPreview) {
-          storedSiteIconUrl = firstSiteIconPreview.getAttribute('src') || '';
-        }
         var initialShape = form.querySelector('input[name="shape"]:checked');
         initialShape = initialShape ? initialShape.value : 'circle';
 
@@ -775,11 +751,15 @@
           shapePreviewPlaceholders().forEach(function (placeholder) {
             placeholder.classList.toggle('hidden', Boolean(currentMasterUrl));
           });
-          // ADR 0022 ticket 05: the tab preview returns to the stored Site
-          // icon, or to the stable monogram route, never to the unsaved crop.
+          // ADR 0022 ticket 05: each tab preview returns to its own stored
+          // source (the 16 px ICO frame or the 32 px PNG), never to the
+          // unsaved crop.
           siteIconPreviews().forEach(function (image) {
-            if (storedSiteIconUrl) {
-              image.setAttribute('src', storedSiteIconUrl);
+            var storedSource = image.getAttribute(
+              'data-site-icon-stored-src'
+            );
+            if (storedSource) {
+              image.setAttribute('src', storedSource);
             } else {
               image.removeAttribute('src');
             }

@@ -1980,17 +1980,19 @@ treat these as non-negotiable coverage, not aspirational:
     `200`. The error template is ticket 06.
     **Ticket 05 shipped (2026-11-24):** the Empresa page's existing "Vistas
     previas" card renders the current Site icon at 16 and 32 px
-    (`data-site-icon-preview`, outside the form). The stored source is
-    `company.site_icon_32_href` (the versioned PNG with complete Site icons,
-    the stable monogram route without a logo or with a legacy logo), so the
-    preview matches the tab. `setPreviewSource` updates both sizes with the
-    same 128 px crop `dataURL` used by the shape cards, `restorePreviews`
-    restores `storedSiteIconUrl`, and Alpine keeps the shape classes in sync.
-    Cancel, a rejected file and a reset restore the stored representation; the
-    "Logo actual" summary is never replaced by an unsaved crop. The page keeps
-    one form, one save endpoint and no new permission. `TestSiteIconPreview`
-    pins the markup, the no-logo and legacy monogram, the versioned logo URL,
-    the shared dataURL, the restoration path and the single form.
+    (`data-site-icon-preview`, outside the form). The 16 px figure uses the
+    ICO's 16 frame and the 32 px figure the PNG; with a complete Site icon set
+    they are the versioned URLs, and without a logo or with a legacy logo the
+    stable monogram route. `setPreviewSource` updates both sizes with the same
+    128 px crop `dataURL` used by the shape cards, `restorePreviews` returns
+    each size to its `data-site-icon-stored-src`, and Alpine keeps the shape
+    classes in sync for the crop in progress. Cancel, a rejected file and a
+    reset restore the stored representation; the "Logo actual" summary is
+    never replaced by an unsaved crop, and the shape is definitive only when
+    the logo is saved. The page keeps one form, one save endpoint and no new
+    permission. `TestSiteIconPreview` pins the markup, the no-logo and legacy
+    monogram, the versioned ICO/PNG URLs, the shared dataURL, the restoration
+    path and the single form.
 
 ---
 

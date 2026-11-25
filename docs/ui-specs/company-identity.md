@@ -1113,21 +1113,23 @@ después sirven el Site icon real.
 
 **Implementado en el ticket 05 (2026-11-24):** la tarjeta «Vistas previas»
 añade «Pestaña del navegador» con dos miniaturas de 16 y 32 px
-(`data-site-icon-preview`) dentro de `#company-site-icon-preview`. La fuente
-guardada es `company.site_icon_32_href`: la URL versionada cuando el logo tiene
-sus tres Site icons y la ruta estable cuando no hay logo o es heredado, de modo
-que la vista previa muestra el monograma en esos dos casos. El recorte vivo de
-128 px (`setPreviewSource`) actualiza ambas miniaturas con el mismo `dataURL`
-que las tarjetas de forma, y `restorePreviews` vuelve a la fuente guardada al
-cancelar, rechazar un archivo o reiniciar el editor. Las clases de forma siguen
-al selector mediante Alpine. El resumen «Logo actual» conserva la identidad
-persistida y no se toca. La vista previa vive en la tarjeta existente y fuera
-del formulario: la página sigue teniendo un solo formulario y un solo endpoint
-de guardado (`company:identity`), sin permiso nuevo. Cobertura en
-`apps/company/tests/test_identity_page.py` (`TestSiteIconPreview`): markup y
-tamaños, monograma sin logo, URL versionada con logo, monograma con logo
-heredado, actualización compartida, restauración desde cancelar/rechazo/reset y
-una sola forma con un solo endpoint.
+(`data-site-icon-preview`) dentro de `#company-site-icon-preview`. La de 16 px
+usa `company.site_icon_ico_href` (el frame ICO de 16) y la de 32 px
+`company.site_icon_32_href`; con el conjunto completo son las URLs versionadas
+y, sin logo o con un logo heredado, la ruta estable que sirve el monograma. El
+recorte vivo de 128 px (`setPreviewSource`) reemplaza la fuente de ambas con el
+mismo `dataURL` que las tarjetas de forma, y `restorePreviews` vuelve a la
+fuente guardada de cada miniatura (`data-site-icon-stored-src`) al cancelar,
+rechazar un archivo o reiniciar el editor. Las clases de forma siguen al
+selector mediante Alpine para el recorte en curso; el icono guardado ya lleva
+su máscara y la forma definitiva se aplica al guardar. El resumen «Logo actual»
+conserva la identidad persistida y no se toca. La vista previa vive en la
+tarjeta existente y fuera del formulario: la página sigue teniendo un solo
+formulario y un solo endpoint de guardado (`company:identity`), sin permiso
+nuevo. Cobertura en `apps/company/tests/test_identity_page.py`
+(`TestSiteIconPreview`): markup y tamaños, monograma sin logo, URL versionadas
+con logo, monograma con logo heredado, actualización compartida, restauración
+desde cancelar/rechazo/reset y un solo formulario con un solo endpoint.
 
 ---
 

@@ -115,7 +115,7 @@ def _logo() -> CompanyLogo:
     return CompanyLogo.objects.get(pk=COMPANY_LOGO_ID)
 
 
-def _site_icon_preview_images(markup: str) -> list[str]:
+def _site_icon_preview_tags(markup: str) -> list[str]:
     """Return the 16 and 32 px Site icon preview image tags (ticket 05)."""
     return re.findall(
         r"<img\b[^>]*\bdata-site-icon-preview(?=[\s>])[^>]*>",
@@ -1012,39 +1012,52 @@ class TestSiteIconPreview:
     """ADR 0022 ticket 05: the tab icon preview at 16 and 32 px.
 
     The preview sits in the existing "Vistas previas" card, outside the
-    existing form: it adds no second form, endpoint or permission. The stored
-    source is the current Site icon (or the stable monogram route); an unsaved
-    crop replaces it through the same live dataURL the shape cards consume.
+    existing form: it adds no second form, endpoint or permission. The 16 px
+    figure uses the ICO's 16 px frame and the 32 px figure the PNG; both come
+    from the current Site icon (or the stable monogram route). An unsaved crop
+    replaces them through the same live dataURL the shape cards consume.
     """
 
     def test_when_no_logo_should_preview_the_monogram_at_both_sizes(self) -> None:
         body = _body(signed_in_as(administrator()).get(_url()))
-        images = _site_icon_preview_images(body)
-        stable_icon = reverse("company:site_icon_current", args=["32"])
+        images = _site_icon_preview_tags(body)
+        stable_ico = reverse("company:site_icon_current", args=["ico"])
+        stable_png = reverse("company:site_icon_current", args=["32"])
 
         assert len(images) == 2
         assert 'width="16"' in images[0]
         assert 'height="16"' in images[0]
         assert 'class="h-4 w-4' in images[0]
+        assert f'<img src="{stable_ico}"' in images[0]
+        assert f'data-site-icon-stored-src="{stable_ico}"' in images[0]
         assert 'width="32"' in images[1]
         assert 'height="32"' in images[1]
         assert 'class="h-8 w-8' in images[1]
-        assert all(f'src="{stable_icon}"' in image for image in images)
+        assert f'<img src="{stable_png}"' in images[1]
+        assert f'data-site-icon-stored-src="{stable_png}"' in images[1]
         assert "Pestaña del navegador" in body
         assert "16 px" in body
         assert "32 px" in body
-        assert "Sigue el recorte; se aplica al guardar el logo." in body
+        assert (
+            "La forma y el recorte se aplican al guardar; "
+            "estas vistas son orientativas." in body
+        )
 
-    def test_when_logo_exists_should_preview_the_versioned_site_icon(self) -> None:
+    def test_when_logo_exists_should_preview_the_versioned_site_icons(self) -> None:
         admin = administrator()
         logo = stored_logo()
 
         body = _body(signed_in_as(admin).get(_url()))
-        images = _site_icon_preview_images(body)
-        versioned_icon = reverse("company:site_icon", args=[logo.version, "32"])
+        images = _site_icon_preview_tags(body)
+        versioned_ico = reverse("company:site_icon", args=[logo.version, "ico"])
+        versioned_png = reverse("company:site_icon", args=[logo.version, "32"])
 
         assert len(images) == 2
-        assert all(f'src="{versioned_icon}"' in image for image in images)
+        assert f'<img src="{versioned_ico}"' in images[0]
+        assert f'data-site-icon-stored-src="{versioned_ico}"' in images[0]
+        assert f'<img src="{versioned_png}"' in images[1]
+        assert f'data-site-icon-stored-src="{versioned_png}"' in images[1]
+        assert reverse("company:site_icon_current", args=["ico"]) not in body
         assert reverse("company:site_icon_current", args=["32"]) not in body
         # The summary above still describes the persisted identity.
         assert "Logo actual" in body
@@ -1060,11 +1073,16 @@ class TestSiteIconPreview:
         )
 
         body = _body(signed_in_as(administrator()).get(_url()))
-        images = _site_icon_preview_images(body)
-        stable_icon = reverse("company:site_icon_current", args=["32"])
+        images = _site_icon_preview_tags(body)
+        stable_ico = reverse("company:site_icon_current", args=["ico"])
+        stable_png = reverse("company:site_icon_current", args=["32"])
 
         assert len(images) == 2
-        assert all(f'src="{stable_icon}"' in image for image in images)
+        assert f'<img src="{stable_ico}"' in images[0]
+        assert f'data-site-icon-stored-src="{stable_ico}"' in images[0]
+        assert f'<img src="{stable_png}"' in images[1]
+        assert f'data-site-icon-stored-src="{stable_png}"' in images[1]
+        assert reverse("company:site_icon", args=[1, "ico"]) not in body
         assert reverse("company:site_icon", args=[1, "32"]) not in body
 
     def test_when_the_crop_moves_should_update_both_tab_previews(
@@ -1095,16 +1113,10 @@ class TestSiteIconPreview:
         cancel_end = template.index("function createCropper()")
         cancel = template[cancel_start:cancel_end]
 
-        assert (
-            "var firstSiteIconPreview = "
-            "document.querySelector('[data-site-icon-preview]');" in template
-        )
-        assert (
-            "storedSiteIconUrl = firstSiteIconPreview.getAttribute('src') || '';"
-            in template
-        )
         assert "siteIconPreviews().forEach" in restore
-        assert "image.setAttribute('src', storedSiteIconUrl);" in restore
+        assert "image.getAttribute(" in restore
+        assert "'data-site-icon-stored-src'" in restore
+        assert "image.setAttribute('src', storedSource);" in restore
         assert "restorePreviews();" in dispose
         assert "resetEditor();" in reject
         assert "resetEditor();" in cancel

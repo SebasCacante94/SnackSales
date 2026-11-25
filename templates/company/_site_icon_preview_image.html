@@ -1,0 +1,22 @@
+{% comment %}
+  One size of the browser-tab Site icon preview (ADR 0022, ticket 05).
+
+  The 16 px figure uses the ICO, whose 16 px frame is the one a tab draws at
+  that size; the 32 px figure uses the 32 px PNG. Both come from the current
+  version when the logo has a complete Site icon set, or from the stable route
+  that serves the monogram for a missing or legacy set. The live 128 px crop
+  replaces the source through the editor's setPreviewSource, and
+  restorePreviews returns to ``data-site-icon-stored-src``. The shape classes
+  follow the Alpine selector for the live crop; the stored asset already
+  carries the persisted mask, and the definitive shape is applied when the
+  logo is saved. ``size`` is the intrinsic pixel size and ``size_class`` the
+  Tailwind utilities.
+{% endcomment %}
+<img src="{{ src }}"
+     alt=""
+     width="{{ size }}"
+     height="{{ size }}"
+     data-site-icon-preview
+     data-site-icon-stored-src="{{ src }}"
+     class="{{ size_class }} shrink-0 object-cover"
+     :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
