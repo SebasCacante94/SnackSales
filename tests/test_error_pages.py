@@ -1,4 +1,4 @@
-"""Standalone 400/403/404/500 error pages (ADR 0022, tickets 06-07).
+"""Standalone 400/403/404/500 pages and the CSRF failure view (ADR 0022).
 
 The pages are the one surface that must render while the database is down.
 Their contract is therefore deliberately narrow: a static company identity
@@ -11,8 +11,11 @@ its zero-query and database-outage guarantees, and Django's real dispatch
 through the root URLconf, including the rule that direct ``HttpResponseForbidden``
 responses stay untouched and ``DEBUG=True`` keeps Django's technical pages.
 The 500 handler adds one more guarantee: when its template or the URL resolver
-fails, a literal fallback answers without either dependency. The leaf static
-identity's own suite lives in ``apps/company/tests/test_static_identity.py``.
+fails, a literal fallback answers without either dependency. The CSRF view
+shares the same document and adds its own 403 copy, the discarded ``reason``
+and the ``X-CSRF-Failed`` marker; it has no framework technical page and
+therefore serves the branded page in every mode. The leaf static identity's
+own suite lives in ``apps/company/tests/test_static_identity.py``.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Any, NoReturn, cast
 from unittest.mock import patch
 
 import pytest
+from django.conf import settings
 from django.core.exceptions import BadRequest, PermissionDenied
 from django.core.handlers.exception import response_for_exception
 from django.db import DatabaseError
@@ -40,6 +44,7 @@ from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
 from config.error_pages import (
     bad_request,
+    csrf_failure,
     page_not_found,
     permission_denied,
     server_error,
@@ -53,6 +58,13 @@ COMPANY_NAME = "Snacho's"
 #: A path and detail no error page may reveal.
 INTERNAL_PATH = "/clientes/00000000-0000-0000-0000-000000000001/secreto/"
 INTERNAL_DETAIL = "Venta 00000000-0000-0000-0000-000000000001 no encontrada"
+
+#: The CSRF rejection reason Django would pass to the failure view.
+CSRF_REASON = "CSRF token missing."
+
+#: The approved CSRF copy, written out independently of the production table.
+CSRF_TITLE = "Tu sesión o el formulario venció"
+CSRF_BODY = "Recarga la página e intenta de nuevo."
 
 ErrorHandler = Callable[[HttpRequest, Exception], HttpResponse]
 
@@ -703,3 +715,203 @@ class TestErrorPageDispatch:
         assert response.status_code == 400
         assert "No pudimos procesar la solicitud" in html
         assert "malformed multipart body" not in html
+
+
+def _render_csrf(*, htmx: bool = False) -> tuple[HttpResponse, str]:
+    """Render the CSRF failure view exactly as Django's middleware calls it."""
+    headers = {"HX-Request": "true"} if htmx else None
+    request = RequestFactory().post(INTERNAL_PATH, headers=headers)
+    with override_settings(COMPANY_NAME=COMPANY_NAME):
+        response = csrf_failure(request, reason=CSRF_REASON)
+    return response, response.content.decode()
+
+
+class TestCsrfFailurePage:
+    """A CSRF rejection answers the approved 403 page, never Django's reason.
+
+    The view shares the standalone document of tickets 06-07 but takes its own
+    copy from the approved table: the session or the form expired, not that the
+    account lacks permission. Django passes the technical ``reason`` to the
+    failure view; it must never reach the page.
+    """
+
+    def test_when_rendered_should_show_the_approved_copy(self) -> None:
+        response, html = _render_csrf()
+
+        assert response.status_code == 403
+        assert response["Content-Type"] == "text/html; charset=utf-8"
+        assert f"<title>{CSRF_TITLE} - {escape(COMPANY_NAME)}</title>" in html
+        assert html.count("<h1") == 1
+        assert f"<h1>{CSRF_TITLE}</h1>" in html
+        assert CSRF_BODY in html
+        assert "Error 403" in html
+        assert "Ir al inicio" in html
+        assert html.count("<a ") == 1
+        assert 'href="/"' in html
+
+    def test_when_rendered_should_be_the_standalone_accessible_document(
+        self,
+    ) -> None:
+        _, html = _render_csrf()
+        lowered = html.lower()
+
+        assert '<html lang="es">' in html
+        assert '<meta charset="utf-8">' in html
+        assert '<meta name="viewport"' in html
+        assert '<meta name="robots" content="noindex">' in html
+        assert "min-height: 44px" in html
+        assert ":focus-visible" in html
+        assert "text-decoration: underline" not in html
+        assert "animation" not in lowered
+        assert "transition" not in lowered
+        for forbidden in (
+            "cdn.tailwindcss.com",
+            "unpkg.com",
+            "cdn.",
+            "htmx",
+            "alpine",
+            "flowbite",
+            "tailwind",
+            "sidebar",
+            "main-content",
+            "<script",
+            '<link rel="stylesheet"',
+            "@import",
+            "http://",
+            "https://",
+        ):
+            assert forbidden not in lowered
+
+    def test_when_rendered_should_link_the_stable_site_icons(self) -> None:
+        _, html = _render_csrf()
+
+        assert reverse("company:site_icon_current", args=["32"]) in html
+        assert reverse("company:site_icon_current", args=["apple"]) in html
+        assert reverse("company:favicon_ico") in html
+        assert 'rel="icon"' in html
+        assert 'rel="apple-touch-icon"' in html
+        assert "<img" not in html.lower()
+
+    def test_when_rendered_should_not_reveal_the_reason_or_the_request(
+        self,
+    ) -> None:
+        _, html = _render_csrf()
+
+        for forbidden in (
+            CSRF_REASON,
+            INTERNAL_PATH,
+            INTERNAL_DETAIL,
+            "CSRF",
+            "csrf",
+            "Forbidden",
+            "Request aborted",
+            "CSRF verification failed",
+            "Traceback",
+            "Exception",
+        ):
+            assert forbidden not in html
+
+    def test_when_native_should_not_set_the_htmx_marker(self) -> None:
+        response, _ = _render_csrf()
+
+        assert response.status_code == 403
+        assert response.headers.get("X-CSRF-Failed") is None
+
+    def test_when_htmx_should_mark_the_failure_for_the_global_layer(self) -> None:
+        response, html = _render_csrf(htmx=True)
+
+        assert response.status_code == 403
+        assert response["X-CSRF-Failed"] == "1"
+        assert CSRF_TITLE in html
+
+    def test_when_rendered_should_not_query_the_database(
+        self,
+        django_assert_num_queries: Any,
+    ) -> None:
+        request = RequestFactory().post(INTERNAL_PATH)
+
+        with (
+            override_settings(COMPANY_NAME=COMPANY_NAME),
+            django_assert_num_queries(0),
+        ):
+            response = csrf_failure(request, reason=CSRF_REASON)
+
+        assert response.status_code == 403
+
+    def test_when_database_is_unavailable_should_still_render(
+        self,
+    ) -> None:
+        request = RequestFactory().post(INTERNAL_PATH)
+
+        with (
+            override_settings(COMPANY_NAME=COMPANY_NAME),
+            patch(
+                "django.db.backends.base.base.BaseDatabaseWrapper.cursor",
+                side_effect=DatabaseError("database is unavailable"),
+            ),
+        ):
+            response = csrf_failure(request, reason=CSRF_REASON)
+
+        html = response.content.decode()
+        assert response.status_code == 403
+        assert CSRF_TITLE in html
+        assert CSRF_BODY in html
+        assert escape(COMPANY_NAME) in html
+        assert reverse("company:site_icon_current", args=["32"]) in html
+
+    def test_when_debug_is_enabled_should_keep_the_branded_page(self) -> None:
+        request = RequestFactory().post(INTERNAL_PATH)
+
+        with override_settings(DEBUG=True, COMPANY_NAME=COMPANY_NAME):
+            response = csrf_failure(request, reason=CSRF_REASON)
+
+        html = response.content.decode()
+        assert response.status_code == 403
+        assert CSRF_TITLE in html
+        assert CSRF_REASON not in html
+
+
+class TestCsrfFailureDispatch:
+    """The configured failure view answers a real rejected POST with 403."""
+
+    def test_settings_when_loaded_should_wire_the_custom_failure_view(self) -> None:
+        assert settings.CSRF_FAILURE_VIEW == "config.error_pages.csrf_failure"
+
+    def test_when_native_post_has_no_token_should_render_the_custom_403(
+        self,
+    ) -> None:
+        http = DjangoTestClient(enforce_csrf_checks=True)
+
+        with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
+            response = http.post(
+                reverse("accounts:login"),
+                data={"username": "vendedor@example.com", "password": "secreto"},
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 403
+        assert CSRF_TITLE in html
+        assert CSRF_BODY in html
+        assert "No tienes acceso a esta página" not in html
+        assert "No pudimos procesar la solicitud" not in html
+        assert CSRF_REASON not in html
+        assert "Forbidden" not in html
+        assert response.headers.get("X-CSRF-Failed") is None
+
+    def test_when_htmx_post_has_no_token_should_answer_403_with_the_marker(
+        self,
+    ) -> None:
+        http = DjangoTestClient(enforce_csrf_checks=True)
+
+        with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
+            response = http.post(
+                reverse("accounts:login"),
+                data={"username": "vendedor@example.com", "password": "secreto"},
+                headers={"HX-Request": "true"},
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 403
+        assert response["X-CSRF-Failed"] == "1"
+        assert CSRF_TITLE in html
+        assert CSRF_REASON not in html

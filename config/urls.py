@@ -25,8 +25,9 @@ from django.views.generic import RedirectView
 # identity context processor and reads the logo singleton. The custom ones
 # render a plain context without the request, so an error page survives a
 # database outage (ADR 0022). The 500 handler adds a literal fallback for a
-# broken template or URLconf; the CSRF failure view is its own ticket and
-# Django keeps its default until then.
+# broken template or URLconf. The CSRF failure view is wired through
+# ``CSRF_FAILURE_VIEW`` in the base settings because Django calls it from the
+# middleware, not through a ``handler`` hook.
 handler400 = "config.error_pages.bad_request"
 handler403 = "config.error_pages.permission_denied"
 handler404 = "config.error_pages.page_not_found"

@@ -126,6 +126,14 @@ AUTH_USER_MODEL = "accounts.User"
 # a 404.
 LOGIN_URL = "accounts:login"
 
+# CSRF failure page (ADR 0022, ticket 08)
+# The custom view renders the same standalone Spanish document as the other
+# error pages, without the technical ``reason`` and without the ORM, and marks
+# an htmx rejection with ``X-CSRF-Failed`` so the global layer reloads instead
+# of swapping the page into a fragment. Django's default view would render the
+# reason and read the company identity through the request.
+CSRF_FAILURE_VIEW = "config.error_pages.csrf_failure"
+
 # Internationalization
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

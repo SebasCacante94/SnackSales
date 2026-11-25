@@ -1,4 +1,4 @@
-"""Standalone, database-free 400/403/404/500 handlers (ADR 0022, tickets 06-07).
+"""Standalone, database-free 400/403/404/500 and CSRF pages (ADR 0022).
 
 Django's default handlers render with ``request``, which runs the global
 company context processor and reads the ``CompanyLogo`` singleton. An error
@@ -17,11 +17,23 @@ resolver fails, it returns an inline HTML document with the generic message.
 That fallback uses no template loader, no URL resolver and no ORM, so it cannot
 fail for the same reason the page it replaces did.
 
+The CSRF failure view (ticket 08) shares the same document and the same
+database-free context, but carries its own copy: its 403 means that the session
+or the form expired and must be reloaded, not that the account lacks a
+permission. Django hands the view a technical ``reason``; it is discarded so
+the page never turns a token or origin check into user-facing detail. An htmx
+request additionally carries the ``X-CSRF-Failed`` marker the global layer uses
+to reload the document and renew the token.
+
 Django still decides which handler runs. The 404 page is neutral for any
-``Http404`` the flow raised, a 403 only appears through ``PermissionDenied``
-(existing direct ``HttpResponseForbidden`` responses are untouched), a 500 only
-appears for an uncaught exception, and ``DEBUG=True`` keeps the framework's
-technical pages where Django provides them.
+``Http404`` the flow raised; the 403 handler only appears through
+``PermissionDenied`` (existing direct ``HttpResponseForbidden`` responses are
+untouched); the CSRF failure view answers its own 403 with the expired-session
+copy; a 500 only appears for an uncaught exception; and ``DEBUG=True`` keeps
+the framework's technical pages where Django provides them. The CSRF view has
+no separate framework technical page and no ``DEBUG`` branch: the approved
+reason-free page is served in every mode, because rendering the technical page
+would show the ``reason`` the ticket excludes.
 """
 
 from __future__ import annotations
@@ -36,9 +48,11 @@ from django.utils.html import escape
 from apps.company.static_identity import static_company_identity
 
 __all__ = [
+    "CSRF_FAILURE_PAGE",
     "ERROR_PAGES",
     "ErrorPage",
     "bad_request",
+    "csrf_failure",
     "page_not_found",
     "permission_denied",
     "render_error_page",
@@ -69,9 +83,8 @@ class ErrorPage:
 _SERVER_ERROR_TITLE = "No pudimos completar la solicitud"
 _SERVER_ERROR_BODY = "Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos."
 
-#: The approved Spanish copy for the four handlers. The CSRF failure view is a
-#: separate ticket and deliberately absent. The HTTP code is the mapping key, so
-#: the copy cannot disagree with the response status.
+#: The approved Spanish copy for the four handlers. The HTTP code is the
+#: mapping key, so the copy cannot disagree with the response status.
 ERROR_PAGES: dict[int, ErrorPage] = {
     400: ErrorPage(
         title="No pudimos procesar la solicitud",
@@ -93,6 +106,15 @@ ERROR_PAGES: dict[int, ErrorPage] = {
         body=_SERVER_ERROR_BODY,
     ),
 }
+
+#: The CSRF failure copy. It is a separate constant rather than a sixth
+#: ``ERROR_PAGES`` row because the code is 403 again: keying by status would
+#: make the permission copy and the expired-session copy collide. The page
+#: still labels the response "Error 403", the real status it returns.
+CSRF_FAILURE_PAGE = ErrorPage(
+    title="Tu sesión o el formulario venció",
+    body="Recarga la página e intenta de nuevo.",
+)
 
 #: Last-resort 500 document. It is a module-level string because the branch that
 #: serves it exists for a broken template loader or a broken URLconf: it uses no
@@ -120,14 +142,13 @@ SERVER_ERROR_FALLBACK_HTML = f"""<!DOCTYPE html>
 """
 
 
-def render_error_page(status_code: int) -> HttpResponse:
-    """Render the standalone document for ``status_code``.
+def _render_page(page: ErrorPage, *, status_code: int) -> HttpResponse:
+    """Render one approved page into the shared standalone document.
 
     The context is plain: the static identity, the code and the approved copy.
     No request, no context processor and no model are involved, which is what
-    lets the page render while the database is unavailable.
+    lets every error page render while the database is unavailable.
     """
-    page = ERROR_PAGES[status_code]
     html = render_to_string(
         ERROR_TEMPLATE_NAME,
         {
@@ -138,6 +159,22 @@ def render_error_page(status_code: int) -> HttpResponse:
         },
     )
     return HttpResponse(html, status=status_code)
+
+
+def render_error_page(status_code: int) -> HttpResponse:
+    """Return the shared standalone document for one approved status code."""
+    return _render_page(ERROR_PAGES[status_code], status_code=status_code)
+
+
+def _is_htmx_request(request: HttpRequest) -> bool:
+    """Return whether the request was issued by htmx.
+
+    Reads the header directly rather than ``request.htmx`` because
+    django-stubs does not type that attribute on ``HttpRequest``, matching the
+    existing helpers in the accounts, audit, company, inventory and sales
+    modules.
+    """
+    return request.headers.get("HX-Request") == "true"
 
 
 def bad_request(request: HttpRequest, exception: Exception) -> HttpResponse:
@@ -156,6 +193,32 @@ def page_not_found(request: HttpRequest, exception: Exception) -> HttpResponse:
     """Answer any ``Http404`` the flow decided with the neutral 404 page."""
     del request, exception
     return render_error_page(404)
+
+
+def csrf_failure(request: HttpRequest, reason: str = "") -> HttpResponse:
+    """Answer Django's CSRF rejection with the approved expired-form 403 page.
+
+    Django calls this through ``CSRF_FAILURE_VIEW`` with a technical ``reason``
+    (a missing cookie, a malformed token, a failed origin check). The reason is
+    deliberately discarded: the page tells the user the one thing they can act
+    on, and no technical detail reaches the markup.
+
+    The template context is composed without ``request``, sharing the plain
+    context of the other error handlers, so no context processor, logo read or
+    query runs while a CSRF failure is being answered. The request itself is
+    read only for the htmx marker below.
+
+    An htmx request carries ``X-CSRF-Failed: 1`` so the global HTMX layer knows
+    to reload the document and renew the token instead of swapping the page
+    into a fragment. A native submission needs no marker and receives this page
+    directly. The status is a real 403 in both cases; it is never turned into a
+    success or a 400.
+    """
+    del reason
+    response = _render_page(CSRF_FAILURE_PAGE, status_code=403)
+    if _is_htmx_request(request):
+        response["X-CSRF-Failed"] = "1"
+    return response
 
 
 def server_error(

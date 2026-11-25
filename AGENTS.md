@@ -243,9 +243,17 @@ explains how to build the system correctly.
   answering both Django call shapes. An inline fallback
   (`SERVER_ERROR_FALLBACK_HTML`) with no template loader, URL resolver or ORM
   answers when the template or the URLconf fails, and Django keeps logging the
-  original exception. The CSRF failure view remains its own ticket. The error
+  original exception. **Ticket 08 shipped (2026-11-25):**
+  `CSRF_FAILURE_VIEW = "config.error_pages.csrf_failure"` renders the same
+  standalone document with the approved expired-session/form copy ("Tu sesión
+  o el formulario venció" / "Recarga la página e intenta de nuevo."), discards
+  Django's technical `reason`, performs no query and returns a real 403; an
+  htmx rejection adds `X-CSRF-Failed: 1` while a native one does not. It has no
+  `DEBUG` branch: Django has no separate technical CSRF page, so the approved
+  reason-free page is used in every mode. The error
   capability adds
-  custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
+  custom 400/403/404/500 pages plus the CSRF failure view, standalone Spanish
+  pages rendered
   without `request` so the company context processor and the ORM never run,
   a stable favicon for those pages, and a minimal HTMX last-resort layer. It
   also adds the `/` redirect to `accounts:dashboard`, the
@@ -956,10 +964,10 @@ the read-only audit query is the fifth and last (ADR 0012).
 
 ADR 0022 adds `root` (`/`), the public site-icon routes
 (`company:site_icon`, `company:site_icon_current`, `company:favicon_ico`) and
-the 400/403/404/500/CSRF handlers. The handlers are not custom page views and
-do not extend the shell; the public icon routes are assets, not business
-screens. `/media/` is not served in production and no generic media route is
-authorized.
+the 400/403/404/500 handlers plus the CSRF failure view. The error surfaces are
+not custom page views and do not extend the shell; the public icon routes are
+assets, not business screens. `/media/` is not served in production and no
+generic media route is authorized.
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -2027,8 +2035,9 @@ treat these as non-negotiable coverage, not aspirational:
     three handlers, renders `templates/errors/error_page.html` through
     `render_to_string` with a plain context and never passes `request`, and
     returns the matching status. `config/urls.py` wires `handler400`,
-    `handler403`, `handler404` and `handler500`; the CSRF view waits for ticket
-    08. The document has one `h1`, the code as secondary text, one
+    `handler403`, `handler404` and `handler500`; the CSRF view is wired through
+    `CSRF_FAILURE_VIEW` in the base settings because Django invokes it from the
+    CSRF middleware. The document has one `h1`, the code as secondary text, one
     "Ir al inicio" link to `/`, `lang="es"`, `noindex`, inline CSS, AA contrast,
     :focus-visible, 44 px targets, no animation/transition, no shell or
     frontend asset and no logo image; it links the stable Site icon route and
@@ -2060,6 +2069,17 @@ treat these as non-negotiable coverage, not aspirational:
     the original-exception log in both the normal and the fallback path, the
     handler's own error log, the four-handler wiring and `DEBUG=True` keeping
     Django's technical 500.
+    **Ticket 08 shipped (2026-11-25):** `CSRF_FAILURE_VIEW` points to
+    `config.error_pages.csrf_failure`, which renders the same standalone
+    document with its own `CSRF_FAILURE_PAGE` copy ("Tu sesión o el formulario
+    venció" / "Recarga la página e intenta de nuevo." / "Error 403"), discards
+    the technical `reason`, keeps the plain request-free context and performs
+    no query. The answer is a real 403, never a 200 or a 400; an `HX-Request`
+    rejection carries `X-CSRF-Failed: 1` for the global layer, while a native
+    rejection does not. `tests/test_error_pages.py` pins the native page, the
+    HTMX marker, the absence of `reason`, path and technical copy, zero queries,
+    the simulated outage, `DEBUG=True` keeping the branded page, the settings
+    wiring and a real POST without a token through `enforce_csrf_checks`.
 
 ---
 
@@ -2858,7 +2878,10 @@ separate static-compression task, not to the chart capability.
   document for both Django call shapes, and a literal
   `SERVER_ERROR_FALLBACK_HTML` with no template loader, URL resolver or ORM
   answers when the template or the URLconf fails while Django keeps logging the
-  original exception. The CSRF view remains ticket 08. The minimal HTMX
+  original exception. Ticket 08 (2026-11-25) shipped the CSRF failure view:
+  `CSRF_FAILURE_VIEW` renders the same document with the expired-session/form
+  copy, no `reason`, no query and a real 403, and marks an htmx rejection with
+  `X-CSRF-Failed: 1`. The minimal HTMX
   error layer lives in the shell: page-level GET errors navigate to the error
   page, fragment 4xx is left to the flow, fragment 5xx and network errors show
   one non-blocking notice, and a CSRF marker reloads. The notice must be inside

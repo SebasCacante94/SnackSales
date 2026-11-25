@@ -108,17 +108,29 @@ de URL pueden ser justamente lo que falló.
 ### 3.5. CSRF
 
 Vista propia con estado 403, sin `reason`. En una petición HTMX añade
-`X-CSRF-Failed: 1`; la capa global recarga la página para renovar el token. En
-una petición nativa muestra la página.
+`X-CSRF-Failed: 1`; la capa global (ticket 10) recarga la página para renovar el
+token. En una petición nativa muestra la página.
+
+**Implementado en el ticket 08 (2026-11-25):** `CSRF_FAILURE_VIEW` apunta a
+`config.error_pages.csrf_failure`. La vista comparte el documento de los
+handlers 400/403/404/500, usa el copy aprobado de sesión/formulario vencido y
+descarta el `reason` técnico de Django. El contexto que pasa a la plantilla es
+plano y no incluye `request`, así que no ejecuta context processors ni consulta
+la base; la petición se lee solo para la cabecera `HX-Request`. Una petición con
+`HX-Request: true` añade `X-CSRF-Failed: 1`; una nativa no lleva la marca. El
+estado sigue siendo un 403 real, nunca un 200 ni un 400. La vista no tiene una
+rama `DEBUG` ni una página técnica separada del framework: sirve el mismo copy
+sin `reason` en todos los modos, porque mostrar la página técnica revelaría
+justamente el detalle que este caso excluye.
 
 ### 3.6. 405
 
 Sin cambios: cuerpo vacío y cabecera `Allow` del framework. No se añade
 middleware, plantilla ni handler.
 
-### 3.7. Implementación (tickets 06-07, 2026-11-25)
+### 3.7. Implementación (tickets 06-08, 2026-11-25)
 
-Las páginas 400, 403, 404 y 500 ya están implementadas:
+Las páginas 400, 403, 404, 500 y CSRF ya están implementadas:
 
 - `apps/company/static_identity.py` es el módulo hoja que normaliza
   `COMPANY_NAME` y calcula la inicial. No importa modelos, almacenamiento ni
@@ -134,7 +146,9 @@ Las páginas 400, 403, 404 y 500 ya están implementadas:
   `SERVER_ERROR_FALLBACK_HTML`, una cadena independiente que solo se usa si esa
   composición normal falla.
 - `config/urls.py` declara `handler400`, `handler403`, `handler404` y
-  `handler500`. La vista de CSRF pertenece al ticket 08 y no se modifica aquí.
+  `handler500`. La vista de CSRF se cablea con `CSRF_FAILURE_VIEW` en
+  `config/settings/base.py`, porque Django la invoca desde el middleware de
+  CSRF y no a través de un `handler`.
 - El documento compartido es único, en español y autocontenido: un `h1`, el
   código como texto secundario, una sola acción «Ir al inicio» a `/`,
   `lang="es"`, `noindex`, CSS inline, contraste AA, `:focus-visible`, objetivos
@@ -143,10 +157,11 @@ Las páginas 400, 403, 404 y 500 ya están implementadas:
   `/favicon.ico`; el fallo de esos activos no impide renderizar la página. El
   fallback independiente del 500 es la única excepción: no incluye el documento
   compartido ni el Site icon, porque puede ser la pieza que falló.
-- El 403 solo aparece cuando el flujo usa `PermissionDenied`; los
-  `HttpResponseForbidden` directos existentes conservan su cuerpo, incluido el
-  mensaje técnico de la frontera del Superusuario. El 404 es neutral para
-  cualquier `Http404` y ningún código se convierte en otro.
+- El handler 403 solo aparece cuando el flujo usa `PermissionDenied`; el fallo
+  de CSRF usa su propia vista y copy, y los `HttpResponseForbidden` directos
+  existentes conservan su cuerpo, incluido el mensaje técnico de la frontera
+  del Superusuario. El 404 es neutral para cualquier `Http404` y ningún código
+  se convierte en otro.
 - `tests/test_error_pages.py` fija el render con cero consultas y con la base
   caída, el copy, el documento, el contraste AA, la independencia del shell y
   de los CDN, la ocultación de ruta y excepción, la neutralidad del 404, el
@@ -183,6 +198,19 @@ la identidad estática fallando, la salida literal y la ausencia de enlaces del
 Site icon, el registro de la excepción original también cuando el fallback
 responde, el registro interno del handler y `DEBUG=True` conservando la página
 técnica 500 del framework.
+
+**CSRF (ticket 08, 2026-11-25).** `CSRF_FAILURE_VIEW` apunta a
+`config.error_pages.csrf_failure`, que comparte `ERROR_TEMPLATE_NAME` y el
+contexto plano de los handlers, pero toma su copy de `CSRF_FAILURE_PAGE` («Tu
+sesión o el formulario venció» / «Recarga la página e intenta de nuevo.» /
+«Error 403»). El `reason` que Django pasa a la vista nunca se renderiza; el
+estado es un 403 real y no se convierte en 200 ni en 400. Una petición con
+`HX-Request: true` añade `X-CSRF-Failed: 1`; una nativa no lleva la marca.
+`tests/test_error_pages.py` cubre el copy, el documento autocontenido y
+accesible, los enlaces estables del Site icon, la ausencia de `reason`, ruta y
+copy técnico, cero consultas, la base caída, la marca en HTMX y su ausencia en
+nativo, `DEBUG=True` conservando la página de marca, el cableado de
+`CSRF_FAILURE_VIEW` y un POST real sin token con `enforce_csrf_checks`.
 
 ---
 
@@ -343,7 +371,7 @@ detallada se define en los tickets de implementación:
 | EP-13 | Accesibilidad | Un `h1`, AA, foco, 44 px, sin animación, `lang="es"`, `noindex`. |
 | EP-14 | 403 directos existentes | No se modifican; la uniformidad es mejora independiente. |
 | EP-15 | Fallback del handler | HTML mínimo sin ORM ni resolver. |
-| EP-16 | `DEBUG=True` | Se conservan las páginas técnicas. |
+| EP-16 | `DEBUG=True` | Se conservan las páginas técnicas de 400/404/500 con las excepciones documentadas; el 403 (sin página técnica en Django 6.1) y el CSRF usan la página de marca. |
 | EP-17 | Copy del 500 | H1 "No pudimos completar la solicitud"; cuerpo "Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos.", identificado como precisión de copy de la revisión final. |
 | AU-03..AU-07 | Raíz `/` | Anónimo → login; Vendor/Admin/sin rol → `/panel/`; superusuario → `/admin/`. |
 | HX-01..HX-05 | Sesión HTMX | `200 + HX-Redirect`; sin efecto secundario; nativo 302; rutas públicas exentas. |
