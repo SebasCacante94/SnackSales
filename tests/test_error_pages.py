@@ -1,0 +1,485 @@
+"""Standalone 400/403/404 error pages (ADR 0022, ticket 06).
+
+The pages are the one surface that must render while the database is down.
+Their contract is therefore deliberately narrow: a static company identity
+composed from configuration (never the logo singleton), a plain context
+rendered without ``request``, no Application Shell or frontend asset, and the
+approved Spanish copy with one way back to ``/``.
+
+The tests pin both halves of the seam: the handler output itself, including
+its zero-query and database-outage guarantees, and Django's real dispatch
+through the root URLconf, including the rule that direct ``HttpResponseForbidden``
+responses stay untouched and ``DEBUG=True`` keeps Django's technical pages.
+The leaf static identity's own suite lives in
+``apps/company/tests/test_static_identity.py``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any, cast
+from unittest.mock import patch
+
+import pytest
+from django.core.exceptions import BadRequest, PermissionDenied
+from django.core.handlers.exception import response_for_exception
+from django.db import DatabaseError
+from django.http import Http404, HttpRequest, HttpResponse
+from django.http.multipartparser import MultiPartParserError
+from django.test import Client as DjangoTestClient
+from django.test import RequestFactory, override_settings
+from django.urls import reverse
+from django.utils.html import escape
+
+import config.urls as root_urls
+from apps.accounts.models import User
+from apps.accounts.tests.factories import AdminFactory, VendorFactory
+from config.error_pages import bad_request, page_not_found, permission_denied
+from tests.sessions import signed_in_as
+
+pytestmark = pytest.mark.django_db
+
+COMPANY_NAME = "Snacho's"
+
+#: A path and detail no error page may reveal.
+INTERNAL_PATH = "/clientes/00000000-0000-0000-0000-000000000001/secreto/"
+INTERNAL_DETAIL = "Venta 00000000-0000-0000-0000-000000000001 no encontrada"
+
+ErrorHandler = Callable[[HttpRequest, Exception], HttpResponse]
+
+#: The approved copy table, written out independently of the production one.
+CASES: tuple[tuple[int, ErrorHandler, Exception, str, str], ...] = (
+    (
+        400,
+        bad_request,
+        BadRequest("malformed multipart body"),
+        "No pudimos procesar la solicitud",
+        "Revisa el enlace o vuelve a intentarlo desde el inicio.",
+    ),
+    (
+        403,
+        permission_denied,
+        PermissionDenied("users.view"),
+        "No tienes acceso a esta página",
+        "Tu cuenta no tiene permiso para ver este contenido. "
+        "Si crees que es un error, contacta a un administrador.",
+    ),
+    (
+        404,
+        page_not_found,
+        Http404(INTERNAL_DETAIL),
+        "No encontramos esta página",
+        "El enlace puede estar roto o el contenido ya no está disponible.",
+    ),
+)
+
+
+def _render(
+    handler: ErrorHandler,
+    exception: Exception,
+    *,
+    path: str = INTERNAL_PATH,
+) -> tuple[HttpResponse, str]:
+    """Render one error page exactly as Django's handler does."""
+    request = RequestFactory().get(path)
+    with override_settings(COMPANY_NAME=COMPANY_NAME):
+        response = handler(request, exception)
+    return response, response.content.decode()
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    """Return the WCAG 2 contrast ratio of two ``#rrggbb`` colours."""
+
+    def _luminance(colour: str) -> float:
+        channels = []
+        for offset in (1, 3, 5):
+            channel = int(colour[offset : offset + 2], 16) / 255
+            channels.append(
+                channel / 12.92
+                if channel <= 0.03928
+                else ((channel + 0.055) / 1.055) ** 2.4
+            )
+        red, green, blue = channels
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    lighter = max(_luminance(foreground), _luminance(background))
+    darker = min(_luminance(foreground), _luminance(background))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _css_colour(html: str, variable: str) -> str:
+    """Return the hex value of one CSS custom property in ``html``."""
+    match = re.search(rf"--{variable}:\s*(#[0-9a-fA-F]{{6}})", html)
+    assert match is not None, variable
+    return match.group(1)
+
+
+class TestErrorPageDocuments:
+    """The three pages are the approved standalone Spanish documents."""
+
+    @pytest.mark.parametrize(
+        ("code", "handler", "exception", "title", "body"),
+        CASES,
+    )
+    def test_when_page_renders_should_show_the_approved_copy(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        response, html = _render(handler, exception)
+
+        assert response.status_code == code
+        assert response["Content-Type"] == "text/html; charset=utf-8"
+        assert f"<title>{title} - {escape(COMPANY_NAME)}</title>" in (html)
+        assert html.count("<h1") == 1
+        assert f"<h1>{title}</h1>" in html
+        assert body in html
+        assert f"Error {code}" in html
+        assert "Ir al inicio" in html
+        assert html.count("<a ") == 1
+        assert 'href="/"' in html
+
+    @pytest.mark.parametrize(
+        ("code", "handler", "exception", "title", "body"),
+        CASES,
+    )
+    def test_when_page_renders_should_be_a_complete_accessible_document(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        del code, body
+        _, html = _render(handler, exception)
+
+        assert '<html lang="es">' in html
+        assert '<meta charset="utf-8">' in html
+        assert '<meta name="viewport"' in html
+        assert '<meta name="robots" content="noindex">' in html
+        assert title in html
+        assert "min-height: 44px" in html
+        assert ":focus-visible" in html
+        assert "text-decoration: underline" not in html
+        assert "animation" not in html.lower()
+        assert "transition" not in html.lower()
+
+    @pytest.mark.parametrize(
+        ("code", "handler", "exception", "title", "body"),
+        CASES,
+    )
+    def test_when_page_renders_should_meet_aa_contrast(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        del code, title, body
+        _, html = _render(handler, exception)
+
+        surface = _css_colour(html, "surface")
+        background = _css_colour(html, "background")
+        assert _contrast_ratio(_css_colour(html, "text"), surface) >= 4.5
+        assert _contrast_ratio(_css_colour(html, "text"), background) >= 4.5
+        assert _contrast_ratio(_css_colour(html, "muted"), surface) >= 4.5
+        assert (
+            _contrast_ratio(
+                _css_colour(html, "primary-text"), _css_colour(html, "primary")
+            )
+            >= 4.5
+        )
+        assert _contrast_ratio(_css_colour(html, "focus"), surface) >= 3.0
+        assert "color: var(--text);" in html
+        assert "color: var(--muted);" in html
+        assert "background: var(--primary);" in html
+        assert "color: var(--primary-text);" in html
+        assert "background: #1e40af;" in html
+        assert _contrast_ratio(_css_colour(html, "primary-text"), "#1e40af") >= 4.5
+
+    @pytest.mark.parametrize(
+        ("code", "handler", "exception", "title", "body"),
+        CASES,
+    )
+    def test_when_page_renders_should_link_the_stable_site_icons(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        del code, title, body
+        _, html = _render(handler, exception)
+
+        assert reverse("company:site_icon_current", args=["32"]) in html
+        assert reverse("company:site_icon_current", args=["apple"]) in html
+        assert reverse("company:favicon_ico") in html
+        assert 'rel="icon"' in html
+        assert 'rel="apple-touch-icon"' in html
+        assert "<img" not in html.lower()
+
+    @pytest.mark.parametrize(
+        ("code", "handler", "exception", "title", "body"),
+        CASES,
+    )
+    def test_when_page_renders_should_not_depend_on_the_shell_or_a_cdn(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        del code, title, body
+        _, html = _render(handler, exception)
+        lowered = html.lower()
+
+        for forbidden in (
+            "cdn.tailwindcss.com",
+            "unpkg.com",
+            "cdn.",
+            "htmx",
+            "alpine",
+            "flowbite",
+            "tailwind",
+            "sidebar",
+            "main-content",
+            "<script",
+            '<link rel="stylesheet"',
+            "@import",
+            "http://",
+            "https://",
+        ):
+            assert forbidden not in lowered
+
+    @pytest.mark.parametrize(("code", "handler", "exception", "title", "body"), CASES)
+    def test_when_page_renders_should_not_query_the_database(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+        django_assert_num_queries: Any,
+    ) -> None:
+        del title, body
+        request = RequestFactory().get(INTERNAL_PATH)
+        with override_settings(COMPANY_NAME=COMPANY_NAME), django_assert_num_queries(0):
+            response = handler(request, exception)
+
+        assert response.status_code == code
+
+    @pytest.mark.parametrize(("code", "handler", "exception", "title", "body"), CASES)
+    def test_when_database_is_unavailable_should_still_render(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+        with (
+            override_settings(COMPANY_NAME=COMPANY_NAME),
+            patch(
+                "django.db.backends.base.base.BaseDatabaseWrapper.cursor",
+                side_effect=DatabaseError("database is unavailable"),
+            ),
+        ):
+            response = handler(request, exception)
+
+        html = response.content.decode()
+        assert response.status_code == code
+        assert title in html
+        assert body in html
+
+
+class TestErrorPageSafety:
+    """No page leaks the request, the exception or an internal identifier."""
+
+    @pytest.mark.parametrize(("code", "handler", "exception", "title", "body"), CASES)
+    def test_when_page_renders_should_hide_the_request_and_exception(
+        self,
+        code: int,
+        handler: ErrorHandler,
+        exception: Exception,
+        title: str,
+        body: str,
+    ) -> None:
+        del code, title, body
+        _, html = _render(handler, exception)
+
+        for forbidden in (
+            INTERNAL_PATH,
+            INTERNAL_DETAIL,
+            "malformed multipart body",
+            "users.view",
+            "Http404",
+            "PermissionDenied",
+            "BadRequest",
+            "Traceback",
+            "Exception",
+        ):
+            assert forbidden not in html
+
+    def test_when_404_does_not_exist_should_be_neutral_about_the_cause(self) -> None:
+        first, first_html = _render(
+            page_not_found,
+            Http404("primera causa"),
+            path="/primera/ruta/",
+        )
+        second, second_html = _render(
+            page_not_found,
+            Http404("segunda causa completamente distinta"),
+            path="/segunda/ruta/",
+        )
+
+        assert first.status_code == second.status_code == 404
+        assert first_html == second_html
+        assert "primera causa" not in first_html
+        assert "segunda causa" not in second_html
+
+    def test_when_403_renders_should_not_turn_into_404(self) -> None:
+        response, html = _render(
+            permission_denied,
+            PermissionDenied("recurso oculto"),
+        )
+
+        assert response.status_code == 403
+        assert "No tienes acceso a esta página" in html
+        assert "No encontramos esta página" not in html
+
+    def test_when_404_renders_should_not_turn_into_403(self) -> None:
+        response, html = _render(page_not_found, Http404("recurso oculto"))
+
+        assert response.status_code == 404
+        assert "No encontramos esta página" in html
+        assert "No tienes acceso a esta página" not in html
+
+
+class TestErrorPageDispatch:
+    """The root URLconf wires the handlers and Django keeps the codes."""
+
+    def test_when_root_urlconf_loads_should_wire_the_three_handlers(self) -> None:
+        assert root_urls.handler400 == "config.error_pages.bad_request"
+        assert root_urls.handler403 == "config.error_pages.permission_denied"
+        assert root_urls.handler404 == "config.error_pages.page_not_found"
+
+    def test_when_route_is_missing_should_render_the_custom_404(self) -> None:
+        with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
+            response = DjangoTestClient().get("/ruta-que-no-existe/")
+
+        html = response.content.decode()
+        assert response.status_code == 404
+        assert "No encontramos esta página" in html
+        assert "/ruta-que-no-existe/" not in html
+
+    def test_when_permission_is_denied_should_render_the_custom_403(self) -> None:
+        http = signed_in_as(cast(User, VendorFactory()))
+
+        with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
+            response = http.get(reverse("accounts:users_list"))
+
+        html = response.content.decode()
+        assert response.status_code == 403
+        assert "No tienes acceso a esta página" in html
+        assert "No encontramos esta página" not in html
+
+    def test_when_bad_request_is_raised_should_render_the_custom_400(self) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+        with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
+            response = response_for_exception(
+                request,
+                BadRequest("malformed multipart body"),
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 400
+        assert "No pudimos procesar la solicitud" in html
+        assert "malformed multipart body" not in html
+
+    def test_when_request_body_exceeds_the_limit_should_render_the_custom_400(
+        self,
+    ) -> None:
+        with override_settings(
+            DEBUG=False,
+            COMPANY_NAME=COMPANY_NAME,
+            DATA_UPLOAD_MAX_MEMORY_SIZE=1,
+        ):
+            response = DjangoTestClient().post(
+                reverse("accounts:login"),
+                data={"username": "x" * 32},
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 400
+        assert "No pudimos procesar la solicitud" in html
+        assert "RequestDataTooBig" not in html
+
+    def test_when_direct_forbidden_is_returned_should_not_be_normalized(self) -> None:
+        """The technical-superuser boundary's own 403 body is unchanged."""
+        http = signed_in_as(cast(User, AdminFactory()))
+
+        response = http.post(reverse("sales:create"))
+
+        assert response.status_code == 403
+        body = response.content.decode()
+        assert body == "El Superusuario técnico no opera en la interfaz de negocio."
+        assert "No tienes acceso a esta página" not in body
+
+    def test_when_debug_is_enabled_should_keep_djangos_technical_404(self) -> None:
+        with override_settings(DEBUG=True, COMPANY_NAME=COMPANY_NAME):
+            response = DjangoTestClient().get("/ruta-que-no-existe/")
+
+        html = response.content.decode()
+        assert response.status_code == 404
+        assert "No encontramos esta página" not in html
+        assert "Page not found" in html
+
+    def test_when_debug_is_enabled_should_keep_djangos_technical_400(self) -> None:
+        with override_settings(
+            DEBUG=True,
+            COMPANY_NAME=COMPANY_NAME,
+            DATA_UPLOAD_MAX_MEMORY_SIZE=1,
+        ):
+            response = DjangoTestClient().post(
+                reverse("accounts:login"),
+                data={"username": "x" * 32},
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 400
+        assert "No pudimos procesar la solicitud" not in html
+        assert "RequestDataTooBig" in html
+
+    def test_when_multipart_parser_error_in_debug_should_use_the_custom_400(
+        self,
+    ) -> None:
+        """Django 6.1 routes MultiPartParserError to handler400 even in DEBUG.
+
+        Unlike BadRequest and SuspiciousOperation, this specific path has no
+        technical-page branch in the framework. The branded 400 is therefore
+        the documented exception, not a missing DEBUG guard of our own.
+        """
+        request = RequestFactory().post(
+            "/login/",
+            data=b"not a multipart body",
+            content_type="multipart/form-data; boundary=missing",
+        )
+        with override_settings(DEBUG=True, COMPANY_NAME=COMPANY_NAME):
+            response = response_for_exception(
+                request,
+                MultiPartParserError("malformed multipart body"),
+            )
+
+        html = response.content.decode()
+        assert response.status_code == 400
+        assert "No pudimos procesar la solicitud" in html
+        assert "malformed multipart body" not in html

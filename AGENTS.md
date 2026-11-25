@@ -214,8 +214,9 @@ explains how to build the system correctly.
   `monogram` use `no-cache` and may answer `304`; the error fallback uses
   `no-store` and never answers `304`. Both routes join the superuser
   exemption; the HTMX session middleware does not exist yet (ticket 09) and
-  must add these names to its exemption set when it lands. The error template
-  that links the stable route is ticket 06. `templates/components/site_icons.html`
+  must add these names to its exemption set when it lands. The error pages
+  that link the stable route shipped in ticket 06 (2026-11-25; see the
+  standalone error-page contract below). `templates/components/site_icons.html`
   composes its hrefs from `CompanyIdentity` (versioned URLs or the stable
   route) so the tab is never blank. **Ticket 05 shipped (2026-11-24):** the
   Empresa page previews the current Site icon at 16 and 32 px inside its
@@ -223,7 +224,20 @@ explains how to build the system correctly.
   without a logo, or with a legacy logo, the stable route shows the monogram.
   Cancel, a rejected file and a reset restore the stored representation, and
   the "Logo actual" summary keeps the persisted identity. No second form, save
-  endpoint or permission is added. The error capability adds
+  endpoint or permission is added. **Ticket 06 shipped (2026-11-25):** the
+  first half of the error capability is live: `apps/company/static_identity.py`
+  composes the commercial name and initial from configuration without models
+  or the ORM, `config/error_pages.py` renders the standalone 400/403/404 pages
+  from `templates/errors/error_page.html` with a plain context and no
+  `request`, and `config/urls.py` wires the three handlers. The pages use the
+  approved Spanish copy, one `h1`, one "Ir al inicio" action to `/`,
+  `lang="es"`, `noindex`, AA contrast, visible focus, 44 px targets and the
+  stable Site icon route plus `/favicon.ico`; they contain no shell, Tailwind,
+  Flowbite, Alpine, HTMX, CDN or logo image. The 403 handler serves only
+  Django's `PermissionDenied` flow (direct `HttpResponseForbidden` responses
+  stay untouched), the 404 is neutral for any `Http404`, and `DEBUG=True`
+  keeps the framework's technical pages. The 500 page and the CSRF failure view
+  remain their own tickets. The error capability adds
   custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
   without `request` so the company context processor and the ORM never run,
   a stable favicon for those pages, and a minimal HTMX last-resort layer. It
@@ -617,7 +631,11 @@ executable checks in services, not as comments:
   context processor exposes `company`. Ticket 01 composed the identity from
   configuration only; ticket 02 makes the same function read the logo
   singleton once per render (one query per full page), never a second context
-  or composition point.
+  or composition point. The one sanctioned exception is the standalone error
+  pages (ADR 0022): they consume `static_company_identity()` under the same
+  `company` key so the page renders without the database, while normal pages
+  keep `company_identity()` and the same leaf composes the name and initial for
+  both.
 - The logo is a definitive square crop plus server-generated display and small
   variants. The shape (`square`, `rounded`, `circle`) is applied by the
   server, not by CSS or client-side export. Without a logo the shape is
@@ -1977,7 +1995,7 @@ treat these as non-negotiable coverage, not aspirational:
     `company.0004_extend_site_icon_name_length`) because the full digest does not
     fit the default 100. The stable route switches from
     the monogram to the logo and the versioned URL from `404 no-store` to
-    `200`. The error template is ticket 06.
+    `200`. The error pages that link the stable route shipped in ticket 06.
     **Ticket 05 shipped (2026-11-24):** the Empresa page's existing "Vistas
     previas" card renders the current Site icon at 16 and 32 px
     (`data-site-icon-preview`, outside the form). The 16 px figure uses the
@@ -1993,6 +2011,32 @@ treat these as non-negotiable coverage, not aspirational:
     permission. `TestSiteIconPreview` pins the markup, the no-logo and legacy
     monogram, the versioned ICO/PNG URLs, the shared dataURL, the restoration
     path and the single form.
+    **Ticket 06 shipped (2026-11-25):** the standalone 400/403/404 pages and
+    their database-free identity. `apps/company/static_identity.py` is the leaf
+    that normalizes `COMPANY_NAME` and computes the initial without importing a
+    model, the storage or the ORM; `company_identity()` now composes that same
+    static part, so the name and initial cannot drift between normal pages and
+    error pages. `config/error_pages.py` owns the approved copy table and the
+    three handlers, renders `templates/errors/error_page.html` through
+    `render_to_string` with a plain context and never passes `request`, and
+    returns the matching status. `config/urls.py` wires `handler400`,
+    `handler403` and `handler404`; `handler500` and the CSRF view wait for
+    tickets 07-08. The document has one `h1`, the code as secondary text, one
+    "Ir al inicio" link to `/`, `lang="es"`, `noindex`, inline CSS, AA contrast,
+    :focus-visible, 44 px targets, no animation/transition, no shell or
+    frontend asset and no logo image; it links the stable Site icon route and
+    `/favicon.ico`. `tests/test_error_pages.py` pins the normalized static
+    identity and its zero-query/outage behavior, the three copies, the
+    one-`h1`/one-action document, AA contrast, shell/CDN independence,
+    zero-query handler rendering, the simulated database outage, exception and
+    path hiding, 404 neutrality without 403/404 conversion, the real URLconf
+    wiring, a real 404 and `PermissionDenied` 403, the unchanged direct
+    `HttpResponseForbidden` from the superuser boundary, and `DEBUG=True`
+    keeping Django's technical 404 and 400. Django 6.1 has no technical 403
+    page, so a `PermissionDenied` uses the custom 403 in every mode, and it
+    routes `MultiPartParserError` to `handler400` even in `DEBUG` while
+    `BadRequest`/`SuspiciousOperation` keep the technical page; both framework
+    exceptions are documented rather than patched with a `DEBUG` branch.
 
 ---
 
@@ -2782,7 +2826,12 @@ separate static-compression task, not to the chart capability.
   documents: no `base.html`, no Tailwind/Flowbite/Alpine/HTMX/CDN, inline CSS,
   one `h1`, one "Ir al inicio" link to `/`, `lang="es"` and `noindex`. They
   render with a plain context (no `request`) so the company context processor
-  and the ORM never run; a 500 has a minimal inline fallback. The minimal HTMX
+  and the ORM never run; a 500 has a minimal inline fallback. Ticket 06
+  (2026-11-25) shipped the 400/403/404 half: the static identity lives in
+  `apps/company/static_identity.py`, the copy table and handlers in
+  `config/error_pages.py`, the shared document in
+  `templates/errors/error_page.html`, and the handlers in `config/urls.py`.
+  The 500 page and CSRF view remain tickets 07-08. The minimal HTMX
   error layer lives in the shell: page-level GET errors navigate to the error
   page, fragment 4xx is left to the flow, fragment 5xx and network errors show
   one non-blocking notice, and a CSRF marker reloads. The notice must be inside

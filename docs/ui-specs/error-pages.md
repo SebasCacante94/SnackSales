@@ -111,6 +111,50 @@ una petición nativa muestra la página.
 Sin cambios: cuerpo vacío y cabecera `Allow` del framework. No se añade
 middleware, plantilla ni handler.
 
+### 3.7. Implementación (ticket 06, 2026-11-25)
+
+Las páginas 400, 403 y 404 ya están implementadas:
+
+- `apps/company/static_identity.py` es el módulo hoja que normaliza
+  `COMPANY_NAME` y calcula la inicial. No importa modelos, almacenamiento ni
+  ORM. `company_identity()` compone esa misma parte estática con el logo, de
+  modo que el nombre y la inicial no pueden divergir entre una página normal y
+  una página de error.
+- `config/error_pages.py` contiene la tabla de copy aprobada y los tres
+  handlers. Renderizan `templates/errors/error_page.html` con
+  `render_to_string` y un contexto plano (identidad estática, código, título y
+  cuerpo), sin pasar `request`; por eso no se ejecuta el context processor de
+  empresa ni se consulta la base. Cada handler devuelve el código HTTP que le
+  corresponde.
+- `config/urls.py` declara `handler400`, `handler403` y `handler404`. El
+  `handler500` y la vista de CSRF pertenecen a los tickets 07 y 08 y no se
+  modifican aquí.
+- El documento es único, en español y autocontenido: un `h1`, el código como
+  texto secundario, una sola acción «Ir al inicio» a `/`, `lang="es"`,
+  `noindex`, CSS inline, contraste AA, `:focus-visible`, objetivos de 44 px,
+  sin animaciones ni transiciones, sin shell, Tailwind, Flowbite, Alpine, HTMX,
+  CDN ni imagen de logo. Enlaza la ruta estable del Site icon y
+  `/favicon.ico`; el fallo de esos activos no impide renderizar la página.
+- El 403 solo aparece cuando el flujo usa `PermissionDenied`; los
+  `HttpResponseForbidden` directos existentes conservan su cuerpo, incluido el
+  mensaje técnico de la frontera del Superusuario. El 404 es neutral para
+  cualquier `Http404` y ningún código se convierte en otro.
+- `tests/test_error_pages.py` fija el render con cero consultas y con la base
+  caída, el copy, el documento, el contraste AA, la independencia del shell y
+  de los CDN, la ocultación de ruta y excepción, la neutralidad del 404, el
+  cableado real del URLconf, un 404 real, un 403 por `PermissionDenied`, un 400
+  real, la respuesta directa 403 sin normalizar y `DEBUG=True` conservando las
+  páginas técnicas 404 y 400. `apps/company/tests/test_static_identity.py`
+  fija la identidad estática sin consultas, su normalización, la composición
+  compartida con `company_identity()` y sus hrefs estables. Django 6.1 no tiene
+  página técnica de 403: un `PermissionDenied` usa esta página en todos los
+  modos, y se documenta como comportamiento del framework, sin una rama
+  `DEBUG` propia. Tampoco ofrece una rama técnica para `MultiPartParserError`:
+  esa variante concreta llega a `handler400` incluso con `DEBUG=True`, mientras
+  `BadRequest` y `SuspiciousOperation` conservan la página técnica. La excepción
+  del multipart también se documenta como comportamiento del framework, no como
+  una omisión de una rama `DEBUG` propia.
+
 ---
 
 ## 4. Favicon de las páginas de error

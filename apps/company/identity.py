@@ -6,7 +6,10 @@ template and view consumes: it exposes the normalized commercial name, the
 display initial and the current logo's shape, version, public URLs and update
 timestamp. The startup-facing normalization lives in
 :mod:`apps.company.naming`, a leaf module ``config.settings.base`` can import
-before the app registry is ready.
+before the app registry is ready. The database-free name and initial live in
+:mod:`apps.company.static_identity`, the leaf the error pages use; this module
+composes that same part with the logo, so there is still one template-facing
+identity.
 
 The contract is progressive but single: ticket 01 returned name, initial, no
 logo, the circular shape, version zero and null URLs without touching the
@@ -23,11 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
 
-from django.conf import settings
 from django.urls import reverse
 
 from apps.company.models import COMPANY_LOGO_ID, CompanyLogo
-from apps.company.naming import company_initial, normalize_company_name
 from apps.company.shapes import (
     COMPANY_LOGO_SHAPE_LABELS,
     DEFAULT_LOGO_SHAPE,
@@ -40,6 +41,7 @@ from apps.company.site_icons import (
     SITE_ICON_ICO_VARIANT,
     SiteIconVariant,
 )
+from apps.company.static_identity import static_company_identity
 
 __all__ = [
     "DEFAULT_LOGO_SHAPE",
@@ -175,8 +177,12 @@ def company_identity() -> CompanyIdentity:
     the documented no-logo state instead of rendering a broken brand. The URL
     is versioned and resolved from the row, never reconstructed from a file
     name.
+
+    The name and initial are composed by
+    :func:`apps.company.static_identity.static_company_identity`, the same
+    leaf the database-free error pages use, so both surfaces cannot drift.
     """
-    name = normalize_company_name(settings.COMPANY_NAME)
+    static_identity = static_company_identity()
     logo = (
         CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID)
         .only(
@@ -196,8 +202,8 @@ def company_identity() -> CompanyIdentity:
     has_logo = logo is not None and logo.has_logo
     if logo is None or not has_logo:
         return CompanyIdentity(
-            name=name,
-            initial=company_initial(name),
+            name=static_identity.name,
+            initial=static_identity.initial,
             has_logo=False,
             shape=DEFAULT_LOGO_SHAPE,
             version=version,
@@ -210,8 +216,8 @@ def company_identity() -> CompanyIdentity:
         )
     has_site_icons = logo.has_site_icons
     return CompanyIdentity(
-        name=name,
-        initial=company_initial(name),
+        name=static_identity.name,
+        initial=static_identity.initial,
         has_logo=True,
         shape=cast(LogoShape, logo.shape),
         version=version,

@@ -127,9 +127,11 @@ ignore_missing_imports = true
 # explicitly rather than as ``tests.*``, so the shared helpers
 # (``tests.markup``, ``tests.sessions``) keep full strict checking; a new
 # root test module that also builds fixtures through factories adds its own
-# name here.
+# name here. ``tests.test_error_pages`` joins for the real ``PermissionDenied``
+# 403 and the technical-superuser 403 it exercises through the accounts
+# factories.
 [[tool.mypy.overrides]]
-module = ["tests.test_vendor_new_sale_flow", "tests.test_form_error_standard", "tests.test_back_link_standard", "tests.test_file_picker_standard", "tests.test_select_standard"]
+module = ["tests.test_vendor_new_sale_flow", "tests.test_form_error_standard", "tests.test_back_link_standard", "tests.test_file_picker_standard", "tests.test_select_standard", "tests.test_error_pages"]
 disable_error_code = ["no-untyped-call"]
 
 [tool.django-stubs]

@@ -1,9 +1,11 @@
-{# ── Site icon links for the shell and the public authentication pages ─── #}
+{# ── Site icon links for the shell, public auth and error pages ─────────── #}
 {# ADR 0022: the tab icon is derived from the Company logo, never a second   #}
 {# identity. The identity composes each href: a stored version exposes its   #}
 {# immutable URL so an open page keeps its icon after a replacement, while   #}
 {# no logo or a legacy logo awaiting the backfill falls to the stable route  #}
-{# that serves the monogram. The tab is therefore never blank.              #}
+{# that serves the monogram. The tab is therefore never blank. Error pages    #}
+{# pass the database-free StaticCompanyIdentity, whose hrefs are the stable   #}
+{# routes (the ICO one is /favicon.ico) because they cannot read the logo.    #}
 <link rel="icon" type="image/png" sizes="32x32" href="{{ company.site_icon_32_href }}">
 <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="{{ company.site_icon_ico_href }}">
 <link rel="apple-touch-icon" sizes="180x180" href="{{ company.apple_touch_icon_href }}">
