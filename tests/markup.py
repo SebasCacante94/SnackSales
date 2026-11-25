@@ -310,3 +310,23 @@ def export_trigger_count(markup: str) -> int:
     which the tag-shaped pattern cannot match.
     """
     return len(_EXPORT_TRIGGER_RE.findall(page_body(markup)))
+
+
+def opening_tags_with_attribute(markup: str, attribute: str) -> list[str]:
+    """Return every opening tag that really declares ``attribute``.
+
+    A bare substring count cannot distinguish an element from the script or
+    the comment that names the marker it queries (the same trap documented by
+    ``_TRIGGER_RE``/``_EXPORT_TRIGGER_RE`` above). The tag-shaped pattern only
+    matches elements, and the lookahead keeps a longer attribute name from
+    satisfying a shorter one.
+
+    Args:
+        markup: Any rendered HTML, full page or fragment.
+        attribute: The exact attribute name, without a value.
+
+    Returns:
+        The opening tags carrying the attribute, in document order.
+    """
+    pattern = rf"<[a-zA-Z][^>]*\s{re.escape(attribute)}(?=[\s=>])[^>]*>"
+    return re.findall(pattern, markup, re.DOTALL)

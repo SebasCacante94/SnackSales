@@ -426,6 +426,12 @@
   {# still marks every sibling of the dialog.                                  #}
   {% include "components/status_modal.html" %}
 
+  {# ── Minimal global HTMX error layer ───────────────────────────────────── #}
+  {# The last-resort notice lives outside #main-content so a boosted swap     #}
+  {# cannot remove it; while the shared dialog is open it is moved inside the #}
+  {# panel so x-trap.inert does not make it unusable (ADR 0022, ticket 10).   #}
+  {% include "components/htmx_error_layer.html" %}
+
   {# ── Sale Cart local recovery copy ─────────────────────────────────────── #}
   {# Loaded once by the shell: writes the server-confirmed cart snapshot to   #}
   {# localStorage, clears it on logout or a confirmed result, and defines the #}

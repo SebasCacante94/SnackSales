@@ -369,6 +369,63 @@ añade `HtmxLoginRedirectMiddleware`, registrado después de
   `body`; htmx dispara `afterRequest` en load, error, abort y timeout. No se
   añade una segunda barra.
 
+**Implementado en el ticket 10 (2026-11-25).**
+`templates/components/htmx_error_layer.html` es la capa global mínima y
+`templates/base.html` la incluye una sola vez, fuera de `#main-content`, para
+que una navegación boost no pueda recrearla ni perderla. Sus cuatro listeners
+viven en `document.body`:
+
+- `htmx:responseError`: una navegación de página - GET cuyo objetivo original
+  de la petición (`requestConfig.target`, no el `detail.target` que `HX-Retarget`
+  puede reescribir) es `#main-content` y que no declara `hx-select="unset"` ni
+  `hx-swap="none"` en el disparador o sus ancestros - navega con
+  `window.location.assign(xhr.responseURL)`. Un fragmento 4xx no recibe
+  intervención global; un fragmento 5xx muestra el aviso HTTP. Un `HX-Retarget`
+  sobre un fragmento 4xx no lo convierte en navegación de página.
+- `htmx:sendError` y `htmx:timeout`: muestran el aviso de red, porque no hay
+  respuesta a la que navegar. htmx 2.0.4 emite `timeout` en lugar de
+  `sendError` cuando vence el `xhr.timeout`.
+- `htmx:afterRequest`: si la respuesta lleva `X-CSRF-Failed: 1`, recarga con
+  `window.location.reload()`; si la petición fue exitosa, oculta solo el aviso
+  de red. El aviso de un 5xx permanece porque nombra una acción que no se
+  completó.
+
+El aviso es un único nodo reutilizado (`role="alert"`,
+`aria-live="assertive"`, `hidden` por defecto) con «Recargar» y «Cerrar» como
+botones reales de 44 px y foco visible. «Recargar» ejecuta
+`window.location.reload()` detrás de una bandera de un solo uso y nunca repite
+el POST fallido. Los mensajes son los aprobados: «No se pudo completar la
+acción. Inténtalo de nuevo.» y «Sin conexión. Revisa tu red e inténtalo de
+nuevo.». El mensaje se escribe después de revelar la región viva, para que el
+lector de pantalla anuncie la mutación.
+
+Cuando el diálogo compartido está abierto, el mismo nodo se monta dentro de su
+panel `[role="dialog"]`; un `MutationObserver` sobre `style`/`aria-hidden` lo
+devuelve al host del shell al cerrar, de modo que `x-trap.inert` nunca lo vuelve
+inerte y el aviso sigue visible después de cerrar el diálogo. No se apilan
+avisos: cada fallo reemplaza el mensaje del nodo existente. No se modifica
+`htmx.config.responseHandling` ni se añade una segunda barra de carga: la barra
+existente sigue escuchando `beforeRequest`/`afterRequest` y queda en opacidad 0
+tras un error.
+
+`tests/test_htmx_error_layer.py` fija la inclusión única fuera de
+`#main-content`, el `role`/`aria-live`/`hidden`, los dos botones, los cuatro
+listeners, la navegación a `responseURL` desde el objetivo original de la
+petición, la separación 4xx/5xx de fragmento, el aviso HTTP y el de red, la
+marca CSRF y la recarga, el ocultamiento exclusivo del aviso de red tras una
+petición exitosa, el montaje en el panel del diálogo y la ausencia de un
+override de `responseHandling`; la barra existente se fija
+como un solo `#loading-bar` con sus dos listeners. La checklist manual de
+navegador (Chrome contra el contenedor de desarrollo, 2026-11-25, con
+interceptación de rutas para provocar cada respuesta) confirmó la navegación
+completa en 404/500 de página, la ausencia de aviso en 4xx de fragmento, el
+aviso en 5xx y en error de red/timeout, el ocultamiento exclusivo del aviso de
+red tras una petición exitosa (el de 5xx permanece), que un 4xx con
+`HX-Retarget: #main-content` sigue siendo fragmento, la recarga de CSRF con una
+sola petición al endpoint fallido, la recarga segura sin repetir el POST, el
+aviso dentro del panel del diálogo sin ancestro `inert`, su regreso al host al
+cerrar y la operación con teclado. No se añade Playwright ni Selenium.
+
 ---
 
 ## 8. Accesibilidad

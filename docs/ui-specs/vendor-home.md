@@ -294,10 +294,11 @@ con la primaria. No se introduce un sistema de diseño nuevo.
 **Nota datada 2026-11-23 (ADR 0022).** La sesión expirada en una petición HTMX
 ya no vacía `#main-content` ni inserta el login dentro de un fragmento: el
 middleware responde `200 + HX-Redirect` al login. El comportamiento nativo
-sigue siendo el `302` de `login_required`. La capa global mínima añade un aviso
-de red para una acción HTMX que no llega al servidor; no sustituye el error
-propio de un flujo de dominio. La copia local de recuperación y su TTL no
-cambian. Detalle: `docs/ui-specs/error-pages.md`.
+sigue siendo el `302` de `login_required`. La capa global mínima (implementada
+en el ticket 10, 2026-11-25) añade un aviso de red para una acción HTMX que no
+llega al servidor; no sustituye el error propio de un flujo de dominio. La
+copia local de recuperación y su TTL no cambian. Detalle:
+`docs/ui-specs/error-pages.md`.
 
 ### 8.1 Cuentas inactivas: nota precisa de autorización
 

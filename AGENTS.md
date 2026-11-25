@@ -255,9 +255,10 @@ explains how to build the system correctly.
   custom 400/403/404/500 pages plus the CSRF failure view, standalone Spanish
   pages rendered
   without `request` so the company context processor and the ORM never run,
-  a stable favicon for those pages, and a minimal HTMX last-resort layer. It
-  also adds the `/` redirect to `accounts:dashboard`, the
-  `HtmxLoginRedirectMiddleware` (`200 + HX-Redirect` to the login), and
+  a stable favicon for those pages, and the minimal HTMX last-resort layer
+  shipped with ticket 10. It also adds the `/` redirect to
+  `accounts:dashboard`, the `HtmxLoginRedirectMiddleware` (`200 + HX-Redirect`
+  to the login), and
   `LOGIN_URL = "accounts:login"`. The 403/404 policy is unchanged: direct
   `HttpResponseForbidden` responses are not normalized, 404 remains neutral
   and 403 remains 403. The 405 keeps the framework response. The authority is
@@ -275,8 +276,21 @@ explains how to build the system correctly.
   business routes are not exempt. A session that still carries
   `_auth_user_id` earns the approved "Tu sesión expiró..." notice on the login
   page, which renders warnings in amber and waits for the user; a first
-  anonymous request does not invent it. The minimal global HTMX layer (ticket
-  10) remains pending.
+  anonymous request does not invent it. **Ticket 10 shipped (2026-11-25):**
+  `templates/components/htmx_error_layer.html`, included once by
+  `templates/base.html` outside `#main-content`, is the minimal global HTMX
+  layer: a page-level GET with 4xx/5xx navigates to `xhr.responseURL`; a
+  fragment 4xx keeps its flow contract; a fragment 5xx or a network failure
+  (`sendError`/`timeout`) shows one non-blocking notice with "Recargar" and
+  "Cerrar"; a CSRF response marked `X-CSRF-Failed: 1` reloads. The notice is
+  one reused node (`role="alert"`, `aria-live="assertive"`) and is moved inside
+  the confirmation dialog panel while that dialog is open so `x-trap.inert`
+  cannot make it inert. "Recargar" is an explicit
+  `window.location.reload()` and never repeats the POST. A successful request
+  hides only the network notice. `htmx.config.responseHandling` is untouched
+  and the existing loading bar is the only bar. See
+  `docs/ui-specs/error-pages.md` section 7 and
+  `tests/test_htmx_error_layer.py`.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -2125,8 +2139,33 @@ treat these as non-negotiable coverage, not aspirational:
     lifecycle. The browser checklist (2026-11-25, Chrome against the
     development container) confirmed htmx performs a full navigation to
     `/login/` (no `?next`, no blank `#main-content`, no login inside the
-    shell) and the amber notice is visible. Ticket 10 (the global HTMX error
-    layer) remains pending.
+    shell) and the amber notice is visible.
+    **Ticket 10 shipped (2026-11-25):**
+    `templates/components/htmx_error_layer.html` is included once by
+    `templates/base.html` outside `#main-content`. Its `htmx:responseError`
+    listener navigates a page-level GET (the request's original
+    `requestConfig.target` is `#main-content`, not a
+    `hx-select="unset"`/`hx-swap="none"` fragment and not a `HX-Retarget`
+    rewrite) to `xhr.responseURL`, leaves a fragment 4xx to its flow, and shows
+    the approved HTTP notice for a fragment 5xx; `htmx:sendError` and
+    `htmx:timeout` show the approved network notice; `htmx:afterRequest`
+    reloads on `X-CSRF-Failed: 1` and hides only the network notice after a
+    successful request. One reused notice node (`role="alert"`,
+    `aria-live="assertive"`, real "Recargar"/"Cerrar" buttons at 44 px) is
+    mounted inside the open confirmation dialog's panel and moved back to the
+    shell host on close, so `x-trap.inert` never makes it inert. "Recargar" is
+    `window.location.reload()` behind a one-shot flag and never repeats the
+    failed POST. `htmx.config.responseHandling` is untouched and the existing
+    loading bar remains the only one. `tests/test_htmx_error_layer.py` pins the
+    inclusion, the one notice, the four listeners, the page/fragment
+    categories, the HTTP and network notices, the CSRF reload, the
+    network-only hide, the dialog mounting and the absence of a
+    `responseHandling` override; the manual browser checklist (2026-11-25,
+    Chrome against the development container with route interception) confirmed
+    the page-level 404/500 navigation, fragment 4xx/5xx (including a
+    `HX-Retarget` 4xx), the `sendError`/`timeout` notice, the network-notice
+    hide vs. the 5xx notice persistence, CSRF reload, dialog notice and
+    keyboard dismissal.
 
 ---
 
@@ -2928,14 +2967,22 @@ separate static-compression task, not to the chart capability.
   original exception. Ticket 08 (2026-11-25) shipped the CSRF failure view:
   `CSRF_FAILURE_VIEW` renders the same document with the expired-session/form
   copy, no `reason`, no query and a real 403, and marks an htmx rejection with
-  `X-CSRF-Failed: 1`. The minimal HTMX
-  error layer lives in the shell: page-level GET errors navigate to the error
-  page, fragment 4xx is left to the flow, fragment 5xx and network errors show
-  one non-blocking notice, and a CSRF marker reloads. The notice must be inside
-  the confirmation dialog panel when that dialog is open so `x-trap` does not
-  make it inert. "Recargar" is an explicit `window.location.reload()` and never
-  repeats a POST. Do not add a second loading bar; the existing one hides on
+  `X-CSRF-Failed: 1`. **Ticket 10 (2026-11-25) shipped the minimal HTMX error
+  layer** in `templates/components/htmx_error_layer.html`, included once by the
+  shell outside `#main-content`: page-level GET errors navigate to the error
+  page, fragment 4xx is left to the flow, fragment 5xx and network errors
+  (`sendError`/`timeout`) show one non-blocking notice, and a CSRF marker
+  reloads. A successful request hides only the network notice. The notice is
+  one reused `role="alert"`/`aria-live="assertive"` node with real
+  "Recargar"/"Cerrar"
+  buttons, and it is moved inside the confirmation dialog panel when that
+  dialog is open so `x-trap.inert` does not make it inert (a
+  `MutationObserver` returns it to the shell host on close). "Recargar" is an
+  explicit `window.location.reload()` behind a one-shot flag and never repeats
+  a POST. Do not add a second loading bar; the existing one hides on
   `htmx:afterRequest` for success, HTTP errors, aborts and timeouts.
+  `tests/test_htmx_error_layer.py` pins the markup and listener contract and
+  the manual browser checklist covers the live behavior.
 - **Company identity surfaces (ADR 0019).** The identity page is
   `company:identity` (`/empresa/`), a full in-shell page, not a modal; the
   sidebar entry is "Empresa" in ADMINISTRACIÓN, gated by
