@@ -362,6 +362,39 @@
             </div>
           </div>
         </div>
+        {# ADR 0022 / ticket 05: the saved logo is also the browser-tab icon. #}
+        {# Both sizes reuse the editor's live crop; without a logo the stable #}
+        {# route serves the monogram. The summary above keeps describing the  #}
+        {# persisted identity, never the unsaved crop.                        #}
+        <div id="company-site-icon-preview"
+             class="mt-4 border-t border-gray-200 pt-4">
+          <p class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Pestaña del navegador</p>
+          <div class="flex flex-wrap items-center gap-6 rounded border border-gray-200 bg-white p-3">
+            <figure class="flex items-center gap-2">
+              <img src="{{ company.site_icon_32_href }}"
+                   alt=""
+                   width="16"
+                   height="16"
+                   data-site-icon-preview
+                   class="h-4 w-4 shrink-0 object-cover"
+                   :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
+              <figcaption class="text-xs text-gray-500">16 px</figcaption>
+            </figure>
+            <figure class="flex items-center gap-2">
+              <img src="{{ company.site_icon_32_href }}"
+                   alt=""
+                   width="32"
+                   height="32"
+                   data-site-icon-preview
+                   class="h-8 w-8 shrink-0 object-cover"
+                   :class="{ '{{ logo_shape_classes.square }}': shape === 'square', '{{ logo_shape_classes.rounded }}': shape === 'rounded', '{{ logo_shape_classes.circle }}': shape === 'circle' }">
+              <figcaption class="text-xs text-gray-500">32 px</figcaption>
+            </figure>
+            <p class="text-xs text-gray-500">
+              Sigue el recorte; se aplica al guardar el logo.
+            </p>
+          </div>
+        </div>
         <p class="mt-2 text-xs text-gray-500">
           La forma se aplica al guardar; estas vistas son orientativas.
         </p>
@@ -506,6 +539,15 @@
         var initialSubmitLabel = submit.textContent;
         var currentMasterUrl = source.getAttribute('src') || '';
         var hasStoredLogo = currentMasterUrl !== '';
+        // ADR 0022 ticket 05: the tab previews start from the stored
+        // representation (the versioned Site icon, or the stable route that
+        // serves the monogram). Cancel, a rejected file and a reset restore
+        // this source after an unsaved crop.
+        var storedSiteIconUrl = '';
+        var firstSiteIconPreview = document.querySelector('[data-site-icon-preview]');
+        if (firstSiteIconPreview) {
+          storedSiteIconUrl = firstSiteIconPreview.getAttribute('src') || '';
+        }
         var initialShape = form.querySelector('input[name="shape"]:checked');
         initialShape = initialShape ? initialShape.value : 'circle';
 
@@ -702,6 +744,12 @@
           );
         }
 
+        function siteIconPreviews() {
+          return Array.prototype.slice.call(
+            document.querySelectorAll('[data-site-icon-preview]')
+          );
+        }
+
         function restorePreviews() {
           previewImages().forEach(function (image) {
             if (currentMasterUrl) {
@@ -727,6 +775,15 @@
           shapePreviewPlaceholders().forEach(function (placeholder) {
             placeholder.classList.toggle('hidden', Boolean(currentMasterUrl));
           });
+          // ADR 0022 ticket 05: the tab preview returns to the stored Site
+          // icon, or to the stable monogram route, never to the unsaved crop.
+          siteIconPreviews().forEach(function (image) {
+            if (storedSiteIconUrl) {
+              image.setAttribute('src', storedSiteIconUrl);
+            } else {
+              image.removeAttribute('src');
+            }
+          });
         }
 
         function setPreviewSource(url) {
@@ -746,6 +803,10 @@
           });
           shapePreviewPlaceholders().forEach(function (placeholder) {
             placeholder.classList.add('hidden');
+          });
+          // ADR 0022 ticket 05: both tab sizes consume the same live crop.
+          siteIconPreviews().forEach(function (image) {
+            image.setAttribute('src', url);
           });
         }
 

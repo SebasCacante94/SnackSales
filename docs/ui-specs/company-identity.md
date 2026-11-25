@@ -1111,6 +1111,24 @@ cabe en los 100 por defecto. Antes del comando la
 ruta estable sirve el monograma y la URL versionada responde `404 no-store`;
 después sirven el Site icon real.
 
+**Implementado en el ticket 05 (2026-11-24):** la tarjeta «Vistas previas»
+añade «Pestaña del navegador» con dos miniaturas de 16 y 32 px
+(`data-site-icon-preview`) dentro de `#company-site-icon-preview`. La fuente
+guardada es `company.site_icon_32_href`: la URL versionada cuando el logo tiene
+sus tres Site icons y la ruta estable cuando no hay logo o es heredado, de modo
+que la vista previa muestra el monograma en esos dos casos. El recorte vivo de
+128 px (`setPreviewSource`) actualiza ambas miniaturas con el mismo `dataURL`
+que las tarjetas de forma, y `restorePreviews` vuelve a la fuente guardada al
+cancelar, rechazar un archivo o reiniciar el editor. Las clases de forma siguen
+al selector mediante Alpine. El resumen «Logo actual» conserva la identidad
+persistida y no se toca. La vista previa vive en la tarjeta existente y fuera
+del formulario: la página sigue teniendo un solo formulario y un solo endpoint
+de guardado (`company:identity`), sin permiso nuevo. Cobertura en
+`apps/company/tests/test_identity_page.py` (`TestSiteIconPreview`): markup y
+tamaños, monograma sin logo, URL versionada con logo, monograma con logo
+heredado, actualización compartida, restauración desde cancelar/rechazo/reset y
+una sola forma con un solo endpoint.
+
 ---
 
 ## 9. Superficies
@@ -1344,6 +1362,9 @@ y de las páginas independientes.
   próxima a vencer con `max-age` restante; versión vencida `no-store`.
 - Monograma, fallback 32/ICO/180 y ruta estable con base/almacenamiento caídos.
 - Favicon en páginas normales y de error; sin consulta adicional por página.
+- Vista previa del Site icon en Empresa a 16/32 px con el mismo `dataURL` del
+  recorte; monograma sin logo o con logo heredado; restauración al cancelar,
+  rechazar un archivo o reiniciar; sin formulario, guardado ni permiso nuevos.
 
 **Auditoría**
 - El filtro Módulo incluye «Empresa» y solo devuelve filas
@@ -1766,6 +1787,25 @@ Given una imagen nueva en edición
 When el Administrador pulsa Cancelar
 Then las tarjetas de Forma del logo vuelven al maestro guardado
 o a los marcadores grises si no había logo previo
+
+Given la página Empresa con o sin logo
+When se muestra la vista previa de la pestaña
+Then el icono aparece a 16 y 32 px con el Site icon guardado
+o con el monograma cuando no hay logo o es heredado
+
+Given una imagen nueva en el recortador
+When se mueve o amplía el encuadre
+Then las dos miniaturas de la pestaña usan el mismo dataURL que las vistas previas
+
+Given una imagen nueva en edición
+When el Administrador pulsa Cancelar, la imagen se rechaza o el editor se reinicia
+Then la vista previa de la pestaña vuelve al Site icon guardado o al monograma
+y el resumen Logo actual sigue mostrando la identidad persistida
+
+Given la página Empresa
+When se renderiza
+Then conserva un solo formulario y un solo endpoint de guardado, sin un permiso
+nuevo para la vista previa
 
 Given una imagen válida en el recortador
 When el usuario mueve o amplía el encuadre

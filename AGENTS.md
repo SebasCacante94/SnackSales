@@ -217,7 +217,13 @@ explains how to build the system correctly.
   must add these names to its exemption set when it lands. The error template
   that links the stable route is ticket 06. `templates/components/site_icons.html`
   composes its hrefs from `CompanyIdentity` (versioned URLs or the stable
-  route) so the tab is never blank. The error capability adds
+  route) so the tab is never blank. **Ticket 05 shipped (2026-11-24):** the
+  Empresa page previews the current Site icon at 16 and 32 px inside its
+  existing preview card, using the same live crop `dataURL` as the shape cards;
+  without a logo, or with a legacy logo, the stable route shows the monogram.
+  Cancel, a rejected file and a reset restore the stored representation, and
+  the "Logo actual" summary keeps the persisted identity. No second form, save
+  endpoint or permission is added. The error capability adds
   custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
   without `request` so the company context processor and the ORM never run,
   a stable favicon for those pages, and a minimal HTMX last-resort layer. It
@@ -1972,6 +1978,19 @@ treat these as non-negotiable coverage, not aspirational:
     fit the default 100. The stable route switches from
     the monogram to the logo and the versioned URL from `404 no-store` to
     `200`. The error template is ticket 06.
+    **Ticket 05 shipped (2026-11-24):** the Empresa page's existing "Vistas
+    previas" card renders the current Site icon at 16 and 32 px
+    (`data-site-icon-preview`, outside the form). The stored source is
+    `company.site_icon_32_href` (the versioned PNG with complete Site icons,
+    the stable monogram route without a logo or with a legacy logo), so the
+    preview matches the tab. `setPreviewSource` updates both sizes with the
+    same 128 px crop `dataURL` used by the shape cards, `restorePreviews`
+    restores `storedSiteIconUrl`, and Alpine keeps the shape classes in sync.
+    Cancel, a rejected file and a reset restore the stored representation; the
+    "Logo actual" summary is never replaced by an unsaved crop. The page keeps
+    one form, one save endpoint and no new permission. `TestSiteIconPreview`
+    pins the markup, the no-logo and legacy monogram, the versioned logo URL,
+    the shared dataURL, the restoration path and the single form.
 
 ---
 

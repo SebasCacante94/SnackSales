@@ -115,6 +115,15 @@ def _logo() -> CompanyLogo:
     return CompanyLogo.objects.get(pk=COMPANY_LOGO_ID)
 
 
+def _site_icon_preview_images(markup: str) -> list[str]:
+    """Return the 16 and 32 px Site icon preview image tags (ticket 05)."""
+    return re.findall(
+        r"<img\b[^>]*\bdata-site-icon-preview(?=[\s>])[^>]*>",
+        markup,
+        re.DOTALL,
+    )
+
+
 @pytest.fixture
 def template() -> str:
     """Return the Empresa page source the script-contract assertions read."""
@@ -997,6 +1006,119 @@ class TestUix104ShapeThumbnails:
             "placeholder.classList.toggle('hidden', Boolean(currentMasterUrl));"
             in restore
         )
+
+
+class TestSiteIconPreview:
+    """ADR 0022 ticket 05: the tab icon preview at 16 and 32 px.
+
+    The preview sits in the existing "Vistas previas" card, outside the
+    existing form: it adds no second form, endpoint or permission. The stored
+    source is the current Site icon (or the stable monogram route); an unsaved
+    crop replaces it through the same live dataURL the shape cards consume.
+    """
+
+    def test_when_no_logo_should_preview_the_monogram_at_both_sizes(self) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+        images = _site_icon_preview_images(body)
+        stable_icon = reverse("company:site_icon_current", args=["32"])
+
+        assert len(images) == 2
+        assert 'width="16"' in images[0]
+        assert 'height="16"' in images[0]
+        assert 'class="h-4 w-4' in images[0]
+        assert 'width="32"' in images[1]
+        assert 'height="32"' in images[1]
+        assert 'class="h-8 w-8' in images[1]
+        assert all(f'src="{stable_icon}"' in image for image in images)
+        assert "Pestaña del navegador" in body
+        assert "16 px" in body
+        assert "32 px" in body
+        assert "Sigue el recorte; se aplica al guardar el logo." in body
+
+    def test_when_logo_exists_should_preview_the_versioned_site_icon(self) -> None:
+        admin = administrator()
+        logo = stored_logo()
+
+        body = _body(signed_in_as(admin).get(_url()))
+        images = _site_icon_preview_images(body)
+        versioned_icon = reverse("company:site_icon", args=[logo.version, "32"])
+
+        assert len(images) == 2
+        assert all(f'src="{versioned_icon}"' in image for image in images)
+        assert reverse("company:site_icon_current", args=["32"]) not in body
+        # The summary above still describes the persisted identity.
+        assert "Logo actual" in body
+        assert f"Versión {logo.version}" in body
+        assert f"/empresa/logo/{logo.version}/display/" in body
+
+    def test_when_logo_predates_site_icons_should_preview_the_monogram(self) -> None:
+        stored_logo()
+        CompanyLogo.objects.filter(pk=COMPANY_LOGO_ID).update(
+            site_icon_32="",
+            site_icon_ico="",
+            apple_touch_icon="",
+        )
+
+        body = _body(signed_in_as(administrator()).get(_url()))
+        images = _site_icon_preview_images(body)
+        stable_icon = reverse("company:site_icon_current", args=["32"])
+
+        assert len(images) == 2
+        assert all(f'src="{stable_icon}"' in image for image in images)
+        assert reverse("company:site_icon", args=[1, "32"]) not in body
+
+    def test_when_the_crop_moves_should_update_both_tab_previews(
+        self, template: str
+    ) -> None:
+        start = template.index("function setPreviewSource(url)")
+        end = template.index("function cancelScheduledPreview()")
+        setter = template[start:end]
+
+        assert "function siteIconPreviews()" in template
+        assert "document.querySelectorAll('[data-site-icon-preview]')" in template
+        assert "siteIconPreviews().forEach" in setter
+        assert "image.setAttribute('src', url);" in setter
+
+    def test_when_cancel_reject_or_reset_should_restore_the_stored_source(
+        self, template: str
+    ) -> None:
+        restore_start = template.index("function restorePreviews()")
+        restore_end = template.index("function setPreviewSource(url)")
+        restore = template[restore_start:restore_end]
+        dispose_start = template.index("function dispose()")
+        dispose_end = template.index("// UIX-103: every reset returns")
+        dispose = template[dispose_start:dispose_end]
+        reject_start = template.index("function rejectFile(message)")
+        reject_end = template.index("function handleFileChange()")
+        reject = template[reject_start:reject_end]
+        cancel_start = template.index("function resetToInitialState()")
+        cancel_end = template.index("function createCropper()")
+        cancel = template[cancel_start:cancel_end]
+
+        assert (
+            "var firstSiteIconPreview = "
+            "document.querySelector('[data-site-icon-preview]');" in template
+        )
+        assert (
+            "storedSiteIconUrl = firstSiteIconPreview.getAttribute('src') || '';"
+            in template
+        )
+        assert "siteIconPreviews().forEach" in restore
+        assert "image.setAttribute('src', storedSiteIconUrl);" in restore
+        assert "restorePreviews();" in dispose
+        assert "resetEditor();" in reject
+        assert "resetEditor();" in cancel
+
+    def test_when_preview_renders_should_keep_one_form_and_one_save_endpoint(
+        self,
+    ) -> None:
+        body = _body(signed_in_as(administrator()).get(_url()))
+        form_start = body.index("<form")
+        form_end = body.index("</form>", form_start) + len("</form>")
+
+        assert len(re.findall(r"<form\b", body)) == 1
+        assert body.count(f'action="{reverse("company:identity")}"') == 1
+        assert "data-site-icon-preview" not in body[form_start:form_end]
 
 
 class TestSvgInput:
