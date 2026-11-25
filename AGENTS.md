@@ -213,8 +213,8 @@ explains how to build the system correctly.
   no-store`. `logo` and
   `monogram` use `no-cache` and may answer `304`; the error fallback uses
   `no-store` and never answers `304`. Both routes join the superuser
-  exemption; the HTMX session middleware does not exist yet (ticket 09) and
-  must add these names to its exemption set when it lands. The error pages
+  exemption and, since ticket 09 (2026-11-25), the HTMX login-redirect
+  exemption. The error pages
   that link the stable route shipped in ticket 06 (2026-11-25; see the
   standalone error-page contract below). `templates/components/site_icons.html`
   composes its hrefs from `CompanyIdentity` (versioned URLs or the stable
@@ -265,6 +265,18 @@ explains how to build the system correctly.
   `docs/ui-specs/company-identity.md`. Product media serving, proxy
   502/503/504/413 pages and the Group 3 gaps (silent 4xx flows,
   `StockContentionError`, terminal fetch timeout) remain separate work.
+  **Ticket 09 shipped (2026-11-25):** `HtmxLoginRedirectMiddleware` answers an
+  anonymous htmx request to a non-exempt view with `200`, `HX-Redirect` to
+  `accounts:login` and `Cache-Control: no-store`, before the view runs; native
+  requests keep their `302` and an expired-session POST leaves no side effect.
+  Its public exemptions are shared with the superuser boundary, plus the
+  `admin` namespace, static assets and the media prefix in `DEBUG`; the
+  protected brand routes (`company:logo_master`, `company:identity`) and the
+  business routes are not exempt. A session that still carries
+  `_auth_user_id` earns the approved "Tu sesión expiró..." notice on the login
+  page, which renders warnings in amber and waits for the user; a first
+  anonymous request does not invent it. The minimal global HTMX layer (ticket
+  10) remains pending.
 - **The Vendor operational workspace, the sales flow, the Vendor read-only
   surfaces (cartera de clientes, product catalog), the Administrator
   dashboard, and the Administrator sale list/detail views** are the parts
@@ -993,11 +1005,13 @@ For the custom (non-Admin) views, keep them disciplined:
 - HTTP status codes still matter even without a JSON API: `404` for missing
   resources, `403` for permission failures, `400` for invalid full-page form
   submissions. Do not silently swallow a failure into a `200` with an error
-  message. The one documented exception is the HTMX feedback fragment for
-  company identity: validation/domain errors answer `200` so htmx swaps the
-  fragment without a custom `responseHandling` override; authorization still
-  answers `403` and never becomes a success. The native no-JavaScript form
-  keeps `400` on validation.
+  message. The documented exception for error feedback is the HTMX feedback
+  fragment for company identity: validation/domain errors answer `200` so htmx
+  swaps the fragment without a custom `responseHandling` override;
+  authorization still answers `403` and never becomes a success. The native
+  no-JavaScript form keeps `400` on validation. The HTMX session redirect is a
+  separate transport adaptation, not error feedback: it answers `200` with
+  `HX-Redirect` and no body (ADR 0022).
 - If DRF is introduced later, it must call the existing `services.py`
   functions - it must not reimplement business rules in serializers.
 
@@ -1221,8 +1235,13 @@ For the custom (non-Admin) views, keep them disciplined:
   the login page inserted into a fragment. Its exemptions are the six
   authentication routes, the public identity/site-icon routes, the `admin`
   namespace, static assets and the media prefix in `DEBUG`; it never replaces
-  `login_required` for native requests. See ADR 0022 and
-  `docs/ui-specs/error-pages.md`.
+  `login_required` for native requests. Ticket 09 (2026-11-25) shipped it: the
+  response is `200`, `HX-Redirect` to the login and `Cache-Control: no-store`,
+  the protected view never runs (an expired-session POST leaves no side
+  effect), and a session still carrying `_auth_user_id` queues "Tu sesión
+  expiró. Inicia sesión de nuevo." for the login page (warnings render amber
+  and wait for the user); a first anonymous request does not invent it. See
+  ADR 0022 and `docs/ui-specs/error-pages.md`.
 - **Permission management is a custom screen, not a Django Admin form:**
   `accounts:user_permissions` (`usuarios/<uuid:pk>/permisos/`) renders exactly
   the six `Usuario general` baseline permissions
@@ -1988,8 +2007,8 @@ treat these as non-negotiable coverage, not aspirational:
     the static finders, never the logo storage; a missing one answers `404
     no-store`. The ETag is the full SHA-256 plus `logo`/`monogram`/`fallback`;
     logo and monogram use `no-cache` and may answer `304`, the error fallback
-    uses `no-store` and never does. Both routes join the superuser exemption;
-    the HTMX session middleware lands in ticket 09 and must exempt them then.
+    uses `no-store` and never does. Both routes join the superuser exemption
+    and, since ticket 09 (2026-11-25), the HTMX login-redirect exemption.
     `templates/components/site_icons.html` composes its hrefs from
     `CompanyIdentity` (versioned URLs or the stable route), so the tab shows
     the monogram before the backfill.
@@ -2080,6 +2099,34 @@ treat these as non-negotiable coverage, not aspirational:
     HTMX marker, the absence of `reason`, path and technical copy, zero queries,
     the simulated outage, `DEBUG=True` keeping the branded page, the settings
     wiring and a real POST without a token through `enforce_csrf_checks`.
+    **Ticket 09 shipped (2026-11-25):** `apps/accounts/middleware.py` adds
+    `HtmxLoginRedirectMiddleware`, registered after `AuthenticationMiddleware`
+    and `MessageMiddleware`. Its `process_view` answers an anonymous request
+    carrying `HX-Request: true` to a non-exempt view with `200`, `HX-Redirect`
+    to `reverse("accounts:login")` and `Cache-Control: no-store`; the protected
+    view never runs, so a rejected POST leaves no side effect. Native requests
+    keep `login_required`'s `302`. The public exemptions are one shared
+    `PUBLIC_EXEMPT_URL_NAMES` (the six auth endpoints and `company:logo`,
+    `company:site_icon`, `company:site_icon_current` and
+    `company:favicon_ico`), plus the `admin` namespace, static assets served
+    before resolution and the media prefix in `DEBUG`; `company:logo_master`,
+    `company:identity`, `accounts:my_profile`, `accounts:dashboard` and
+    `sales:create` are not exempt. A session that still carries
+    `_auth_user_id` queues
+    `messages.warning("Tu sesión expiró. Inicia sesión de nuevo.")`, which the
+    login banner renders amber and keeps until dismissed; a first anonymous
+    request queues nothing.
+    `apps/accounts/tests/test_htmx_session_expiry.py` pins the anonymous
+    GET/POST redirect, the absent POST side effect, the native `302`, every
+    exemption by route name and real URL, the five protected surfaces, media
+    with `DEBUG` on and off, the `process_view` short-circuit, the resolver
+    coverage and the expired-session notice;
+    `apps/accounts/tests/test_login_flash_messages.py` keeps the banner
+    lifecycle. The browser checklist (2026-11-25, Chrome against the
+    development container) confirmed htmx performs a full navigation to
+    `/login/` (no `?next`, no blank `#main-content`, no login inside the
+    shell) and the amber notice is visible. Ticket 10 (the global HTMX error
+    layer) remains pending.
 
 ---
 

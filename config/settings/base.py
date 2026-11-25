@@ -59,6 +59,11 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
+    # ADR 0022: an anonymous htmx request is answered with 200 + HX-Redirect
+    # to the login instead of swapping the login page into a fragment. It runs
+    # after authentication (reads the principal) and messages (queues the
+    # expired-session notice).
+    "apps.accounts.middleware.HtmxLoginRedirectMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"

@@ -307,6 +307,39 @@ También se eximen el namespace `admin`, los estáticos y, en `DEBUG`, el prefij
 de media. No se eximen `company:logo_master`, `company:identity`,
 `accounts:my_profile`, `accounts:dashboard` ni `sales:create`.
 
+**Implementado en el ticket 09 (2026-11-25).** `apps/accounts/middleware.py`
+añade `HtmxLoginRedirectMiddleware`, registrado después de
+`AuthenticationMiddleware` y `MessageMiddleware`:
+
+- `process_view` solo actúa con `HX-Request: true`, principal anónimo y ruta no
+  exenta. Devuelve `200`, `HX-Redirect` a `reverse("accounts:login")` y
+  `Cache-Control: no-store`; la vista no se ejecuta, por lo que un POST con
+  sesión vencida no deja efecto. Las solicitudes nativas conservan el `302` de
+  `login_required`.
+- Las exenciones públicas son un único `PUBLIC_EXEMPT_URL_NAMES` compartido con
+  la frontera del Superusuario técnico: los seis endpoints de autenticación y
+  `company:logo`, `company:site_icon`, `company:site_icon_current` y
+  `company:favicon_ico`. Se suman el namespace `admin`, los estáticos (WhiteNoise
+  los sirve antes de resolver la URL) y el prefijo de media en `DEBUG`. Las
+  rutas del ticket siguen sin eximirse.
+- Una sesión que todavía conserva `_auth_user_id` encola
+  `messages.warning("Tu sesión expiró. Inicia sesión de nuevo.")`; una primera
+  visita anónima no inventa el mensaje. El banner del login pinta los avisos
+  `warning` en ámbar y no los autodescarta: el primer input en las credenciales
+  o el control de descarte los cierra, igual que el componente compartido de
+  mensajes del shell. Una rotación de contraseña hace que Django vacíe la
+  sesión antes de este middleware, por lo que esa vía no conserva el aviso; el
+  caso cubierto es la cuenta que el backend deja de autenticar (por ejemplo, una
+  cuenta desactivada) con la sesión todavía presente.
+- `apps/accounts/tests/test_htmx_session_expiry.py` cubre el GET y el POST
+  anónimos, la ausencia de efecto del POST, el `302` nativo, cada exención por
+  nombre y URL real, las cinco superficies protegidas, la media con `DEBUG`
+  encendido y apagado, el cortocircuito de `process_view`, la cobertura del
+  resolver y el aviso de sesión vencida. La checklist manual de navegador
+  (Chrome contra el contenedor de desarrollo, 2026-11-25) confirmó la navegación
+  completa a `/login/` sin `?next`, sin `#main-content` vacío y sin el login
+  dentro del shell, con el aviso ámbar visible.
+
 ---
 
 ## 7. Capa global mínima de errores HTMX

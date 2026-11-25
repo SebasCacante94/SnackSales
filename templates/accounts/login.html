@@ -23,16 +23,18 @@
         UIX-059: the banner belongs to the attempt that produced it, not to
         the screen. The first input in either credential field dismisses it,
         the close control dismisses it, and only a success/info banner also
-        expires on its own (5500 ms) - an authentication error waits for the
-        user so it cannot vanish while being read. ``input`` rather than
-        ``focus`` is deliberate: the email field carries autofocus on load,
-        so a focus-driven dismissal would hide the banner before it was read.
-        The wrapper animates opacity and max-height before x-show removes the
-        node, so the form never jumps upward.
+        expires on its own (5500 ms) - an authentication error or a warning
+        waits for the user so it cannot vanish while being read. ``input``
+        rather than ``focus`` is deliberate: the email field carries autofocus
+        on load, so a focus-driven dismissal would hide the banner before it
+        was read. The tones match the shared messages component: error red,
+        warning amber and success/info green. The wrapper animates opacity and
+        max-height before x-show removes the node, so the form never jumps
+        upward.
       {% endcomment %}
       <div id="login-messages">
         {% for message in messages %}
-          <div x-data="loginFlashMessage({ autoDismissMs: {% if message.tags == 'error' %}0{% else %}5500{% endif %} })"
+          <div x-data="loginFlashMessage({ autoDismissMs: {% if message.tags == 'error' or message.tags == 'warning' %}0{% else %}5500{% endif %} })"
                x-init="start()"
                x-show="visible"
                x-bind:class="dismissing ? 'max-h-0 opacity-0' : 'max-h-40 opacity-100'"
@@ -46,6 +48,7 @@
             <div role="{% if message.tags == 'error' %}alert{% else %}status{% endif %}"
                  class="mb-4 flex items-start justify-between gap-3 rounded border px-4 py-3 text-sm
                    {% if message.tags == 'error' %}bg-red-50 border-red-300 text-red-700
+                   {% elif message.tags == 'warning' %}bg-amber-50 border-amber-300 text-amber-700
                    {% else %}bg-green-50 border-green-300 text-green-700{% endif %}">
               <p>{{ message }}</p>
               <button type="button"

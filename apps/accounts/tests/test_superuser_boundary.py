@@ -20,7 +20,6 @@ denied once ``DEBUG`` is off.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -31,18 +30,23 @@ from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import Client as HttpClient
 from django.test import RequestFactory, override_settings
 from django.urls import get_resolver, resolve, reverse
-from django.urls.resolvers import URLPattern, URLResolver
 from django.utils.functional import SimpleLazyObject
 
 from apps.accounts.middleware import (
     ADMIN_NAMESPACE,
-    SUPERUSER_EXEMPT_URL_NAMES,
+    PUBLIC_EXEMPT_URL_NAMES,
     SuperuserBusinessRouteMiddleware,
     denies_superuser,
-    superuser_route_is_exempt,
+    public_route_is_exempt,
 )
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory, AdministratorFactory
+from apps.accounts.tests.public_routes import (
+    AUTH_EXEMPT_URL_NAMES,
+    PASSWORD_RESET_CONFIRM_KWARGS,
+    PUBLIC_BRAND_EXEMPT_URL_NAMES,
+    iter_routes,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -65,42 +69,6 @@ FORBIDDEN_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 #: A signed-in superuser's password, matching the factories.
 PASSWORD = "password123"
 
-#: Path segments for a token-shaped ``password_reset_confirm`` URL. Shared by
-#: the two exemption tests so the reversed URL cannot drift between them.
-PASSWORD_RESET_CONFIRM_KWARGS = {"uidb64": "AA", "token": "set-password"}
-
-#: The exact authentication endpoints the boundary must exempt, written out
-#: here as an independent expectation rather than read back from
-#: ``SUPERUSER_EXEMPT_URL_NAMES``. Read back, the both-direction check would be
-#: a tautology: the predicted set and the expected set would be built from the
-#: same source. Pinned independently, a name smuggled into the production set
-#: (or a new exemption branch in the predicate) surfaces as an extra, and a
-#: removed one as a missing.
-AUTH_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
-    {
-        "accounts:login",
-        "accounts:logout",
-        "accounts:password_reset",
-        "accounts:password_reset_done",
-        "accounts:password_reset_confirm",
-        "accounts:password_reset_complete",
-    }
-)
-
-#: The public brand assets the boundary must also let through: the versioned
-#: display/small logo, the versioned Site icon and the stable favicon routes
-#: (ADR 0022) the anonymous login page, the browser tab and the error pages
-#: render. Pinned separately from the authentication endpoints so adding a
-#: business route to either group still fails the equality test.
-PUBLIC_BRAND_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
-    {
-        "company:logo",
-        "company:site_icon",
-        "company:site_icon_current",
-        "company:favicon_ico",
-    }
-)
-
 
 def _superuser_client() -> HttpClient:
     """Return an HTTP client signed in as the technical superuser."""
@@ -117,27 +85,6 @@ def _boundary_denied(response: HttpResponse) -> bool:
     return response.status_code == 302 and response.headers.get("Location") == reverse(
         "admin:index"
     )
-
-
-def _iter_routes(
-    namespace: str,
-    prefix: str,
-    patterns: Sequence[URLResolver | URLPattern],
-) -> Iterator[tuple[str, str, str]]:
-    """Yield ``(namespace, view_name, pattern)`` for every named route.
-
-    The namespace is accumulated from ancestor resolvers: the Admin nests
-    child resolvers whose own ``namespace`` is ``None`` but which still resolve
-    under ``admin``. A named pattern is yielded with its namespace-qualified
-    view name, exactly as ``ResolverMatch.view_name`` reports it.
-    """
-    for pattern in patterns:
-        if isinstance(pattern, URLResolver):
-            child_namespace = pattern.namespace or namespace
-            child_prefix = f"{child_namespace}:" if child_namespace else ""
-            yield from _iter_routes(child_namespace, child_prefix, pattern.url_patterns)
-        elif isinstance(pattern, URLPattern) and pattern.name:
-            yield namespace, f"{prefix}{pattern.name}", str(pattern.pattern)
 
 
 class TestBoundaryHttpSeam:
@@ -363,14 +310,14 @@ class TestExemptionCoverage:
     """
 
     def _routes(self) -> list[tuple[str, str, str]]:
-        return list(_iter_routes("", "", get_resolver().url_patterns))
+        return list(iter_routes("", "", get_resolver().url_patterns))
 
     def test_exempt_set_should_equal_admin_plus_pinned_public_names(self) -> None:
         routes = self._routes()
         exempt = {
             view_name
             for namespace, view_name, path in routes
-            if superuser_route_is_exempt(
+            if public_route_is_exempt(
                 namespace=namespace, view_name=view_name, path=path
             )
         }
@@ -399,12 +346,12 @@ class TestExemptionCoverage:
         resolver test above more than a restatement of the predicate.
         """
         expected = AUTH_EXEMPT_URL_NAMES | PUBLIC_BRAND_EXEMPT_URL_NAMES
-        assert expected == SUPERUSER_EXEMPT_URL_NAMES
+        assert expected == PUBLIC_EXEMPT_URL_NAMES
 
     def test_declared_exemptions_should_all_exist(self) -> None:
         """A stale exemption for a removed route is a silent dead grant."""
         names = {view_name for _, view_name, _ in self._routes()}
-        assert set(SUPERUSER_EXEMPT_URL_NAMES) <= names
+        assert set(PUBLIC_EXEMPT_URL_NAMES) <= names
 
     def test_declared_exemptions_should_be_auth_or_public_brand_routes(
         self,
@@ -412,11 +359,11 @@ class TestExemptionCoverage:
         """The only non-admin exemptions are the auth endpoints and the brand.
 
         Guards ``VERIFY: none exempt that should not be``: a business route
-        smuggled into ``SUPERUSER_EXEMPT_URL_NAMES`` would resolve (so the
+        smuggled into ``PUBLIC_EXEMPT_URL_NAMES`` would resolve (so the
         equality check cannot flag it) but would be neither an ``accounts``
         authentication route nor the declared public logo asset.
         """
-        for name in SUPERUSER_EXEMPT_URL_NAMES:
+        for name in PUBLIC_EXEMPT_URL_NAMES:
             assert (
                 name.startswith("accounts:") or name in PUBLIC_BRAND_EXEMPT_URL_NAMES
             ), name
