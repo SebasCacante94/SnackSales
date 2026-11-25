@@ -21,14 +21,16 @@ from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
 
-# The four default error handlers render with ``request``, which runs the
-# company identity context processor and reads the logo singleton. The custom
-# ones render a plain context without the request, so an error page survives a
-# database outage (ADR 0022). The 500 page and the CSRF failure view are their
-# own tickets; Django keeps its default for them until then.
+# The default error handlers render with ``request``, which runs the company
+# identity context processor and reads the logo singleton. The custom ones
+# render a plain context without the request, so an error page survives a
+# database outage (ADR 0022). The 500 handler adds a literal fallback for a
+# broken template or URLconf; the CSRF failure view is its own ticket and
+# Django keeps its default until then.
 handler400 = "config.error_pages.bad_request"
 handler403 = "config.error_pages.permission_denied"
 handler404 = "config.error_pages.page_not_found"
+handler500 = "config.error_pages.server_error"
 
 urlpatterns = [
     path("admin/", admin.site.urls),

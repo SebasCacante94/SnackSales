@@ -100,6 +100,11 @@ falla, el handler devuelve un HTML mínimo sin ORM ni resolver. Django sigue
 registrando la excepción original. No se muestra traza, ruta, excepción,
 identificador ni detalle del servidor.
 
+El fallback mínimo conserva el código 500, el copy genérico y una salida
+literal **Ir al inicio** a `/`, que no depende del resolver. Omite el nombre
+comercial y el Site icon porque la composición de la identidad o la resolución
+de URL pueden ser justamente lo que falló.
+
 ### 3.5. CSRF
 
 Vista propia con estado 403, sin `reason`. En una petición HTMX añade
@@ -111,30 +116,33 @@ una petición nativa muestra la página.
 Sin cambios: cuerpo vacío y cabecera `Allow` del framework. No se añade
 middleware, plantilla ni handler.
 
-### 3.7. Implementación (ticket 06, 2026-11-25)
+### 3.7. Implementación (tickets 06-07, 2026-11-25)
 
-Las páginas 400, 403 y 404 ya están implementadas:
+Las páginas 400, 403, 404 y 500 ya están implementadas:
 
 - `apps/company/static_identity.py` es el módulo hoja que normaliza
   `COMPANY_NAME` y calcula la inicial. No importa modelos, almacenamiento ni
   ORM. `company_identity()` compone esa misma parte estática con el logo, de
   modo que el nombre y la inicial no pueden divergir entre una página normal y
   una página de error.
-- `config/error_pages.py` contiene la tabla de copy aprobada y los tres
-  handlers. Renderizan `templates/errors/error_page.html` con
-  `render_to_string` y un contexto plano (identidad estática, código, título y
-  cuerpo), sin pasar `request`; por eso no se ejecuta el context processor de
-  empresa ni se consulta la base. Cada handler devuelve el código HTTP que le
-  corresponde.
-- `config/urls.py` declara `handler400`, `handler403` y `handler404`. El
-  `handler500` y la vista de CSRF pertenecen a los tickets 07 y 08 y no se
-  modifican aquí.
-- El documento es único, en español y autocontenido: un `h1`, el código como
-  texto secundario, una sola acción «Ir al inicio» a `/`, `lang="es"`,
-  `noindex`, CSS inline, contraste AA, `:focus-visible`, objetivos de 44 px,
-  sin animaciones ni transiciones, sin shell, Tailwind, Flowbite, Alpine, HTMX,
-  CDN ni imagen de logo. Enlaza la ruta estable del Site icon y
-  `/favicon.ico`; el fallo de esos activos no impide renderizar la página.
+- `config/error_pages.py` contiene la tabla de copy aprobada y los cuatro
+  handlers. Los 400/403/404 y el camino normal del 500 renderizan
+  `templates/errors/error_page.html` con `render_to_string` y un contexto plano
+  (identidad estática, código, título y cuerpo), sin pasar `request`; por eso no
+  se ejecuta el context processor de empresa ni se consulta la base. Cada
+  handler devuelve el código HTTP que le corresponde. El 500 añade
+  `SERVER_ERROR_FALLBACK_HTML`, una cadena independiente que solo se usa si esa
+  composición normal falla.
+- `config/urls.py` declara `handler400`, `handler403`, `handler404` y
+  `handler500`. La vista de CSRF pertenece al ticket 08 y no se modifica aquí.
+- El documento compartido es único, en español y autocontenido: un `h1`, el
+  código como texto secundario, una sola acción «Ir al inicio» a `/`,
+  `lang="es"`, `noindex`, CSS inline, contraste AA, `:focus-visible`, objetivos
+  de 44 px, sin animaciones ni transiciones, sin shell, Tailwind, Flowbite,
+  Alpine, HTMX, CDN ni imagen de logo. Enlaza la ruta estable del Site icon y
+  `/favicon.ico`; el fallo de esos activos no impide renderizar la página. El
+  fallback independiente del 500 es la única excepción: no incluye el documento
+  compartido ni el Site icon, porque puede ser la pieza que falló.
 - El 403 solo aparece cuando el flujo usa `PermissionDenied`; los
   `HttpResponseForbidden` directos existentes conservan su cuerpo, incluido el
   mensaje técnico de la frontera del Superusuario. El 404 es neutral para
@@ -154,6 +162,27 @@ Las páginas 400, 403 y 404 ya están implementadas:
   `BadRequest` y `SuspiciousOperation` conservan la página técnica. La excepción
   del multipart también se documenta como comportamiento del framework, no como
   una omisión de una rama `DEBUG` propia.
+
+**500 (ticket 07, 2026-11-25).** `ERROR_PAGES[500]` usa el H1 «No pudimos
+completar la solicitud» y el cuerpo «Ocurrió un error inesperado. Inténtalo de
+nuevo en unos minutos.». `server_error` acepta las dos formas en que Django
+invoca un handler 500 (`request` sola desde `handle_uncaught_exception` y
+`request, exception=` desde `get_exception_response`) y renderiza el mismo
+documento mediante `render_error_page(500)`, sin `request` y sin consultas. Si
+la plantilla, la resolución de URL o la identidad estática fallan, devuelve
+`SERVER_ERROR_FALLBACK_HTML`: una cadena independiente en español con el
+mensaje genérico, sin cargador de plantillas, sin resolver de URL y sin ORM.
+Conserva una salida literal «Ir al inicio» a `/`, que no usa el resolver, y
+omite el nombre y el Site icon porque la identidad o la resolución pueden ser
+la pieza que falló; no expone detalle técnico. El fallo interno se registra en
+el logger del módulo y Django sigue registrando la excepción original en
+`django.request` como siempre. `tests/test_error_pages.py` añade el 500 a la
+matriz de documentos, cero consultas y base caída, prueba ambas formas de
+invocación, el fallback con la plantilla rota, con un `ROOT_URLCONF` vacío y con
+la identidad estática fallando, la salida literal y la ausencia de enlaces del
+Site icon, el registro de la excepción original también cuando el fallback
+responde, el registro interno del handler y `DEBUG=True` conservando la página
+técnica 500 del framework.
 
 ---
 

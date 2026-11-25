@@ -236,8 +236,15 @@ explains how to build the system correctly.
   Flowbite, Alpine, HTMX, CDN or logo image. The 403 handler serves only
   Django's `PermissionDenied` flow (direct `HttpResponseForbidden` responses
   stay untouched), the 404 is neutral for any `Http404`, and `DEBUG=True`
-  keeps the framework's technical pages. The 500 page and the CSRF failure view
-  remain their own tickets. The error capability adds
+  keeps the framework's technical pages. **Ticket 07 shipped (2026-11-25):**
+  `config/error_pages.py` adds the 500 copy and `server_error`,
+  `config/urls.py` wires `handler500`, and the handler renders the same
+  standalone document with the static identity and stable Site icon route while
+  answering both Django call shapes. An inline fallback
+  (`SERVER_ERROR_FALLBACK_HTML`) with no template loader, URL resolver or ORM
+  answers when the template or the URLconf fails, and Django keeps logging the
+  original exception. The CSRF failure view remains its own ticket. The error
+  capability adds
   custom 400/403/404/500 and CSRF handlers, standalone Spanish pages rendered
   without `request` so the company context processor and the ORM never run,
   a stable favicon for those pages, and a minimal HTMX last-resort layer. It
@@ -2020,8 +2027,8 @@ treat these as non-negotiable coverage, not aspirational:
     three handlers, renders `templates/errors/error_page.html` through
     `render_to_string` with a plain context and never passes `request`, and
     returns the matching status. `config/urls.py` wires `handler400`,
-    `handler403` and `handler404`; `handler500` and the CSRF view wait for
-    tickets 07-08. The document has one `h1`, the code as secondary text, one
+    `handler403`, `handler404` and `handler500`; the CSRF view waits for ticket
+    08. The document has one `h1`, the code as secondary text, one
     "Ir al inicio" link to `/`, `lang="es"`, `noindex`, inline CSS, AA contrast,
     :focus-visible, 44 px targets, no animation/transition, no shell or
     frontend asset and no logo image; it links the stable Site icon route and
@@ -2037,6 +2044,22 @@ treat these as non-negotiable coverage, not aspirational:
     routes `MultiPartParserError` to `handler400` even in `DEBUG` while
     `BadRequest`/`SuspiciousOperation` keep the technical page; both framework
     exceptions are documented rather than patched with a `DEBUG` branch.
+    **Ticket 07 shipped (2026-11-25):** `ERROR_PAGES[500]` carries the approved
+    copy, `server_error` accepts Django's two call shapes (request alone from
+    `handle_uncaught_exception`, request plus `exception=` from
+    `get_exception_response`), and the 500 joins the same zero-query document
+    matrix and the simulated database outage. When the template, the URL
+    resolver or the static identity fails, the handler answers
+    `SERVER_ERROR_FALLBACK_HTML`, an inline Spanish document with the generic
+    message, a literal `Ir al inicio` link to `/`, and no Site icon link,
+    template loader, URL resolver or ORM; the internal failure goes to the
+    module logger and Django still logs the original exception in
+    `django.request`. `tests/test_error_pages.py` pins the template-failure
+    fallback, a real `ROOT_URLCONF` with no routes, a failing static identity,
+    the fallback's zero queries, literal exit and absence of Site icon links,
+    the original-exception log in both the normal and the fallback path, the
+    handler's own error log, the four-handler wiring and `DEBUG=True` keeping
+    Django's technical 500.
 
 ---
 
@@ -2831,7 +2854,11 @@ separate static-compression task, not to the chart capability.
   `apps/company/static_identity.py`, the copy table and handlers in
   `config/error_pages.py`, the shared document in
   `templates/errors/error_page.html`, and the handlers in `config/urls.py`.
-  The 500 page and CSRF view remain tickets 07-08. The minimal HTMX
+  Ticket 07 (2026-11-25) shipped the 500 half: `server_error` renders the same
+  document for both Django call shapes, and a literal
+  `SERVER_ERROR_FALLBACK_HTML` with no template loader, URL resolver or ORM
+  answers when the template or the URLconf fails while Django keeps logging the
+  original exception. The CSRF view remains ticket 08. The minimal HTMX
   error layer lives in the shell: page-level GET errors navigate to the error
   page, fragment 4xx is left to the flow, fragment 5xx and network errors show
   one non-blocking notice, and a CSRF marker reloads. The notice must be inside

@@ -1,4 +1,4 @@
-"""Standalone 400/403/404 error pages (ADR 0022, ticket 06).
+"""Standalone 400/403/404/500 error pages (ADR 0022, tickets 06-07).
 
 The pages are the one surface that must render while the database is down.
 Their contract is therefore deliberately narrow: a static company identity
@@ -10,15 +10,17 @@ The tests pin both halves of the seam: the handler output itself, including
 its zero-query and database-outage guarantees, and Django's real dispatch
 through the root URLconf, including the rule that direct ``HttpResponseForbidden``
 responses stay untouched and ``DEBUG=True`` keeps Django's technical pages.
-The leaf static identity's own suite lives in
-``apps/company/tests/test_static_identity.py``.
+The 500 handler adds one more guarantee: when its template or the URL resolver
+fails, a literal fallback answers without either dependency. The leaf static
+identity's own suite lives in ``apps/company/tests/test_static_identity.py``.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from unittest.mock import patch
 
 import pytest
@@ -27,6 +29,7 @@ from django.core.handlers.exception import response_for_exception
 from django.db import DatabaseError
 from django.http import Http404, HttpRequest, HttpResponse
 from django.http.multipartparser import MultiPartParserError
+from django.template import TemplateDoesNotExist
 from django.test import Client as DjangoTestClient
 from django.test import RequestFactory, override_settings
 from django.urls import reverse
@@ -35,7 +38,12 @@ from django.utils.html import escape
 import config.urls as root_urls
 from apps.accounts.models import User
 from apps.accounts.tests.factories import AdminFactory, VendorFactory
-from config.error_pages import bad_request, page_not_found, permission_denied
+from config.error_pages import (
+    bad_request,
+    page_not_found,
+    permission_denied,
+    server_error,
+)
 from tests.sessions import signed_in_as
 
 pytestmark = pytest.mark.django_db
@@ -72,6 +80,13 @@ CASES: tuple[tuple[int, ErrorHandler, Exception, str, str], ...] = (
         "No encontramos esta página",
         "El enlace puede estar roto o el contenido ya no está disponible.",
     ),
+    (
+        500,
+        server_error,
+        RuntimeError(INTERNAL_DETAIL),
+        "No pudimos completar la solicitud",
+        "Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos.",
+    ),
 )
 
 
@@ -86,6 +101,60 @@ def _render(
     with override_settings(COMPANY_NAME=COMPANY_NAME):
         response = handler(request, exception)
     return response, response.content.decode()
+
+
+def _dispatch_uncaught(request: HttpRequest) -> HttpResponse:
+    """Raise and let Django's real exception dispatcher answer.
+
+    ``response_for_exception`` reads ``sys.exc_info()`` for an uncaught
+    exception, so the raise has to happen inside the ``except`` block.
+    """
+    try:
+        raise RuntimeError(INTERNAL_DETAIL)
+    except RuntimeError as exception:
+        return response_for_exception(request, exception)
+
+
+def _fail_render_to_string(*_args: object, **_kwargs: object) -> str:
+    """Simulate a broken error-page template loader."""
+    raise TemplateDoesNotExist("errors/error_page.html")
+
+
+def _fail_static_identity() -> NoReturn:
+    """Simulate a failing database-free identity composition."""
+    raise RuntimeError(INTERNAL_DETAIL)
+
+
+def _error_records(
+    caplog: pytest.LogCaptureFixture,
+) -> list[logging.LogRecord]:
+    """Return the request logger's error records captured by ``caplog``."""
+    return [
+        record
+        for record in caplog.records
+        if record.name == "django.request" and record.levelno == logging.ERROR
+    ]
+
+
+def _assert_fallback(response: HttpResponse) -> None:
+    """Assert the inline 500 fallback, which depends on no renderer."""
+    html = response.content.decode()
+
+    assert response.status_code == 500
+    assert response["Content-Type"] == "text/html; charset=utf-8"
+    assert html.count("<h1") == 1
+    assert "<h1>No pudimos completar la solicitud</h1>" in html
+    assert "Ocurrió un error inesperado. Inténtalo de nuevo en unos minutos." in html
+    assert "Error 500" in html
+    assert "Ir al inicio" in html
+    assert html.count('href="/"') == 1
+    assert html.count("href=") == 1
+    assert INTERNAL_PATH not in html
+    assert INTERNAL_DETAIL not in html
+    assert "<link" not in html
+    assert "<script" not in html
+    assert reverse("company:site_icon_current", args=["32"]) not in html
+    assert reverse("company:favicon_ico") not in html
 
 
 def _contrast_ratio(foreground: str, background: str) -> float:
@@ -116,7 +185,7 @@ def _css_colour(html: str, variable: str) -> str:
 
 
 class TestErrorPageDocuments:
-    """The three pages are the approved standalone Spanish documents."""
+    """The four pages are the approved standalone Spanish documents."""
 
     @pytest.mark.parametrize(
         ("code", "handler", "exception", "title", "body"),
@@ -299,6 +368,9 @@ class TestErrorPageDocuments:
         assert response.status_code == code
         assert title in html
         assert body in html
+        # The shared template, not the literal 500 fallback, answered.
+        assert escape(COMPANY_NAME) in html
+        assert reverse("company:site_icon_current", args=["32"]) in html
 
 
 class TestErrorPageSafety:
@@ -324,6 +396,7 @@ class TestErrorPageSafety:
             "Http404",
             "PermissionDenied",
             "BadRequest",
+            "RuntimeError",
             "Traceback",
             "Exception",
         ):
@@ -364,13 +437,160 @@ class TestErrorPageSafety:
         assert "No tienes acceso a esta página" not in html
 
 
+class TestServerErrorFallback:
+    """The 500 handler answers even when its own page cannot be composed."""
+
+    def test_server_error_when_template_fails_should_render_the_minimal_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        django_assert_num_queries: Any,
+    ) -> None:
+        monkeypatch.setattr(
+            "config.error_pages.render_to_string",
+            _fail_render_to_string,
+        )
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with (
+            override_settings(COMPANY_NAME=COMPANY_NAME),
+            django_assert_num_queries(0),
+        ):
+            response = server_error(request, RuntimeError(INTERNAL_DETAIL))
+
+        _assert_fallback(response)
+
+    def test_server_error_when_url_resolution_fails_should_render_the_minimal_fallback(
+        self,
+        django_assert_num_queries: Any,
+    ) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with (
+            override_settings(
+                COMPANY_NAME=COMPANY_NAME,
+                ROOT_URLCONF="tests.urls_empty",
+            ),
+            django_assert_num_queries(0),
+        ):
+            response = server_error(request, RuntimeError(INTERNAL_DETAIL))
+
+        _assert_fallback(response)
+
+    def test_server_error_when_static_identity_fails_should_render_the_minimal_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        django_assert_num_queries: Any,
+    ) -> None:
+        monkeypatch.setattr(
+            "config.error_pages.static_company_identity",
+            _fail_static_identity,
+        )
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with (
+            override_settings(COMPANY_NAME=COMPANY_NAME),
+            caplog.at_level(logging.ERROR, logger="config.error_pages"),
+            django_assert_num_queries(0),
+        ):
+            response = server_error(request, RuntimeError(INTERNAL_DETAIL))
+
+        _assert_fallback(response)
+        internal_records = [
+            record for record in caplog.records if record.name == "config.error_pages"
+        ]
+        assert internal_records
+        assert internal_records[-1].levelno == logging.ERROR
+        assert internal_records[-1].exc_info is not None
+
+    def test_server_error_when_called_without_an_exception_should_render_the_page(
+        self,
+    ) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with override_settings(COMPANY_NAME=COMPANY_NAME):
+            response = server_error(request)
+
+        html = response.content.decode()
+        assert response.status_code == 500
+        assert "No pudimos completar la solicitud" in html
+        assert INTERNAL_DETAIL not in html
+
+
+class TestServerErrorDispatch:
+    """Django logs the original exception and keeps its DEBUG technical page."""
+
+    def test_uncaught_exception_when_dispatched_should_render_the_page_and_log(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with (
+            override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME),
+            caplog.at_level(logging.ERROR, logger="django.request"),
+        ):
+            response = _dispatch_uncaught(request)
+
+        html = response.content.decode()
+        assert response.status_code == 500
+        assert "No pudimos completar la solicitud" in html
+        assert INTERNAL_DETAIL not in html
+
+        records = _error_records(caplog)
+        assert records
+        record = records[-1]
+        assert "Internal Server Error" in record.getMessage()
+        assert INTERNAL_PATH in record.getMessage()
+        assert record.exc_info is not None
+        assert isinstance(record.exc_info[1], RuntimeError)
+
+    def test_fallback_when_it_answers_should_still_log_the_original_exception(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(
+            "config.error_pages.render_to_string",
+            _fail_render_to_string,
+        )
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with (
+            override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME),
+            caplog.at_level(logging.ERROR, logger="django.request"),
+        ):
+            response = _dispatch_uncaught(request)
+
+        _assert_fallback(response)
+        records = _error_records(caplog)
+        assert records
+        assert records[-1].exc_info is not None
+        assert isinstance(records[-1].exc_info[1], RuntimeError)
+
+    def test_server_error_when_debug_is_enabled_should_keep_djangos_technical_500(
+        self,
+    ) -> None:
+        request = RequestFactory().get(INTERNAL_PATH)
+
+        with override_settings(DEBUG=True, COMPANY_NAME=COMPANY_NAME):
+            response = _dispatch_uncaught(request)
+
+        html = response.content.decode()
+        assert response.status_code == 500
+        assert "No pudimos completar la solicitud" not in html
+        assert "RuntimeError" in html
+        assert INTERNAL_DETAIL in html
+
+
 class TestErrorPageDispatch:
     """The root URLconf wires the handlers and Django keeps the codes."""
 
-    def test_when_root_urlconf_loads_should_wire_the_three_handlers(self) -> None:
+    def test_root_urlconf_when_loaded_should_wire_the_four_handlers(self) -> None:
         assert root_urls.handler400 == "config.error_pages.bad_request"
         assert root_urls.handler403 == "config.error_pages.permission_denied"
         assert root_urls.handler404 == "config.error_pages.page_not_found"
+        assert root_urls.handler500 == "config.error_pages.server_error"
 
     def test_when_route_is_missing_should_render_the_custom_404(self) -> None:
         with override_settings(DEBUG=False, COMPANY_NAME=COMPANY_NAME):
