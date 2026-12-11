@@ -24,7 +24,29 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 
 # ==============================================
-# 2. Development stage (Only for dev)
+# 2. Tailwind stage (Compiled production CSS)
+# ==============================================
+# Pinned standalone CLI, no Node.js toolchain. The compiled sheet is copied
+# into the runtime image before collectstatic, so WhiteNoise fingerprints it
+# like every other static asset. Regenerate it whenever a class changes.
+FROM alpine:3.20 AS tailwind
+
+ARG TAILWIND_VERSION=3.4.17
+
+RUN apk add --no-cache curl ca-certificates \
+    && curl -fsSL -o /usr/local/bin/tailwindcss \
+        "https://github.com/tailwindlabs/tailwindcss/releases/download/v${TAILWIND_VERSION}/tailwindcss-linux-x64" \
+    && chmod +x /usr/local/bin/tailwindcss
+
+WORKDIR /src
+COPY . .
+
+RUN mkdir -p /out \
+    && tailwindcss -c tailwind.config.js -i tailwind/input.css -o /out/tailwind.css --minify
+
+
+# ==============================================
+# 3. Development stage (Only for dev)
 # ==============================================
 FROM python:3.13-slim AS development
 
@@ -59,7 +81,7 @@ CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
 
 
 # ==============================================
-# 3. Runtime stage (For actual deployment)
+# 4. Runtime stage (For actual deployment)
 # ==============================================
 FROM python:3.13-slim AS runtime
 
@@ -87,6 +109,10 @@ COPY --from=builder /app/.venv /app/.venv
 # Copy application source and project configuration with proper ownership
 COPY --chown=appuser:appuser . .
 
+# The compiled stylesheet from the pinned Tailwind stage. It is written before
+# collectstatic so the manifest storage hashes it like any other asset.
+COPY --from=tailwind /out/tailwind.css /app/static/css/tailwind.css
+
 # Prepare directories for media files (e.g., product photos) and static assets
 RUN mkdir -p /app/media /app/staticfiles && \
     chown -R appuser:appuser /app/media /app/staticfiles
@@ -112,5 +138,6 @@ EXPOSE 8000
 
 ENTRYPOINT ["/app/docker/Entrypoint.sh"]
 
-# Production WSGI server
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "--access-logfile", "-", "config.wsgi:application"]
+# Production WSGI server. The worker count is configuration (docker/
+# gunicorn.conf.py, GUNICORN_WORKERS) and defaults to the agreed 3.
+CMD ["gunicorn", "--config", "/app/docker/gunicorn.conf.py", "config.wsgi:application"]

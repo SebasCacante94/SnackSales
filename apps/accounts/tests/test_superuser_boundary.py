@@ -34,7 +34,9 @@ from django.utils.functional import SimpleLazyObject
 
 from apps.accounts.middleware import (
     ADMIN_NAMESPACE,
+    INFRASTRUCTURE_EXEMPT_URL_NAMES,
     PUBLIC_EXEMPT_URL_NAMES,
+    SUPERUSER_READ_EXEMPT_URL_NAMES,
     SuperuserBusinessRouteMiddleware,
     denies_superuser,
     public_route_is_exempt,
@@ -330,6 +332,7 @@ class TestExemptionCoverage:
             admin_names
             | set(AUTH_EXEMPT_URL_NAMES)
             | set(PUBLIC_BRAND_EXEMPT_URL_NAMES)
+            | set(INFRASTRUCTURE_EXEMPT_URL_NAMES)
         )
 
         extra = exempt - expected
@@ -347,6 +350,10 @@ class TestExemptionCoverage:
         """
         expected = AUTH_EXEMPT_URL_NAMES | PUBLIC_BRAND_EXEMPT_URL_NAMES
         assert expected == PUBLIC_EXEMPT_URL_NAMES
+
+    def test_superuser_read_exemptions_should_be_only_the_photo(self) -> None:
+        """The Admin thumbnail is the only business asset the superuser may read."""
+        assert {"product_photo"} == SUPERUSER_READ_EXEMPT_URL_NAMES
 
     def test_declared_exemptions_should_all_exist(self) -> None:
         """A stale exemption for a removed route is a silent dead grant."""

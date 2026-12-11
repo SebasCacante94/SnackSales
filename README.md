@@ -298,8 +298,10 @@ SnackSales/
 │   ├── products/           # product_list.html
 │   ├── reports/            # dashboard.html
 │   └── components/         # Fragmentos reutilizables (sale_status_badge.html)
-├── static/                 # Cropper y Chart.js vendorizados; CSS compilado aún pendiente
+├── static/                 # Cropper y Chart.js vendorizados; CSS Tailwind compilado en static/css/
 ├── media/                  # Subidas (fotos de productos, logo de la empresa)
+├── ops/backup/             # Copias de seguridad cifradas, restauración y verificación (proveedor-agnóstico)
+├── scripts/                # build-tailwind.ps1 / build-tailwind.sh (CLI standalone)
 ├── docs/
 │   ├── PRD.md              # Requisitos de negocio (fuente de verdad funcional)
 │   ├── spec-mvp.md         # Decisiones de implementación, user stories, catálogo permisos (histórico; no se reescribe para identidad de empresa, la tendencia del Dashboard, la anulación de ventas con restitución ni Site icon/páginas de error; admite notas datadas)
@@ -307,10 +309,12 @@ SnackSales/
 │   ├── ui-specs/           # Especificaciones de interfaz, incluidas company-identity.md, dashboard-admin.md y error-pages.md
 │   └── adr/                # Architecture Decision Records (ADR 0001-0022)
 ├── docker/
-│   └── Entrypoint.sh       # Migrate + collectstatic + exec CMD
-├── docker-compose.yml      # Stack producción (api + db, target runtime)
+│   ├── Entrypoint.sh       # Migrate + exec CMD
+│   ├── gunicorn.conf.py    # Workers por entorno (default 3), bind y logs
+│   └── caddy/Caddyfile     # Proxy inverso HTTP(S) del stack de producción
+├── docker-compose.yml      # Stack producción (caddy + api + db, target runtime)
 ├── docker-compose.dev.yml  # Stack desarrollo (api + db + pgadmin, target development)
-├── Dockerfile              # Multi-stage: builder / development / runtime (en raíz)
+├── Dockerfile              # Multi-stage: builder / tailwind / development / runtime (en raíz)
 ├── pyproject.toml          # uv, deps, ruff, mypy, pytest, coverage
 ├── uv.lock
 ├── .python-version         # 3.13
@@ -319,7 +323,7 @@ SnackSales/
 └── manage.py               # Entry point Django (comandos manage.py)
 ```
 
-> **Nota de despliegue:** la configuración de producción ya está preparada y es verificable en local, pero SnackSales **no está listo para un despliegue real** mientras falten el servicio de media, TLS/dominio, SMTP real y Tailwind compilado. Ver «Estado de producción» y `AGENTS.md` §21.
+> **Nota de despliegue:** la configuración de producción ya está preparada y es verificable en local (proxy Caddy, fotos de producto servidas por Django, Tailwind compilado, backups cifrados con scripts y chequeos de salud). SnackSales **todavía no está listo para un despliegue real** mientras falten TLS/dominio definitivos, SMTP real, la copia fuera del host en un proveedor concreto y observabilidad externa. Ver «Estado de producción» y `AGENTS.md` §21.
 
 ### Responsabilidad por app
 
@@ -345,7 +349,7 @@ SnackSales/
 - **PostgreSQL 16+** (requerido en todos los entornos)
 - **Docker** (opcional, para stack completo local)
 
-> No se requiere Node.js/npm: Tailwind sigue en **Play CDN**, una solución temporal de desarrollo; el CSS compilado para producción está pendiente (ver `AGENTS.md` §21).
+> No se requiere Node.js/npm: Tailwind se compila con el binario **standalone** (versión pineada en `scripts/build-tailwind.ps1` / `.sh` y en la etapa `tailwind` del Dockerfile). El CSS generado vive en `static/css/tailwind.css`; en desarrollo hay que regenerarlo tras cambiar clases (ver «Archivos estáticos / Frontend»).
 
 ### Instalación
 
@@ -389,6 +393,10 @@ Variables clave (ver `.env.example` para lista completa):
 | `POSTGRES_PASSWORD` | Password de la base; no se exige si hay `DATABASE_URL` | Sí sin URL | — |
 | `POSTGRES_DB_TEST` | Base para tests | No | `snacksales_test` |
 | `CONN_MAX_AGE` | Persistencia de conexiones | No | `60` |
+| `GUNICORN_WORKERS` | Workers de Gunicorn en el runtime; se deja en 3 hasta medir | No | `3` |
+| `ENV_FILE` | Archivo de entorno que Compose inyecta en la API | No | `.env` |
+| `CADDY_SITE_ADDRESS` | Dirección del sitio para Caddy; un hostname habilita HTTPS automático, `http://...` mantiene HTTP | No | `http://localhost` |
+| `CADDY_HTTP_PORT` / `CADDY_HTTPS_PORT` | Puertos publicados del proxy (los internos son 80/443) | No | `80` / `443` |
 | `MAILERS_DEFAULT_BACKEND` | Backend de correo en dev; producción fuerza SMTP | Solo dev | `console.EmailBackend` |
 | `SMTP_HOST` | Host SMTP | Sí en prod; dummy en local | — |
 | `SMTP_PORT` | Puerto SMTP | No | `587`; `1025` en local |
@@ -449,13 +457,15 @@ Acceder a `http://localhost:8000/` → `/` redirige a `/panel/`; sin sesión, `/
 
 ### Archivos estáticos / Frontend
 
-- **Desarrollo**: Tailwind vía **Play CDN** (`cdn.tailwindcss.com`) — sin build step, sin Node.js. Es una solución **temporal**; el CSS compilado para producción sigue pendiente (ver `AGENTS.md` §21).
+- **Desarrollo y producción**: Tailwind se compila con el CLI **standalone** (v3.4.17, sin Node.js) y el resultado se sirve como un estático más (`{% static 'css/tailwind.css' %}`). Ya no se carga `cdn.tailwindcss.com` en ninguna pantalla.
+  - `scripts/build-tailwind.ps1` (Windows) o `scripts/build-tailwind.sh` (Linux/macOS) regeneran `static/css/tailwind.css` escaneando `templates/`, `static/`, `apps/`, `core/` y `config/` (`tailwind.config.js`).
+  - En desarrollo, el bind-mount `.:/app` de `docker-compose.dev.yml` tapa el CSS horneado en la imagen: tras cambiar clases hay que ejecutar el script y recargar.
+  - En la imagen de producción, la etapa `tailwind` del Dockerfile genera y minifica el CSS antes de `collectstatic`.
 - **Producción estática (implementado):** el Dockerfile ejecuta `collectstatic` durante el build con `config.settings.build`; se usa `CompressedManifestStaticFilesStorage` y WhiteNoise sirve los archivos hasheados con gzip. El entrypoint **no** ejecuta `collectstatic` y ya no existe el volumen `prod_static_data`: los estáticos viven en la imagen.
-- **Consecuencia:** cambiar un archivo de `static/` exige reconstruir la imagen. No se ejecuta `collectstatic` en tiempo de arranque ni se muta un volumen estático.
-- **Tailwind en producción**: pendiente. No se introduce Node/npm; la vía prevista es el binario standalone de Tailwind CLI en una etapa de build, con su alcance y justificación propios.
+- **Consecuencia:** cambiar un archivo de `static/` (o una clase Tailwind) exige reconstruir la imagen. No se ejecuta `collectstatic` en tiempo de arranque ni se muta un volumen estático.
 - **Cropper.js 2.3.1** (identidad de la empresa): se distribuye localmente en `static/vendor/cropperjs/2.3.1/` con su licencia MIT y SHA-256; no se carga desde CDN ni requiere Node. Solo se carga en `/empresa/`.
 - **Chart.js 4.6.1** (tendencia del Dashboard, ADR 0020): vendorizado en `static/vendor/chart.js/4.6.1/` con licencia MIT, SHA-256 y nota de procedencia. No se carga desde CDN ni requiere Node. El helper `static/js/charts.js` se carga en el shell y solo descarga Chart.js cuando la pantalla de la tendencia lo pide. **Tickets 01-05 implementados y aceptados en navegador (2026-11-18):** el activo, el helper, el payload generado por el servidor, la gráfica interactiva, la selección con lectura fija, las etiquetas permanentes de máximo/último/seleccionado, el resumen renderizado por el servidor, el tooltip HTML externo acotado a la región, los refinamientos móviles y la degradación completa (región y lectura ocultas hasta tener runtime, `<noscript>` y respaldo si Chart.js falla) están en el repositorio; el `collectstatic` de build los recoge sin cambiar esta arquitectura.
-- **Media**: `prod_media_data` conserva las fotos de producto y el logo, pero **no hay servicio de media en producción**. Las fotos de producto no se sirven todavía; es un requisito pendiente antes de un despliegue real (ver `AGENTS.md` §21).
+- **Media (fotos de producto):** `prod_media_data` conserva fotos y logo. En producción (con `DEBUG=False`) la ruta `/media/products/<archivo>` la sirve la vista `product_photo` (`apps/products/views.py`), que exige sesión y una unión de permisos del catálogo (`products.view`, `products.update`, `sales.create`, `sales.update_own`, `sales.update_all`), valida que el nombre pertenezca a una fila de `Product` y responde `404` a un anónimo o a quien no tenga permiso. No expone `/media/` genérico ni los archivos del logo, que siguen sirviéndose por `company:logo` / `company:logo_master`. Es una solución mínima: Gunicorn ocupa un worker por descarga; la migración a almacenamiento de objetos o a un proxy con `X-Accel-Redirect` queda documentada como pendiente y no cambia modelos ni templates.
 
 ---
 
@@ -505,15 +515,31 @@ Para verificar el stack de producción en local:
 ```powershell
 Copy-Item .env.production.local.example .env.production.local
 $env:ENV_FILE = ".env.production.local"
+$env:CADDY_HTTP_PORT = "8080"
+$env:CADDY_HTTPS_PORT = "8443"
 docker compose --env-file .env.production.local up --build
 ```
 
 ```bash
 cp .env.production.local.example .env.production.local
-ENV_FILE=.env.production.local docker compose --env-file .env.production.local up --build
+ENV_FILE=.env.production.local CADDY_HTTP_PORT=8080 CADDY_HTTPS_PORT=8443 \
+  docker compose --env-file .env.production.local up --build
 ```
 
 La API recibe el archivo completo; PostgreSQL recibe únicamente `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` mediante variables explícitas de Compose. `.env.production.local` está ignorado por Git.
+
+El stack de producción incluye **Caddy** como único punto público: publica 80/443 (mapeados a 8080/8443 en local para no usar puertos privilegiados) y hace `reverse_proxy` a `api:8000`. El contenedor de la API **no publica** el puerto 8000: solo lo expone en las redes internas `edge`/`backend`, así que Gunicorn no es alcanzable desde el host. Caddy persiste certificados y estado en `prod_caddy_data` y `prod_caddy_config`. Con `CADDY_SITE_ADDRESS=http://localhost` la verificación local es HTTP; con un hostname real, Caddy gestiona el certificado automáticamente. `HTTPS_ENABLED`/`TRUST_X_FORWARDED_PROTO`/`SECURE_HSTS_SECONDS` se ajustan cuando exista el dominio definitivo; no se activa HSTS preload. El email de la cuenta ACME es opcional y no se templatiza: Caddy rechaza un `email` vacío al arrancar; si se quiere recibir avisos de renovación, se añade `email ops@dominio` al bloque global del Caddyfile.
+
+Acceso local: `http://localhost:8080/` (a través de Caddy, no `:8000`).
+
+Chequeos de salud y su contrato:
+
+- `GET /health/`: liveness de la aplicación. No consulta PostgreSQL; responde `200` con `{"status": "ok"}` y `Cache-Control: no-store` mientras el proceso pueda atender. Es el chequeo que usa el `healthcheck` de Docker, de modo que una caída transitoria de la base no reinicia la API en bucle.
+- `GET /health/db/`: readiness de PostgreSQL. Ejecuta `SELECT 1`; responde `200` con `{"status": "ok", "database": "ok"}` o `503` con `{"status": "unavailable", "database": "unavailable"}`. No se usa para reiniciar el contenedor.
+- Ambas son solo `GET` (otro método responde `405`) y están exentas del redirect de sesión HTMX y del límite de superusuario.
+- PostgreSQL tiene su propio `healthcheck` con `pg_isready`; la API espera a que esté sano antes de arrancar.
+
+`CONN_HEALTH_CHECKS = True` está activo en `prod.py` (con `CONN_MAX_AGE = 60` sin cambios): una conexión persistente se valida antes de reutilizarse, así que una base reiniciada no entrega una conexión muerta a la primera petición. El ajuste no cambia el número máximo de conexiones.
 
 Comprobaciones:
 
@@ -521,17 +547,34 @@ Comprobaciones:
 - `check --deploy` en `local-production-test`: sin `mail.E001` ni `W009`; las advertencias `W004`, `W008`, `W012` y `W016` son esperadas porque este modo usa HTTP y no se silencian.
 - `check --deploy` en `production` con HTTPS: sin errores; `W005` y `W021` pueden aparecer porque `SECURE_HSTS_INCLUDE_SUBDOMAINS` y `SECURE_HSTS_PRELOAD` dependen del inventario de dominio y de una decisión explícita de preload, que siguen fuera de alcance.
 
+### Copias de seguridad (PostgreSQL + media)
+
+`ops/backup/` contiene el procedimiento **proveedor-agnóstico**, ejecutable en local y reutilizable con cualquier destino que acepte archivos (S3, Backblaze, rsync, disco externo):
+
+- `backup.sh` genera un `pg_dump -Fc` (restaurable con `pg_restore`) y un `tar.gz` de la media; ambos se comprimen, se cifran en el cliente (`age` recomendado; `gpg` disponible para pruebas locales) y se acompañan de `SHA256SUMS` y `manifest.json`. Cada ejecución crea un directorio nuevo; una ejecución fallida no publica un directorio válido.
+- Retención: **7 copias diarias + 4 semanales** (la copia del domingo también alimenta la semanal). `check.sh` detecta ejecuciones perdidas (`.last_success` más antiguo que `MAX_AGE_HOURS`, 26 por defecto), fallos (`.last_failure` más reciente) y manifiestos/checksums inválidos.
+- `restore.sh` verifica checksums, descifra, valida el archivo con `pg_restore --list` y restaura a una base temporal o a un directorio/volumen de media; por defecto **se niega a sobrescribir** (`RESTORE_ALLOW_OVERWRITE`, `RESTORE_ALLOW_MEDIA_OVERWRITE`). `verify.sh` compara conteos (usuarios, ventas, líneas, secuencia de comprobantes, movimientos y niveles de stock, productos con foto) y comprueba que cada archivo referenciado exista.
+- Coherencia entre base y media: `QUIESCE=1` detiene la API durante la ventana de copia (la base queda quieta) y la reinicia al terminar; sin `QUIESCE` las dos copias pueden separarse por segundos y la restauración debe revisarse con `verify.sh`.
+- **Seguridad:** la clave privada de descifrado nunca se guarda en el VPS; el host que ejecuta `backup.sh` solo necesita la clave pública. El directorio `BACKUP_DIR` vive fuera del stack (por defecto `/var/backups/snacksales`), así que la aplicación no puede borrar las copias. Los scripts no incluyen credenciales ni claves; se configuran en un archivo de entorno no versionado.
+- **Pendiente de proveedor:** crear el bucket/destino real, verificar si soporta Object Lock/versionado antes de confiar en la retención, programar el cron/servicio y custodiar la clave privada. Nada de eso se aprovisiona desde el repositorio.
+
+Instrucciones completas (variables, cifrado, restauración y prueba local): `ops/backup/README.md`.
+
+### Rotación de logs
+
+Los servicios `api`, `db` y `caddy` de `docker-compose.yml` usan el driver `json-file` con `max-size: 10m` y `max-file: 5` (50 MB máx. por servicio). No se añade logging externo. Ajustar esos valores si el volumen o la retención lo exigen; no desactivar la rotación.
+
 ### Estado real de producción
 
 La configuración ya está preparada y es verificable, pero **SnackSales no está completamente listo para producción**. Siguen pendientes:
 
-- Servicio de media para fotos de producto (diseño de partida en ADR 0022; no implementado).
+- Dominio/DNS/TLS reales, `CADDY_SITE_ADDRESS` definitivo y la decisión de `HTTPS_ENABLED` / `TRUST_X_FORWARDED_PROTO` / HSTS.
+- Servicio de media: la vista autenticada `product_photo` cubre las fotos de producto en esta etapa; la migración a almacenamiento de objetos (o a un proxy con `X-Accel-Redirect`) para no ocupar un worker de Gunicorn sigue pendiente.
 - Páginas 502/503/504/413 del futuro proxy y su límite de carga.
-- Proxy/dominio/TLS reales y la decisión de `HTTPS_ENABLED` / `TRUST_X_FORWARDED_PROTO`.
 - Proveedor SMTP y prueba de entrega real.
-- Tailwind CLI standalone y retirada del Play CDN.
-- Backups de PostgreSQL y media.
-- Observabilidad, rotación de logs, gestión de secretos, escalado y HSTS preload.
+- Copias de seguridad: scripts listos y probados en local; falta el destino real, la programación y la custodia de la clave privada.
+- Observabilidad externa, gestión de secretos, escalado y HSTS preload.
+- Rotación de logs y Tailwind compilado: **resueltos** (ver arriba).
 
 No se presenta esta configuración como un despliegue productivo terminado mientras esos puntos sigan abiertos.
 
@@ -706,21 +749,21 @@ El sistema de autorización se basa en **Django Groups + Permissions nativas + c
 
 **Identidad de la empresa:** especificación aprobada el 2026-11-15 (`docs/ui-specs/company-identity.md` + ADR 0019). Tickets 01-08 implementados: nombre comercial configurable, identidad en la barra lateral/drawer, login, cuatro pantallas de restablecimiento, correo, títulos del shell y comprobante; singleton `CompanyLogo` y sus versiones, permiso `company.manage_logo` (catálogo 32/28), servicio de escritura con fallos controlados, vistas pública versionada y maestra protegida, caché acotada por retención, auditoría `COMPANY_LOGO_UPDATED`, página Empresa (`/empresa/`) con nombre como dato estático de solo lectura (UIX-095), columna única ampliada (UIX-096), jerarquía tipográfica del nombre, selector de forma bloqueado sin imagen y «Guardar cambios»/«Cancelar» sincronizados con los cambios pendientes (UIX-097/098), estados sin logo/con logo y editor raster Cropper local, selector de las tres formas con previsualizaciones, cambio solo de forma desde el maestro con conflicto de `expected_version`, reemplazo de imagen de último guardado válido, eliminación con el diálogo compartido que conserva versiones y archivos, encabezado de identidad del comprobante (logo 64 px en pantalla y 24 mm impreso, número y fecha una sola vez, fila «Cliente:» y nombre solo sin logo) en las cuatro superficies, poda a los 395 días programada en `on_commit` tras guardado o eliminación, comando manual `cleanup_company_logo_orphans` con `--dry-run` y validaciones de seguridad, inspección estructural de SVG en el navegador con serialización del DOM validado, rasterización a 1024 × 1024, aviso honesto de imágenes rasterizadas embebidas y errores en español sin envío, y módulo «Empresa» en Auditoría con «Identidad de la empresa», enlace filtrado por `company.manage_logo`, cambios de logo sin tokens ni rutas y formas legibles.
 
-**Site icon y páginas de error:** especificación aprobada el 2026-11-23 (`docs/ui-specs/error-pages.md` + `docs/ui-specs/company-identity.md` + ADR 0022), **implementación en curso: ticket 01 implementado el 2026-11-24** (raíz `/` como redirección no permanente a `accounts:dashboard`, resoluble para la frontera del Superusuario técnico, y `LOGIN_URL = "accounts:login"` para los trece decoradores que usaban la ruta por defecto), **ticket 02 implementado el 2026-11-24** (campos y nombres de las tres variantes, generación de PNG 32, ICO 16/32/48 y Apple Touch 180 en el flujo de escritura del logo, seis archivos por versión con nombres reales, poda y verificación de referencias de los seis nombres, ruta pública versionada `company:site_icon` con ETag SHA-256 completo y caché acotada por retención, y enlaces en el shell, el login y las cuatro pantallas de restablecimiento) **y ticket 03 implementado el 2026-11-24** (monograma desde `COMPANY_NAME` sin consultar la base, ruta pública estable `company:site_icon_current` con la variante vigente, `/favicon.ico` sin redirección, fallbacks estáticos 32/ICO/180 independientes del almacenamiento del logo, ETag de representación `logo`/`monogram`/`fallback`, `no-cache` para logo y monograma, `no-store` para el fallback por error y enlaces estables en el shell, el login y el restablecimiento cuando no hay Site icon versionado) **y ticket 04 implementado el 2026-11-24** (comando `backfill_company_logo_site_icons` con `--dry-run`: reutiliza el maestro y la forma de la versión vigente, escribe las tres variantes con nombres deterministas SHA-256 bajo el token actual, actualiza singleton y versión en una transacción sin subir versión, cambiar fechas ni escribir auditoría, reutiliza archivos coincidentes, rechaza bytes distintos o nombres alternativos como error de integridad, limpia solo lo escrito por la ejecución fallida y permite reintentar con los mismos nombres) **y ticket 05 implementado el 2026-11-24** (vista previa del icono de pestaña a 16 y 32 px dentro de la tarjeta «Vistas previas», con el mismo recorte de 128 px que las tarjetas de forma, la URL versionada del Site icon o el monograma de la ruta estable sin logo/heredado, restauración al cancelar, rechazar un archivo o reiniciar, clases de forma en vivo y sin formulario, guardado ni permiso nuevos) **y ticket 06 implementado el 2026-11-25** (identidad estática sin ORM para las páginas de error, handlers 400/403/404 con contexto plano y sin `request`, documento único en español con un `h1`, el código como etiqueta secundaria, una sola acción «Ir al inicio» a `/`, `lang="es"`, `noindex`, CSS inline, contraste AA, foco visible, objetivos de 44 px, sin animaciones ni dependencias del shell, enlace a la ruta estable del Site icon y a `/favicon.ico`, cero consultas y render con la base caída, 404 neutral, 403 directos sin normalizar y `DEBUG=True` conservando las páginas técnicas) **y ticket 07 implementado el 2026-11-25** (copy aprobado del 500, `handler500` cableado, `server_error` con las dos formas de invocación de Django, mismo documento sin `request` ni consultas, fallback inline `SERVER_ERROR_FALLBACK_HTML` sin cargador de plantillas, resolver ni ORM cuando fallan la plantilla, el URLconf o la identidad estática, salida literal «Ir al inicio» sin enlaces del Site icon, registro de la excepción original en `django.request` y de la falla interna aun con el fallback, y `DEBUG=True` conservando la página técnica 500) **y ticket 08 implementado el 2026-11-25** (vista de CSRF cableada con `CSRF_FAILURE_VIEW`, copy de sesión/formulario vencido sobre el mismo documento estático, `reason` descartado, cero consultas y base caída, 403 real, marca `X-CSRF-Failed: 1` solo en HTMX y pruebas del POST real sin token) **y ticket 09 implementado el 2026-11-25** (middleware `HtmxLoginRedirectMiddleware` después de autenticación y mensajes: `200`, `HX-Redirect` al login y `no-store` para una petición HTMX anónima a una vista no exenta, sin ejecutar la vista ni dejar efecto en un POST; `302` nativo intacto; exenciones públicas compartidas con la frontera del Superusuario más `admin`, estáticos y media en `DEBUG`; `company:logo_master`, `company:identity`, `accounts:my_profile`, `accounts:dashboard` y `sales:create` protegidas; aviso ámbar «Tu sesión expiró. Inicia sesión de nuevo.» solo si la sesión conserva `_auth_user_id`; pruebas de GET/POST, exenciones, rutas protegidas, media, cortocircuito y aviso; checklist de navegador con navegación completa a `/login/` sin `?next` ni `#main-content` vacío). **Ticket 10 implementado el 2026-11-25** (capa global mínima de errores HTMX: navegación de página a `xhr.responseURL`, 4xx de fragmento sin intervención, aviso único para 5xx/red con «Recargar»/«Cerrar», recarga de CSRF, aviso dentro del panel del diálogo cuando está abierto y sin override de `responseHandling`). Incluye el Site icon derivado (32 PNG, ICO 16/32/48, Apple Touch 180), monograma y fallback estático, backfill idempotente con nombres SHA-256, ETag de representación, caché acotada por retención, páginas propias 400/403/404/500 y CSRF sin shell ni consultas a la base, la raíz `/` como redirección al hub (sin un segundo despacho por rol), el middleware de sesión expirada en HTMX y la capa global mínima de errores. La media de producto, las páginas 502/503/504/413, la normalización de los 403 directos y los hallazgos del Grupo 3 quedan fuera y documentados como trabajo independiente.
+**Site icon y páginas de error:** especificación aprobada el 2026-11-23 (`docs/ui-specs/error-pages.md` + `docs/ui-specs/company-identity.md` + ADR 0022), **implementación en curso: ticket 01 implementado el 2026-11-24** (raíz `/` como redirección no permanente a `accounts:dashboard`, resoluble para la frontera del Superusuario técnico, y `LOGIN_URL = "accounts:login"` para los trece decoradores que usaban la ruta por defecto), **ticket 02 implementado el 2026-11-24** (campos y nombres de las tres variantes, generación de PNG 32, ICO 16/32/48 y Apple Touch 180 en el flujo de escritura del logo, seis archivos por versión con nombres reales, poda y verificación de referencias de los seis nombres, ruta pública versionada `company:site_icon` con ETag SHA-256 completo y caché acotada por retención, y enlaces en el shell, el login y las cuatro pantallas de restablecimiento) **y ticket 03 implementado el 2026-11-24** (monograma desde `COMPANY_NAME` sin consultar la base, ruta pública estable `company:site_icon_current` con la variante vigente, `/favicon.ico` sin redirección, fallbacks estáticos 32/ICO/180 independientes del almacenamiento del logo, ETag de representación `logo`/`monogram`/`fallback`, `no-cache` para logo y monograma, `no-store` para el fallback por error y enlaces estables en el shell, el login y el restablecimiento cuando no hay Site icon versionado) **y ticket 04 implementado el 2026-11-24** (comando `backfill_company_logo_site_icons` con `--dry-run`: reutiliza el maestro y la forma de la versión vigente, escribe las tres variantes con nombres deterministas SHA-256 bajo el token actual, actualiza singleton y versión en una transacción sin subir versión, cambiar fechas ni escribir auditoría, reutiliza archivos coincidentes, rechaza bytes distintos o nombres alternativos como error de integridad, limpia solo lo escrito por la ejecución fallida y permite reintentar con los mismos nombres) **y ticket 05 implementado el 2026-11-24** (vista previa del icono de pestaña a 16 y 32 px dentro de la tarjeta «Vistas previas», con el mismo recorte de 128 px que las tarjetas de forma, la URL versionada del Site icon o el monograma de la ruta estable sin logo/heredado, restauración al cancelar, rechazar un archivo o reiniciar, clases de forma en vivo y sin formulario, guardado ni permiso nuevos) **y ticket 06 implementado el 2026-11-25** (identidad estática sin ORM para las páginas de error, handlers 400/403/404 con contexto plano y sin `request`, documento único en español con un `h1`, el código como etiqueta secundaria, una sola acción «Ir al inicio» a `/`, `lang="es"`, `noindex`, CSS inline, contraste AA, foco visible, objetivos de 44 px, sin animaciones ni dependencias del shell, enlace a la ruta estable del Site icon y a `/favicon.ico`, cero consultas y render con la base caída, 404 neutral, 403 directos sin normalizar y `DEBUG=True` conservando las páginas técnicas) **y ticket 07 implementado el 2026-11-25** (copy aprobado del 500, `handler500` cableado, `server_error` con las dos formas de invocación de Django, mismo documento sin `request` ni consultas, fallback inline `SERVER_ERROR_FALLBACK_HTML` sin cargador de plantillas, resolver ni ORM cuando fallan la plantilla, el URLconf o la identidad estática, salida literal «Ir al inicio» sin enlaces del Site icon, registro de la excepción original en `django.request` y de la falla interna aun con el fallback, y `DEBUG=True` conservando la página técnica 500) **y ticket 08 implementado el 2026-11-25** (vista de CSRF cableada con `CSRF_FAILURE_VIEW`, copy de sesión/formulario vencido sobre el mismo documento estático, `reason` descartado, cero consultas y base caída, 403 real, marca `X-CSRF-Failed: 1` solo en HTMX y pruebas del POST real sin token) **y ticket 09 implementado el 2026-11-25** (middleware `HtmxLoginRedirectMiddleware` después de autenticación y mensajes: `200`, `HX-Redirect` al login y `no-store` para una petición HTMX anónima a una vista no exenta, sin ejecutar la vista ni dejar efecto en un POST; `302` nativo intacto; exenciones públicas compartidas con la frontera del Superusuario más `admin`, estáticos y media en `DEBUG`; `company:logo_master`, `company:identity`, `accounts:my_profile`, `accounts:dashboard` y `sales:create` protegidas; aviso ámbar «Tu sesión expiró. Inicia sesión de nuevo.» solo si la sesión conserva `_auth_user_id`; pruebas de GET/POST, exenciones, rutas protegidas, media, cortocircuito y aviso; checklist de navegador con navegación completa a `/login/` sin `?next` ni `#main-content` vacío). **Ticket 10 implementado el 2026-11-25** (capa global mínima de errores HTMX: navegación de página a `xhr.responseURL`, 4xx de fragmento sin intervención, aviso único para 5xx/red con «Recargar»/«Cerrar», recarga de CSRF, aviso dentro del panel del diálogo cuando está abierto y sin override de `responseHandling`). Incluye el Site icon derivado (32 PNG, ICO 16/32/48, Apple Touch 180), monograma y fallback estático, backfill idempotente con nombres SHA-256, ETag de representación, caché acotada por retención, páginas propias 400/403/404/500 y CSRF sin shell ni consultas a la base, la raíz `/` como redirección al hub (sin un segundo despacho por rol), el middleware de sesión expirada en HTMX y la capa global mínima de errores. La media de producto (resuelta después, 2026-12-11, con la vista `product_photo`), las páginas 502/503/504/413, la normalización de los 403 directos y los hallazgos del Grupo 3 quedaron fuera de esa iniciativa y documentados como trabajo independiente.
 
 **Tendencia interactiva del Dashboard:** aprobada el 2026-11-18 (`docs/ui-specs/dashboard-admin.md` + ADR 0020). **Tickets 01-05 implementados y aceptados en navegador (2026-11-18).** Chart.js 4.6.1 vendorizado con licencia, SHA-256 y procedencia; helper `static/js/charts.js` síncrono en el shell con carga memoizada y limpieza en `htmx:beforeCleanupElement`; conteo diario con la misma población que el importe; payload generado por el servidor con fechas, importes, cantidades, índice del máximo y marcas del eje ya formateados; gráfica de barras interactiva con tooltip HTML externo acotado a la región y canvas accesible; selección fija de un día con lectura `aria-live` (fecha, importe y cantidad) y enlace al listado administrativo filtrado por ese día, copiado del enlace de la fila correspondiente; etiquetas permanentes de máximo, último y seleccionado con prioridad de colisión y solo la seleccionada por debajo de 480 px; línea de resumen renderizada por el servidor con el máximo y el último valor y sus fechas; objetivo táctil de 44 px ya existente y etiquetas del eje X auto-omitidas, ambos fijados por pruebas; animación reducida que respeta `prefers-reduced-motion`; tabla accesible con encabezados, valores y un enlace «Ver ventas del día» por fila, independiente de la gráfica; región de la gráfica y lectura ocultas hasta que exista runtime, `<noscript>` que explica el estado sin JavaScript y remite a la tabla, respaldo visible si Chart.js o el helper fallan o si la carga supera los 10 segundos, rankings sin cambios; sin comparación entre períodos ni métricas de utilidad o gasto. La checklist manual de navegador se ejecutó el 2026-11-18 en Chrome sobre el servidor de desarrollo, con evidencia en `.scratch/dashboard-trend-chartjs/evidence/`: hover, toque, selección, lectura, enlace del día, primera/media/última barra, 31 días a 360/390/412 px sin scroll horizontal, carga directa, sidebar, cambio de período, Atrás/Adelante, recorrido de teclado por la tabla, JavaScript desactivado, Chart.js bloqueado y una petición detenida que termina en el respaldo.
 
 **Anulación con restitución de inventario:** especificación aprobada el 2026-11-19 (`docs/specs/sale-cancellation.md` + ADR 0021). **Implementación en curso:** tickets 01-04 implementados. Incluye la restitución del pendiente de la generación vigente con `sale_cancellation`, el tope `max(0, min(R, P))` en modificación y su escritor de conciliación compartido, la pantalla nativa con rutas de Vendedor y Administrador y el contrato `400`/`409`, y el comprobante con banda ANULADA más fecha, autor, motivo y nota leídos del `AuditLog`. Quedan pendientes la exclusión de anuladas de los KPI y la aceptación final (tickets 05-06).
 
-**Configuración de producción:** implementada como preparación genérica y verificable en local. Incluye `prod.py` con modos `production`/`local-production-test`, `build.py` para `collectstatic` de imagen, estáticos manifest+gzip sin volumen, separación de variables entre API y PostgreSQL, WSGI/ASGI sin fallback a desarrollo y correo SMTP no-console. **No es un despliegue productivo terminado**: media, TLS/dominio, entrega SMTP real, Tailwind compilado, backups y observabilidad siguen pendientes.
+**Configuración de producción:** implementada como preparación genérica y verificable en local. Incluye `prod.py` con modos `production`/`local-production-test`, `build.py` para `collectstatic` de imagen, estáticos manifest+gzip sin volumen, Tailwind compilado en la imagen, proxy Caddy con la API sin puerto público, vista autenticada de fotos de producto, endpoints de salud, separación de variables entre API y PostgreSQL, rotación de logs de Docker, scripts de backup/restauración cifrados, WSGI/ASGI sin fallback a desarrollo y correo SMTP no-console. **No es un despliegue productivo terminado**: TLS/dominio definitivos, entrega SMTP real, destino de backup fuera del host, almacenamiento de objetos para media y observabilidad externa siguen pendientes.
 
 **Pendientes conocidos (fuera de alcance MVP, documentados en `spec-mvp.md` y `PRD.md`)**:
-- Servicio de media para fotos de producto. La propuesta de una vista Django autenticada limitada a `products/` está documentada en ADR 0022 y en la especificación de implementación, pero **no** está implementada; no se modifican `MEDIA_ROOT`, `STORAGES` ni Docker.
-- Páginas 502/503/504/413 del futuro proxy; hoy no existe proxy y no se crean archivos ni configuración hipotética.
+- Almacenamiento de objetos y/o `X-Accel-Redirect` para las fotos de producto: la vista autenticada `product_photo` ya cubre esta etapa, pero Gunicorn sirve cada archivo y ocupa un worker.
+- Páginas propias 502/503/504/413 en Caddy y su límite de tamaño de petición; Caddy ya existe, pero sus páginas de error no están personalizadas.
 - Proveedor SMTP real y prueba de entrega (la configuración SMTP ya existe; `local-production-test` usa un dummy).
-- TLS, dominio, proxy y decisión de HSTS include-subdomains/preload.
-- Switch Tailwind CDN → CLI standalone.
-- Políticas de backup, observabilidad y escalado.
+- TLS, dominio y decisión de HSTS include-subdomains/preload.
+- Destino real de backups fuera del host, programación, custodia de la clave privada y verificación de inmutabilidad del proveedor.
+- Observabilidad externa, gestión de secretos y escalado (incluido medir el número de workers de Gunicorn; hoy 3).
 - Revisión futura de un límite de tiempo para modificar/anular ventas (BR-008; hoy no existe límite).
 - Hallazgos del Grupo 3: 4xx silenciosos en carrito/exportación/toggles/permisos/cuadrícula de precios, `StockContentionError` en ventas/inventario y timeout del `fetch` terminal de confirmación. Requieren su propio análisis de transacciones y reintentos.
 

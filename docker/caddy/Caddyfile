@@ -1,0 +1,46 @@
+# Caddy reverse proxy for SnackSales.
+#
+# The site address is environment-driven so the same file serves two clearly
+# separated modes:
+#
+#   local verification (no public domain, no real certificate):
+#       CADDY_SITE_ADDRESS=http://localhost
+#       publish 8080:80 and browse http://localhost:8080
+#
+#   production (real domain, automatic HTTPS):
+#       CADDY_SITE_ADDRESS=snacksales.example.com
+#       publish 80:80 and 443:443
+#
+# An explicit http:// scheme makes Caddy serve plain HTTP and never request a
+# certificate, which is what the local stack uses. A bare hostname enables
+# automatic HTTPS and certificate storage; the certificate state lives in the
+# caddy_data volume so it survives container recreation.
+#
+# The ACME account email is deliberately not templated: Caddy rejects an
+# ``email`` directive with no argument, and an empty environment variable would
+# crash the proxy on startup. Caddy does not require one; a deployment that
+# wants renewal notices can add ``email ops@example.com`` to the global block.
+#
+# Caddy is the only process that binds host ports. Gunicorn listens on the
+# internal network only and is never published to the host.
+{
+	# No remote admin API: the proxy is configured from this file at start.
+	admin off
+}
+
+{$CADDY_SITE_ADDRESS:http://localhost} {
+	# Compress HTML/CSS/JS. Static assets are already fingerprinted by WhiteNoise
+	# and cached immutably, so a revalidation is cheap.
+	encode zstd gzip
+
+	# A single backend. Caddy forwards X-Forwarded-For, X-Forwarded-Proto and
+	# X-Forwarded-Host, which Django trusts only when TRUST_X_FORWARDED_PROTO is
+	# on (production behind this proxy).
+	reverse_proxy api:8000
+
+	# Access log to stdout; the container's json-file driver rotates it.
+	log {
+		output stdout
+		format console
+	}
+}

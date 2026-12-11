@@ -20,6 +20,10 @@ class ProductNameRequiredError(SnackSalesError):
 PHOTO_NOT_IMAGE_MESSAGE = "El archivo no es una imagen válida."
 PHOTO_TOO_LARGE_MESSAGE = "La foto no puede superar los 5 MB."
 PHOTO_FORMAT_MESSAGE = "La foto debe estar en formato JPEG, PNG o WebP."
+PHOTO_TOO_MANY_PIXELS_MESSAGE = (
+    "La foto tiene una resolución demasiado alta. Usa una imagen más pequeña."
+)
+PHOTO_ANIMATED_MESSAGE = "La foto no puede ser una imagen animada."
 
 
 class InvalidProductPhotoError(SnackSalesError):

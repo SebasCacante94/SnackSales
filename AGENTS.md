@@ -517,6 +517,64 @@ Section 22) ever requires one, DRF views/serializers can be added later that
 call the *same* services - without moving business logic out of the service
 layer first. This is the symmetric cost the team accepted deliberately.
 
+### Deployment Topology and Operations
+
+Production is one Docker Compose stack with a fixed, fail-closed topology.
+These are durable conventions, not a one-off checklist. Final domain/TLS,
+provider and key-custody choices remain pending in Section 21; the prepared
+stack is not a finished deployment.
+
+- **Caddy is the only public service.** It publishes
+  `CADDY_HTTP_PORT`/`CADDY_HTTPS_PORT` (80/443 by default; 8080/8443 for the
+  local production-like stack) and reverse-proxies to `api:8000`. The API
+  never publishes a host port; it only `expose`s 8000 on the `edge` and
+  `backend` networks. `db` joins only the internal `backend` network, so it is
+  unreachable from the host and from the proxy.
+- **Site identity is configuration.** `CADDY_SITE_ADDRESS` carries either an
+  `http://` address for local HTTP or a bare hostname for automatic HTTPS. Do
+  not hardcode a domain or a certificate path. Caddy's ACME email is optional
+  and deliberately not templated: an empty `email` directive is invalid; add it
+  to the Caddyfile's global block when a deployment wants renewal notices.
+- **State lives in named volumes.** `prod_postgres_data`, `prod_media_data`,
+  `prod_caddy_data` and `prod_caddy_config` survive container recreation;
+  certificates and ACME state are not rebuilt. Static files are baked into the
+  image (compiled Tailwind plus `collectstatic`) and are never a runtime
+  volume.
+- **Proxy trust is explicit.** Behind Caddy with HTTPS, the deployment sets
+  `HTTPS_ENABLED=True`, `TRUST_X_FORWARDED_PROTO=True`,
+  `CSRF_TRUSTED_ORIGINS=https://...` and `SECURE_HSTS_SECONDS > 0`.
+  `SECURE_HSTS_INCLUDE_SUBDOMAINS` and `SECURE_HSTS_PRELOAD` remain deliberate
+  future decisions; never enable preload silently. The time-zone contract in
+  Section 21 is part of this boundary.
+- **Health is split.** `/health/` is process liveness and never queries the
+  database; it is the Docker healthcheck, so a PostgreSQL outage must not
+  restart the API. `/health/db/` is readiness and answers `503` when a trivial
+  query fails. The endpoint contract is in Section 9.
+- **Product media is a gated view, not a media server.** The authenticated
+  `product_photo` route is the only `/media/` surface in production; it serves
+  only names owned by a `Product.photo` row and never the company logo. The
+  permission and path rules are in Section 9. Gunicorn serves the bytes, so
+  object storage or `X-Accel-Redirect` remain future scaling decisions.
+- **Backups are host-side and provider-agnostic.** `ops/backup/` writes
+  encrypted `pg_dump` and media runs to `BACKUP_DIR` outside the stack; the
+  application mounts neither the directory nor a credential. The host user
+  executing `backup.sh` owns retention; the off-host copy must use a credential
+  that cannot delete or overwrite existing runs (verify the provider's actual
+  immutability, never assume it). A run is valid only after its artifacts,
+  checksums and manifest verify, and `.last_success` is written last.
+  `QUIESCE=1` is the only coherent database-plus-media snapshot; without it the
+  pair can skew by seconds. Restores default to a new database and an empty
+  media target; restoring over the live database needs an explicit, separate
+  opt-in. Details: `ops/backup/README.md`.
+- **Logs rotate at the Docker boundary.** Every service uses `json-file` with
+  `max-size: 10m` and `max-file: 5` (50 MB per service). No external logging
+  system is assumed; change the values only with a documented volume or
+  retention reason.
+- **Build-time assets only.** Tailwind is compiled in the image's `tailwind`
+  stage and static files are collected during the build; do not add a runtime
+  `collectstatic`, a static volume or a Play CDN tag. HTMX and Alpine remain
+  the existing CDN pins. See Section 18.
+
 ---
 
 ## 4. Domain Modules
@@ -992,8 +1050,21 @@ ADR 0022 adds `root` (`/`), the public site-icon routes
 (`company:site_icon`, `company:site_icon_current`, `company:favicon_ico`) and
 the 400/403/404/500 handlers plus the CSRF failure view. The error surfaces are
 not custom page views and do not extend the shell; the public icon routes are
-assets, not business screens. `/media/` is not served in production and no
-generic media route is authorized.
+assets, not business screens.
+
+Production deployment adds two infrastructure surfaces that are not business
+screens: `health` (`/health/`, process liveness, never touches the database)
+and `health_db` (`/health/db/`, one `SELECT 1`, `503` when PostgreSQL is
+unreachable). Both answer `no-store`, expose only a status word, are
+CSRF-exempt so a non-GET probe reaches their explicit `405`, and are exempt
+from the superuser and HTMX-login boundaries. `/media/` is otherwise not
+served in production and no generic media route is authorized: the
+authenticated `product_photo` route (`/media/products/<path>`) serves only
+files owned by a `Product.photo` row to a principal holding
+`products.view`/`products.update`/`sales.create`/`sales.update_own`/
+`sales.update_all`, answers `404` to everyone else (including anonymous
+`<img>` requests), and never reaches the private company logo or another
+model's files.
 
 For the custom (non-Admin) views, keep them disciplined:
 
@@ -1219,12 +1290,18 @@ For the custom (non-Admin) views, keep them disciplined:
   the hook never sees them). The `MEDIA_URL` prefix is exempt in `DEBUG`
   because Django Admin loads uploaded product photos (`ProductAdmin.photo`
   renders `photo.url`); the exemption is strictly the media prefix and never
-  grants access to a business view. The public company logo route
+  grants access to a business view. In production the authenticated
+  `product_photo` view replaces that prefix, is gated by the product/sale
+  catalog permissions and is exempt for the technical superuser so the Admin
+  thumbnail keeps loading. The public company logo route
   `company:logo` is also exempt: it is a brand asset needed by the anonymous
   login page and exposes no business data. ADR 0022 adds the public
   `company:site_icon`, `company:site_icon_current` and `company:favicon_ico`
   routes to the same asset exemption. The protected `company:logo_master`
-  route is **not** exempt. The general permission-catalog bypass in
+  route is **not** exempt. The infrastructure endpoints `health` and
+  `health_db` are exempt from both this boundary and the HTMX login redirect;
+  they carry no business data and expose only a status word. The general
+  permission-catalog bypass in
   `has_permission`/`get_effective_permissions` is **not** touched.
 - **Login dispatch by account state (ADR 0014).** After authentication the
   destination is: superuser → `/admin/`; member of `Administrador` → `/panel/`
@@ -2166,6 +2243,30 @@ treat these as non-negotiable coverage, not aspirational:
     `HX-Retarget` 4xx), the `sendError`/`timeout` notice, the network-notice
     hide vs. the 5xx notice persistence, CSRF reload, dialog notice and
     keyboard dismissal.
+17. Production deployment seams. `tests/test_health.py` pins the liveness
+    (zero queries) and readiness (`503` on `DatabaseError`) split, `no-store`,
+    the explicit `405` for non-GET (including with CSRF enforcement) and the
+    boundary exemptions. `apps/products/tests/test_photo_serving.py` pins the
+    authenticated media route: anonymous and permissionless callers `404`, the
+    product and sale permission union, the technical superuser's single
+    Admin-thumbnail exemption, a missing file `404`, a crafted
+    `Product.photo` traversal `404`, the company logo unreachable and
+    registration only when `DEBUG` is off.
+    `apps/products/tests/test_validators.py` pins the image hardening
+    (decompression bomb, the 40 MP ceiling, animated rejection, the preserved
+    5 MB/JPEG-PNG-WebP contract and the canonical messages).
+    `tests/test_prod_settings.py` pins `CONN_HEALTH_CHECKS=True` with
+    `CONN_MAX_AGE=60`. The production image and stack acceptance must build the
+    image, start Caddy, API and PostgreSQL, verify no host 8000, proxying,
+    compiled statics, login+CSRF, media/logo access, a PostgreSQL outage
+    (liveness stays up, readiness `503`, no API restart) and volume
+    persistence across `down`/`up`.
+    `ops/backup/tests/local_restore_test.sh` is the backup round-trip seam:
+    dump plus media, checksums, decryption, restore to a temporary database and
+    media directory, matching rows and a byte-identical media tree, the
+    missing-artifact/key/recipient failures, the production-database restore
+    guard and the missed-run check. Tailwind has no JavaScript harness: verify
+    it by rebuilding and checking the rendered pages and compiled selectors.
 
 ---
 
@@ -2810,18 +2911,21 @@ separate static-compression task, not to the chart capability.
   `x-trap` with nothing to show for it. The standalone login page passes
   `focus=False`. Both scripts are CDN pins, deferred, loaded once in
   `base.html`.
-- **Tailwind toolchain (deliberate dev/prod split):** in development, use
-  the **Tailwind Play CDN** (`cdn.tailwindcss.com`) - no build step, no
-  Node.js, instant iteration, appropriate while the product hasn't
-  shipped. **This must not reach production.** The CDN build ships the
-  full JIT engine to the browser and does not purge unused CSS - Tailwind
-  itself documents it as unsuitable for production. Production must use
-  the **Tailwind standalone CLI** to produce a purged, minified stylesheet
-  wired into the `runtime` Docker stage, which does not exist yet; this is
-  pending infrastructure. No Node.js dependency is needed either way - the
-  standalone CLI is a self-contained binary. Track switching this before the
-  first real deploy as a checklist item, not something that resolves itself -
-  see Section 21.
+- **Tailwind toolchain (compiled, no CDN):** Tailwind is compiled ahead of
+  time with the pinned **standalone CLI 3.4.17** (`tailwind.config.js`,
+  `tailwind/input.css`) and served as one static asset
+  (`{% static 'css/tailwind.css' %}`) on every screen, standalone pages
+  included. Production compiles it in the Dockerfile's `tailwind` stage before
+  `collectstatic`, so WhiteNoise fingerprints, compresses and serves it with
+  the rest of the manifest. Development rebuilds the local
+  `static/css/tailwind.css` with `scripts/build-tailwind.sh` (or `.ps1`) after
+  a class change; the dev compose bind mount otherwise serves that file. The
+  content globs cover templates, static scripts and the Python modules that
+  hold literal class strings (`apps/**/*.py`, `core/**/*.py`,
+  `config/**/*.py`), so a class built from a non-literal expression would be
+  missed - keep such class names literal. No Node.js toolchain is needed and no
+  screen loads `cdn.tailwindcss.com`. HTMX and Alpine remain the existing CDN
+  pins; they are not vendored by this toolchain.
 - **Administrator dashboard chart (ADR 0020, approved 2026-11-18; tickets
   02-05 shipped and browser-accepted 2026-11-18).** Chart.js 4.6.1 is
   vendored under `static/vendor/chart.js/4.6.1/` and used **only** by the
@@ -3342,28 +3446,19 @@ auto-refresh and advanced analytics remain out of scope - see
 `docs/spec-mvp.md` retains the 2026-10 boundary and is superseded for this
 capability by those two documents and its own dated note.)
 
-**Product media serving in production (documented 2026-11-23, not
-implemented).**
-- *Problem:* product photos live under `MEDIA_ROOT/products/` and `/media/` has
-  no production route; WhiteNoise serves static assets, not runtime uploads.
-- *Proposed design:* a Django view restricted to `products/`, authenticated and
-  gated by the existing catalog union (`products.view`, `products.update`,
-  `sales.create`, `sales.update_own`, `sales.update_all`), with safe path
-  resolution and `Cache-Control: private`; no generic `/media/` route and no
-  exposure of `company/logo/`. The superuser needs an asset exemption for Admin
-  thumbnails.
-- *Trade-off:* Gunicorn serves the file and occupies a worker; a future proxy
-  can take over `/media/products/` or use `X-Accel-Redirect`.
-- *Status:* ADR 0022 and the implementation spec document the starting point;
-  no view, permission change, test, `MEDIA_ROOT`/`STORAGES` change or ticket is
-  created by the site-icon/error initiative.
+**Product media serving in production.**
+- The current solution and its permission/path rules are Section 3 and
+  Section 9. Object-storage runtime serving remains a future decision; it is
+  listed with the other provider-dependent items below.
 
-**Proxy error pages (502/503/504/413) and known flow gaps (documented
-2026-11-23, not implemented).**
-- 502/503/504/413 depend on a proxy that does not exist; they are not Django
-  pages. When a proxy is added, its static error pages and
-  `client_max_body_size` must be configured alongside the Django 5 MB upload
-  ceiling.
+**Proxy error pages (502/503/504/413), request-body sizing and known flow gaps
+(documented 2026-11-23; proxy now present, pages still not implemented).**
+- Caddy (deployment preparation, 2026-12-11) is now the public proxy, but
+  its own 502/503/504 responses are stock Caddy pages, not the branded Django
+  document. A request-body ceiling is not configured at the proxy either; the
+  application still enforces its 5 MB photo limit in validation. Branded proxy
+  pages and an aligned body limit belong to the real TLS/domain deployment, not
+  to the application handlers.
 - The Group 3 gaps (silent 4xx in cart/export/toggles/permissions/price grid,
   `StockContentionError` in sales/inventory, and the terminal fetch timeout)
   remain independent work with their own transaction and retry analysis. They
@@ -3390,30 +3485,36 @@ implemented).**
   global number - adjust the global threshold once the initial test suite
   for those two apps is in place.
 
-**Production deployment configuration and static assets (prepared 2026-11-18; provider-dependent items remain).**
-- *Implemented now:* `config/settings/prod.py` with `production` and
+**Production deployment pending decisions (topology and operations:
+Section 3).**
+- *Current settings state:* `config/settings/prod.py` with `production` and
   `local-production-test` modes, strict host/secret/email/HTTPS/HSTS
   validation and forced `DEBUG=False`; `config/settings/build.py` as the
   build-only `collectstatic` settings module; manifest+gzip static generation
   during the Docker build; no `prod_static_data` volume and no runtime
-  `collectstatic`; `POSTGRES_HOST=db` in the production compose; API and
-  PostgreSQL receive separate environments; WSGI/ASGI require an explicit
-  `DJANGO_SETTINGS_MODULE`; `MAILERS["default"]` is the single effective mail
-  configuration and production forces SMTP; `.env.production.local.example`
-  allows local verification without real secrets.
+  `collectstatic`; `CONN_HEALTH_CHECKS=True` with `CONN_MAX_AGE=60` unchanged;
+  API and PostgreSQL receive separate environments; WSGI/ASGI require an
+  explicit `DJANGO_SETTINGS_MODULE`; `MAILERS["default"]` is the single
+  effective mail configuration and production forces SMTP;
+  `.env.production.local.example` allows local verification without real
+  secrets. Caddy, media, health, backups and log rotation are Section 3.
 - *Still provider-dependent:*
-  - media serving for product photos (the `prod_media_data` volume persists,
-    but nothing serves `/media/` in production);
-  - real TLS/domain/proxy and the `HTTPS_ENABLED` /
-    `TRUST_X_FORWARDED_PROTO` values, plus the HSTS `includeSubDomains` and
-    preload decisions;
+  - real DNS/TLS/domain and the `HTTPS_ENABLED` /
+    `TRUST_X_FORWARDED_PROTO` / `CSRF_TRUSTED_ORIGINS` values, plus the HSTS
+    `includeSubDomains` and preload decisions; Caddy's ACME email is optional
+    and must be added to the Caddyfile global block when wanted;
   - a real SMTP provider and delivery test (the local test uses a dummy);
-  - Tailwind CLI standalone and replacing the Play CDN;
-  - backups, observability/log rotation, secret rotation and scaling or a
-    separate migration job.
-- *Constraint:* do not add a media view, proxy, object storage, SMTP provider,
-  Tailwind build or backup system without a deployment decision. Do not present
-  the project as fully production-ready while these remain open.
+  - the off-host backup destination, `age` key custody on the restore host, a
+    real restore drill and whatever immutability the provider verifies (the
+    scripts assume none);
+  - object-storage runtime media serving; proxy request-body limit and branded
+    proxy error pages;
+  - observability/external monitoring, secret rotation, a measured Gunicorn
+    worker count (still 3), a separate migration job and host firewall/SSH/MFA.
+- *Constraint:* do not add object storage, a real SMTP provider, an external
+  monitoring system or a provider-specific backup integration without a
+  deployment decision. Do not present the project as fully production-ready
+  while these remain open.
 - *Build settings guard:* `config.settings.build` is available only with
   `STATIC_BUILD=1` and a `collectstatic` command; it uses a dummy database and
   never sends email. It is not a runtime environment.

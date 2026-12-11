@@ -86,6 +86,21 @@ PUBLIC_EXEMPT_URL_NAMES: frozenset[str] = frozenset(
     }
 )
 
+#: Protected asset routes the technical superuser may read because Django Admin
+#: renders them (the product thumbnail in ``ProductAdmin``). The view itself
+#: enforces authentication and a business permission, so this is not a public
+#: exemption: it only avoids redirecting the superuser's ``<img>`` request. It
+#: is kept separate from ``PUBLIC_EXEMPT_URL_NAMES`` so the public boundary
+#: contract cannot grow a business route by accident.
+SUPERUSER_READ_EXEMPT_URL_NAMES: frozenset[str] = frozenset({"product_photo"})
+
+#: Public infrastructure surfaces that are not business features and carry no
+#: data: the liveness check and the database readiness probe. They must answer
+#: for an anonymous monitor, so both boundaries let them through. They are kept
+#: separate from ``PUBLIC_EXEMPT_URL_NAMES`` because they are not part of the
+#: authentication/brand contract those tests pin.
+INFRASTRUCTURE_EXEMPT_URL_NAMES: frozenset[str] = frozenset({"health", "health_db"})
+
 #: Navigation methods, which are redirected to the Admin instead of forbidden.
 SAFE_NAVIGATION_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 
@@ -122,7 +137,8 @@ def is_media_path(path: str) -> bool:
     The exemption exists only because the Admin renders ``Product.photo``
     through the media prefix, which Django registers with ``static()`` under
     ``DEBUG``. It is strictly the prefix, so it can never open a business
-    view; in production the front proxy serves media and this never matches.
+    view; in production the authenticated ``product_photo`` view serves only
+    product-owned files and this predicate never matches.
     """
     return settings.DEBUG and path.startswith(media_url_path())
 
@@ -142,6 +158,8 @@ def public_route_is_exempt(*, namespace: str, view_name: str, path: str) -> bool
     if namespace == ADMIN_NAMESPACE:
         return True
     if view_name in PUBLIC_EXEMPT_URL_NAMES:
+        return True
+    if view_name in INFRASTRUCTURE_EXEMPT_URL_NAMES:
         return True
     return is_media_path(path)
 
@@ -169,6 +187,8 @@ def denies_superuser(request: HttpRequest, resolver_match: Any | None = None) ->
         view_name=match.view_name or "",
         path=request.path,
     ):
+        return False
+    if match is not None and match.view_name in SUPERUSER_READ_EXEMPT_URL_NAMES:
         return False
     return is_technical_superuser(request.user)
 

@@ -44,6 +44,22 @@ class TestVendoredArtifact:
 
         assert digest.lower() in _read(VENDOR / "SHA256SUMS").lower()
 
+    def test_the_source_map_should_match_the_recorded_sha256(self) -> None:
+        """Manifest storage refuses a bundle whose declared map is missing.
+
+        The official ``chart.umd.min.js.map`` is vendored next to the bundle so
+        ``collectstatic`` can resolve its ``sourceMappingURL``; the checksum
+        keeps it pinned to the same release as the bundle.
+        """
+        map_path = VENDOR / "chart.umd.min.js.map"
+
+        assert map_path.exists()
+        assert "sourceMappingURL=chart.umd.min.js.map" in _read(
+            VENDOR / "chart.umd.min.js"
+        )
+        digest = hashlib.sha256(map_path.read_bytes()).hexdigest()
+        assert digest.lower() in _read(VENDOR / "SHA256SUMS").lower()
+
     def test_the_bundle_should_ship_its_license(self) -> None:
         assert _read(VENDOR / "LICENSE").startswith("The MIT License (MIT)")
 
@@ -62,6 +78,7 @@ class TestVendoredArtifact:
             "SHA256SUMS",
             "LICENSE",
             "chart.umd.min.js",
+            "chart.umd.min.js.map",
         }
 
 

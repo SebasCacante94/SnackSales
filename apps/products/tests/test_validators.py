@@ -15,9 +15,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 
 from apps.products.exceptions import (
+    PHOTO_ANIMATED_MESSAGE,
     PHOTO_FORMAT_MESSAGE,
     PHOTO_NOT_IMAGE_MESSAGE,
     PHOTO_TOO_LARGE_MESSAGE,
+    PHOTO_TOO_MANY_PIXELS_MESSAGE,
 )
 from apps.products.tests.photo import make_photo
 from apps.products.validators import (
@@ -97,3 +99,57 @@ class TestSizeLimit:
                 SimpleUploadedFile("grande.jpg", oversized, content_type="image/jpeg")
             )
         assert excinfo.value.messages == [PHOTO_TOO_LARGE_MESSAGE]
+
+
+class TestPixelAndAnimationGuards:
+    """Oversized pixel buffers and animated files are comprehensible rejections."""
+
+    def test_pixel_ceiling_rejects_an_oversized_still(self, monkeypatch) -> None:
+        monkeypatch.setattr("apps.products.validators.MAX_PRODUCT_PHOTO_PIXELS", 100)
+        buffer = BytesIO()
+        Image.new("RGB", (20, 20), color="red").save(buffer, format="PNG")
+        buffer.seek(0)
+
+        with pytest.raises(ValidationError) as excinfo:
+            validate_product_photo(
+                SimpleUploadedFile(
+                    "grande.png", buffer.read(), content_type="image/png"
+                )
+            )
+
+        assert excinfo.value.messages == [PHOTO_TOO_MANY_PIXELS_MESSAGE]
+
+    def test_decompression_bomb_error_translated(self, monkeypatch) -> None:
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+        buffer = BytesIO()
+        Image.new("RGB", (20, 20), color="red").save(buffer, format="PNG")
+        buffer.seek(0)
+
+        with pytest.raises(ValidationError) as excinfo:
+            validate_product_photo(
+                SimpleUploadedFile("bomba.png", buffer.read(), content_type="image/png")
+            )
+
+        assert excinfo.value.messages == [PHOTO_TOO_MANY_PIXELS_MESSAGE]
+
+    def test_animated_webp_rejected(self) -> None:
+        frames = [Image.new("RGB", (8, 8), color=color) for color in ("red", "blue")]
+        buffer = BytesIO()
+        frames[0].save(
+            buffer,
+            format="WEBP",
+            save_all=True,
+            append_images=frames[1:],
+            duration=100,
+            loop=0,
+        )
+        buffer.seek(0)
+
+        with pytest.raises(ValidationError) as excinfo:
+            validate_product_photo(
+                SimpleUploadedFile(
+                    "animado.webp", buffer.read(), content_type="image/webp"
+                )
+            )
+
+        assert excinfo.value.messages == [PHOTO_ANIMATED_MESSAGE]

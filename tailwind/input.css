@@ -1,0 +1,8 @@
+/* Source stylesheet for the compiled Tailwind output.
+ *
+ * The build writes static/css/tailwind.css from this file. It must not be
+ * linked directly: it is scanned by the CLI, not served to the browser.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

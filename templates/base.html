@@ -1,3 +1,4 @@
+{% load static %}
 <!DOCTYPE html>
 <html lang="es" data-sidebar-collapsed="false" data-sidebar-drawer="closed">
 <head>
@@ -32,7 +33,7 @@
       root.classList.add('js');
     })();
   </script>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="{% static 'css/tailwind.css' %}">
   {% include "components/password_field_styles.html" %}
   {% include "components/form_validation_styles.html" %}
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>

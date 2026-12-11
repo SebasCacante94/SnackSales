@@ -1,4 +1,32 @@
 services:
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: snacksales_caddy_prod
+    restart: unless-stopped
+    # The proxy owns the public HTTP(S) ports. Gunicorn is never published.
+    # Local verification maps 80/443 to 8080/8443 to avoid privileged ports.
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    environment:
+      # See docker/caddy/Caddyfile. A bare hostname enables automatic HTTPS;
+      # an http:// address keeps the local stack on plain HTTP.
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-http://localhost}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - prod_caddy_data:/data
+      - prod_caddy_config:/config
+    networks:
+      - edge
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
   api:
     build:
       context: .
@@ -13,19 +41,36 @@ services:
       DJANGO_SETTINGS_MODULE: config.settings.prod
       DEBUG: "False"
       POSTGRES_HOST: db
-    ports:
-      - "8000:8000"
+      # Worker count is configuration; it stays at 3 until measured.
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
+    # Reachable by Caddy on the internal network only. No host port is
+    # published, so Gunicorn cannot be reached directly from outside Docker.
+    expose:
+      - "8000"
     volumes:
       - prod_media_data:/app/media
+    networks:
+      - edge
+      - backend
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('localhost', 8000), timeout=5); s.close()\""]
+      # Application liveness only: /health/ never queries PostgreSQL, so a
+      # transient database outage cannot restart the API container in a loop.
+      # The database has its own pg_isready healthcheck below.
+      test:
+        - "CMD-SHELL"
+        - "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=5)\""
       interval: 30s
       timeout: 10s
       start_period: 30s
       retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   db:
     image: postgres:16-alpine
@@ -39,12 +84,29 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - prod_postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   prod_postgres_data:
   prod_media_data:
+  prod_caddy_data:
+  prod_caddy_config:
+
+networks:
+  # Caddy and Gunicorn.
+  edge:
+  # Gunicorn and PostgreSQL. Internal: the database has no outbound path and
+  # is unreachable from the proxy.
+  backend:
+    internal: true

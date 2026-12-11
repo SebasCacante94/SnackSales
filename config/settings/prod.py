@@ -124,6 +124,13 @@ if not _DATABASE.get("NAME"):
 CONN_MAX_AGE = env.int("CONN_MAX_AGE", default=60)
 _DATABASE["CONN_MAX_AGE"] = CONN_MAX_AGE
 
+# With a non-zero CONN_MAX_AGE a pooled connection can outlive a database
+# restart. Django validates it before reuse when this is on and transparently
+# opens a fresh one, so a transient PostgreSQL restart does not surface as an
+# application error. The connection parameters (CONN_MAX_AGE, host, port) are
+# deliberately unchanged.
+CONN_HEALTH_CHECKS = True
+
 # ---------------------------------------------------------------------------
 # Email
 # ---------------------------------------------------------------------------

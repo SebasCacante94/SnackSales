@@ -33,6 +33,7 @@ db.sqlite3
 .env.*
 !.env.example
 !.env.production.local.example
+!ops/backup/.env.backup.example
 
 # =========================
 # Lint / tooling caches
@@ -67,6 +68,38 @@ static/css/*.min.css
 # Docker
 # =========================
 postgres-data/
+prod_postgres_data/
+prod_media_data/
+prod_caddy_data/
+prod_caddy_config/
+caddy-data/
+caddy-config/
+certs/
+
+# =========================
+# Local backups, keys and restores
+# =========================
+# The scripts default to a host path outside the stack; these patterns protect
+# an operator who points a local variable into the repository.
+backups/
+restore/
+restore-test/
+/.tmp/
+/daily/
+/weekly/
+media.tar.gz
+backup.log
+.last_success
+.last_failure
+*.dump
+*.dump.*
+*.tar.gz.age
+*.tar.gz.gpg
+*.age
+*.gpg
+age-identity*
+*.key
+*.pem
 
 # =========================
 # VS Code Config

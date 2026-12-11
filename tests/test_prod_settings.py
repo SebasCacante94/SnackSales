@@ -77,6 +77,8 @@ print(json.dumps({
     "company_name": s.COMPANY_NAME,
     "db_engine": s.DATABASES["default"]["ENGINE"],
     "db_name": s.DATABASES["default"].get("NAME"),
+    "conn_max_age": s.CONN_MAX_AGE,
+    "conn_health_checks": s.CONN_HEALTH_CHECKS,
 }))
 """
 
@@ -182,6 +184,8 @@ def test_local_production_test_forces_debug_off_and_uses_smtp_manifest() -> None
     assert data["csrf_cookie_secure"] is False
     assert data["hsts"] == 0
     assert data["proxy_header"] is None
+    assert data["conn_max_age"] == 60
+    assert data["conn_health_checks"] is True
 
 
 def test_production_direct_https_enables_security_without_proxy_header() -> None:

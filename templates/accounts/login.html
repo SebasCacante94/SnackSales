@@ -1,3 +1,4 @@
+{% load static %}
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -5,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Iniciar sesión - {{ company.name }}</title>
   {% include "components/site_icons.html" %}
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="{% static 'css/tailwind.css' %}">
   {% include "components/password_field_styles.html" %}
   {% include "components/form_validation_styles.html" %}
   {# This page is standalone (no Application Shell) but the password field is #}

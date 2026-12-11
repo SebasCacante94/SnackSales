@@ -21,6 +21,9 @@ from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
 
+from apps.products.views import product_photo
+from config.health import health, health_db
+
 # The default error handlers render with ``request``, which runs the company
 # identity context processor and reads the logo singleton. The custom ones
 # render a plain context without the request, so an error page survives a
@@ -35,6 +38,11 @@ handler500 = "config.error_pages.server_error"
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # Liveness and database readiness are infrastructure surfaces. The app
+    # check never queries the database; the DB check is a separate readiness
+    # probe. See config/health.py.
+    path("health/", health, name="health"),
+    path("health/db/", health_db, name="health_db"),
     # The root is one non-permanent redirect to the role-aware hub, never a
     # second role dispatcher (ADR 0022). Routing it also means the technical
     # superuser boundary sees a resolved route and answers ``/admin/`` instead
@@ -57,3 +65,14 @@ urlpatterns = [
 if settings.DEBUG:
     # Serving media files (uploaded images) in a local development environment
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+else:
+    # Production has no generic media route (ADR 0022). Product photos are the
+    # one media family a business screen renders; the authenticated view serves
+    # only files owned by a Product.photo and never the private company logo.
+    urlpatterns += [
+        path(
+            "media/products/<path:path>",
+            product_photo,
+            name="product_photo",
+        ),
+    ]

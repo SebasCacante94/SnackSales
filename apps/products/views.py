@@ -18,11 +18,14 @@ from typing import Any, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q, QuerySet
 from django.http import (
+    FileResponse,
+    Http404,
     HttpRequest,
     HttpResponse,
     HttpResponseBadRequest,
@@ -32,6 +35,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.static import serve
 
 from apps.accounts.models import User
 from apps.accounts.navigation import sidebar_groups_for
@@ -73,6 +77,21 @@ PRODUCT_TOGGLE_PERMISSION: list[ViewDecorator] = [
     login_required(login_url="accounts:login"),
     require_catalog_permission("products.deactivate"),
 ]
+
+#: The catalog permissions that may read a stored product photo. The product
+#: screens use ``products.view``/``products.update``; the sale flow renders the
+#: same thumbnail and is gated by its sale permissions instead.
+PRODUCT_PHOTO_PERMISSIONS: tuple[str, ...] = (
+    "products.view",
+    "products.update",
+    "sales.create",
+    "sales.update_own",
+    "sales.update_all",
+)
+
+#: Private browser cache for a served photo. A replaced photo gets a fresh
+#: storage name, so a long private cache cannot show stale bytes at one URL.
+PRODUCT_PHOTO_CACHE_CONTROL = "private, max-age=86400"
 
 DEFAULT_STATUS = "activos"
 DEFAULT_SORT = "nombre"
@@ -635,3 +654,41 @@ class ProductCatalogView(View):
                 "page_title": "Productos",
             },
         )
+
+
+def product_photo(request: HttpRequest, path: str) -> HttpResponse | FileResponse:
+    """Serve a stored product photo to an authorized business principal.
+
+    Production has no generic ``/media/`` route (ADR 0022). This view is
+    registered only when ``DEBUG`` is off and is deliberately mounted under
+    ``MEDIA_URL`` so every template and every already-saved
+    ``Product.photo.url`` keeps working unchanged. It never serves an arbitrary
+    media file: the requested name must belong to a ``Product.photo`` row and
+    the principal must hold one of :data:`PRODUCT_PHOTO_PERMISSIONS`. The
+    private company logo and any other model's files are therefore unreachable
+    through it.
+
+    Anonymous requests and unauthorized principals answer ``404`` instead of a
+    login redirect because the caller is a browser ``<img>`` that cannot follow
+    one, and a redirect would leak the existence of the route. ``serve`` adds
+    the safe path resolution, content type and ``Last-Modified`` handling.
+    """
+    if not request.user.is_authenticated:
+        raise Http404
+    if not any(
+        has_permission(request.user, codename) for codename in PRODUCT_PHOTO_PERMISSIONS
+    ):
+        raise Http404
+    # A ``Product.photo`` name is always produced by the storage backend, but
+    # this view must not rely on that to keep the route inside the product
+    # prefix. Reject traversal and Windows separators before any storage call;
+    # otherwise a crafted row could resolve to ``company/logo/...`` inside the
+    # same MEDIA_ROOT and turn this door into a logo reader.
+    if path.startswith("/") or "\\" in path or ".." in path.split("/"):
+        raise Http404
+    name = f"products/{path}"
+    if not Product.objects.filter(photo=name).exists():
+        raise Http404
+    response = serve(request, name, document_root=str(settings.MEDIA_ROOT))
+    response["Cache-Control"] = PRODUCT_PHOTO_CACHE_CONTROL
+    return response
